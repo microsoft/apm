@@ -171,12 +171,12 @@ class DependencyReference(ProviderCoordinateMixin):
 
     @property
     def https_port(self) -> int | None:
-        """The port of this dependency's HTTPS API origin (#7253).
+        """The port of this dependency's HTTPS origin (#7253).
 
         The declared port, except for a dependency declared over SSH: its port is
-        an SSH port and never names an HTTPS one, so its API origin keeps the
-        default HTTPS port. (A clone retried over HTTPS keeps the declared port,
-        as ``--allow-protocol-fallback`` documents, #786.)
+        an SSH port and never names an HTTPS API origin, so API requests use the
+        default HTTPS port. The documented ``--allow-protocol-fallback`` clone keeps
+        the declared port and goes anonymously (``ssh_derived_https_port``).
         """
         return None if self.explicit_scheme == "ssh" else self.port
 
@@ -1952,8 +1952,7 @@ class DependencyReference(ProviderCoordinateMixin):
             return self.local_path
 
         host = self.host or default_host()
-        # An https:// URL never carries an SSH dependency's port (#7253).
-        netloc = f"{host}:{self.https_port}" if self.https_port else host
+        netloc = f"{host}:{self.port}" if self.port else host
         scheme = "http" if self.is_insecure else "https"
         if self.is_azure_devops():
             self.validate_provider_coordinates()

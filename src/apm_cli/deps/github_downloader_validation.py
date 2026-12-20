@@ -59,7 +59,7 @@ from ..utils.path_security import (
     validate_path_segments,
 )
 from .github_rate_limit import GitHubThrottleError, raise_for_github_throttle
-from .host_backends import https_api_reference
+from .host_backends import https_api_reference, ssh_derived_https_port
 
 if TYPE_CHECKING:
     from ..models.dependency.reference import DependencyReference
@@ -403,9 +403,8 @@ def _build_validation_attempts(
     if dep_ref.is_artifactory():
         return []
 
-    # The HTTPS attempts use the HTTPS origin; only the SSH attempt keeps an
-    # SSH dependency's port (#7253).
-    ssh_ref, dep_ref = dep_ref, https_api_reference(dep_ref)
+    # An HTTPS attempt whose URL carries the SSH port goes anonymously (#7253).
+    anonymous_https = ssh_derived_https_port(dep_ref)
     is_insecure: bool = bool(getattr(dep_ref, "is_insecure", False))
     is_ado: bool = dep_ref.is_azure_devops()
     host_info = (
@@ -507,7 +506,12 @@ def _build_validation_attempts(
         use_ssh=False,
         dep_ref=dep_ref,
     )
-    if public_github_anonymous_first:
+    if anonymous_https:
+        plain_env = downloader._build_noninteractive_git_env(
+            preserve_config_isolation=True,
+            suppress_credential_helpers=True,
+        )
+    elif public_github_anonymous_first:
         plain_env = downloader.auth_resolver.build_public_github_anonymous_git_env(
             base_env=downloader.git_env,
         )
@@ -534,9 +538,9 @@ def _build_validation_attempts(
     if not is_insecure and _ssh_attempt_allowed(downloader):
         try:
             ssh_url = downloader._build_repo_url(
-                ssh_ref.repo_url,
+                dep_ref.repo_url,
                 use_ssh=True,
-                dep_ref=ssh_ref,
+                dep_ref=dep_ref,
             )
             ssh_env = dict(plain_env)
             ssh_env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=10"
@@ -675,7 +679,8 @@ def _ref_exists_via_ls_remote(
     if not attempts:
         return False, None
 
-    if dep_ref.is_azure_devops():
+    # An SSH-port HTTPS probe runs anonymously below, never through the ADO chain.
+    if dep_ref.is_azure_devops() and not ssh_derived_https_port(dep_ref):
         primary_attempt = attempts[0]
         winning: list[AttemptSpec] = []
 

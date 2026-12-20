@@ -6187,6 +6187,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Downloader skips Git-object link materialization in its sparse clone.",
     ),
     MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/github_downloader.py",
+        old="        if dep_ref is None or _ssh_derived(dep_ref):",
+        new="        if dep_ref is None:",
+        intent="A dependency's auth context is resolved for a port taken from its SSH URL.",
+    ),
+    MutationCase(
         guard_id="transport-platform-tls-trust-injection",
         rule_id="transport-platform-tls-trust-injection",
         path="src/apm_cli/core/tls_trust.py",
@@ -7329,6 +7337,14 @@ BUNDLE_SERVER_NAME_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
 # The policy origin owner (#7236) keeps the remote's port in every policy ref; these
 # edges extend the remote-origin guard and allocate no competing one.
 POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/download_strategies.py",
+        old='anonymous = attempt.scheme == "https" and ssh_derived_https_port(dep_ref)',
+        new="anonymous = False",
+        intent="A GitLab HTTPS attempt on an SSH-derived port is not anonymous.",
+    ),
     MutationCase(
         guard_id="transport-platform-https-api-port",
         rule_id="transport-platform-https-api-port",

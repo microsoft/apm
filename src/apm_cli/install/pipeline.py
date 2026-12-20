@@ -228,7 +228,10 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
 
         from ..deps.github_downloader import GitHubPackageDownloader
 
-        _dl = GitHubPackageDownloader(auth_resolver=auth_resolver)
+        _dl = GitHubPackageDownloader(
+            auth_resolver=auth_resolver,
+            allow_fallback=getattr(ctx, "allow_protocol_fallback", None),
+        )
         _dl.github_host = host
 
         # Mirror TransportSelector.select() when picking
@@ -330,6 +333,9 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
                 # Generic SSH transport: check SSH-specific failure signals.
                 if not is_ssh_auth_failure_signal(stderr_text):
                     continue  # non-auth SSH failure (network, unknown host key) -- defer
+                if _dl._allow_fallback:
+                    # The install's plan retries over HTTPS on the default port.
+                    continue
                 _trace(f"Preflight: {host_display} -- SSH auth rejected")
                 raise AuthenticationError(
                     f"SSH authentication failed for {host}",

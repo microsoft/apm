@@ -56,7 +56,7 @@ from .git_file_transport import (
     GitSparseFileTransport,
 )
 from .github_rate_limit import GitHubThrottleError, github_throttle_error
-from .host_backends import backend_for, https_api_reference
+from .host_backends import backend_for, https_api_reference, ssh_derived_https_port
 from .transport_selection import fallback_port_warning, initial_transport_scheme
 
 # ---------------------------------------------------------------------------
@@ -1027,6 +1027,8 @@ class DownloadDelegate:
                 use_ssh=attempt.scheme == "ssh",
             )
             effective_url = attempt.effective_url or requested_url
+            # An HTTPS attempt carrying the SSH port goes anonymously (#7253).
+            anonymous = attempt.scheme == "https" and ssh_derived_https_port(dep_ref)
             attempt_ctx = (
                 resolver.resolve_for_remote(
                     host,
@@ -1035,16 +1037,20 @@ class DownloadDelegate:
                     port=dep_ref.port,
                     host_type=dep_ref.host_type,
                 )
-                if attempt.use_token
+                if attempt.use_token and not anonymous
                 else None
             )
             if attempt_ctx is not None:
                 rest_token = attempt_ctx.token
-            git_env = (
-                resolver.git_env_for_remote(attempt_ctx, effective_url)
-                if attempt.use_token
-                else resolver.build_native_git_credential_env(host_info, effective_url)
-            )
+            if anonymous:
+                git_env = self._host._build_noninteractive_git_env(
+                    preserve_config_isolation=True,
+                    suppress_credential_helpers=True,
+                )
+            elif attempt.use_token:
+                git_env = resolver.git_env_for_remote(attempt_ctx, effective_url)
+            else:
+                git_env = resolver.build_native_git_credential_env(host_info, effective_url)
             # Revalidate before reuse: a cached checkout must not bypass changed policy.
             effective_url = validate_git_url_rewrite_safety(requested_url, git_env) or effective_url
             if (
@@ -1073,12 +1079,12 @@ class DownloadDelegate:
                 last_error = exc
                 previous_attempt = attempt
                 failures.append(redact_git_diagnostic(f"{attempt.label}: {exc}"))
-                rest_eligible = rest_eligible or self._gitlab_rest_eligible(
-                    effective_url, host_info.api_base
+                rest_eligible = rest_eligible or (
+                    not anonymous and self._gitlab_rest_eligible(effective_url, host_info.api_base)
                 )
                 if rest_eligible and rest_remote is None:
                     rest_remote = effective_url
-                if not escalated and not attempt.use_token:
+                if not escalated and not attempt.use_token and not anonymous:
                     escalated, rest_token = self._gitlab_escalate(
                         dep_ref, plan, attempt, exc, effective_url, candidate_url, host_info
                     )
@@ -1530,7 +1536,8 @@ class DownloadDelegate:
         # raw URL path first, then negotiate API versions v1 -> v3.
         is_github_host = is_github_hostname(host) or self._is_configured_ghes(host)
         if not is_github_host:
-            raw_url = f"https://{host}/{owner}/{repo}/raw/{ref}/{file_path}"
+            origin = url_authority(host, dep_ref.https_port)  # the dependency's port (#7236)
+            raw_url = f"https://{origin}/{owner}/{repo}/raw/{ref}/{file_path}"
             raw_headers = self._build_generic_host_auth_headers(host, file_ctx, accept=None)
             if verbose_callback:
                 verbose_callback(f"Trying raw URL on generic host {host}: {raw_url}")

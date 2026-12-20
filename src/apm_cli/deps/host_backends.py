@@ -473,6 +473,26 @@ def _host_type_for_backend_dispatch(dep_ref: DependencyReference | None) -> str 
     return getattr(dep_ref, "host_type", None)
 
 
+def https_port_of(dep_ref: object) -> int | None:
+    """The port of *dep_ref*'s HTTPS API origin: an SSH port never names one (#7253)."""
+    if getattr(dep_ref, "explicit_scheme", None) == "ssh":
+        return None
+    return getattr(dep_ref, "port", None)
+
+
+def ssh_derived_https_port(dep_ref: object) -> bool:
+    """Whether an HTTPS Git URL of *dep_ref* carries a port taken from its SSH URL.
+
+    The documented ``--allow-protocol-fallback`` clone keeps the declared port on
+    both schemes; such a request goes anonymously, since nothing names
+    that port as an HTTPS origin (#7253).
+    """
+    return (
+        getattr(dep_ref, "explicit_scheme", None) == "ssh"
+        and getattr(dep_ref, "port", None) is not None
+    )
+
+
 def https_api_reference(dep_ref: DependencyReference) -> DependencyReference:
     """*dep_ref* as its HTTPS API origin sees it: an SSH dependency's port is an SSH
     port and never names an HTTPS one, so the API keeps the default port (#7253)."""
@@ -512,7 +532,7 @@ def backend_for(
     if dep_ref is not None and dep_ref.host:
         host = dep_ref.host
         # The API origin: an SSH dependency's port is never an HTTPS port (#7253).
-        port = getattr(dep_ref, "https_port", getattr(dep_ref, "port", None))
+        port = https_port_of(dep_ref)
     else:
         host = fallback_host or default_host()
         port = None
