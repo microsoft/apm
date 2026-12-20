@@ -36,6 +36,18 @@ _BUNDLE_METADATA_FILES = frozenset(
 )
 
 
+def preview_bundle_mcp(deps: list[Any], target_names: list[str], logger: Any) -> None:
+    """Name each bundle MCP server a dry run would configure and its targets, as the
+    real run narrows them (#7332)."""
+    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+
+    for dep in deps:
+        if runtimes := mcp_dependency_runtimes(dep, target_names):
+            logger.dry_run_notice(
+                f"Would configure MCP server {dep.name} for: {', '.join(runtimes)}"
+            )
+
+
 def deployable_bundle_pack_files(bundle_info: LocalBundleInfo) -> dict[str, str]:
     """Return packed file digests a bundle may deploy, minus bundle metadata.
 

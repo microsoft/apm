@@ -6,12 +6,17 @@ the bundle's ``.mcp.json``, which has no place for ``targets:``. The bundle lock
 a consumer with more targets configures a Claude-only server for Claude only, as
 the ``apm.yml`` route does. The consumer never adopts the bundle's row as its own
 baseline: its lock records what install wrote, and ``apm audit --ci`` stays clean.
+
+Every cell runs with a block-mode org policy: ``APM_POLICY_SOURCE`` at project
+scope, ``apm config set policy-source`` for ``-g``.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shlex
+import shutil
 from pathlib import Path
 
 import pytest
@@ -32,6 +37,11 @@ _URLS = {
     "srv-any": "https://any.example.test/mcp",
 }
 _CONSUMER_TARGETS = "targets: [claude, cursor, copilot]\n"
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
+_POLICY_APPLIED = "enforcement=block"
 # What the consumer's lock records for srv-claude on both routes: install's own baseline.
 _LOCKED_SRV_CLAUDE = {
     "name": "srv-claude",
@@ -53,17 +63,23 @@ def _mcp_yaml(*, limited: bool) -> str:
 
 
 def _world(tmp_path: Path, binary: Path) -> tuple[ApmLifecycleRunner, dict[str, str], Path, Path]:
+    """Runner, env with a block-mode org policy for project scope, producer and consumer."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     producer = isolated.work_root / "producer"
     consumer = isolated.work_root / "consumer"
     producer.mkdir()
     consumer.mkdir()
-    return ApmLifecycleRunner((str(binary),)), isolated.subprocess_env(), producer, consumer
+    policy = isolated.work_root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    env = isolated.subprocess_env()
+    env["APM_POLICY_SOURCE"] = str(policy)
+    return ApmLifecycleRunner((str(binary),)), env, producer, consumer
 
 
 def _pack(
     runner: ApmLifecycleRunner, producer: Path, env: dict[str, str], *, limited: bool
-) -> Path:
+) -> tuple[Path, tuple[str, ...]]:
+    """Pack the producer; return the bundle and the argv of the install hint pack prints."""
     producer.joinpath("apm.yml").write_text(
         "name: prod7332\nversion: 1.0.0\ndescription: p\nauthor: a\nlicense: MIT\n"
         "targets: [claude]\n" + _mcp_yaml(limited=limited),
@@ -74,7 +90,9 @@ def _pack(
     skill.write_text("---\nname: hi\ndescription: hi\n---\n# hi\n", encoding="utf-8")
     result = runner.run(("pack", "--format", "claude-plugin"), cwd=producer, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    return producer / "build" / "prod7332-1.0.0"
+    hints = [line for line in result.stdout.splitlines() if "apm " in line]
+    assert len(hints) == 1 and "Share with: apm " in hints[0], result.stdout
+    return producer / "build" / "prod7332-1.0.0", tuple(shlex.split(hints[0].split("apm ", 1)[1]))
 
 
 def _servers(path: Path) -> set[str]:
@@ -93,9 +111,29 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def _assert_clean_output(text: str) -> None:
     assert text.isascii(), text
+    assert _POLICY_APPLIED in text, text
+    assert "apm " not in text, text  # no hint to execute
     # Status lines once each (I9); per-server tree receipts may legitimately repeat.
     lines = [line.strip() for line in text.splitlines() if line.startswith("[")]
     assert len(lines) == len(set(lines)), text
+
+
+def _planned_mcp(dry_stdout: str) -> dict[str, set[str]]:
+    marker = "Would configure MCP server "
+    planned: dict[str, set[str]] = {}
+    for line in dry_stdout.splitlines():
+        if marker in line:
+            name, runtimes = line.split(marker, 1)[1].split(" for: ", 1)
+            planned[name] = set(runtimes.split(", "))
+    return planned
+
+
+def _written_mcp(lock: dict) -> dict[str, set[str]]:
+    written: dict[str, set[str]] = {}
+    for runtime, names in lock["mcp_target_servers"].items():
+        for name in names:
+            written.setdefault(name, set()).add(runtime)
+    return written
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
@@ -103,7 +141,7 @@ def test_a_packed_claude_only_server_stays_out_of_other_targets(
     tmp_path: Path, apm_binary_path: Path, scope: str
 ) -> None:
     runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
-    bundle = _pack(runner, producer, env, limited=True)
+    bundle, hint = _pack(runner, producer, env, limited=True)
 
     # The plugin's .mcp.json stays Claude's format; the limit rides in the bundle lock.
     assert _servers(bundle / ".mcp.json") == {"srv-claude", "srv-any"}
@@ -117,13 +155,18 @@ def test_a_packed_claude_only_server_stays_out_of_other_targets(
             encoding="utf-8",
         )
         (consumer / ".cursor").mkdir()
-        args: tuple[str, ...] = ("install", str(bundle))
+        # The consumer received the bundle where pack's hint names it; run the hint verbatim.
+        shutil.copytree(bundle, consumer / "build" / bundle.name)
+        args = hint
         claude, cursor = consumer / ".mcp.json", consumer / ".cursor" / "mcp.json"
         copilot = consumer / ".mcp.json"
     else:
         root = home
         for harness in (".claude", ".cursor", ".copilot"):
             (home / harness).mkdir(exist_ok=True)
+        policy = env["APM_POLICY_SOURCE"]
+        configured = runner.run(("config", "set", "policy-source", policy), cwd=consumer, env=env)
+        assert configured.returncode == 0, configured.stdout + configured.stderr
         args = ("install", "-g", str(bundle))
         claude, cursor = home / ".claude.json", home / ".cursor" / "mcp.json"
         copilot = home / ".copilot" / "mcp-config.json"
@@ -132,8 +175,8 @@ def test_a_packed_claude_only_server_stays_out_of_other_targets(
     dry = runner.run((*args, "--dry-run"), cwd=consumer, env=env)
     assert dry.returncode == 0, dry.stdout + dry.stderr
     assert _tree(root) == before
-    assert "Cursor" not in dry.stdout
     _assert_clean_output(dry.stdout + dry.stderr)
+    planned_files = {line.strip() for line in dry.stdout.splitlines() if line.startswith(".")}
 
     real = runner.run(args, cwd=consumer, env=env)
     output = real.stdout + real.stderr
@@ -148,12 +191,17 @@ def test_a_packed_claude_only_server_stays_out_of_other_targets(
     lock_path = (home / ".apm" if scope == "user" else consumer) / "apm.lock.yaml"
     lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
     assert lock["mcp_configs"]["srv-claude"] == _LOCKED_SRV_CLAUDE
-    assert "srv-claude" not in lock["mcp_target_servers"].get("cursor", [])
-    assert "srv-claude" not in lock["mcp_target_servers"].get("copilot", [])
+    # The dry run planned exactly what the real run wrote: files and MCP targets.
+    assert planned_files and planned_files == set(lock["local_deployed_files"]), dry.stdout
+    assert _planned_mcp(dry.stdout) == _written_mcp(lock), dry.stdout
+    assert _written_mcp(lock)["srv-claude"] == {"claude"}
+    assert "cursor" in _written_mcp(lock)["srv-any"]
 
     # The carrier: the bundle lock's mcp_configs holds only the author's limit.
     bundle_lock = yaml.safe_load(bundle.joinpath("apm.lock.yaml").read_text(encoding="utf-8"))
     assert bundle_lock["mcp_configs"] == {"srv-claude": {"targets": ["claude"]}}
+
+    # Converged: the same command again changes no MCP config byte.
     configs = {path: path.read_bytes() for path in {claude, cursor, copilot} if path.is_file()}
     again = runner.run(args, cwd=consumer, env=env)
     assert again.returncode == 0, again.stdout + again.stderr
@@ -173,7 +221,7 @@ def test_a_bundle_of_unlimited_servers_carries_no_mcp_configs(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
-    bundle = _pack(runner, producer, env, limited=False)
+    bundle, _hint = _pack(runner, producer, env, limited=False)
 
     assert "mcp_configs" not in yaml.safe_load(
         bundle.joinpath("apm.lock.yaml").read_text(encoding="utf-8")
@@ -185,6 +233,7 @@ def test_a_bundle_of_unlimited_servers_carries_no_mcp_configs(
     (consumer / ".cursor").mkdir()
     result = runner.run(("install", str(bundle)), cwd=consumer, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
+    _assert_clean_output(result.stdout + result.stderr)
     assert _servers(consumer / ".mcp.json") == {"srv-claude", "srv-any"}
     assert _servers(consumer / ".cursor" / "mcp.json") == {"srv-claude", "srv-any"}
 
@@ -200,6 +249,7 @@ def test_the_apm_yml_route_limits_the_same_server_the_same_way(
     (consumer / ".cursor").mkdir()
     result = runner.run(("install",), cwd=consumer, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert _POLICY_APPLIED in result.stdout + result.stderr
     assert _servers(consumer / ".mcp.json") == {"srv-claude", "srv-any"}
     assert _servers(consumer / ".cursor" / "mcp.json") == {"srv-any"}
     lock = yaml.safe_load(consumer.joinpath("apm.lock.yaml").read_text(encoding="utf-8"))

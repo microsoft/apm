@@ -350,11 +350,9 @@ def packed_mcp_target_limits(project_root: Path) -> dict[str, list[str]]:
     ``.mcp.json`` has no place for ``targets:``, so ``apm pack`` records them in
     the bundle lock, where a bundle install reads them back (#7332).
     """
-    return {
-        dep.name: list(dep.targets)
-        for dep in _packed_manifest_mcp_dependencies(project_root)
-        if dep.targets
-    }
+    # The last declaration of a name wins, as in the packed server projection.
+    winners = {dep.name: dep for dep in _packed_manifest_mcp_dependencies(project_root)}
+    return {name: list(dep.targets) for name, dep in winners.items() if dep.targets}
 
 
 def _authored_manifest_mcp_servers(project_root: Path) -> dict[str, dict]:

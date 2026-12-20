@@ -315,15 +315,11 @@ def install_local_bundle(  # noqa: PLR0913
             )
         skipped = result.get("skipped", 0)
 
-        # Issue #1207 D2.b: instructions staged into ``apm_modules/<slug>/.apm/instructions/``
-        # for targets without native instructions (opencode, codex, gemini) are compile
-        # input, never deployment claims (#3705); a compile hint says why AGENTS.md /
-        # GEMINI.md do not show them.
+        # #1207 D2.b: instructions staged under apm_modules/<slug>/.apm/instructions/ for
+        # targets without native instructions are compile input, never claims (#3705).
         staged_instructions = result.get("staged_files", [])
-        # Issue #1207 D2.c: legacy Claude bundle MCP metadata goes through
-        # MCPIntegrator.install; native Agent Plugins fail at the deployment boundary.
-        # A Claude bundle always reconciles its owner, so a reinstall shipping no
-        # approved MCP retires the servers it wired earlier (#3956).
+        # #1207 D2.c: Claude bundle MCP goes through MCPIntegrator.install and always
+        # reconciles its owner, so a reinstall shipping none retires earlier servers (#3956).
         bundle_mcp_present = (
             bool(bundle_mcp_deps) or bundle_info.format == BundleFormat.CLAUDE_PLUGIN.value
         )
@@ -339,6 +335,7 @@ def install_local_bundle(  # noqa: PLR0913
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
+                mcp=(bundle_mcp_deps, targets),
             )
             return
 
@@ -810,12 +807,15 @@ def _bootstrap_project_manifest(logger) -> None:
     logger.success(f"Created {APM_YML_FILENAME}")
 
 
-def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool) -> None:
-    """A dry run's file list (each path once: targets can share .agents/skills) and,
-    under -g, the legacy skill copies the real run would remove (#6254)."""
+def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp) -> None:
+    """A dry run's file list (each path once), the legacy skill copies -g would remove
+    (#6254), and the targets each bundle MCP server would be configured for (#7332)."""
+    from .local_bundle_paths import preview_bundle_mcp
+
     for path in dict.fromkeys(paths):
         logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+    preview_bundle_mcp(mcp[0], [t.name for t in mcp[1]], logger)
 
 
 def _bundle_lock_root(user_scope: bool) -> Path:

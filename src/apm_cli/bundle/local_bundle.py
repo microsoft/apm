@@ -210,6 +210,7 @@ def packed_mcp_targets(lockfile: dict[str, Any] | None) -> dict[str, dict[str, l
     configs = lockfile.get("mcp_configs")
     limits: dict[str, dict[str, list[str]]] = {}
     for name, config in configs.items() if isinstance(configs, dict) else ():
+        # architecture-authority-exempt: dependency-target-subset
         raw = config.get("targets") if isinstance(config, dict) else None
         if not isinstance(raw, list):
             continue
