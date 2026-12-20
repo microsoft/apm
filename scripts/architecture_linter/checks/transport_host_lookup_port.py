@@ -77,7 +77,6 @@ _DECLARED_PORT_READS: dict[tuple[str, str], int] = {
     ("src/apm_cli/deps/download_strategies.py", "download_gitlab_file"): 3,
     ("src/apm_cli/deps/download_strategies.py", "_gitlab_escalate"): 1,
     ("src/apm_cli/deps/download_strategies.py", "_gitlab_rest_credential"): 1,
-    ("src/apm_cli/deps/download_strategies.py", "_download_gitlab_file_via_rest"): 2,
     # Clone URLs keep the declared port on every scheme (the documented
     # --allow-protocol-fallback); ssh_derived_https_port keeps them anonymous.
     ("src/apm_cli/deps/host_backends.py", "build_clone_https_url"): 4,
@@ -230,6 +229,18 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
         "_validate_ado_git_package",
         "is_ado and _scheme_of(probe_url) == 'https' and (not attempt.anonymous)",
         None,
+    ),
+    # Every requests-based send asks at send time, on each hop (#7269 G4).
+    ("src/apm_cli/utils/http_credentials.py", "_anonymous_for_ssh_origin", "is_ssh_origin"),
+    (
+        "src/apm_cli/utils/http_credentials.py",
+        "CredentialScopedSession.send",
+        "_anonymous_for_ssh_origin",
+    ),
+    (
+        "src/apm_cli/utils/http_credentials.py",
+        "origin_bounded_request",
+        "_anonymous_for_ssh_origin",
     ),
 )
 

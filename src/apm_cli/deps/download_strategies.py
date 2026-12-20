@@ -1222,8 +1222,9 @@ class DownloadDelegate:
         same URL with it; the REST read resolves nothing of its own (#5672).
         """
         host = dep_ref.host or default_host()
+        # The REST API lives on the HTTPS origin; an ssh:// port never names it (#7253).
         host_info = self._host.auth_resolver.classify_host(
-            host, port=dep_ref.port, host_type=dep_ref.host_type
+            host, port=dep_ref.https_port, host_type=dep_ref.host_type
         )
         project_path = dep_ref.repo_url
         org = project_path.split("/")[0]
@@ -1288,7 +1289,7 @@ class DownloadDelegate:
                 )
                 if not token:
                     error_msg += self._host.auth_resolver.build_error_context(
-                        host, "download", org=org, port=dep_ref.port
+                        host, "download", org=org, port=dep_ref.https_port
                     )
                 else:
                     error_msg += (

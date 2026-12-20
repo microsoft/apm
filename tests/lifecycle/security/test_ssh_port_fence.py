@@ -228,6 +228,30 @@ def test_without_the_fallback_flag_a_refused_key_sends_nothing_to_the_ssh_port(
     assert all(value not in output for value in configured.values()), output
 
 
+@pytest.mark.parametrize("family", ("generic", "ghes", "gitlab"))
+def test_an_https_dependency_on_an_ssh_declared_port_is_anonymous(
+    lifecycle_world: World, family: str
+) -> None:
+    """G7: ``ssh://HOST:2222`` and an ``https://HOST:2222`` dependency in one manifest.
+    The https one names a port an ssh:// source declared, so every request to HOST:2222
+    is anonymous: nothing configured for the host reaches it (fail closed)."""
+    world = lifecycle_world
+    host, path = _FAMILIES[family]
+    _ado_ssh_world(world, _remote(family))
+    configured = _arm_sources(world, family)
+    sibling = f"{path.rsplit('/', 1)[0]}/fencekit"
+    _declare(world, [_remote(family), f"https://{host}:{_SSH_PORT}/{sibling}"])
+    before = _state(world)
+
+    result, _targets = _run(world, ["install"])
+
+    output = _output(result)
+    assert _reached(world, host, configured) == set(), (_at_ssh_port(world, host), output)
+    assert all(value not in output for value in configured.values()), output
+    if result.returncode != 0:
+        assert _state(world) == before, output
+
+
 @pytest.mark.parametrize("family", ("ado-env", "ghes", "gitlab", "generic"))
 def test_an_accepted_key_installs_over_ssh_alone(lifecycle_world: World, family: str) -> None:
     """N2: the SSH key is accepted and no fallback flag is given. A whole-repository

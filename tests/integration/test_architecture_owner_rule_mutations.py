@@ -7427,6 +7427,28 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# Requests sent to an origin an ssh:// source declared go anonymously at send time,
+# and the GitLab REST read uses the HTTPS origin (#7269); these edges extend the
+# existing guards and allocate no competing one.
+SSH_ORIGIN_SEND_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/utils/http_credentials.py",
+        old='        kept = _anonymous_for_ssh_origin(request.url or "", request.headers)\n',
+        new="        kept = None\n",
+        intent="A scoped session sends its headers to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-https-api-port",
+        rule_id="transport-platform-https-api-port",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            host, port=dep_ref.https_port, host_type=dep_ref.host_type\n",
+        new="            host, port=dep_ref.port, host_type=dep_ref.host_type\n",
+        intent="The GitLab REST read of an ssh:// dependency goes to its SSH port.",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
@@ -7434,6 +7456,7 @@ _EDGE_MUTATIONS = (
     + REPLACING_POLICY_EDGE_MUTATIONS
     + BUNDLE_SERVER_NAME_EDGE_MUTATIONS
     + POLICY_ORIGIN_EDGE_MUTATIONS
+    + SSH_ORIGIN_SEND_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)

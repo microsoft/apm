@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -395,3 +396,77 @@ def test_unfollowed_redirect_request_never_follows_a_same_path_redirect(suffix: 
 
     assert response.status_code == 302
     assert len(origin.seen) == 1
+
+
+@pytest.fixture
+def _fresh_ssh_origins(monkeypatch):
+    from apm_cli.core import ssh_origins
+
+    monkeypatch.setattr(ssh_origins, "_ORIGINS", set())
+    return ssh_origins
+
+
+@pytest.mark.parametrize("scoped", [True, False], ids=["scoped-session", "plain-session"])
+def test_a_port_an_ssh_source_declared_is_sent_anonymously(
+    _fresh_ssh_origins, tmp_path, monkeypatch, scoped: bool
+) -> None:
+    """#7269: once ``ssh://127.0.0.1:<port>`` is declared, every request to that port
+    is anonymous: nothing chosen or configured for the host is sent, on each send."""
+    with _server() as origin:
+        port = origin.server_address[1]
+        netrc = tmp_path / "netrc"
+        netrc.write_text("machine 127.0.0.1 login ambient password ambient-secret\n")
+        netrc.chmod(0o600)
+        monkeypatch.setenv("NETRC", str(netrc))
+        url = f"http://127.0.0.1:{port}/landing"
+        chosen = {"Authorization": "Bearer chosen", "PRIVATE-TOKEN": "chosen", "X-Kept": "1"}
+        session_type = CredentialScopedSession if scoped else requests.Session
+        with session_type() as session:
+            origin_bounded_request(session, "GET", url, base_url=url, headers=chosen)
+            _fresh_ssh_origins.note_ssh_origin("127.0.0.1", port)
+            origin_bounded_request(session, "GET", url, base_url=url, headers=chosen)
+            if scoped:
+                session.get(url, headers=chosen, timeout=10)
+        assert origin.seen[0]["authorization"] == "Bearer chosen"
+        for seen in origin.seen[1:]:
+            assert "authorization" not in seen and "private-token" not in seen, seen
+            assert seen["x-kept"] == "1"
+        assert len(origin.seen) == (3 if scoped else 2)
+
+
+@pytest.mark.parametrize(
+    ("noted", "asked"),
+    [
+        ("Example.COM", "https://example.com:2222/x"),
+        ("example.com.", "https://EXAMPLE.com:2222/x"),
+        ("[::1]", "https://[::1]:2222/x"),
+        ("bucher.example", "https://BUCHER.example.:2222/x"),
+        ("b\u00fccher.example", "https://xn--bcher-kva.example:2222/x"),
+    ],
+)
+def test_a_declared_origin_matches_every_spelling(_fresh_ssh_origins, noted, asked) -> None:
+    _fresh_ssh_origins.note_ssh_origin(noted, 2222)
+
+    assert _fresh_ssh_origins.is_ssh_origin(asked)
+    assert not _fresh_ssh_origins.is_ssh_origin(asked.replace(":2222", ":2223"))
+
+
+def test_port_443_is_never_declared_an_ssh_origin(_fresh_ssh_origins) -> None:
+    _fresh_ssh_origins.note_ssh_origin("example.com", 443)
+
+    assert not _fresh_ssh_origins.is_ssh_origin("https://example.com/x")
+    assert not _fresh_ssh_origins.is_ssh_origin("https://example.com:443/x")
+    assert not _fresh_ssh_origins.is_ssh_host_port("example.com", 443)
+
+
+def test_an_isolated_child_reads_no_home_file(_fresh_ssh_origins) -> None:
+    """Every home location Git or libcurl reads points at one empty directory."""
+    env = {"HOME": "/h", "NETRC": "/h/n", "CURL_HOME": "/h", "XDG_CONFIG_HOME": "/h/.config"}
+
+    _fresh_ssh_origins.isolate_home(env)
+
+    home = env["HOME"]
+    assert home != "/h" and os.listdir(home) == []
+    assert env["USERPROFILE"] == env["XDG_CONFIG_HOME"] == home
+    assert env["HOMEDRIVE"] + env["HOMEPATH"] == home
+    assert "NETRC" not in env and "CURL_HOME" not in env
