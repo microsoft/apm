@@ -1887,9 +1887,9 @@ class DownloadDelegate:
             or anonymous_https_transport(dep_ref)
         ):
             return None
-        remote_url = self._host._build_repo_url(dep_ref.repo_url, use_ssh=False, dep_ref=dep_ref)
-        return self._host.auth_resolver.resolve_for_remote(
-            dep_ref.host, remote_url, owner, port=dep_ref.https_port, host_type=dep_ref.host_type
+        # Host-scoped lookup keyed on the port, as ``git credential fill`` asks for it.
+        return self._host.auth_resolver.resolve(
+            dep_ref.host, owner, port=dep_ref.https_port, host_type=dep_ref.host_type
         )
 
     @staticmethod
