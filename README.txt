@@ -1,3 +1,17 @@
+Cloud F (VER seat, repo pytest 2) harness, forked from ver/harness-cloud-d (S133). Seat scripts only: no venvs, results, builds or CONF.
+Seat-F changes vs Cloud D:
+  vernew/verrm/build.sh  owner marker = seat F id, dirs /tmp/cloudF-*, ledger in seat F session files.
+  asver                  cd /tmp before sudo (a root-only cwd made `ver` git fail).
+  build.sh               repo path read from files/repo.txt; DISK GUARD refuses a build below 6 GB free;
+                         merge runs with -c user.name=ver-cloud-f -c user.email=ver-cloud-f@local (was: identity error).
+  dropbuild (new)        dropbuild <build dir>: verrm + `git worktree prune` in the seat clone + df.
+  vrun (new)             vrun <build dir> <test file> [n]: pytest as ver with that build's apm, log in the build dir,
+                         prints per-test outcome, summary and the FIRST E-line of every failure.
+  cloudd-run-b2.sh, cloudd-safe_rm.sh: inherited unchanged from Cloud D, not used by seat F.
+Seat setup: useradd -m ver; install -m 755 bin/{vernew,verrm,asver,build.sh,dropbuild,vrun} /usr/local/bin;
+  RD=$(vernew repo); asver "git clone --filter=blob:none --no-checkout https://github.com/microsoft/apm.git $RD/src"; echo $RD/src > <files>/repo.txt
+
+--- Cloud D README (inherited) ---
 Cloud D (VER seat) harness: seat scripts only (Regent S133). No venvs, results, builds or CONF content.
 bin/vernew, bin/verrm   r0.3.6 temp-dir create / guarded delete (owner marker .safe_rm_owner = seat id).
 bin/asver               run a command as the non-root user `ver` with the TLS env passed through.

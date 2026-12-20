@@ -1,0 +1,20 @@
+#!/bin/bash
+# vrun <build dir> <test file> <xdist n> : run pytest as ver with the build's apm; log to <build>/run-<n>.log;
+# print summary, skip count, and the first E-line of each failure
+set -e
+D=$1; T=$2; N=${3:-1}; LOG=$D/run.$(date +%s).log
+asver "cd $D/t && APM_BINARY_PATH=$D/venv/bin/apm uv run -q --extra dev pytest $T -n $N -q -rA -p no:cacheprovider > $LOG 2>&1; echo rc=\$?" || true
+python3 - "$LOG" <<'PY'
+import re,sys
+L=open(sys.argv[1]).read().splitlines()
+cur=None; first={}
+for l in L:
+    m=re.match(r'^_{3,} (\S.*?) _{3,}$', l)
+    if m: cur=m.group(1); continue
+    if cur and l.startswith('E ') and cur not in first: first[cur]=l[:300]
+for l in L:
+    if re.match(r'^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) ', l): print(l[:200])
+print('SUMMARY:', L[-1][:200] if L else '')
+for k,v in first.items(): print('FIRST-E', k, '::', v)
+PY
+echo "LOG $LOG"

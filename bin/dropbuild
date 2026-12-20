@@ -1,0 +1,7 @@
+#!/bin/bash
+# dropbuild <build dir>: verrm the build dir, then prune its worktree entry in the seat clone
+set -e
+R=$(cat /root/.copilot/session-state/e4110086a1b5409cb20ed38feef9530a/files/repo.txt)
+verrm "$1"
+asver "git -C $R worktree prune"
+df -h / | tail -1

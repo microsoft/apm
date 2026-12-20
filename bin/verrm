@@ -1,8 +1,8 @@
 #!/bin/bash
 # verrm <abs path>: guarded delete
 set -e
-SID=99c53f2c-e814-4ee6-b741-47510d84208c
-FILES=/root/.copilot/session-state/735183003c1c405ebb96180ba4ad160e/files
+SID=e119669d-bb65-449b-b3e4-77ef3d023561
+FILES=/root/.copilot/session-state/e4110086a1b5409cb20ed38feef9530a/files
 p="$1"
 die(){ echo "verrm REFUSE: $*" >&2; exit 2; }
 [ $# -eq 1 ] || die "exactly one arg"
