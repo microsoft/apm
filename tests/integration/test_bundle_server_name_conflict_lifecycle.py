@@ -15,6 +15,7 @@ bundle with no other owner installs as on main.
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World
+from tests.lifecycle.world.builder import _pack_bundle
 from tests.lifecycle.world.fixtures import (  # noqa: F401
     _world_dir,
     lifecycle_template,
@@ -65,6 +67,28 @@ def _trust(world: World, *args: str) -> None:
         _ok(world, "install", *args)
 
 
+def _bundle_with_a_skill(world: World, package: str) -> str:
+    """Pack *package* with one more skill, ``k``, so the oracle also covers skill files."""
+    work = world.root / f"with-k-{package}"
+    shutil.copytree(world.root / "packages" / package, work)
+    skill = work / "skills" / "k" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: k\ndescription: k\n---\nk\n", encoding="ascii")
+    return str(_pack_bundle(work, world.root / f"bundles-with-k-{package}", dict(world.env)))
+
+
+def _restore(root: Path, snapshot: dict[str, bytes]) -> None:
+    """Put the project files back to *snapshot*."""
+    for name in _tree(root).keys() - snapshot.keys():
+        (root / name).unlink()
+    for name, data in snapshot.items():
+        (root / name).write_bytes(data)
+
+
+def _skill_k(tree: dict[str, bytes]) -> list[str]:
+    return sorted(name for name in tree if "/skills/k/" in f"/{name}")
+
+
 def _tree(root: Path) -> dict[str, bytes]:
     return {
         path.relative_to(root).as_posix(): path.read_bytes()
@@ -94,13 +118,22 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
     data["targets"] = list(targets)
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
-    if owned:
-        _trust(world, world.packages[f"{package}:git"].spec)
-    bundle = world.packages[f"{package}:bundle"].spec
+    bundle = _bundle_with_a_skill(world, package)
+    empty = _tree(world.project)
+    # Accept the bundle's own server first, while its name is free.
     first = _ok(world, "install", bundle)
     key = re.search(r"apm approve '?([^'\s]+)", first.stdout + first.stderr)
     assert key is not None, _evidence(first)
     _ok(world, "approve", key.group(1))
+    if owned:
+        # Back to the empty project, keeping only that acceptance, then let a git
+        # dependency own the server name: the next bundle install is its first write.
+        accepted = (yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}).get("executables")
+        assert accepted, manifest.read_text(encoding="utf-8")
+        _restore(world.project, empty)
+        data["executables"] = accepted
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+        _trust(world, world.packages[f"{package}:git"].spec)
     before = _tree(world.project)
 
     result = _apm(world, "install", bundle)
@@ -108,7 +141,9 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     after = _tree(world.project)
     if not owned:
         assert result.returncode == 0, _evidence(result)
+        assert _skill_k(after), sorted(after)
         return
+    assert not _skill_k(before), _skill_k(before)
     assert result.returncode == 1, _evidence(result)
     assert _CONFLICT[package] in result.stdout + result.stderr, _evidence(result)
     assert after == before, sorted(
