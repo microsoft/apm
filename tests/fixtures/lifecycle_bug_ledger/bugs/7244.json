@@ -1,0 +1,19 @@
+{
+  "issue": 7244,
+  "pr": 7260,
+  "fixed_in": "Unreleased",
+  "summary": "When apm uninstall rescued a dependency another surviving package still declares, its lock row's resolved_by moved to the survivor but declaring_parent kept naming the removed parent, so the lock pointed at a row it no longer held and the next apm install rewrote it. The uninstall engine's rescue repair (_cleanup_transitive_orphans) now records declaring_parent through the re-parent rule uninstall and prune share (local_reanchor.reparent_rows, apply_local_reanchor), from the complete walk the orphan decision already built.",
+  "failure_modes": [
+    "idempotency",
+    "ownership"
+  ],
+  "properties": [
+    "idempotency.byte_stable",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_a_reanchored_child_is_shown_audited_and_removed_truthfully"
+  ],
+  "why_missed": "The re-anchor cells checked resolved_by, deps tree, audit --ci and the next uninstall, all of which read resolved_by; none compared the lock bytes after uninstall with what the next apm install writes (law: a converged command changes no bytes), and the rescue repair wrote resolved_by outside the re-parent rule prune applies.",
+  "negative_control": "On main edcf0b0b the cell fails: c's (resolved_by, declaring_parent) is ('_local/p2', './vendor/p'), and the next apm install rewrites declaring_parent to './vendor/p2'. Removing the _record_rescued_declaring_parents call from _cleanup_transitive_orphans turns it red again; deps tree, audit --ci and the following uninstall of p2 pass on main and here."
+}
