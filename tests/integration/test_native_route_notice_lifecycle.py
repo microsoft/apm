@@ -204,3 +204,6 @@ def test_reload_hint_matches_native_declarations(
     assert ("Start a new session in GitHub Copilot" in summary) == copilot, _evidence(result)
     if claude and not copilot:
         assert "Start a new session, or run /reload-plugins in Claude, to load them." in summary
+    if claude and copilot:
+        assert summary.count("Start a new session") == 1, _evidence(result)
+        assert "Claude Code" in summary and "GitHub Copilot" in summary, _evidence(result)
