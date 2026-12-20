@@ -62,8 +62,11 @@ def team_compile_target(project_root: Path, targets: Iterable[object]) -> object
     return compile_target if families and should_compile_agents_md(compile_target) else None
 
 
-def _planned_agents_md(project_root: Path, compile_target: object) -> dict[Path, str]:
-    """Path -> the exact bytes ``apm compile`` writes, from one dry-run compile.
+def _planned_agents_md(
+    project_root: Path, compile_target: object, **overrides: object
+) -> dict[Path, str]:
+    """Path -> the exact bytes ``apm compile`` writes, from one dry-run compile
+    (*overrides*: the compile options of another run, e.g. ``single_agents``).
 
     Read from the compiler's dry-run plan (``AgentsCompiler.planned_agents_md``): a
     hand-written file is never planned; a managed file is planned as the existing
@@ -72,7 +75,9 @@ def _planned_agents_md(project_root: Path, compile_target: object) -> dict[Path,
     """
     from .agents_compiler import AgentsCompiler, CompilationConfig
 
-    config = CompilationConfig.from_apm_yml(project_root, dry_run=True, target=compile_target)
+    config = CompilationConfig.from_apm_yml(
+        project_root, dry_run=True, target=compile_target, **overrides
+    )
     compiler = AgentsCompiler(str(project_root))
     result = compiler.compile(config)
     if not result.success:
@@ -101,6 +106,33 @@ def agents_md_drift(project_root: Path, targets: Iterable[object]) -> list[Drift
         if _normalized(on_disk) != _normalized(planned):
             drifts.append(Drift(path))
     return drifts
+
+
+def _single_file_compiled(project_root: Path, compile_target: object, drifts: list[Drift]) -> bool:
+    """Whether every stale AGENTS.md holds what a single-file compile writes (#7230).
+
+    cost: one more dry-run compile, only when a drift is found.
+    """
+    try:
+        planned = _planned_agents_md(project_root, compile_target, single_agents=True)
+    except RuntimeError:
+        return False
+    for drift in drifts:
+        single = planned.get(drift.path)
+        try:
+            on_disk = drift.path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        if single is None or _normalized(on_disk) != _normalized(single):
+            return False
+    return True
+
+
+# #7230: 'apm compile' would replace a single-file AGENTS.md; the setting keeps it.
+_SINGLE_FILE_SETTING = (
+    "AGENTS.md holds a single-file compile, which the default compile replaces."
+    " To keep it, set 'compilation: {strategy: single-file}' in apm.yml."
+)
 
 
 def root_context_compile_remedy(outputs: str):
@@ -141,6 +173,14 @@ def agents_md_check(project_root: Path, targets: Iterable[object]):
     if not drifts:
         return CheckResult(
             name="agents-md-current", passed=True, message="APM-owned AGENTS.md content is current"
+        )
+    compile_target = team_compile_target(project_root, targets)
+    if _single_file_compiled(project_root, compile_target, drifts):
+        return CheckResult(
+            name="agents-md-current",
+            passed=False,
+            message=_SINGLE_FILE_SETTING,
+            details=drift_messages(project_root, drifts),
         )
     return CheckResult(
         name="agents-md-current",
