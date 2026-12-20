@@ -50,6 +50,8 @@ from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     _git_remote_origin_url,
     _parse_remote_url,
     _remote_url_parts,
+    github_policy_host,
+    github_policy_repo,
 )
 from .discovery_support import (
     PolicyFetchResult,
@@ -1095,6 +1097,7 @@ def _auto_discover(
     except ValueError as exc:
         return PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
     is_ado = is_azure_devops_hostname(host)
+    api_host = github_policy_host(remote_url, host, port)  # the remote's exact origin (#7236)
     masked_private_hint: str | None = None
 
     for index, candidate_repo in enumerate(candidates):
@@ -1122,9 +1125,7 @@ def _auto_discover(
                 cache_only=cache_only,
             )
         else:
-            repo_ref = f"{org}/{candidate_repo}"
-            if host and host != "github.com":
-                repo_ref = f"{host}/{repo_ref}"
+            repo_ref = f"{api_host}/{org}/{candidate_repo}".removeprefix("github.com/")
             result = _fetch_from_repo(
                 repo_ref,
                 project_root,
@@ -1153,7 +1154,7 @@ def _auto_discover(
 
             # A recorded resolution lets an unreachable candidate that was absent
             # when the policy was cached fall through to that policy (#4456).
-            refs = resolved.candidate_refs(org, host, candidates)
+            refs = resolved.candidate_refs(org, api_host, candidates)
             resolved.record(result, refs, index, project_root)
             if not (no_cache or cache_only):
                 fallback = resolved.after_failure(result, refs, index, project_root, expected_hash)
@@ -1161,7 +1162,7 @@ def _auto_discover(
 
         # Any other outcome (found, error, malformed, etc.) -> return immediately
         if result.outcome == "cache_miss_fetch_fail" and _rejected_pinned_cache(
-            _github_candidate_refs(org, host, candidates, is_ado or is_gitlab_hostname(host)),
+            _github_candidate_refs(org, api_host, candidates, is_ado or is_gitlab_hostname(host)),
             project_root,
             expected_hash,
         ):
@@ -1415,20 +1416,12 @@ def _fetch_github_contents(
     """
     import requests
 
-    # Parse repo_ref: "owner/repo" or "host/owner/repo"
-    parts = repo_ref.split("/")
-    if len(parts) == 2:
-        host = "github.com"
-        owner, repo = parts
-    elif len(parts) >= 3:
-        host = parts[0]
-        owner = parts[1]
-        repo = "/".join(parts[2:])
-    else:
+    parsed = github_policy_repo(repo_ref)  # "[host[:port]/]owner/repo"
+    if parsed is None:
         return None, f"Invalid repo reference: {repo_ref}"
-
+    host, port, owner, repo = parsed
     try:  # the host-provider owner builds the API base (#5575)
-        api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"
+        api_url = f"{github_api_base(host, port)}/repos/{owner}/{repo}/contents/{file_path}"
     except ValueError as exc:
         return None, str(exc)
 
@@ -1451,6 +1444,7 @@ def _fetch_github_contents(
             host,
             _request,
             org=owner,
+            port=port,
             path=f"{owner}/{repo}",
             unauth_first=False,
         )

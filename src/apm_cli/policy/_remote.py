@@ -257,6 +257,42 @@ def remote_identity(project_root: Path) -> tuple[str, str, int | None] | None:
     return _extract_org_host_port_from_git_remote(project_root, remote_url=remote_url)
 
 
+def github_policy_host(remote_url: str | None, host: str, port: int | None) -> str:
+    """The origin a GitHub-family org policy is fetched from: ``host`` or ``host:port``.
+
+    An https remote on a non-default port keeps that port (#7236), so the fetch
+    and its cache key stay on the remote's exact origin. Any other scheme's port
+    (an SSH remote's) never names the HTTPS API port.
+    """
+    if port is None or port == 443 or not remote_url:
+        return host
+    try:
+        scheme = urlparse(remote_url).scheme.lower()
+    except ValueError:
+        return host
+    return f"{host}:{port}" if scheme == "https" else host
+
+
+def github_policy_repo(repo_ref: str) -> tuple[str, int | None, str, str] | None:
+    """Split ``[host[:port]/]owner/repo`` into ``(host, port, owner, repo)``.
+
+    ``None`` when *repo_ref* has fewer than two segments or a malformed port.
+    """
+    parts = repo_ref.split("/")
+    if len(parts) == 2:
+        return "github.com", None, parts[0], parts[1]
+    if len(parts) < 3:
+        return None
+    try:
+        origin = urlparse(f"//{parts[0]}")
+        port = origin.port
+    except ValueError:
+        return None
+    if not origin.hostname:
+        return None
+    return origin.hostname, port, parts[1], "/".join(parts[2:])
+
+
 def _extract_org_from_git_remote(
     project_root: Path,
 ) -> tuple[str, str] | None:
