@@ -14,6 +14,20 @@ Seat-F changes vs Cloud D:
   count budgets:         run as Lifecycle Smoke: umask 022, `uv sync --frozen --extra dev --no-editable`,
                          `uv run --no-editable`, APM_E2E_TESTS=1 APM_REQUIRE_COUNT_BUDGETS=1
                          (APM_PERF_COUNT_BUDGETS_MEASURE=1 dumps every counter).
+  binbuild.sh (new)      binbuild.sh <build dir>: PyInstaller release binary in <dir>/t/dist/apm-linux-x86_64/apm,
+                         as the nightly binary driver builds it (uv sync --extra dev --extra build +
+                         scripts/build-binary.sh); about 35 s warm.
+  xver.sh (new)          xver.sh <build dir> <old apm> <new apm> [steps.json]: cross-version legs (#7352 prep).
+                         Copies xver/test_xver_cloudf.py into tests/lifecycle/scenarios/ and runs it as `ver`,
+                         umask 022, APM_LIFECYCLE_DRIVER=binary, one hermetic lifecycle_world per leg, policy
+                         "allow" ON. Legs up (old writes install/approve/install, new reads) and down (reverse)
+                         x project/user scope. Each step goes through Scenario.run (before/after observation,
+                         exit contract, I1-I9 + Law C via check_cross_cutting) with APM_BINARY_PATH switched.
+                         rc/stdout/stderr/changed paths per step in <build>/xver.jsonl. Every printed
+                         "Run 'apm ...'" / "run 'apm ...' again" hint runs VERBATIM (shlex only, same cwd, no
+                         added flag) under the same oracles. steps.json overrides the legs.
+                         v1.0.0 Linux: gh release download v1.0.0 -p apm-linux-x86_64.tar.gz(+.sha256);
+                         sha256 19e4091189cbd644d55b9371a9b5f6b55a627b974d7ca3c59d1176e979e7a50d (tarball).
   mutations:             patch the worktree, then `uv pip install --reinstall --no-deps ./t` into the build venv so apm carries it;
                          restore with `git checkout [HEAD] -- <file>` (never stash) and reinstall.
   cloudd-run-b2.sh, cloudd-safe_rm.sh: inherited unchanged from Cloud D, not used by seat F.
