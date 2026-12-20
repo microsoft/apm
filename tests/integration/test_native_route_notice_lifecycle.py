@@ -221,6 +221,12 @@ _SINGLE_HARNESS_ON_MAIN = {
     "copilot": "1 native plugin(s) deployed to .agents/plugins/ and declared in "
     ".github/copilot/settings.json (GitHub Copilot)." + _COPILOT_HINT,
 }
+# Main prints both hints back to back here, so "Start a new session" twice.
+_DUAL_HARNESS_SUMMARY = (
+    "1 native plugin(s) deployed to .agents/plugins/ and declared in "
+    ".claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
+    " Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
+)
 
 
 def _kit_project(isolated: IsolatedApmEnvironment, targets: list[str], dependency: object) -> Path:
@@ -267,12 +273,11 @@ def test_reload_hint_says_start_a_new_session_once(
     summary = summaries[0]
     if len(targets) == 1:
         assert summary == _SINGLE_HARNESS_ON_MAIN[targets[0]], _evidence(result)
+        assert (result.stdout + result.stderr).isascii(), _evidence(result)
         return
+    assert summary == _DUAL_HARNESS_SUMMARY, _evidence(result)
     assert summary.count("Start a new session") == 1, _evidence(result)
-    assert summary.endswith(
-        "(GitHub Copilot). Start a new session in GitHub Copilot, "
-        "or run /reload-plugins in Claude Code."
-    ), _evidence(result)
+    assert (result.stdout + result.stderr).isascii(), _evidence(result)
     output = " ".join((result.stdout + result.stderr).split())
     assert _LOOSE_HINT.strip() in output, _evidence(result)
 
