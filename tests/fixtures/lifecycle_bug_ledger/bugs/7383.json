@@ -1,4 +1,5 @@
 {
+  "issue": 7383,
   "pr": 7383,
   "fixed_in": "Unreleased",
   "summary": "Follow-up to #7269. The Azure DevOps branch of CloneEngine.execute chose the authentication chain with its own predicate (ssh_derived_https_port) instead of the transport plan's anonymous mark, so a lock row on an explicit port whose scheme was not recovered (transport_unknown), or a dependency on a port an ssh:// source declared, was planned anonymous but cloned through the chain. Every clone gate now follows the plan owner (TransportAttempt.anonymous via host_backends.anonymous_https_transport), guarded by transport-platform-ssh-port-anonymous. core/ssh_origins canonicalizes IP literals (ipaddress, compressed) when noting and looking up a port, so ::1 and 0:0:0:0:0:0:0:1 name one origin.",
