@@ -1658,7 +1658,8 @@ class BaseIntegrator:
             try:
                 if d.exists() and not any(d.iterdir()):
                     write_seam.rmdir(d)
-            except OSError:
+            except (OSError, PathTraversalError):
+                # An empty directory the delete policy refuses to reach stays where it is.
                 pass
 
     # ------------------------------------------------------------------
