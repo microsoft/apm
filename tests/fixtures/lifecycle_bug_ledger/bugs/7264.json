@@ -15,5 +15,5 @@
     "tests/lifecycle/security/test_ported_origin_requests.py::test_a_shorthand_resolves_where_main_resolves_it"
   ],
   "why_missed": "The shorthand port cells parsed host:port/owner/repo without a path; no cell declared a host:port shorthand with a virtual path, and no lifecycle cell recorded which port the requests used.",
-  "negative_control": "On main the decisive cell fails: the only CONNECT is to ghes.lifecycle.test:443, refused by the front proxy. The two controls pass on main and on the fix. Returning None for the port from _resolve_virtual_shorthand_repo turns the decisive cell red again."
+  "negative_control": "On main ab1a3638 and v1.0.0 both decisive cells fail (with and without GITHUB_HOST): the only CONNECT for the host is to ghes.lifecycle.test:443, refused by the front proxy, and the lock names no port. The two controls pass on main, on v1.0.0 and on the fix."
 }
