@@ -160,7 +160,7 @@ def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
     the skill is written once and no overlap is named. Not yet approved, the bundle
     takes main's route: the loose copy is written and that real overlap is named
     once. Approved, the install loads the plugin, retires the loose copy as it
-    closes and names no overlap; a rerun changes no deployed file.
+    closes and names no overlap; a rerun changes no byte under HOME, ~/.apm included.
     """
     world = lifecycle_world
     use_policy(world, "allow")
@@ -185,8 +185,8 @@ def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
     assert again.returncode == 0, (again.stdout, again.stderr)
     assert _overlap_lines(again.stdout) == [], again.stdout
     rerun = before.snapshot("home").diff(_home(world).snapshot("home"))
-    deployed = {p for p in rerun.added | rerun.removed | rerun.changed if not p.startswith(".apm/")}
-    assert deployed == set(), (sorted(deployed), again.stdout)
+    changed = sorted(rerun.added | rerun.removed | rerun.changed)
+    assert changed == [], (changed, again.stdout)  # ~/.apm included (#7273)
 
 
 def test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy(
