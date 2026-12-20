@@ -5,5 +5,6 @@ bin/build.sh            build.sh <label> <base_sha> [merge_sha] [tests_sha]: wor
                         tests/ overlay, non-editable venv (uv pip install) + `uv sync --extra dev`; prints the build dir.
 bin/cloudd-safe_rm.sh   safe_rm shim with the `new --owner <id> --dir` / `rm --owner <id> <path>` interface run-portable.sh uses.
 bin/cloudd-run-b2.sh    cloudd-run-b2.sh <sha> [CELLS]: B2's run-portable.sh as `ver` (OLD = a v1.0.0 venv built from tag v1.0.0, 0bed940a).
+                        Ledger: CLOUDD_LEDGER=<file> makes the safe_rm shim log every created/removed run dir.
 HARNESS-MANIFEST.txt    B2's harness files by name + sha256 (CONF marked); their content is NOT here.
 Test convention: APM_BINARY_PATH=<build venv>/bin/apm uv run --extra dev pytest <file> -n 1 -q -rA, as `ver`.
