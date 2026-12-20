@@ -163,13 +163,22 @@ def test_another_bundle_naming_a_loose_install_s_server_changes_nothing(
     """Over a 1.0.0 loose install, a different bundle whose MCP server has the same name
     is refused with main's message before anything is written, at both scopes, also
     when an executables policy that admits only that bundle's exact content would
-    withdraw the loose install's other files (unadmitted, it takes 1.0.0's route)."""
+    withdraw the loose install's other files. Unadmitted, it takes main's route."""
     (candidate,) = candidate_engine().command
     scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
     bundle, _key = scope.world.pack()
     assert _release(scope, bundle).returncode == 0
     other, other_key = scope.world.pack(plugin="rh-other")
     if policy:
+        # Unadmitted, as on main: the held install takes the loose route, leaves the
+        # loose install's server entry byte-unchanged and skips the bundle's own server.
+        scope.grant(None)
+        entry = json.dumps(_loose_servers(scope)[_SERVER], sort_keys=True)
+        held = _candidate(scope, other)
+        assert held.returncode == 0, _evidence(held)
+        assert json.dumps(_loose_servers(scope)[_SERVER], sort_keys=True) == entry
+        said = " ".join((held.stdout + held.stderr).split())
+        assert said.count(f"Skipped MCP server '{_SERVER}'") == 1, said
         scope.grant(other_key)
     roots = law_c.world_roots(_Roots(scope))
     before = law_c.capture(roots)
