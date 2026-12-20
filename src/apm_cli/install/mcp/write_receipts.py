@@ -157,6 +157,11 @@ def note_mcp_write(
         journal.append((runtime, name, content_hash, requested_info))
 
 
+def journaled_mcp_names() -> frozenset[str]:
+    """Servers the current journal recorded as written so far (empty outside a journal)."""
+    return frozenset(write[1] for write in _journal.get() or ())
+
+
 @contextmanager
 def journal_mcp_writes(
     project_root: Path, *, user_scope: bool, logger: Any, bundle: bool = False

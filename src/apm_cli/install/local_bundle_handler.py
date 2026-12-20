@@ -832,10 +832,7 @@ def _wire_legacy_bundle_mcp_servers(
     deps: list[MCPDependency],
     owner: str | None = None,
 ) -> int:
-    """Wire legacy bundle MCP servers through ``MCPIntegrator.install``.
-
-    Returns the count of newly configured/updated MCP servers.
-    """
+    """Wire bundle MCP servers (warning on pack sentinels); return the count configured."""
     _require_legacy_bundle_mcp_format(bundle_format)
     if not deps and owner is None:
         return 0
@@ -870,11 +867,14 @@ def _wire_legacy_bundle_mcp_servers(
         )
 
     if count:
+        from apm_cli.install.mcp.write_receipts import journaled_mcp_names
+        from apm_cli.models.dependency.mcp import warn_pack_redacted
+
+        # Only servers this run wrote: never a skipped or unchanged one (#7335).
+        warn_pack_redacted([d for d in deps if d.name in journaled_mcp_names()], logger)
         joined = ", ".join(target_names)
         logger.success(f"Wired {count} MCP server(s) from bundle .mcp.json (target(s): {joined})")
-    elif deps:
-        # Bundle declared servers but none applied (targets all gated out, or all
-        # servers already configured): emit an info line as a paper trail.
+    elif deps:  # none applied (all gated out or already configured): a paper trail
         joined = ", ".join(target_names)
         logger.info(
             f"Bundle .mcp.json declared {len(deps)} server(s); "
