@@ -1,22 +1,15 @@
-"""No credential, and without the fallback flag no HTTPS request, reaches an SSH port (#7269).
+"""Without the fallback flag nothing HTTPS reaches an SSH port, and with it the retry is anonymous (#7269).
 
-PROMISE: P-OWN-host-reference-coordinates -- a dependency declared from
-``ssh://git@HOST:2222/...`` is fetched over SSH on port 2222. Only with
-``--allow-protocol-fallback`` may APM retry over HTTPS on that declared port,
-and that retry is anonymous: no PAT, Azure CLI bearer, Git credential helper
-answer or ``~/.netrc`` entry configured for the host reaches ``HOST:2222``.
-Without the flag, nothing at all goes to ``https://HOST:2222``, whether the SSH
-key is accepted or refused (source: the #7236 / #7253 scope records and QL's
-F1 / N1 / N2 rulings on 3cb2c62d).
+An ``ssh://HOST:2222`` dependency names an SSH port. Only the opt-in
+``--allow-protocol-fallback`` retry may use HTTPS on that port, and it is anonymous:
+no value configured for the host (environment, Azure CLI sign-in, Git helper answer
+or ``~/.netrc`` entry) reaches ``HOST:2222``.
 
-CELL. OP {install, install --update, install <ssh url>} x host family {Azure
-DevOps with a PAT, Azure DevOps through ``az``, GitLab, GHES, generic} x
-fallback {on, off} x SSH key {refused, accepted}.
-
-The world's recording proxy terminates TLS on every port and records the
-CONNECT port of each request, so the headers that reach ``HOST:2222`` are
-visible (nothing here refuses that port). Each credential source carries its
-own secret, so a failure names the source that leaked.
+CELL. {Azure DevOps (env), Azure DevOps (az), GitLab, GHES, generic} x
+{apm.yml install, install --update, install <ssh-url>} x {fallback on, off} x
+{key refused, accepted}. The world serves HOST:2222, so every header is visible
+(nothing here refuses that port). Each configured source carries its own value,
+so a failure names the source that reached the port.
 """
 
 from __future__ import annotations
@@ -60,12 +53,12 @@ pytestmark = [
 ]
 
 _SSH_PORT = 2222
-_HELPER_SECRET = "LifecycleFenceHelperAnswerFor2222"
-_NETRC_SECRET = "LifecycleFenceNetrcSecretFor2222"
+_HELPER_VALUE = "LifecycleFenceHelperAnswerFor2222"
+_NETRC_VALUE = "LifecycleFenceNetrcValueFor2222"
 
 # family -> (host, repository path after the port)
 _FAMILIES = {
-    "ado-pat": (ADO_HOST, f"{_ADO_ORG}/lifecycle/adokit"),
+    "ado-env": (ADO_HOST, f"{_ADO_ORG}/lifecycle/adokit"),
     "ado-az": (ADO_HOST, f"{_ADO_ORG}/lifecycle/adokit"),
     "ghes": (_GHES, _ADO_KIT),
     "gitlab": (HOST_ALIASES["gitlab"][0], _ADO_KIT),
@@ -78,29 +71,29 @@ def _remote(family: str) -> str:
     return f"ssh://git@{host}:{_SSH_PORT}/{path}"
 
 
-def _arm_credentials(world: World, family: str) -> dict[str, str]:
-    """Configure every credential source for the family's host; return name -> secret."""
+def _arm_sources(world: World, family: str) -> dict[str, str]:
+    """Configure every source for the family's host; return name -> configured value."""
     host, _ = _FAMILIES[family]
     world.env["GITHUB_APM_PAT"] = _SENTINEL
     world.env["GITLAB_APM_PAT"] = _SENTINEL
     world.env["ADO_APM_PAT"] = _SENTINEL
-    secrets = {"pat": _SENTINEL, "helper": _HELPER_SECRET, "netrc": _NETRC_SECRET}
+    configured = {"env": _SENTINEL, "helper": _HELPER_VALUE, "netrc": _NETRC_VALUE}
     if family == "ghes":
         world.env["GITHUB_HOST"] = _GHES
     if family == "ado-az":
         del world.env["ADO_APM_PAT"]
         login_azure(world)
-        secrets["az-bearer"] = ADO_BEARER
+        configured["az-bearer"] = ADO_BEARER
     with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="ascii") as config:
         config.write(
             f'[credential "https://{host}:{_SSH_PORT}"]\n'
             '\thelper = "!f() { echo username=x; '
-            f'echo password={_HELPER_SECRET}; }}; f"\n'
+            f'echo password={_HELPER_VALUE}; }}; f"\n'
         )
     netrc = Path(world.env["HOME"]) / ".netrc"
-    netrc.write_text(f"machine {host} login x password {_NETRC_SECRET}\n", encoding="ascii")
+    netrc.write_text(f"machine {host} login x password {_NETRC_VALUE}\n", encoding="ascii")
     netrc.chmod(stat.S_IRUSR | stat.S_IWUSR)
-    return secrets
+    return configured
 
 
 def _declare(world: World, entries: list[object]) -> None:
@@ -140,13 +133,13 @@ def _at_ssh_port(world: World, host: str) -> list[str]:
     ]
 
 
-def _leaked(world: World, host: str, secrets: dict[str, str]) -> set[str]:
-    """Names of the credential sources whose secret reached HOST:2222."""
+def _reached(world: World, host: str, configured: dict[str, str]) -> set[str]:
+    """Names of the sources whose value reached HOST:2222."""
     authority = f"{host}:{_SSH_PORT}"
     return {
         name
-        for name, secret in secrets.items()
-        if authority in world.services.proxy.authorities_receiving(secret)
+        for name, value in configured.items()
+        if authority in world.services.proxy.authorities_receiving(value)
     }
 
 
@@ -164,17 +157,17 @@ _VERBS = ("install", "update", "argument")
 
 @pytest.mark.parametrize("verb", _VERBS)
 @pytest.mark.parametrize("family", sorted(_FAMILIES))
-def test_a_fallback_retry_on_an_ssh_port_carries_no_credential(
+def test_a_fallback_retry_on_an_ssh_port_is_anonymous(
     lifecycle_world: World, family: str, verb: str
 ) -> None:
     """F1 / N1: the SSH key is refused and ``--allow-protocol-fallback`` is given, so
-    APM may retry over HTTPS on HOST:2222. No PAT, ``az`` bearer, helper answer or
-    netrc secret reaches HOST:2222, for the manifest install, ``--update`` and the
+    APM may retry over HTTPS on HOST:2222. No environment value, ``az`` sign-in, helper
+    answer or netrc entry reaches HOST:2222, for the manifest install, ``--update`` and the
     ``apm install <ssh url>`` argument path (its validation runs first)."""
     world = lifecycle_world
     host, _ = _FAMILIES[family]
     ssh_log = _ado_ssh_world(world, _remote(family))
-    secrets = _arm_credentials(world, family)
+    configured = _arm_sources(world, family)
     refused_log = _refuse_ssh(world)
     argv = _verb_argv(world, family, verb)
     before = _state(world)
@@ -183,8 +176,8 @@ def test_a_fallback_retry_on_an_ssh_port_carries_no_credential(
 
     output = _output(result)
     evidence = (_at_ssh_port(world, host), output)
-    assert _leaked(world, host, secrets) == set(), evidence
-    assert all(secret not in output for secret in secrets.values()), output
+    assert _reached(world, host, configured) == set(), evidence
+    assert all(value not in output for value in configured.values()), output
     refused = refused_log.read_text(encoding="ascii")
     assert f" -p {_SSH_PORT} " in f" {refused} ", (refused, output)
     assert not ssh_log.read_text(encoding="ascii").strip(), output
@@ -202,7 +195,7 @@ def test_without_the_fallback_flag_a_refused_key_sends_nothing_to_the_ssh_port(
     world = lifecycle_world
     host, _ = _FAMILIES[family]
     _ado_ssh_world(world, _remote(family))
-    secrets = _arm_credentials(world, family)
+    configured = _arm_sources(world, family)
     _refuse_ssh(world)
     argv = _verb_argv(world, family, verb)
     before = _state(world)
@@ -213,13 +206,13 @@ def test_without_the_fallback_flag_a_refused_key_sends_nothing_to_the_ssh_port(
     authority = f"{host}:{_SSH_PORT}"
     assert authority not in targets, (targets, _at_ssh_port(world, host), output)
     assert _at_ssh_port(world, host) == [], output
-    assert _leaked(world, host, secrets) == set(), output
+    assert _reached(world, host, configured) == set(), output
     assert result.returncode != 0, output
     assert _state(world) == before, output
-    assert all(secret not in output for secret in secrets.values()), output
+    assert all(value not in output for value in configured.values()), output
 
 
-@pytest.mark.parametrize("family", ("ado-pat", "ghes", "gitlab", "generic"))
+@pytest.mark.parametrize("family", ("ado-env", "ghes", "gitlab", "generic"))
 def test_an_accepted_key_installs_over_ssh_alone(lifecycle_world: World, family: str) -> None:
     """N2: the SSH key is accepted and no fallback flag is given. A whole-repository
     ``ssh://HOST:2222`` dependency installs over SSH with no request to
@@ -227,7 +220,7 @@ def test_an_accepted_key_installs_over_ssh_alone(lifecycle_world: World, family:
     world = lifecycle_world
     host, _ = _FAMILIES[family]
     ssh_log = _ado_ssh_world(world, _remote(family))
-    secrets = _arm_credentials(world, family)
+    configured = _arm_sources(world, family)
 
     result, targets = _run(world, ["install"])
 
@@ -236,7 +229,7 @@ def test_an_accepted_key_installs_over_ssh_alone(lifecycle_world: World, family:
     assert "adokit" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8"), output
     assert f"{host}:{_SSH_PORT}" not in targets, (targets, _at_ssh_port(world, host), output)
     assert _at_ssh_port(world, host) == [], output
-    assert _leaked(world, host, secrets) == set(), output
+    assert _reached(world, host, configured) == set(), output
     assert f" -p {_SSH_PORT} " in f" {ssh_log.read_text(encoding='ascii')} ", output
 
 
@@ -258,7 +251,7 @@ def test_an_accepted_key_virtual_subdirectory_installs_with_no_https_on_its_ssh_
         json.dumps(listing).encode("ascii"),
         when=lambda request: unquote(request.path).endswith(f"/contents/{_BUNDLE}"),
     )
-    secrets = _arm_credentials(world, "ghes")
+    configured = _arm_sources(world, "ghes")
     ssh_log = _serve_over_ssh(world, world.services.served_repository(_KIT))
     entry = {"git": f"ssh://git@{_GHES}:{_SSH_PORT}/{_KIT}.git", "path": _BUNDLE}
     _declare(world, [entry])
@@ -270,7 +263,7 @@ def test_an_accepted_key_virtual_subdirectory_installs_with_no_https_on_its_ssh_
     assert (world.project / ".agents" / "skills" / _BUNDLE_SKILL / "SKILL.md").is_file(), output
     assert f"{_GHES}:{_SSH_PORT}" not in targets, (targets, _at_ssh_port(world, _GHES), output)
     assert _at_ssh_port(world, _GHES) == [], output
-    assert _leaked(world, _GHES, secrets) == set(), output
+    assert _reached(world, _GHES, configured) == set(), output
     ssh_calls = ssh_log.read_text(encoding="ascii").splitlines()
     assert ssh_calls, output
     assert all(f" -p {_SSH_PORT} " in f" {call} " for call in ssh_calls), ssh_calls
@@ -289,8 +282,8 @@ def test_an_update_of_an_ado_ssh_dependency_sends_nothing_to_its_ssh_port(
     not) goes to https://HOST:2222, whatever that port would answer. Red on 3cb2c62d:
     two GETs of info/refs on HOST:2222."""
     world = lifecycle_world
-    ssh_log = _ado_ssh_world(world, _remote("ado-pat"))
-    secrets = _arm_credentials(world, "ado-pat")
+    ssh_log = _ado_ssh_world(world, _remote("ado-env"))
+    configured = _arm_sources(world, "ado-env")
     world.services.script(
         ADO_HOST,
         "/",
@@ -311,5 +304,5 @@ def test_an_update_of_an_ado_ssh_dependency_sends_nothing_to_its_ssh_port(
         output,
     )
     assert _at_ssh_port(world, ADO_HOST) == [], output
-    assert _leaked(world, ADO_HOST, secrets) == set(), output
+    assert _reached(world, ADO_HOST, configured) == set(), output
     assert f" -p {_SSH_PORT} " in f" {ssh_log.read_text(encoding='ascii')} ", output
