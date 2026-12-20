@@ -65,6 +65,7 @@ def _cache_remote(
         backend_for,
         noted_ssh_reference,
         ssh_derived_https_port,
+        ssh_flag_moves_port,
         ssh_port_reference,
     )
     from .transport_selection import ProtocolPreference, initial_transport_scheme
@@ -73,7 +74,9 @@ def _cache_remote(
     # is that SSH dependency: it keys the remote its install filled.
     dep_ref = noted_ssh_reference(dep_ref)
     canonical = dep_ref.to_github_url()
-    prefer_ssh = cli_pref == ProtocolPreference.SSH and not dep_ref.explicit_scheme
+    # Only a shorthand whose port --ssh moves keys the SSH remote; every other --ssh
+    # dependency keeps main's canonical cache key and remote (#7304).
+    prefer_ssh = ssh_flag_moves_port(dep_ref, prefer_ssh=cli_pref == ProtocolPreference.SSH)
     if dep_ref.artifactory_prefix or (
         initial_transport_scheme(dep_ref) != "ssh" and not prefer_ssh
     ):

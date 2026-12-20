@@ -88,3 +88,26 @@ def test_many_lookups_share_one_auth_resolver() -> None:
         ref = DependencyReference.parse(f"ssh://git@git.example.com:2222/team/r{i}.git")
         assert remotes(ref) == f"ssh://git@git.example.com:2222/team/r{i}.git"
     assert shared is not None and remotes._auth_resolver is shared
+
+
+@pytest.mark.parametrize(
+    ("declared", "remote"),
+    [
+        ("o/r", "https://github.com/o/r"),
+        ("git@github.com:o/r.git", "https://github.com/o/r"),
+        ("ghes.example.com/o/r", "https://ghes.example.com/o/r"),
+        ("dev.azure.com/org/proj/repo", "https://dev.azure.com/org/proj/_git/repo"),
+        ("https://git.example.com:8443/team/repo.git", "https://git.example.com:8443/team/repo"),
+        ("ssh://git@github.com:2222/o/r.git", "ssh://git@github.com:2222/o/r.git"),
+    ],
+)
+def test_ssh_flag_keeps_mains_cache_remote_unless_it_moves_a_shorthand_port(
+    declared: str, remote: str
+) -> None:
+    """Under --ssh only a shorthand that names a port changes its cache remote (#7304);
+    every other dependency keys and contacts the remote main c398a101 does."""
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    dep = DependencyReference.parse(declared)
+    assert cache_remote(dep, None, ProtocolPreference.SSH) == remote
+    assert cache_remote(dep, None, ProtocolPreference.SSH) == cache_remote(dep)

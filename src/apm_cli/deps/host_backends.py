@@ -485,19 +485,27 @@ def https_port_of(dep_ref: object) -> int | None:
     return getattr(dep_ref, "port", None)
 
 
-def ssh_port_reference(dep_ref, *, prefer_ssh: bool):
-    """The reference whose port an SSH clone URL carries (#7304).
+def ssh_flag_moves_port(dep_ref, *, prefer_ssh: bool) -> bool:
+    """Whether ``--ssh`` sends *dep_ref* to the host's default SSH port (#7304).
 
-    Under an SSH preference (``--ssh``), the port of a shorthand ``host:PORT/owner/repo``
-    is an HTTPS port, so the SSH clone uses the host's default SSH port. A declared
-    ``ssh://host:PORT`` keeps its port; an explicit URL and an install without the
-    preference keep the documented same-port fallback.
+    Only a shorthand ``host:PORT/owner/repo`` (no scheme) naming a port: that port is
+    an HTTPS port. A declared ``ssh://host:PORT``, a portless reference, Azure DevOps
+    (#7288) and an install without the preference keep their current form.
     """
-    if (
+    from ..utils.github_host import is_azure_devops_hostname
+
+    return (
         prefer_ssh
         and getattr(dep_ref, "explicit_scheme", None) is None
         and getattr(dep_ref, "port", None) is not None
-    ):
+        and not is_azure_devops_hostname(getattr(dep_ref, "host", None) or "")
+    )
+
+
+def ssh_port_reference(dep_ref, *, prefer_ssh: bool):
+    """The reference whose port an SSH clone URL carries (#7304): without its port when
+    :func:`ssh_flag_moves_port`, else *dep_ref* unchanged."""
+    if ssh_flag_moves_port(dep_ref, prefer_ssh=prefer_ssh):
         from dataclasses import replace
 
         return replace(dep_ref, port=None)
