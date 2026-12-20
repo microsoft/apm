@@ -154,7 +154,8 @@ def test_the_refusal_comes_before_bundle_reconciliation_changes_anything(
     """A revoked bundle canvas prune would retire stays: the refusal runs first."""
     world = _world(tmp_path, apm_binary_path)
     world.apm("experimental", "enable", "canvas")
-    world.apm("install", str(_canvas_bundle(world)))
+    # Copilot: a loose-route target for the bundle (it ships its canvas for copilot).
+    world.apm("install", str(_canvas_bundle(world)), "--target", "copilot")
     extension = world.project / ".github/extensions/board/extension.mjs"
     assert extension.is_file()
     # Revoke the bundle's canvas and drop d: prune would retire the extension.

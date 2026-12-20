@@ -1,16 +1,17 @@
-"""A parked hooked skill waits as a whole folder on the local bundle route (#7197).
+"""A local bundle that needs approval deploys whole or not at all (#7197).
 
-With the executables gate on, a packed skill whose ``SKILL.md`` frontmatter declares
-``hooks`` waits for the bundle's approval like a bundle hook file: nothing from its
-folder deploys (its scripts included) until the exact-content key is approved, at
-project scope and with ``-g``, for every target. Approval deploys the whole folder;
-a later change to any of its bytes parks it again and keeps the approved bytes.
-A skill without hooks deploys as usual.
+With the executables policy on, a bundle that needs approval deploys none of the
+files it groups until its exact-content key is approved, at project scope and with
+``-g``. Approval deploys them whole; a later change to any of their bytes withdraws
+them again and keeps the approved bytes. Other files deploy as usual. With a Claude
+target the packed plugin loads natively (#7186): the whole plugin waits, approval
+registers it, and a changed byte retires it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import stat
 from pathlib import Path
@@ -34,7 +35,7 @@ _HOOKS = (
 _SCRIPT = b"#!/bin/sh\necho hi\n"
 _HOOKED = ("SKILL.md", "run.sh", "ref/notes.md")
 _PLAIN = ("SKILL.md", "helper.sh")
-_TARGETS = {"claude": ("claude",), "claude-copilot": ("claude", "copilot")}
+_TARGETS = {"copilot": ("copilot",), "claude-copilot": ("claude", "copilot")}
 
 
 def _bundle(world: MarketplacePackWorld, tmp_path: Path) -> Path:
@@ -118,10 +119,27 @@ def _deployed(scope: _Scope, skill: str) -> dict[str, list[Path]]:
     return found
 
 
-def _approve(scope: _Scope) -> None:
-    pending = scope.apm("approve", *scope.flags, "--pending")
-    (key,) = re.findall(r"apm approve (?:-g )?'([^']+)'", pending.stdout)
-    approved = scope.apm("approve", *scope.flags, key)
+def _native(targets: str) -> bool:
+    """Whether a Claude target loads the packed plugin natively (#7186)."""
+    return "claude" in _TARGETS[targets]
+
+
+def _claude_enabled(scope: _Scope) -> list[str]:
+    settings = scope.root / ".claude" / "settings.json"
+    if not settings.is_file():
+        return []
+    enabled = json.loads(settings.read_text(encoding="utf-8")).get("enabledPlugins") or {}
+    return [key for key, on in enabled.items() if key.startswith("fmpkg@") and on]
+
+
+def _approve(scope: _Scope, bundle: Path, native: bool) -> None:
+    """Approve the bundle as the CLI says: by path for a native plugin, else by key."""
+    if native:
+        approved = scope.apm("approve", *scope.flags, str(bundle))
+    else:
+        pending = scope.apm("approve", *scope.flags, "--pending")
+        (key,) = re.findall(r"apm approve (?:-g )?'([^']+)'", pending.stdout)
+        approved = scope.apm("approve", *scope.flags, key)
     assert approved.returncode == 0, output(approved)
 
 
@@ -132,12 +150,13 @@ _CELLS = pytest.mark.parametrize(
 
 
 @_CELLS
-def test_a_parked_hooked_skill_deploys_nothing_from_its_folder(
+def test_a_waiting_bundle_deploys_none_of_its_files(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(a) Parked: no file of the hooked skill's folder lands anywhere outside APM's
-    stores, its script included; each withheld file is named once; the skill without
-    hooks deploys whole, byte for byte."""
+    stores, its script included. On the loose route each withheld file is named once
+    and the skill without hooks deploys whole, byte for byte; a native plugin waits
+    whole, named once and registered nowhere."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle = _bundle(world, tmp_path)
     scope = _Scope(world, scope_name, _TARGETS[targets])
@@ -147,6 +166,16 @@ def test_a_parked_hooked_skill_deploys_nothing_from_its_folder(
     text = output(result)
     assert result.returncode == 0, text
     assert _deployed(scope, "hs") == {}, text
+    if _native(targets):
+        assert text.count("Parked native plugin") == 1, text
+        assert "Skipped packed bundle" not in text, text
+        assert _claude_enabled(scope) == [], text
+        assert not (scope.root / ".agents" / "plugins" / "fmpkg").exists(), text
+        # Copilot may still load the plain skill loose (with -g); never the hooked one.
+        for member, copies in _deployed(scope, "ps").items():
+            for copy in copies:
+                assert copy.read_bytes() == (bundle / "skills" / "ps" / member).read_bytes()
+        return
     assert text.count("Skipped packed bundle hooks file 'skills/hs/SKILL.md'") == 1, text
     for member in ("run.sh", "ref/notes.md"):
         assert text.count(f"'skills/hs/{member}'") == 1, text
@@ -158,22 +187,24 @@ def test_a_parked_hooked_skill_deploys_nothing_from_its_folder(
 
 
 @_CELLS
-def test_an_approved_hooked_skill_deploys_its_whole_folder(
+def test_an_approved_bundle_deploys_whole(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(b) After `apm approve`, the next install deploys every file of the hooked
-    skill's folder with the approved bytes, the script still executable."""
+    skill's folder with the approved bytes, the script still executable; a native
+    plugin is registered with that folder in its root."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle = _bundle(world, tmp_path)
     scope = _Scope(world, scope_name, _TARGETS[targets])
     scope.install(bundle)
-    _approve(scope)
+    _approve(scope, bundle, _native(targets))
 
     result = scope.install(bundle)
 
     text = output(result)
     assert result.returncode == 0, text
     assert "Skipped packed bundle" not in text, text
+    assert len(_claude_enabled(scope)) == (1 if _native(targets) else 0), text
     deployed = _deployed(scope, "hs")
     assert sorted(deployed) == sorted(_HOOKED), deployed
     for member, copies in deployed.items():
@@ -184,17 +215,18 @@ def test_an_approved_hooked_skill_deploys_its_whole_folder(
 
 
 @_CELLS
-def test_a_hooked_skill_script_changed_after_approval_is_parked_again(
+def test_a_changed_bundle_file_waits_again_after_approval(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(c) A republished bundle whose hooked skill script changed is a new exact
-    content: it parks again, the changed bytes land nowhere, and the approved copy
-    already deployed keeps its bytes."""
+    content: it parks again and the changed bytes land nowhere. On the loose route the
+    approved copy already deployed keeps its bytes; a native plugin is retired whole and
+    unregistered, as one with hook files is."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle = _bundle(world, tmp_path)
     scope = _Scope(world, scope_name, _TARGETS[targets])
     scope.install(bundle)
-    _approve(scope)
+    _approve(scope, bundle, _native(targets))
     scope.install(bundle)
     approved = {m: (bundle / "skills" / "hs" / m).read_bytes() for m in _HOOKED}
     _reseal(bundle, "skills/hs/run.sh", b"#!/bin/sh\necho changed\n")
@@ -206,6 +238,10 @@ def test_a_hooked_skill_script_changed_after_approval_is_parked_again(
     pending = output(scope.apm("approve", *scope.flags, "--pending"))
     assert "fmpkg" in pending, pending
     deployed = _deployed(scope, "hs")
+    if _native(targets):
+        assert deployed == {}, text
+        assert _claude_enabled(scope) == [], text
+        return
     assert sorted(deployed) == sorted(_HOOKED), deployed
     for member, copies in deployed.items():
         for copy in copies:
@@ -214,7 +250,7 @@ def test_a_hooked_skill_script_changed_after_approval_is_parked_again(
 
 
 @_CELLS
-def test_with_the_gate_off_a_hooked_skill_deploys_its_whole_folder(
+def test_with_the_gate_off_a_bundle_deploys_whole(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """Gate off: nothing waits; every file of both skill folders deploys with its bytes."""

@@ -651,9 +651,17 @@ class DiagnosticCollector:
                         _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
     def _render_warning_group(self, items: list[Diagnostic]) -> None:
+        hints: set[str] = set()  # one package's approval step is named once (I9)
         for d in items:
             pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
-            _rich_warning(f"  [!] {pkg_prefix}{_shown_detail(d.message)}")
+            lines = _shown_detail(d.message).split("\n")
+            kept = [lines[0]]
+            for line in lines[1:]:
+                if line.lstrip().startswith("Review: ") and line in hints:
+                    continue
+                hints.add(line)
+                kept.append(line)
+            _rich_warning(f"  [!] {pkg_prefix}" + "\n".join(kept))
             if d.detail and self.verbose:
                 _rich_echo(f"    +- {_shown_detail(d.detail)}", color="dim")
 

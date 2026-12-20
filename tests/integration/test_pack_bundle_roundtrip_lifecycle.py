@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
@@ -88,16 +89,24 @@ def test_packed_bundle_installs_as_bundle_not_source(
     consumer = world.consumer("bundle-consumer", targets=("claude",))
     manifest_before = (consumer / "apm.yml").read_bytes()
     world.apm(consumer, "install", str(artifact), "--no-policy")
-    assert (consumer / ".claude" / "skills" / "bs" / "SKILL.md").is_file()
-    # #3604: real pack output must still install as a bundle, never be recorded
-    # as a local source dependency in apm.yml.
-    assert (consumer / "apm.yml").read_bytes() == manifest_before
+    # #3604 with #7186: real pack output installs as the bundle, never as its source.
+    # With a Claude target it loads as a native plugin, which apm.yml declares by path.
+    assert (consumer / ".agents" / "plugins" / "bundler" / "skills" / "bs" / "SKILL.md").is_file()
+    assert not (consumer / ".claude" / "skills").exists()
+    settings = json.loads((consumer / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = [k for k, on in (settings.get("enabledPlugins") or {}).items() if on is True]
+    assert [k.split("@")[0] for k in enabled] == ["bundler"], settings
+    declared = (consumer / "apm.yml").read_bytes()
+    expected = yaml.safe_load(manifest_before)
+    expected.setdefault("dependencies", {})["apm"] = [str(artifact)]
+    assert yaml.safe_load(declared) == expected, declared
     lock_text = (consumer / "apm.lock.yaml").read_text()
-    assert "bundler-1.0.3" not in re.findall(r"local_path: (.*)", lock_text)
+    assert re.findall(r"local_path: (.*)", lock_text) == [str(artifact)], lock_text
+    assert "native_plugin:" in lock_text, lock_text
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     second = world.apm(consumer, "install", str(artifact), "--no-policy")
-    assert (consumer / "apm.yml").read_bytes() == manifest_before
+    assert (consumer / "apm.yml").read_bytes() == declared
     assert "error" not in output(second).lower()
 
 
@@ -128,10 +137,15 @@ def test_packed_lsp_servers_deploy_from_the_bundle_like_the_source(
     bundle = tmp_path / "out" / "lsp-bundler-1.0.0"
     assert set(json.loads((bundle / ".lsp.json").read_text())) == {"pyright", "rust-analyzer"}
 
+    # The bundle installs as a native plugin for Claude: its own .lsp.json is what loads.
     consumer = world.consumer("lsp-consumer", targets=("claude",))
-    world.apm(consumer, "install", str(bundle), "--no-policy")
-    deployed = json.loads((consumer / _CLAUDE_LSP).read_text())["lspServers"]
-    assert deployed == {**source, "rust-analyzer": authored}
+    installed = world.apm(consumer, "install", str(bundle), "--no-policy")
+    plugin = consumer / ".agents" / "plugins" / "lsp-bundler" / ".lsp.json"
+    assert plugin.is_file(), output(installed)
+    deployed = json.loads(plugin.read_text())
+    assert deployed == json.loads((bundle / ".lsp.json").read_text()), output(installed)
+    assert deployed["pyright"]["command"] == source["pyright"]["command"]
+    assert deployed["rust-analyzer"] == authored
 
 
 def test_source_package_with_plugin_json_installs_as_local_dependency(
@@ -248,7 +262,11 @@ def test_multi_target_pack_ships_one_rendering_per_primitive(
     assert "different content" not in installed, installed
     rule = (claude / ".claude" / "rules" / "py.md").read_text()
     assert "paths:" in rule and "**/*.py" in rule and "applyTo" not in rule, rule
-    assert (claude / ".claude" / "agents" / "rv.md").is_file()
+    # A Claude consumer loads the bundle as a native plugin; its rule stays loose (#7186).
+    (agent,) = (claude / ".agents" / "plugins").glob("*/agents/rv.md")
+    settings = json.loads((claude / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = [k for k, on in (settings.get("enabledPlugins") or {}).items() if on is True]
+    assert [k.split("@")[0] for k in enabled] == [agent.parent.parent.name], settings
     world.apm(claude, "audit", "--ci", "--no-policy")
     settled = tree_bytes(claude)
     world.apm(claude, "install", str(bundle), "--no-policy")
@@ -301,7 +319,8 @@ def test_grok_instructions_round_trip_under_their_source_name(
 def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """RA-017: the printed share line, run with no apm.yml, converges to a clean audit."""
+    """RA-017: the printed share line, run with no apm.yml, converges to a clean audit. The
+    bundle ships no .claude-plugin/plugin.json, so the line is the imperative install (#6823 FfeAw)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world)
     world.apm(producer, "install", "--no-policy")
@@ -310,11 +329,11 @@ def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     assert share, packed
 
     consumer = world.isolated.work_root / "bare-consumer"
-    (consumer / ".claude").mkdir(parents=True)
+    (consumer / ".github").mkdir(parents=True)  # Copilot: a loose-route target for the bundle
     bundle = str(producer / share.group(1))
     installed = world.apm(consumer, "install", bundle, "--no-policy")
     assert "Created apm.yml" in output(installed), output(installed)
-    assert (consumer / ".claude" / "skills" / "bs" / "SKILL.md").is_file()
+    assert (consumer / ".agents" / "skills" / "bs" / "SKILL.md").is_file(), output(installed)
     assert (consumer / "apm.lock.yaml").is_file()
     world.apm(consumer, "audit", "--ci", "--no-policy")
 

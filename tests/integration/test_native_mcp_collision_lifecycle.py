@@ -3650,7 +3650,11 @@ def test_audit_reads_install_s_own_mcp_dependencies_when_no_target_takes_mcp(
     removed = "notes" not in scenario.servers("claude")
     assert (_REMOVES in reported) is removed, (reported, output)
     if world == "bundle-only-baseline":
+        # The bundle is a declared dependency now (#7186); its servers are still
+        # skipped with the one warning, never refused, as 1.0.0 did (QL 04:07).
         assert install.returncode == 0, output
+        assert output.count("No selected target supports MCP") == 1, output
+        assert "no effective target can accept their configuration" not in output, output
         assert removed, output
         return
     assert install.returncode == 1, output
