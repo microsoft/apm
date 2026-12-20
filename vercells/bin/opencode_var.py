@@ -40,6 +40,37 @@ def entries(root):
     return found
 
 
+import re as _re
+HINT_RE = _re.compile(r"from (\S+): it runs from .*Declare the bundle folder under dependencies\.apm in (\S+), then run '([^']+)'")
+
+
+def follow_hint(b, o, base, cwd, env, proj, home):
+    """Hint rule: do what the skip line says, then run its quoted command byte-identical."""
+    line = next((l for l in o.splitlines() if "Declare the bundle folder" in l), None)
+    m = HINT_RE.search(line or "")
+    if not m:
+        return {"hint": line, "followed": False}
+    folder, manifest, cmd = m.group(1), m.group(2), m.group(3)
+    mpath = Path(manifest.replace("<BASE>", str(base))) if manifest != "apm.yml" else cwd / "apm.yml"
+    folder = folder.replace("<BASE>", str(base))
+    mpath.write_text(mpath.read_text() + f"dependencies:\n  apm:\n    - {folder}\n")
+    import shlex
+    argv = shlex.split(cmd)
+    rc, out, _ = run(b, argv[1:], cwd, env)
+    out = norm(out, base)
+    got = {**entries(proj), **entries(home)}
+    started = None
+    for e in got.values():
+        c = e.get("command") if isinstance(e, dict) else None
+        if isinstance(c, list) and c and not any("{env:" in x for x in c):
+            p = subprocess.run(c, cwd=str(base), capture_output=True, text=True, timeout=30, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
+            started = {"rc": p.returncode, "out": (p.stdout + p.stderr)[:160], "entry_exists": Path(c[-1]).is_file()}
+    return {"hint": norm(line.strip(), base), "followed": True, "argv": argv, "rc": rc, "entries": got, "started": started,
+            "skip_lines": [l.strip() for l in out.splitlines() if "[!]" in l and "CLAUDE_PLUGIN_ROOT" in l][:1],
+            "x": [l.strip() for l in out.splitlines() if l.strip().startswith("[x]")][:2],
+            "env_ref_written": any("{env:CLAUDE_PLUGIN_ROOT}" in json.dumps(v) for v in got.values())}
+
+
 def world(b, bundle, route, dry):
     base = Path(saferm.new("vercell-ocvar-"))
     try:
@@ -70,7 +101,10 @@ def world(b, bundle, route, dry):
                 p = subprocess.run(cmd, cwd=str(base), capture_output=True, text=True, timeout=30,
                                    env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
                 started = p.returncode == 0 and "SRV-STARTED" in p.stdout
-        return {"rc": rc, "entries": got, "started": started, "proj": str(proj),
+        hint = None
+        if not dry and route.startswith("BUNDLE"):
+            hint = follow_hint(b, o, base, cwd, env, proj, home)
+        return {"rc": rc, "entries": got, "started": started, "proj": str(proj), "hint": hint,
                 "skip_lines": [l.strip() for l in o.splitlines() if "[!]" in l and "CLAUDE_PLUGIN_ROOT" in l],
                 "lists_opencode": any("opencode.json" in l for l in o.splitlines() if "dry-run" in l.lower() or l.strip().endswith("opencode.json")),
                 "wrote_line": [l.strip() for l in o.splitlines() if "wrote:" in l and "opencode" in l.lower()],
@@ -99,6 +133,8 @@ def main():
             print(f"OC-VAR [{lab}] {route} {'PASS' if ok else 'FAIL'} real rc{r['rc']} entry-command={cmd} started={r['started']} "
                   f"skip={r['skip_lines'][:1]} wrote={r['wrote_line'][:1]} x={r['x'][:1]} | dry rc{d['rc']} "
                   f"dry-entry={bool(d['entries'])} dry-lists-opencode={d['lists_opencode']} (recorded, #7287)", flush=True)
+            if r.get("hint"):
+                print(f"OC-HINT [{lab}] {route} " + json.dumps(r["hint"])[:900], flush=True)
     Path(dest).write_text(json.dumps(res, indent=1))
 
 
