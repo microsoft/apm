@@ -312,6 +312,31 @@ def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) 
     return list(dict.fromkeys(lines))
 
 
+def _refuse_unreachable_user_links(
+    bundle_scope: _BundleScope, slugs: list[str], scope: Any, logger: Any
+) -> None:
+    """At -g, judge every link on the bundle's recorded hook paths before any change (#7279).
+
+    The same preflight a package uninstall runs (``pin_user_links_before_changes``): a
+    user-owned link is pinned, so the removal goes through it; a link that resolves
+    nowhere, or that is not the user's, refuses here, naming it, with nothing changed.
+    """
+    from ...core.scope import is_user_scope
+    from ...install.local_bundle_hook_trust import _relative_value
+    from ...utils.path_security import pin_user_links_before_changes
+
+    if not slugs or not is_user_scope(scope):
+        return
+    root, owned = bundle_scope.root, _owned(bundle_scope)
+    paths = [root / _relative_value(value, root) for slug in slugs for value in owned[slug]]
+    if refusal := pin_user_links_before_changes(paths):
+        # A link into a package's folder: name what APM placed there and the way out (#7259).
+        for slug in slugs:
+            _refuse_files_placed_in_a_package(bundle_scope, slug, scope, logger)
+        logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")
+        sys.exit(1)
+
+
 def _refuse_unproven_bundle_hooks(
     bundle_scope: _BundleScope, slugs: list, logger: Any, *, user_scope: bool = False
 ) -> None:
@@ -366,6 +391,39 @@ def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
     )
 
 
+def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, logger: Any):
+    """Refuse when a -g install wrote through a harness link into a package's own folder
+    (1.0.0 did; #7259). It names only the files APM placed there, as the lock records them
+    and with their recorded bytes, never the package's own files."""
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...install.local_bundle_hook_trust import bundle_hook_paths
+    from ...utils.content_hash import compute_file_hash
+    from ...utils.path_security import package_link_reached
+
+    lock = LockFile.read(get_lockfile_path(bundle_scope.lock_dir))
+    hashes = (lock.local_deployed_file_hashes if lock else None) or {}
+    placed, link, package = [], None, None
+    for rel in bundle_hook_paths(
+        bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
+    ):
+        reached = package_link_reached(bundle_scope.root / rel)
+        if reached is None:
+            continue
+        link, package = reached
+        real = Path(os.path.realpath(bundle_scope.root / rel))
+        if real.is_file() and compute_file_hash(real) == hashes.get(rel):
+            placed.append(str(real))
+    if link is None:
+        return
+    files = f": {', '.join(placed)}. Delete those files, replace" if placed else ". Replace"
+    logger.error(
+        f"Local bundle '{slug}' placed files inside the package at {package} through "
+        f"the link {link}{files} {link} with a regular directory, then "
+        f"{_by_name_remedy(scope).clause()}. No APM writes were made."
+    )
+    sys.exit(1)
+
+
 def uninstall_local_bundles(
     slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
 ) -> None:
@@ -395,6 +453,7 @@ def uninstall_local_bundles(
             )
         sys.exit(1)
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
+    _refuse_unreachable_user_links(bundle_scope, [s for s in slugs if s in deployed], scope, logger)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
     from ...core.scope import is_user_scope
 

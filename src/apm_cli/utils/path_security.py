@@ -38,7 +38,12 @@ from typing import BinaryIO
 from .file_ops import robust_rmtree
 from .paths import is_within, relative_posix, relative_to
 from .realpath import proven_link_free, resolve_path
-from .user_link_policy import APM_OWN_STATE_NAMES, USER_LINK_ROOTS
+from .user_link_policy import (
+    APM_OWN_STATE_NAMES,
+    USER_LINK_ROOTS,
+    package_source_reached,
+    unresolved_link_refusal,
+)
 
 
 class PathTraversalError(ValueError):
@@ -600,26 +605,11 @@ def _apm_or_package_source(link: str, key: tuple | None = None) -> bool:
     return package_source_reached(real) is not None
 
 
-def package_source_reached(link: str) -> Path | None:
-    """The ``apm.yml`` (or ``apm_modules`` tree) *link* resolves into, below HOME (#5648).
-
-    HOME itself is excluded: a project may be rooted there.
-    """
-    from apm_cli.core.scope import manifest_file
-
-    real = os.path.realpath(link)
-    home = os.path.realpath(os.path.expanduser("~"))
-    current = real if os.path.isdir(real) else os.path.dirname(real)
-    while current and current != home:
-        if os.path.basename(current) == "apm_modules":
-            return Path(current)
-        if manifest_file(Path(current)).is_file():
-            return manifest_file(Path(current))
-        parent = os.path.dirname(current)
-        if parent == current:
-            break
-        current = parent
-    return None
+def package_link_reached(path: Path) -> tuple[Path, Path] | None:
+    """``(link, package file)`` when a ``-g`` link on *path* resolves into a package (#7259)."""
+    link = foreign_user_link(path)
+    found = package_source_reached(str(link)) if link is not None else None
+    return (link, found) if found is not None and found.name != "apm_modules" else None
 
 
 def foreign_user_link(path: Path) -> Path | None:
@@ -1025,7 +1015,7 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
                 continue
             allowed, key = _judged_link(text, roots)
             if not allowed or key is None:
-                return _foreign_link_refusal(candidate)
+                return unresolved_link_refusal(candidate) or _foreign_link_refusal(candidate)
             try:
                 fd = os.open(text, _DIR_FLAGS)
             except OSError:
@@ -1132,6 +1122,11 @@ def _foreign_link_refusal(link: Path) -> str:
         shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
     except OSError:
         shown = printable_ascii_text(str(link))
+    found = package_source_reached(str(link))
+    if found is not None and found.name != "apm_modules":
+        return (
+            f"Refusing to write through the link {shown}. {_package_link_remedy(str(link), found)}"
+        )
     return (
         f"Refusing to write through the link {shown}: -g writes through only links "
         "you own whose target and directory are yours. Replace the link, then retry."
@@ -1358,12 +1353,19 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
         remedy = (
             "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
         )
-    elif found is not None and found.name != "apm_modules":  # R153: an apm.yml was found
-        remedy = (
-            f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
-            f"{shown} at a directory without an apm.yml, or install at project scope (without -g)."
-        )
+    elif found is not None and found.name != "apm_modules":  # R153: a package manifest
+        remedy = _package_link_remedy(shown, found)
     return f"Refusing deployment through a symlinked path component: {shown_with_target}. {remedy}"
+
+
+def _package_link_remedy(shown: str, found: Path) -> str:
+    """Name the package a ``-g`` link reaches and the way out (#5648, R153, #7259)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    return (
+        f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
+        f"{shown} at a directory without an {found.name}, or install at project scope (without -g)."
+    )
 
 
 class SymlinkedDeployError(PathTraversalError):
