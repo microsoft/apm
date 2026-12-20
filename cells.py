@@ -959,7 +959,7 @@ CELLS["D9-7223g"] = d9_7223g
 
 # ----------------------------------------------------------------- #7230 / #7234 (control = main)
 
-CTRL_MAIN = "bb21d378"
+CTRL_MAIN = os.environ.get("VER_CTRL_MAIN", "bb21d378")[:8]  # final.sh <sha> [main-sha] sets it
 SETTING = "compilation: {strategy: single-file}"
 
 
@@ -1479,19 +1479,44 @@ def seam_run(w, b, args, pred, delay_ms, cwd=None, limit=30):
     return hit, p.returncode, out
 
 
+_PACK_CACHE = {}
+
+
+def _pack_cache_dir():
+    """One owner-marked dir per process (safe_rm), removed at exit: the producer bundle is packed ONCE per
+    (binary, name, variant) and copied into every world, because the default pack path stamps packed_at with the
+    current time (bundle/packer.py) and, since #7186, that lock is deployed and covered by the consumer lock's
+    content_hash -- two separate packs of identical content would never compare equal."""
+    if "dir" not in _PACK_CACHE:
+        import atexit, safe_rm
+        d = safe_rm.new(safe_rm.OWNER_ID, True, prefix="ver-pack-")
+        os.chmod(d, 0o755)
+        _PACK_CACHE["dir"] = d
+        atexit.register(lambda: safe_rm.rm(safe_rm.OWNER_ID, d))
+    return Path(_PACK_CACHE["dir"])
+
+
 def _producer(w, name="producer", variant=1):
-    prod = w.root / name
-    w.write("apm.yml", f"name: {name}\nversion: {variant}.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
-    n = 6 if variant == 1 else 5
-    for i in range(n):
-        body = f"rule {i}" + (" v2" if variant == 2 and i == 0 else "")
-        w.write(f".apm/instructions/i{i}.instructions.md", f"---\ndescription: i{i}\napplyTo: '**'\n---\n{body}\n", prod)
-        w.write(f".apm/skills/s{i}/SKILL.md", f"---\nname: s{i}\ndescription: s{i}\n---\nskill {i}\n", prod)
-    if variant == 2:
-        w.write(".apm/skills/snew/SKILL.md", "---\nname: snew\ndescription: n\n---\nnew\n", prod)
-    w.run(BUILD_BIN[0], "install", cwd=prod)
-    w.run(BUILD_BIN[0], "pack", "-o", str(w.root / f"dist{variant}"), cwd=prod)
-    return str(w.root / f"dist{variant}/{name}-{variant}.0.0")
+    key = (BUILD_BIN[0], name, variant)
+    dest = w.root / f"dist{variant}"
+    if key not in _PACK_CACHE:
+        prod = w.root / name
+        w.write("apm.yml", f"name: {name}\nversion: {variant}.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
+        n = 6 if variant == 1 else 5
+        for i in range(n):
+            body = f"rule {i}" + (" v2" if variant == 2 and i == 0 else "")
+            w.write(f".apm/instructions/i{i}.instructions.md", f"---\ndescription: i{i}\napplyTo: '**'\n---\n{body}\n", prod)
+            w.write(f".apm/skills/s{i}/SKILL.md", f"---\nname: s{i}\ndescription: s{i}\n---\nskill {i}\n", prod)
+        if variant == 2:
+            w.write(".apm/skills/snew/SKILL.md", "---\nname: snew\ndescription: n\n---\nnew\n", prod)
+        w.run(BUILD_BIN[0], "install", cwd=prod)
+        w.run(BUILD_BIN[0], "pack", "-o", str(dest), cwd=prod)
+        cached = _pack_cache_dir() / f"{len(_PACK_CACHE)}-{name}-{variant}"
+        shutil.copytree(dest / f"{name}-{variant}.0.0", cached / f"{name}-{variant}.0.0", symlinks=True)
+        _PACK_CACHE[key] = cached
+    else:
+        shutil.copytree(_PACK_CACHE[key] / f"{name}-{variant}.0.0", dest / f"{name}-{variant}.0.0", symlinks=True)
+    return str(dest / f"{name}-{variant}.0.0")
 
 
 BUILD_BIN = [None]

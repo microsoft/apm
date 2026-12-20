@@ -1,5 +1,5 @@
 #!/bin/bash
-# final.sh <sha>  -- Cloud seat B complete sweep (run as root; apm runs as user vscode). Sequential; nothing in parallel.
+# final.sh <sha> [main-sha]  -- complete sweep (main control default bb21d378) (run as root; apm runs as user vscode). Sequential; nothing in parallel.
 #   1) build <sha> (non-editable venv, provenance grep)
 #   2) every cell: v1.0.0 control + main bb21d378 control (both cached after first run) + <sha>
 #   3) L2/F1c vs v1.0.0; #7230/#7234/#7270-others vs main; U0-U5 across 5 upgrade shapes
@@ -8,9 +8,12 @@
 set -e
 S=$1; [ -n "$S" ] || { echo "usage: final.sh <full-sha>"; exit 2; }
 S8=${S:0:8}; TS=$(date +%H%M); E=/opt/ver/evidence
+MAIN=${2:-bb21d3785ac4e0938401fe2765a40b63b303c308}; M8=${MAIN:0:8}; export VER_CTRL_MAIN=$M8
 OUT=$E/final-$S8-$TS.txt
 export VER_LEDGER=$E/worlds-final-$S8-$TS.log; : > $VER_LEDGER
-/opt/ver/prep.sh $S | tee $OUT
+/opt/ver/prep.sh $MAIN | tee $OUT
+/opt/ver/prep.sh $S | tee -a $OUT
+echo "controls: v1.0.0 + main $M8; candidate $S8" | tee -a $OUT
 # Harness validity (VER, B2/Cloud D): a driver started with & from a non-interactive shell inherits SIGINT ignored,
 # and bash cannot reset a signal ignored on entry. lib.py restores SIG_DFL in Python and aborts unless a child
 # (spawned the way World.run spawns apm) shows the SIGINT bit clear. Preflight it here and record the hex.
@@ -24,7 +27,7 @@ cd /tmp
 T0=$(date +%s)
 VER_EVID=$E/7235 /opt/ver/hv/bin/python /opt/ver/run_cells.py $S8 --no-control --main-control 2>&1 | grep --line-buffered -v "^  " | tee -a $OUT
 for tgt in opencode claude; do
-  /opt/ver/hv/bin/python /opt/ver/count7186.py bb21d378,$S8 3 $tgt 2>&1 | grep --line-buffered -E "^COUNT|^DELTA" | cut -c1-220 | tee -a $OUT
+  /opt/ver/hv/bin/python /opt/ver/count7186.py $M8,$S8 3 $tgt 2>&1 | grep --line-buffered -E "^COUNT|^DELTA" | cut -c1-220 | tee -a $OUT
 done
 echo "S130 ledger: $(grep -c ^created $VER_LEDGER) created, $(grep -c ^removed $VER_LEDGER) removed, $(grep -c ^LEFT $VER_LEDGER) left" | tee -a $OUT
 echo "wall: $(( $(date +%s) - T0 ))s  evidence: $OUT" | tee -a $OUT
