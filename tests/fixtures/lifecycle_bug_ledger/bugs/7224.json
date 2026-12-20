@@ -1,0 +1,16 @@
+{
+  "issue": 7224,
+  "fixed_in": "Unreleased",
+  "summary": "With a native plugin loaded by both Claude Code and GitHub Copilot, the install summary said 'Start a new session' twice ('Start a new session in GitHub Copilot. Start a new session, or run /reload-plugins in Claude, to load them.'). The hint composer (claude_plugins/registrar._reload_hint) now gives one step per harness and says the phrase once: 'Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code.' Single-harness summaries are byte-equal to before.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_route_notice_lifecycle.py::test_reload_hint_says_start_a_new_session_once"
+  ],
+  "why_missed": "#7199 made the hint per harness by concatenating each harness's full sentence; the #7166 cell asserted each harness's phrase was present, never that the summary said it once, so the duplicate passed.",
+  "negative_control": "Mutation: _reload_hint returns the two single-harness sentences concatenated for both harnesses -> test_reload_hint_says_start_a_new_session_once[targets0] fails ('Start a new session' counted 2); the single-harness controls stay green."
+}
