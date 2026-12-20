@@ -17,15 +17,26 @@ def strip(k):
     return re.sub(r":\d+(?= <- |$)", "", k)
 
 
+_PLUMBING = ("install/read_set.py:wrapper", "install/read_set.py:_lstat", "utils/path_security.py:_is_link")
+
+
 def owner(k):
-    return strip(k).split(" <- ")[0]
+    via = "[via realpath] " if k.startswith("[via realpath] ") else ""
+    fr = strip(k[len(via):]).split(" <- ")
+    for f in fr:
+        if f not in _PLUMBING:
+            return via + f
+    return via + fr[0]
 
 
 a, pa = load(sys.argv[1]); b, pb = load(sys.argv[2]); l0, l1 = sys.argv[3], sys.argv[4]
-for fn in ("lstat", "stat"):
+for fn in ("lstat", "stat", "realpath"):
     A, B = a.get(fn, {}), b.get(fn, {})
     ta, tb = sum(v[0] for v in A.values()), sum(v[0] for v in B.values())
     print(f"== os.{fn}: {l0}={ta} ({pa} proc) {l1}={tb} ({pb} proc) DELTA={tb - ta:+}")
+    ra = sum(v[0] for k, v in A.items() if k.startswith("[via realpath]"))
+    rb = sum(v[0] for k, v in B.items() if k.startswith("[via realpath]"))
+    print(f"   inside posixpath.realpath: {l0}={ra} {l1}={rb} DELTA={rb - ra:+} | direct (non-realpath) DELTA={(tb - rb) - (ta - ra):+}")
     for name, keyf in (("FUNC", owner), ("CHAIN", strip)):
         fa, fb, lines, plug = {}, {}, {}, {}
         for src, dst in ((A, fa), (B, fb)):

@@ -8,17 +8,20 @@ if _OUT:
     _PLUG = os.environ.get("VER_LSTAT_PLUGROOT", "\0")
 
     def _key():
-        f, out = sys._getframe(2), []
-        while f is not None and len(out) < 8:
+        f, out, via = sys._getframe(2), [], ""
+        while f is not None:
             name = f.f_code.co_filename.replace("\\", "/")
             _, found, mod = name.rpartition("/apm_cli/")
-            if found:
+            if found and len(out) < 8:
                 out.append(f"{mod}:{f.f_code.co_name}:{f.f_lineno}")
+            elif (name.endswith("posixpath.py") or name == "<frozen posixpath>") and f.f_code.co_name in ("realpath", "_joinrealpath"):
+                via = "[via realpath] "
             f = f.f_back
-        return " <- ".join(out) or "outside apm_cli"
+        return via + (" <- ".join(out) or "outside apm_cli")
 
     def _wrap(attr):
-        real = getattr(os, attr)
+        mod = os.path if attr == "realpath" else os
+        real = getattr(mod, attr)
 
         def wrapper(*a, **k):
             p = str(a[0]) if a else str(k.get("path", ""))
@@ -35,9 +38,9 @@ if _OUT:
             c = getattr(os, n, None)
             if c is not None and real in c:
                 c.add(wrapper)
-        setattr(os, attr, wrapper)
+        setattr(mod, attr, wrapper)
 
-    for _a in os.environ.get("VER_TRACE_FUNCS", "lstat,stat").split(","):
+    for _a in os.environ.get("VER_TRACE_FUNCS", "lstat,stat,realpath").split(","):
         _wrap(_a)
 
     @atexit.register

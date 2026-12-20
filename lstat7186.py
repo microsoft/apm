@@ -32,7 +32,7 @@ def traced(lab, journey, target):
         assert r.rc == 0, r.out[-500:]
         files = glob.glob(str(out) + ".*")
         assert files, "tracer wrote nothing"
-        dest = f"/opt/ver/evidence/trace/{lab}-{target}-{journey}"
+        dest = f"/opt/ver/evidence/trace/{lab}-{target}-{journey}{os.environ.get('VER_TRACE_TAG', '')}"
         os.makedirs("/opt/ver/evidence/trace", exist_ok=True)
         for old in glob.glob(dest + ".*"):
             os.unlink(old)

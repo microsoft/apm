@@ -33,7 +33,7 @@ def _traced(lab, srv):
             assert r.rc == 0, r.out[-800:]
             files = glob.glob(str(out) + ".*")
             assert files, "tracer wrote nothing"
-            dest = f"/opt/ver/evidence/trace/{lab}-cold"
+            dest = f"/opt/ver/evidence/trace/{lab}-cold{os.environ.get('VER_TRACE_TAG', '')}"
             for old in glob.glob(dest + ".*"):
                 os.unlink(old)
             for f in files:
