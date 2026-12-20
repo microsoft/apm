@@ -8,7 +8,9 @@ can import it without a cycle.
 from __future__ import annotations
 
 import contextvars
+import errno
 import functools
+import os
 from collections.abc import Callable
 from typing import ParamSpec, TypeVar
 
@@ -44,3 +46,26 @@ def strict_user_links(func: Callable[_P, _R]) -> Callable[_P, _R]:
             USER_LINK_ROOTS.reset(token)
 
     return strict
+
+
+def unresolved_link_refusal(link: os.PathLike[str] | str) -> str | None:
+    """The refusal for a -g link that resolves nowhere (a loop, or a missing target), or
+    ``None`` when it resolves (#7279): the files APM placed through it cannot be reached,
+    so a removal through it would only drop their record."""
+    try:
+        os.stat(link)
+        return None
+    except OSError as exc:
+        why = "it is a symlink loop" if exc.errno == errno.ELOOP else "its target does not exist"
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    text, home = os.path.abspath(link), os.path.abspath(os.path.expanduser("~"))
+    name = os.path.relpath(text, home) if text.startswith(home + os.sep) else text
+    try:
+        shown = printable_ascii_text(f"{name} -> {os.readlink(link)}")
+    except OSError:
+        shown = printable_ascii_text(name)
+    return (
+        f"Refusing to remove through the link {shown}: it resolves nowhere ({why}). Point it "
+        "at the directory it named when APM installed through it, then retry."
+    )

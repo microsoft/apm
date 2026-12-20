@@ -38,7 +38,7 @@ from typing import BinaryIO
 from .file_ops import robust_rmtree
 from .paths import is_within, relative_posix, relative_to
 from .realpath import proven_link_free, resolve_path
-from .user_link_policy import APM_OWN_STATE_NAMES, USER_LINK_ROOTS
+from .user_link_policy import APM_OWN_STATE_NAMES, USER_LINK_ROOTS, unresolved_link_refusal
 
 
 class PathTraversalError(ValueError):
@@ -1025,7 +1025,7 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
                 continue
             allowed, key = _judged_link(text, roots)
             if not allowed or key is None:
-                return _foreign_link_refusal(candidate)
+                return unresolved_link_refusal(candidate) or _foreign_link_refusal(candidate)
             try:
                 fd = os.open(text, _DIR_FLAGS)
             except OSError:
