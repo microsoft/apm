@@ -173,8 +173,8 @@ def install_local_bundle(  # noqa: PLR0913
         from .bundle_admission import (
             admit_bundle,
             bundle_policy_subjects,
-            plugin_bundle_integrity,
             filter_bundle_services,
+            plugin_bundle_integrity,
             refuse_unmanaged_bundle_files,
             warn_all,
             with_path_subject,
