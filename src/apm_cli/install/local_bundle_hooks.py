@@ -21,6 +21,12 @@ from typing import Any
 
 from ..utils.path_security import ensure_path_within, validate_path_segments
 from .local_bundle_paths import is_plugin_hook_path
+from .local_bundle_relocated_preview import (
+    relocated_record,
+    relocated_stand_ins,
+    seed_stand_ins,
+    stand_in_claims,
+)
 
 
 @dataclass
@@ -380,12 +386,19 @@ def _preview_hook_claims(
     user = scope == InstallScope.USER
     planned = _planned_user_hook_configs(project_root, hook_targets, materialized) if user else None
     reached = None if planned is None else _scratch_roots(planned)
+    # A relocated root outside HOME is planned through a stand-in (#7267).
+    # Only a root the writer reaches (planned above) gets a stand-in.
+    stand_ins = relocated_stand_ins(project_root, hook_targets, planned) if user else {}
     if reached is not None:
         hook_targets = [t for t in hook_targets if _target_root(t) in reached]
+        hook_targets += [target for _root, target in stand_ins.values()]
+        reached |= set(stand_ins)
         if not hook_targets:
             result.configs = planned
             return
     managed_files = _prior_bundle_claims(project_root, user_scope=user)
+    # The scratch run judges stand-in paths; the live check below keeps the real claims.
+    scratch_claims = stand_in_claims(managed_files, stand_ins)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hook-preview-") as tmp:
         scratch = Path(tmp) / "project"
         scratch.mkdir()
@@ -394,9 +407,11 @@ def _preview_hook_claims(
         # in the install (#6927); a user-scope run seeds only roots inside HOME.
         for root in reached or ():  # reached roots (nested or linked) exist before seeding
             (scratch / root).mkdir(parents=True, exist_ok=True)
+        in_home = [t for t in hook_targets if _target_root(t) not in stand_ins]
         spec_files = _seed_preview_destinations(
-            project_root, scratch, hook_targets, materialized, through_links=user
+            project_root, scratch, in_home, materialized, through_links=user
         )
+        seed_stand_ins(scratch, stand_ins, _is_seedable)
         seeded = _file_hashes(scratch)
         try:
             package_info = _bundle_hook_package(
@@ -423,7 +438,7 @@ def _preview_hook_claims(
                     approval_key,
                     False,
                     force=force,
-                    managed_files=managed_files,
+                    managed_files=scratch_claims,
                     scope=scope,
                 )
             )
@@ -431,15 +446,19 @@ def _preview_hook_claims(
             for target_path in preview.target_paths:
                 record = portable_relpath(Path(target_path), scratch)
                 scripts.add(record)
-                if reached is not None and (
-                    not _under_roots(record, reached)
-                    # A link is never seeded; the install refuses to write through it.
-                    or HookIntegrator.collision_verdict(
-                        project_root / record, record, managed_files, force
-                    )
+                real = relocated_record(record, stand_ins)
+                if reached is not None and not _under_roots(record, reached):
+                    continue  # unreached under HOME
+                live = project_root / real
+                if (
+                    reached is not None
+                    and HookIntegrator.collision_verdict(live, real, managed_files, force)
                     == "refuse"
                 ):
-                    continue  # unreached under HOME, or the real install refuses it
+                    # A link is never seeded: the collision owner refuses it here, as in
+                    # the install, with the same error and remedy.
+                    HookIntegrator.check_collision(live, real, managed_files, force)
+                record = real
                 if record not in result.script_hashes:
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))
