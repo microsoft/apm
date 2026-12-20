@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
         "other",
     ],
 )
-def test_containment_root_is_an_absolute_relocated_root_outside_home_only(
+def test_containment_root_is_an_absolute_claude_root_outside_home_only(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     name: str,

@@ -348,7 +348,9 @@ def resolved_unit(unit: Any, root: Path | None) -> Any:
 
     if root is None or not user_link_policy_active():
         return unit
-    if not Path(unit.path).is_relative_to(root) or not _through_link(unit.path, root):
+    # A unit outside the deploy root (a relocated harness root, #7229) always records
+    # where it lands, so rollback never acts through a folder changed since the write.
+    if Path(unit.path).is_relative_to(root) and not _through_link(unit.path, root):
         return unit
     return replace(unit, resolved=os.path.realpath(unit.path))
 

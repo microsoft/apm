@@ -104,13 +104,24 @@ def _rel(world: MarketplacePackWorld, path: Path) -> str:
     return path.relative_to(world.isolated.root).as_posix()
 
 
+@pytest.mark.parametrize(
+    "parent",
+    ["folder", pytest.param("linked-folder", marks=_needs_links)],
+    ids=["copilot-home", "copilot-home-under-a-linked-folder"],
+)
 def test_user_bundle_hooks_install_and_uninstall_under_a_copilot_home_outside_home(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, parent: str
 ) -> None:
     world, bundle = _user_world(tmp_path, apm_binary_path)
-    profile = world.isolated.root / "copilot-profile"
-    profile.mkdir()
-    world.env["COPILOT_HOME"] = str(profile)
+    real = world.isolated.root / "profiles"
+    real.mkdir()
+    spelled = real
+    if parent == "linked-folder":  # COPILOT_HOME spelled through a linked folder (macOS /var)
+        spelled = world.isolated.root / "profiles-link"
+        os.symlink(real, spelled)
+    (real / "copilot-profile").mkdir()
+    world.env["COPILOT_HOME"] = str(spelled / "copilot-profile")
+    profile = real / "copilot-profile"
     before = _state(world)
 
     installed = _apm(world, "install", "-g", str(bundle), expect=0)
@@ -274,3 +285,71 @@ def test_a_relative_copilot_home_refuses_and_changes_nothing(
     _apm(world, "install", "-g", str(bundle), expect=0)
     copilot = world.isolated.home / ".copilot"
     assert (copilot / _HOOK_FILE).is_file() and (copilot / _SCRIPT).is_file()
+
+
+# Captured from main (edcf0b0b) with COPILOT_HOME unset: this PR leaves them as they were.
+_UNSET_INSTALL_LINES = [
+    "[>] Installing local bundle from <TMP>/out/hookpkg-1.0.0",
+    "[!] Skipped packed bundle path '.claude-plugin/plugin.json' for target copilot: "
+    "it is not a primitive file APM deploys for that target.",
+    "[*] Installed 3 file(s) from local bundle (1 skipped)",
+    "  |-- 3 file(s) deployed -> .agents/skills/, .copilot/hooks/",
+]
+_UNSET_DEFAULT_ROOT = [
+    "home/.copilot",
+    "home/.copilot/apm-hooks.json",
+    "home/.copilot/hooks",
+    "home/.copilot/hooks/hookpkg-hooks.json",
+    "home/.copilot/hooks/scripts",
+    "home/.copilot/hooks/scripts/hookpkg",
+    "home/.copilot/hooks/scripts/hookpkg/hooks",
+    "home/.copilot/hooks/scripts/hookpkg/hooks/scripts",
+    "home/.copilot/hooks/scripts/hookpkg/hooks/scripts/x.sh",
+]
+_UNSET_SKILL = [
+    "home/.agents",
+    "home/.agents/skills",
+    "home/.agents/skills/hs",
+    "home/.agents/skills/hs/SKILL.md",
+]
+_UNSET_UNINSTALL_LINES = [
+    "[i] Uninstalling from user scope (<ROOT>/home/.apm/)",
+    "[>] Uninstalling 1 package...",
+    "[+] Removed hooks from local bundle 'hookpkg'",
+    "[i] 1 other file(s) from local bundles stay installed: 'apm uninstall' removes a local "
+    "bundle's hooks only. See https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles",
+]
+
+
+def _lines(world: MarketplacePackWorld, stdout: str, stderr: str) -> list[str]:
+    root = world.isolated.root
+    text = f"{stdout}\n{stderr}".replace(str(root), "<ROOT>").replace(str(root.parent), "<TMP>")
+    return [line.rstrip() for line in text.splitlines() if line.strip()]
+
+
+def test_an_unset_copilot_home_installs_and_uninstalls_as_before(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world, bundle = _user_world(tmp_path, apm_binary_path)
+    world.env.pop("COPILOT_HOME", None)
+    home = _rel(world, world.isolated.home)
+    apm_state = (
+        f"{home}/.apm/",
+        f"{home}/.apm-local/",
+        f"{_rel(world, world.isolated.config_root)}/",
+    )
+    before = _state(world)
+
+    installed = _apm(world, "install", "-g", str(bundle), expect=0)
+
+    assert _lines(world, installed.stdout, installed.stderr) == _UNSET_INSTALL_LINES
+    after = _state(world)
+    changed = sorted(c for c in _changed(before, after) if not _under(c, apm_state))
+    assert changed == sorted(_UNSET_SKILL + _UNSET_DEFAULT_ROOT)
+
+    removed = _apm(world, "uninstall", "-g", "hookpkg", expect=0)
+
+    assert _lines(world, removed.stdout, removed.stderr) == _UNSET_UNINSTALL_LINES
+    left = sorted(c for c in _changed(after, _state(world)) if not _under(c, apm_state))
+    assert left == _UNSET_DEFAULT_ROOT
+    assert not (world.isolated.home / ".copilot").exists()

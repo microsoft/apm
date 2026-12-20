@@ -309,10 +309,26 @@ def hook_containment_root(target, project_root: Path) -> Path:
     relocatable = getattr(target, "name", None) in _RELOCATED_HOOK_ROOTS
     if not relocatable or root is None or not root.is_absolute():
         return project_root
+    return root if _admitted_relocated_root(root) else project_root
+
+
+def _admitted_relocated_root(root: Path) -> bool:
+    """Whether *root* is neither the filesystem root nor HOME or an ancestor of it.
+
+    Decided once per command: every hook file a command copies asks again.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook-relocated-root")
+    if memo is not None and root in memo:
+        return memo[root]
     resolved = root.resolve()
-    if resolved == Path(resolved.anchor) or Path.home().resolve().is_relative_to(resolved):
-        return project_root
-    return root
+    admitted = resolved != Path(resolved.anchor) and not (
+        Path.home().resolve().is_relative_to(resolved)
+    )
+    if memo is not None:
+        memo[root] = admitted
+    return admitted
 
 
 def hook_cleanup_root(target, project_root: Path) -> Path | None:
@@ -333,9 +349,23 @@ def hook_cleanup_root(target, project_root: Path) -> Path | None:
         configured = configured_user_root(target.name)
     except PathTraversalError:
         return None
-    if root.is_symlink() or (configured and Path(os.path.normpath(configured)).is_symlink()):
-        return None
-    return root
+    return None if _linked_root(root, configured) else root
+
+
+def _linked_root(root: Path, configured: Path | None) -> bool:
+    """Whether the stored or configured relocated root is a link; read once per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook-cleanup-root-link")
+    key = (root, configured)
+    if memo is not None and key in memo:
+        return memo[key]
+    linked = root.is_symlink() or bool(
+        configured and Path(os.path.normpath(configured)).is_symlink()
+    )
+    if memo is not None:
+        memo[key] = linked
+    return linked
 
 
 def copy_deployed_hook_bundle(

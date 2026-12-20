@@ -1,0 +1,32 @@
+{
+  "issue": 7229,
+  "pr": 7251,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g of a local bundle with a Copilot target refused when COPILOT_HOME is an absolute path outside HOME ('outside the allowed base directory'), and the refusal kept files the command had already deployed. The containment owner (integration/hook_bundle.hook_containment_root) now admits an absolute COPILOT_HOME as it does CLAUDE_CONFIG_DIR, uninstall -g removes the hook rows recorded there, and a local-bundle deploy that fails is put back from the install journal, re-checking each path before it is restored; a failure after the deploy keeps its files as before.",
+  "failure_modes": [
+    "outcome",
+    "routing",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "routing.authorized_targets_only",
+    "links.scope_policy",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_copilot_home_write_outside_its_root_is_refused",
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_relative_copilot_home_refuses_and_changes_nothing",
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_relocated_copilot_home_installs_like_the_default_root_for_the_same_layout",
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_an_unset_copilot_home_installs_and_uninstalls_as_before",
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_user_bundle_hooks_install_and_uninstall_under_a_copilot_home_outside_home",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_put_back_only_in_part_keeps_its_pre_command_copies",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_that_fails_before_its_lockfile_is_staged_is_put_back",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_that_staged_its_lockfile_removal_keeps_its_writes",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_rollback_restores_only_inside_the_resolved_root",
+    "tests/unit/integration/test_hook_containment_root.py::test_containment_root_is_an_absolute_claude_root_outside_home_only"
+  ],
+  "why_missed": "The relocated-root cells (#4772) covered CLAUDE_CONFIG_DIR only: no cell ran a Copilot user-scope bundle install with COPILOT_HOME outside HOME, and no refused bundle install compared every root, folders and links included, before and after (law: a failed command preserves state). The Copilot hook copy never passed its target to the containment owner, so the owner's Claude-only answer went unnoticed.",
+  "negative_control": "With src at edcf0b0b the four trigger cells fail: install -g exits 1 naming the allowed base directory HOME; the default-root and COPILOT_HOME refusals leave home/.agents/skills/hs/SKILL.md; the same layout under COPILOT_HOME exits 1 where ~/.copilot exits 0. The relative COPILOT_HOME cell passes on main and on the fix (control). Dropping 'copilot' from _RELOCATED_HOOK_ROOTS turns the install cells red again, and removing the restore_unrecorded_deploy call turns the refusal cells red again. Treating a staged lockfile removal as unrecorded, or letting the later settle discard copies a partial restore kept, turns the matching component cell red."
+}
