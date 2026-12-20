@@ -30,6 +30,9 @@ own `~/.apm` content needs no `apm_modules/`, so `apm audit --ci` passes after
 not enable cold replay for global installations.
 Scratch replay preserves each scope's installed-source layout so relative
 links, including Kiro prompt links, compare against their deployed equivalents.
+Replay deploys a package's `bin/` files when the lockfile records them (an
+`apm install --trust-bin` run), so they are compared with the package source,
+not reported as orphaned; org policy that denies them still fails the audit.
 
 Both modes also enforce the lockfile's canonical deployment ownership; see
 [Deployment-owner integrity](#deployment-owner-integrity).

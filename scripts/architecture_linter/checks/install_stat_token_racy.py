@@ -20,6 +20,9 @@ from scripts.architecture_linter.groups.common import checked_facts, violation
 from scripts.architecture_linter.models import Violation
 
 GUARD_RACY_STAMP = "install-deployment-stat-token-racy"
+# One answer to "is this filesystem local" (its clock stamps it): stat_token.filesystem_is_local.
+GUARD_LOCAL_FS = "install-deployment-filesystem-locality"
+_LOCALITY_PROBES = frozenset({"GetDriveTypeW", "MNT_LOCAL", "_MNT_LOCAL"})
 _OWNER = "src/apm_cli/utils/stat_token.py"
 _SCANNED_PREFIX = "src/apm_cli/"
 _ORDERING = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
@@ -110,4 +113,38 @@ def check_stat_token_racy(provider: FactsProvider) -> tuple[Violation, ...]:
     return tuple(findings)
 
 
-__all__ = ["GUARD_RACY_STAMP", "check_stat_token_racy"]
+def check_filesystem_locality(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Refuse a filesystem-locality probe (Windows ``GetDriveTypeW``, macOS
+    ``MNT_LOCAL``) outside the stat-token owner: callers ask
+    ``stat_token.filesystem_is_local`` (#7223). ``statfs`` itself stays free: other
+    owners read the filesystem type for other questions."""
+    findings: list[Violation] = []
+    for path in provider.inventory:
+        if not path.endswith(".py") or not path.startswith(_SCANNED_PREFIX) or path == _OWNER:
+            continue
+        facts, failures = checked_facts(provider, path, GUARD_LOCAL_FS, require_python=True)
+        findings.extend(failures)
+        if facts is None or facts.tree_index is None:
+            continue
+        for node in facts.tree_index.nodes:
+            name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
+            if isinstance(node, (ast.Attribute, ast.Name)) and name in _LOCALITY_PROBES:
+                findings.append(
+                    violation(
+                        GUARD_LOCAL_FS,
+                        path,
+                        f"probes filesystem locality ({name}) outside utils/stat_token.py; "
+                        "use stat_token.filesystem_is_local()",
+                        line=node.lineno,
+                        column=node.col_offset + 1,
+                    )
+                )
+    return tuple(findings)
+
+
+__all__ = [
+    "GUARD_LOCAL_FS",
+    "GUARD_RACY_STAMP",
+    "check_filesystem_locality",
+    "check_stat_token_racy",
+]

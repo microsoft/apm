@@ -1,0 +1,19 @@
+{
+  "issue": 7210,
+  "pr": 7254,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci names the parent policy whose unmanaged-files rule flags a file a child excludes (#7091). When that parent was itself a chain served from the policy cache and composed under another layer (--policy <chain> --policy-add <file>), the cached run printed the generic 'the parent policy': the cache sidecar kept each floor's source but not the layer the merged rule owes its action to. The sidecar now records it, and policy/attribution.py is the one owner that writes a rule's origin and keeps it through the cache.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_policy_cached_attribution.py::test_a_cached_chain_names_the_parent_policy_as_a_fresh_run_does",
+    "tests/lifecycle/security/test_policy_cached_attribution.py::test_a_cache_entry_from_an_earlier_release_names_no_wrong_policy",
+    "tests/unit/policy/test_unmanaged_floor.py::test_a_cached_parent_chain_is_never_credited_to_the_wrong_policy"
+  ],
+  "why_missed": "The #7091 cells compared fresh and cached runs only for two-layer chains, where every floor's source is cached. No cell composed a cached multi-layer chain under another layer, and the unit cell for that shape pinned the generic line as acceptable (law: a cached run prints what a fresh run prints).",
+  "negative_control": "On main edcf0b0b the lifecycle cell fails: the harness's records/live parity (#4940) reports the warm replay's Next line without '(url:https://mirror.lifecycle.test/policies/ent.yml)'. Deleting the unmanaged_origin write in policy/attribution.py turns the cell red again and fails install-deployment-policy-rule-origin-owner (MutationCase)."
+}

@@ -288,7 +288,13 @@ class ADOBackend:
             raise ValueError(
                 "ADO dependency is missing ado_organization; cannot construct clone URL"
             )
-        return build_ado_ssh_url(dep_ref.ado_organization, dep_ref.ado_project, dep_ref.ado_repo)
+        return build_ado_ssh_url(
+            dep_ref.ado_organization,
+            dep_ref.ado_project,
+            dep_ref.ado_repo,
+            host=getattr(dep_ref, "host", None) or self.host_info.host,
+            port=getattr(dep_ref, "port", None),
+        )
 
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         # ADO does not support plain HTTP clones; surface a clear error

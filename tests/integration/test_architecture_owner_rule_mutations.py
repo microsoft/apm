@@ -3601,6 +3601,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The explicit --policy source becomes the parent and can loosen org policy.",
     ),
     MutationCase(
+        guard_id="install-deployment-filesystem-locality",
+        rule_id="install-deployment-filesystem-locality",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="    if not names or not filesystem_is_local(folder):\n",
+        new="    if not names or not ctypes.windll.kernel32.GetDriveTypeW(str(folder)):\n",
+        intent="The staging cleanup decides filesystem locality itself instead of asking stat_token.",
+    ),
+    MutationCase(
         guard_id="install-deployment-frontmatter-hooks-owner",
         rule_id="install-deployment-frontmatter-hooks-owner",
         path="src/apm_cli/install/deployable_source_plan.py",
@@ -4070,6 +4078,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)\n'
         ),
         intent="A second git-remote origin read appears outside the single canonical reader.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-policy-rule-origin-owner",
+        rule_id="install-deployment-policy-rule-origin-owner",
+        path="src/apm_cli/policy/attribution.py",
+        old='    if origin := policy.unmanaged_files.origin:\n        fields["unmanaged_origin"] = origin\n',
+        new="",
+        intent="The policy cache drops the layer a rule owes its action to, so a cached run "
+        "stops naming it (#7210).",
     ),
     MutationCase(
         guard_id="install-deployment-policy-violation-attribution",

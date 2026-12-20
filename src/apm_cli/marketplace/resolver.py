@@ -1057,7 +1057,13 @@ def _package_remote_access(
     transport_scheme = initial_transport_scheme(lookup)
     if transport_scheme == "ssh":
         remote_url = (
-            build_ado_ssh_url(lookup.ado_organization, lookup.ado_project, lookup.ado_repo)
+            build_ado_ssh_url(
+                lookup.ado_organization,
+                lookup.ado_project,
+                lookup.ado_repo,
+                host=lookup.host or "dev.azure.com",
+                port=lookup.port,
+            )
             if lookup.is_azure_devops()
             else build_ssh_url(
                 lookup.host,

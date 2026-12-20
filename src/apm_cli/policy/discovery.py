@@ -1937,9 +1937,8 @@ def _read_cache_entry(
         # The sidecar preserves warnings from the authored cold input. Parser
         # warnings from canonical cache YAML are intentionally not user-facing.
         policy, _warnings = load_policy(serialized)
-        from .inheritance import with_cached_floors
-
-        policy = with_cached_floors(policy, meta.get("unmanaged_floors"))
+        # The unmanaged rule's floors and the layer that set it (#7084, #7210).
+        policy = _attribution.with_cached_unmanaged(policy, meta)
         # Canonical cache YAML spells out every field: it proves no authorship.
         forget_authorship(policy)
         effective_ttl = capped_ttl(policy.cache.ttl) if ttl is None else ttl
@@ -2083,10 +2082,7 @@ def _write_cache(
             meta["rule_origins"] = evidence
         if local_files:
             meta["local_files"] = local_files
-        from .inheritance import floors_to_cache
-
-        if floors := floors_to_cache(policy):
-            meta["unmanaged_floors"] = floors  # the parent rules a child cannot widen (#7084)
+        meta.update(_attribution.unmanaged_to_cache(policy))  # floors + origin (#7084, #7210)
         tmp_meta = cache_dir / f"{key}.{uid}.meta.json.tmp"
         try:
             tmp_meta.write_text(json.dumps(meta), encoding="utf-8")
