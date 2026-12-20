@@ -1546,15 +1546,11 @@ def _strand_the_child_row(world: ReplayWorld, trigger: str) -> None:
         assert stale != text
         lock.write_text(stale, encoding="utf-8")
         return
-    # An archive declared in apm.yml leaves the offline walk incomplete, so the
-    # uninstall of p keeps c's row as it was instead of re-anchoring it to p2.
-    import zipfile
-
-    archive = world.project / "vendor/bundle-1.0.0.zip"
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr("plugin.json", '{"name": "bundle", "version": "1.0.0"}')
+    # A declared local package whose manifest cannot be read leaves the offline
+    # walk incomplete, so the uninstall of p keeps c's row instead of re-anchoring it.
+    write(world.project / "vendor/broken/apm.yml", "name: [broken\n")
     manifest = load_yaml(world.project / "apm.yml")
-    manifest["dependencies"]["apm"].append("./vendor/bundle-1.0.0.zip")
+    manifest["dependencies"]["apm"].append("./vendor/broken")
     dump_yaml(manifest, world.project / "apm.yml")
     world.apm("uninstall", "./vendor/p")
     assert _rows(world)["_local/c"]["resolved_by"] == "_local/p", _rows(world)["_local/c"]
