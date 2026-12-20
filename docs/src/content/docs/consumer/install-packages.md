@@ -106,14 +106,24 @@ produced, with `plugin.json` at its root:
 apm install ./dist/review-skills-1.1.0.zip --target copilot
 ```
 
-APM checks the files against the hashes `apm pack` recorded in the bundle,
-deploys them and records them in `apm.lock.yaml`. For Claude, a bundle made by
-`apm pack --format claude-plugin` whose MCP server, or a hook APM cannot rewrite,
-runs from `${CLAUDE_PLUGIN_ROOT}` needs a plugin root: APM adds its path (folder or
-archive) to `apm.yml` and installs it as it installs a local plugin folder, as a
-native Claude plugin in `.agents/plugins/` where Claude loads it whole.
-`apm uninstall <bundle>` removes it. Other targets register no plugin, so such a
-server or hook is skipped and named there. Files are copied, except
+APM checks the files against the hashes `apm pack` recorded in the bundle.
+Any bundle with a root plugin.json registers natively at project scope, on both
+install routes. For a Claude target, a bundle made by
+`apm pack --format claude-plugin` installs as a
+[native plugin](../install-plugins/#native-plugins) at project and user scope
+(`-g`): APM adds its path (folder or archive) to `apm.yml`, copies it whole to
+`.agents/plugins/<plugin>/` and declares it in the harness settings. Declaring
+the bundle path under `dependencies.apm` does the same. Remove a local bundle
+with `apm uninstall <path>`, the key `apm deps list` shows. Without a Claude
+target, `apm install <bundle>` deploys the bundle loose and records its files in
+`apm.lock.yaml`. Nothing sets `${CLAUDE_PLUGIN_ROOT}` there, so an MCP or LSP
+server, or a hook APM cannot rewrite, is skipped and named. A `skills:`
+selection on the dependency also deploys it loose at project scope.
+
+A declared bundle converges on the next `apm install`; one installed with
+`apm install <bundle>` converges when that command is re-run.
+
+Files are copied, except
 agents for Codex, which are rendered to TOML in `.codex/agents/`. Other bundles do not edit an existing `apm.yml`;
 in a project without one it creates the same minimal `apm.yml` that `apm install <pkg>` does, so
 `apm audit --ci` can check the install. A reinstall
