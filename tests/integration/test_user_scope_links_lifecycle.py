@@ -24,6 +24,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.native_plugins.scopes import plugin_harnesses
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
 
@@ -1641,8 +1642,14 @@ def _packed_hook_bundle(world: ReplayWorld) -> Path:
     return source / "dist" / "hooked-1.0.0"
 
 
+# At -g a packed bundle loads natively in the harnesses that load plugins (#7186): its hooks
+# stay in the plugin copy and never go through the harness's hooks folder.
+_NATIVE_AT_USER_SCOPE = plugin_harnesses(agent_plugin=False, user_scope=True)
+_LINKED_HOOK_TARGETS = ("copilot", "claude")
+
+
 @pytest.mark.parametrize("where", ["under-home", "outside-home"])
-@pytest.mark.parametrize("target", ["copilot", "claude"])
+@pytest.mark.parametrize("target", sorted(set(_LINKED_HOOK_TARGETS) - _NATIVE_AT_USER_SCOPE))
 def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
     tmp_path: Path, apm_binary_path: Path, target: str, where: str
 ) -> None:
@@ -1674,5 +1681,51 @@ def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
     assert [path for path in folder.rglob("*") if path.is_file()] == [], said
     assert "hooked" not in lock.read_text(encoding="utf-8"), said
     assert folder.is_dir(), said
+    assert link.is_symlink() and Path(os.readlink(link)) == folder, said
+    _assert_logical_lock_rows(world)
+
+
+@pytest.mark.parametrize("where", ["under-home", "outside-home"])
+@pytest.mark.parametrize("target", sorted(set(_LINKED_HOOK_TARGETS) & _NATIVE_AT_USER_SCOPE))
+def test_a_native_install_and_uninstall_leave_a_linked_hooks_folder_alone(
+    tmp_path: Path, apm_binary_path: Path, target: str, where: str
+) -> None:
+    """The native twin: with ~/.<harness>/hooks linked to a dotfiles folder, install -g
+    writes nothing through it, and uninstall -g removes exactly the plugin copy and its
+    declaration, exit 0, keeping the link and the folder."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    bundle = _packed_hook_bundle(world)
+    dump_yaml(
+        {"name": "me", "version": "1.0.0", "targets": [target]},
+        world.isolated.config_root / "apm.yml",
+    )
+    folder = home / "dotfiles" / "hooks" if where == "under-home" else tmp_path / "dotfiles-hooks"
+    folder.mkdir(parents=True)
+    mine = folder / "mine.json"
+    mine.write_text("{}\n", encoding="utf-8")
+    link = home / _root(target) / "hooks"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(folder, link, target_is_directory=True)
+    settings = home / _root(target) / "settings.json"
+    plugin = home / ".agents" / "plugins" / "hooked"
+
+    installed = world.apm("install", "-g", str(bundle), cwd=home)
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert (plugin / ".claude-plugin" / "plugin.json").is_file(), said
+    assert '"hooked@' in settings.read_text(encoding="utf-8"), said
+    assert sorted(p.name for p in folder.rglob("*")) == ["mine.json"], said
+    lock = world.isolated.config_root / "apm.lock.yaml"
+
+    removed = world.apm("uninstall", "-g", str(bundle), cwd=home, expect=None)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert not plugin.exists(), said
+    assert '"hooked@' not in settings.read_text(encoding="utf-8"), said
+    assert "hooked" not in lock.read_text(encoding="utf-8"), said
+    assert sorted(p.name for p in folder.rglob("*")) == ["mine.json"], said
+    assert mine.read_text(encoding="utf-8") == "{}\n", said
     assert link.is_symlink() and Path(os.readlink(link)) == folder, said
     _assert_logical_lock_rows(world)

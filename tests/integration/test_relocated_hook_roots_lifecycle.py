@@ -24,6 +24,7 @@ import pytest
 from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.integration.hook_bundle import relocatable_hook_targets
 from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
+from apm_cli.native_plugins.scopes import plugin_harnesses
 from apm_cli.security.executables import local_bundle_approval_key
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, output, write
 from tests.integration.test_copilot_home_bundle_hooks_lifecycle import (
@@ -46,6 +47,11 @@ pytestmark = [
     ),
 ]
 
+# At -g a packed hooked bundle loads natively in the harnesses that load plugins (#7186):
+# their promises are the native twins at the end of this module; the rest stay loose.
+_LOOSE_AT_USER_SCOPE = sorted(
+    relocatable_hook_targets() - plugin_harnesses(agent_plugin=False, user_scope=True)
+)
 _CODEX_FILES = {"hooks.json", "apm-hooks.json", "hooks/hookpkg/hooks/scripts/x.sh"}
 
 
@@ -208,7 +214,7 @@ def _errors(result) -> list[str]:
     return [line.strip() for line in lines if "[x] Error" in line]
 
 
-@pytest.mark.parametrize("target", sorted(relocatable_hook_targets()))
+@pytest.mark.parametrize("target", _LOOSE_AT_USER_SCOPE)
 def test_a_dry_run_and_the_install_agree_on_a_relocated_root(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -251,13 +257,14 @@ def _scratch_trees(world: MarketplacePackWorld) -> list[str]:
 def test_a_dry_run_under_a_relocated_root_reads_only_the_hook_files(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Other files in the relocated root are neither read nor copied by the preview."""
-    world, bundle = _world(tmp_path, apm_binary_path, "claude")
-    profile = world.isolated.root / "claude-profile"
+    """Other files in the relocated root are neither read nor copied by the preview (the
+    native twin is test_a_native_install_under_a_relocated_claude_root_reads_only_its_settings)."""
+    world, bundle = _world(tmp_path, apm_binary_path, "codex")
+    profile = world.isolated.root / "codex-profile"
     profile.mkdir()
     private = write(profile / ".credentials.json", '{"token": "x"}\n')
     private.chmod(0o000)  # any read of it would fail the dry run
-    world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+    world.env["CODEX_HOME"] = str(profile)
     try:
         planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=0)
     finally:
@@ -287,7 +294,7 @@ def test_a_home_folder_named_like_a_preview_stand_in_is_left_alone(
     assert mine.read_text() == "{}\n"
 
 
-@pytest.mark.parametrize("target", sorted(relocatable_hook_targets()))
+@pytest.mark.parametrize("target", _LOOSE_AT_USER_SCOPE)
 def test_a_reinstall_dry_run_under_a_relocated_root_lists_what_the_first_one_did(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -314,7 +321,7 @@ def _refusals(result) -> list[str]:
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
-@pytest.mark.parametrize("target", sorted(relocatable_hook_targets()))
+@pytest.mark.parametrize("target", _LOOSE_AT_USER_SCOPE)
 def test_a_dry_run_reports_the_refusal_the_install_reports_for_a_linked_hook_file(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -429,6 +436,31 @@ def test_a_native_bundle_is_declared_in_the_relocated_claude_root(
     assert _registered(profile / "settings.json") == plugin.resolve(), _said(installed)
     assert not (world.home / ".claude" / "settings.json").exists(), _said(installed)
     assert str(profile / "settings.json") in _said(installed), _said(installed)
+
+
+def test_a_native_install_under_a_relocated_claude_root_reads_only_its_settings(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A private file beside the relocated settings is neither read nor copied, by the
+    dry run or the install."""
+    world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, "user")
+    profile = world.home.parent / "claude-profile"
+    profile.mkdir()
+    private = write(profile / ".credentials.json", '{"token": "x"}\n')
+    world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+    private.chmod(0o000)  # any read of it would fail the command
+    try:
+        planned = _native(world, cwd, flags, bundle, "--dry-run")
+        installed = _native(world, cwd, flags, bundle)
+    finally:
+        private.chmod(0o600)
+
+    assert planned.returncode == installed.returncode == 0, (_said(planned), _said(installed))
+    assert (root / ".agents" / "plugins" / "rh-pack" / ".claude-plugin" / "plugin.json").is_file()
+    assert (profile / "settings.json").is_file(), _said(installed)
+    copies = [p for p in world.home.parent.rglob(".credentials.json") if p != private]
+    assert copies == [], copies
+    assert private.read_bytes() == b'{"token": "x"}\n'
 
 
 @pytest.mark.parametrize("kind", ["relative", "holds-home"])
