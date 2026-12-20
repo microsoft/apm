@@ -108,6 +108,10 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
         # Deciding only reads: no lifecycle lock (it writes lock state) and no cache upkeep.
         # The fast path never migrates personal consent; the full install does (#5428).
         with read_only_caches() if decide else lifecycle_operation(), speculative_consent():
+            if not decide and not {"-g", "--global"}.intersection(argv):
+                from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+                discard_staging_leftovers(root)  # the project root's leftovers too (#7223)
             try:
                 done = not _declines_removed_placeholders(root) and diff_apply.try_apply(
                     options, argv, root, frozen_disposition=disposition, decide_only=decide

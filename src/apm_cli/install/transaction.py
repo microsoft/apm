@@ -178,6 +178,7 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     from apm_cli.install.errors import InstallFailureAlreadyRendered
     from apm_cli.install.manifest_journal import replay_abandoned_manifest, settle_marker
     from apm_cli.install.transaction_journal import _deploy_root_of, _receipts_directory
+    from apm_cli.utils.atomic_io import discard_staging_leftovers
 
     try:
         apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
@@ -229,6 +230,8 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     finally:  # a replay that completed unmarks, even one ending "No apm.yml found"
         if sys.exc_info()[0] is None:
             settle_marker(Path(os.path.abspath(apm_modules_dir)).parent, manifest_path)
+            # Then the project root's staging leftovers; never APM home (-g) (#7223).
+            discard_staging_leftovers(manifest_path.parent, unless=get_apm_home())
 
 
 def replay_before_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:
