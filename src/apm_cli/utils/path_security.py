@@ -36,8 +36,6 @@ from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import BinaryIO
 
 from .file_ops import robust_rmtree
-from .link_preflight import close_preflight_link_pins as close_preflight_link_pins
-from .link_preflight import pin_user_links_before_changes as pin_user_links_before_changes
 from .paths import is_within, relative_posix, relative_to
 from .realpath import proven_link_free, resolve_path
 from .user_link_policy import (
@@ -2017,3 +2015,18 @@ def safe_rmtree(path: Path, base_dir: Path) -> None:
     """
     ensure_path_within(path, base_dir)
     robust_rmtree(path)
+
+
+def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
+    """The -g link preflight (:mod:`.link_preflight`), imported on call: install's
+    import graph never loads it (import budget)."""
+    from .link_preflight import pin_user_links_before_changes as pin
+
+    return pin(paths)
+
+
+def close_preflight_link_pins() -> None:
+    """Close the preflight's held descriptors (:mod:`.link_preflight`, imported on call)."""
+    from .link_preflight import close_preflight_link_pins as close
+
+    close()
