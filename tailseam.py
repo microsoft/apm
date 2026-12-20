@@ -6,7 +6,7 @@ from cells import *
 def run_seam(w, b, delay_ms):
     w.own()
     p = subprocess.Popen([b, "install"], cwd=w.proj, env=w.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, start_new_session=True, user="vscode", group="vscode", extra_groups=[])
+                         stdin=subprocess.DEVNULL, start_new_session=True, **as_test_user())
     fd = p.stdout.fileno(); fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)
     buf, t0, t_line, t_sig = b"", time.time(), None, None
     while True:

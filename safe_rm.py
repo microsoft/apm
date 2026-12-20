@@ -73,7 +73,7 @@ def rm(owner: str, w: str) -> None:
     why = check(owner, w)
     if why:
         raise RuntimeError(f"safe_rm refused {w}: {why}")
-    subprocess.run(["chattr", "-R", "-i", w], capture_output=True)
+    subprocess.run(((["chattr"] if os.geteuid() == 0 else ["sudo", "-n", "chattr"]) + ["-R", "-i", w]), capture_output=True)  # S138: one reviewed root step
     if os.path.isdir(w):
         shutil.rmtree(w)
     else:

@@ -5,7 +5,7 @@ import cells; from cells import *
 def seam_run(w, b, bundle, delay_ms):
     am = w.proj / "apm_modules"
     p = subprocess.Popen([b, "install", bundle], cwd=w.proj, env=w.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, start_new_session=True, user="vscode", group="vscode", extra_groups=[])
+                         stdin=subprocess.DEVNULL, start_new_session=True, **as_test_user())
     hit = False
     t0 = time.time()
     while p.poll() is None and time.time() - t0 < 30:

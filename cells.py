@@ -401,9 +401,9 @@ def a2(b):
         w.run(b, "install")
         lk0 = (w.proj / "apm.lock.yaml").read_bytes()
         s0 = snapshot(w.proj)
-        subprocess.run(["chattr", "+i", str(w.proj / ".mcp.json")], check=True)
+        subprocess.run(chattr_cmd("+i", str(w.proj / ".mcp.json")), check=True)
         u = w.run(b, "uninstall", "./pkgmcp")
-        subprocess.run(["chattr", "-i", str(w.proj / ".mcp.json")], check=True)
+        subprocess.run(chattr_cmd("-i", str(w.proj / ".mcp.json")), check=True)
         x = xlines(u.out)
         complete = "complete" in u.out.lower() and "incomplete" not in u.out.lower()
         lock_kept = (w.proj / "apm.lock.yaml").exists() and b"pkgmcp" in (w.proj / "apm.lock.yaml").read_bytes()
@@ -1011,9 +1011,9 @@ def a2c(b):
     with World("a2c") as w:
         _mcp_world(w, "targets: [claude]")
         w.run(b, "install")
-        subprocess.run(["chattr", "+i", str(w.proj / ".mcp.json")], check=True)
+        subprocess.run(chattr_cmd("+i", str(w.proj / ".mcp.json")), check=True)
         u = w.run(b, "uninstall", "./pkgmcp")
-        subprocess.run(["chattr", "-i", str(w.proj / ".mcp.json")], check=True)
+        subprocess.run(chattr_cmd("-i", str(w.proj / ".mcp.json")), check=True)
         x = xlines(u.out)
         complete = "complete" in u.out.lower() and "incomplete" not in u.out.lower()
         lock_kept = b"pkgmcp" in (w.proj / "apm.lock.yaml").read_bytes()
@@ -1367,7 +1367,7 @@ def _p50_ref(b):
 def _seam_prune(w, b, delay_ms):
     tgt = None
     p = subprocess.Popen([b, "prune"], cwd=w.proj, env=w.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, start_new_session=True, user="vscode", group="vscode", extra_groups=[])
+                         stdin=subprocess.DEVNULL, start_new_session=True, **as_test_user())
     hit = False
     t0 = time.time()
     while p.poll() is None and time.time() - t0 < 30:
@@ -1421,9 +1421,9 @@ def p_lockfail(b):
         dep0 = snapshot(w.proj, SKIP + ("apm_modules", "apm.lock.yaml", "apm.yml"))
         lk = w.proj / "apm.lock.yaml"
         lk0 = lk.read_bytes()
-        subprocess.run(["chattr", "+i", str(lk)], check=True)
+        subprocess.run(chattr_cmd("+i", str(lk)), check=True)
         r = w.run(b, "prune")
-        subprocess.run(["chattr", "-i", str(lk)], check=True)
+        subprocess.run(chattr_cmd("-i", str(lk)), check=True)
         dep1 = snapshot(w.proj, SKIP + ("apm_modules", "apm.lock.yaml", "apm.yml"))
         lost = diff(dep0, dep1)
         lock_same = lk.read_bytes() == lk0
@@ -1585,7 +1585,8 @@ def _ah_world(variant):
         w.write("apm.yml", "name: p\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - ./pk\n")
         w.write("pk/apm.yml", "name: pk\nversion: 1.0.0\n")
         w.write("pk/.apm/instructions/k.instructions.md", "---\ndescription: k\napplyTo: '**'\n---\nk\n")
-    subprocess.run(["chown", "-hR", "vscode:vscode", str(w.root)])
+    if os.geteuid() == 0:
+        subprocess.run(["chown", "-hR", "vscode:vscode", str(w.root)])
     return w, link, pg
 
 
@@ -1662,7 +1663,7 @@ def nsnap(root, wroot, skip=(), mask_packed=False):
 def seam_run(w, b, args, pred, delay_ms, cwd=None, limit=30):
     w.own()
     p = subprocess.Popen([b, *args], cwd=str(cwd or w.proj), env=w.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, start_new_session=True, user="vscode", group="vscode", extra_groups=[])
+                         stdin=subprocess.DEVNULL, start_new_session=True, **as_test_user())
     hit, t0 = False, time.time()
     while p.poll() is None and time.time() - t0 < limit:
         if pred():

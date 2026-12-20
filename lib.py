@@ -78,7 +78,7 @@ class World:
     def close(self):
         import safe_rm
         root = str(self.root)
-        subprocess.run(["chattr", "-R", "-i", root], capture_output=True)
+        subprocess.run(chattr_cmd("-R", "-i", root), capture_output=True)
         safe_rm.rm(safe_rm.OWNER_ID, root)
         led = os.environ.get("VER_LEDGER")
         if led:
@@ -190,6 +190,10 @@ class World:
 # IGNORED; every child apm would then ignore Ctrl-C and timed-SIGINT cells pass vacuously. Restore SIG_DFL before
 # any apm is spawned and prove a child sees SIGINT not ignored (SigIgn bit for signal 2 = mask 0x2).
 signal.signal(signal.SIGINT, signal.SIG_DFL)
+# S138 parity: worlds are built with the root driver's umask (022). The test user's login umask (002) makes
+# APM_HOME group-writable, which APM rightly treats as unsafe for journal replay; that is an environment change,
+# not the product under test.
+os.umask(0o022)
 
 
 def _sigint_ignored_in_child() -> bool:
@@ -209,6 +213,19 @@ SIG_STATS: dict = {}
 def sig_stats(cell: str) -> tuple:
     d = SIG_STATS.get(cell, {})
     return d.get("sent", 0), d.get("landed", 0)
+
+
+
+def as_test_user() -> dict:
+    """Popen kwargs that run a child as the test user: a user switch only when the driver is root (S138: the
+    driver itself is the non-root test user, and a non-root process cannot setgroups)."""
+    return {"user": "vscode", "group": "vscode", "extra_groups": []} if os.geteuid() == 0 else {}
+
+
+def chattr_cmd(*args):
+    """S138: the ONE root step of this harness (immutable-file fault injection / lifting it inside an owner-marked
+    world). As root: chattr directly; as the non-root test user: a single `sudo -n chattr ...`."""
+    return (["chattr"] if os.geteuid() == 0 else ["sudo", "-n", "chattr"]) + [str(a) for a in args]
 
 
 _PRINTED = re.compile(r"""['`"](apm(?: [^'`"\n]*)?)['`"]""")

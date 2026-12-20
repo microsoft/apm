@@ -8,7 +8,7 @@ def one(w, b, at):
     w.own()
     p = subprocess.Popen(["strace", "-f", "-qq", "-tt", "-e", "trace=exit_group", "-e", "signal=SIGINT", "-o", str(log), b, "install"],
                          cwd=w.proj, env=w.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         start_new_session=True, user="vscode", group="vscode", extra_groups=[])
+                         start_new_session=True, **as_test_user())
     child, t0 = None, time.time()
     while child is None and time.time() - t0 < 2:
         r = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()

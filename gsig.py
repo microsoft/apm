@@ -6,7 +6,7 @@ def one(w, b, home, at):
     log = w.root / f"sig-{at}.txt"
     p = subprocess.Popen(["strace","-f","-qq","-tt","-e","trace=none","-e","signal=SIGINT","-o",str(log),b,"install","-g"],
                          cwd=home, env=w.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         start_new_session=True, user="vscode", group="vscode", extra_groups=[])
+                         start_new_session=True, **as_test_user())
     child = None; t0 = time.time()
     while child is None and time.time() - t0 < 2:
         r = subprocess.run(["pgrep","-P",str(p.pid)],capture_output=True,text=True).stdout.split()

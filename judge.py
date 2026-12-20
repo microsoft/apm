@@ -1,8 +1,8 @@
 """judge.py <final-evidence.txt> <full-sha> : classify every <<FAIL line against expected.tsv.
 A listed cell is FAIL only when its fixing PR is in <sha>'s history (subject carries '(#N)' or 'Merge pull request #N')."""
-import re, subprocess, sys
+import os, re, subprocess, sys
 
-REPO = "/root/.copilot/workspaces/microsoft/apm"
+REPO = "/root/.copilot/workspaces/microsoft/apm" if os.geteuid() == 0 else "/opt/ver/repo"  # S138
 ev, sha = sys.argv[1], sys.argv[2]
 exp = {}
 for line in open("/opt/ver/expected.tsv"):

@@ -20,7 +20,7 @@ echo "controls: v1.0.0 + main $M8; candidate $S8" | tee -a $OUT
 echo "preflight: shell SigIgn=$(awk '/SigIgn/{print $2}' /proc/$$/status)" | tee -a $OUT
 /opt/ver/hv/bin/python -c "
 import sys, subprocess; sys.path.insert(0, '/opt/ver'); import lib
-o = subprocess.run(['grep', 'SigIgn', '/proc/self/status'], user='vscode', group='vscode', extra_groups=[], start_new_session=True, capture_output=True, text=True).stdout.split()[1]
+o = subprocess.run(['grep', 'SigIgn', '/proc/self/status'], **lib.as_test_user(), start_new_session=True, capture_output=True, text=True).stdout.split()[1]
 print('preflight: apm-child SigIgn=' + o + (' SIGINT-IGNORED' if int(o, 16) & 2 else ' SIGINT-default'))
 sys.exit(3 if int(o, 16) & 2 else 0)" | tee -a $OUT || { echo "ABORT: children would ignore SIGINT; timed-SIGINT cells would pass vacuously" | tee -a $OUT; exit 3; }
 cd /tmp
