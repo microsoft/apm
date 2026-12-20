@@ -69,7 +69,14 @@ def _reseal(bundle: Path, rel: str, data: bytes) -> None:
 class _Scope:
     """Project scope (a consumer) or user scope (``-g``) with the gate on."""
 
-    def __init__(self, world: MarketplacePackWorld, scope: str, targets: tuple[str, ...]):
+    def __init__(
+        self,
+        world: MarketplacePackWorld,
+        scope: str,
+        targets: tuple[str, ...],
+        *,
+        gated: bool = True,
+    ):
         self.world = world
         self.user = scope == "user"
         self.flags = ("-g",) if self.user else ()
@@ -85,9 +92,10 @@ class _Scope:
         else:
             self.root = self.cwd = world.consumer("consumer", targets=targets)
             self.manifest = self.root / "apm.yml"
-        manifest = load_yaml(self.manifest)
-        manifest["executables"] = {}
-        dump_yaml(manifest, self.manifest)
+        if gated:
+            manifest = load_yaml(self.manifest)
+            manifest["executables"] = {}
+            dump_yaml(manifest, self.manifest)
 
     def apm(self, *args: str):
         return self.world.apm(self.cwd, *args, expect=None)
@@ -188,6 +196,7 @@ def test_a_hooked_skill_script_changed_after_approval_is_parked_again(
     scope.install(bundle)
     _approve(scope)
     scope.install(bundle)
+    approved = {m: (bundle / "skills" / "hs" / m).read_bytes() for m in _HOOKED}
     _reseal(bundle, "skills/hs/run.sh", b"#!/bin/sh\necho changed\n")
 
     result = scope.install(bundle)
@@ -196,8 +205,53 @@ def test_a_hooked_skill_script_changed_after_approval_is_parked_again(
     assert result.returncode == 0, text
     pending = output(scope.apm("approve", *scope.flags, "--pending"))
     assert "fmpkg" in pending, pending
-    for copies in _deployed(scope, "hs").values():
+    deployed = _deployed(scope, "hs")
+    assert sorted(deployed) == sorted(_HOOKED), deployed
+    for member, copies in deployed.items():
         for copy in copies:
             assert b"changed" not in copy.read_bytes(), copy
-    for copy in _deployed(scope, "hs").get("run.sh", []):
-        assert copy.read_bytes() == _SCRIPT, copy
+            assert copy.read_bytes() == approved[member], copy
+
+
+@_CELLS
+def test_with_the_gate_off_a_hooked_skill_deploys_its_whole_folder(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
+) -> None:
+    """Gate off: nothing waits; every file of both skill folders deploys with its bytes."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _bundle(world, tmp_path)
+    scope = _Scope(world, scope_name, _TARGETS[targets], gated=False)
+
+    result = scope.install(bundle)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert "Skipped packed bundle" not in text, text
+    for skill, members in (("hs", _HOOKED), ("ps", _PLAIN)):
+        deployed = _deployed(scope, skill)
+        assert sorted(deployed) == sorted(members), deployed
+        for member, copies in deployed.items():
+            for copy in copies:
+                assert copy.read_bytes() == (bundle / "skills" / skill / member).read_bytes()
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_bundle_listing_a_second_spelling_of_a_file_is_refused(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """A pack list naming one file two ways fails the integrity check: the install
+    exits non-zero and deploys nothing from the bundle."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _bundle(world, tmp_path)
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    files = lock["pack"]["bundle_files"]
+    files["skills//hs/run.sh"] = files["skills/hs/run.sh"]
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    scope = _Scope(world, scope_name, _TARGETS["claude-copilot"])
+
+    result = scope.install(bundle)
+
+    text = output(result)
+    assert result.returncode != 0, text
+    assert "Bundle integrity check failed" in text and "skills//hs/run.sh" in text, text
+    assert _deployed(scope, "hs") == {} and _deployed(scope, "ps") == {}, text
