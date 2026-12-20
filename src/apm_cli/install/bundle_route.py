@@ -195,6 +195,15 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     base = getattr(apm_package, "package_path", None)
     if base is None:
         return
+    # Only a local dependency can be a packed bundle: without one, the target
+    # resolution below (an apm.yml re-read) is never needed.
+    local_paths = [
+        dependency.local_path
+        for dependency in apm_package.get_apm_dependencies()
+        if getattr(dependency, "is_local", False) and dependency.local_path
+    ]
+    if not local_paths:
+        return
     global_ = is_user_scope(scope)
     try:
         _, names = bundle_targets(
@@ -208,10 +217,8 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
         return  # the pipeline names an unreadable manifest
     if not any(getattr(resolved, "name", None) == CLAUDE for resolved in names):
         return
-    for dependency in apm_package.get_apm_dependencies():
-        if not getattr(dependency, "is_local", False) or not dependency.local_path:
-            continue
-        path = Path(dependency.local_path).expanduser()
+    for local_path in local_paths:
+        path = Path(local_path).expanduser()
         path = (path if path.is_absolute() else Path(base) / path).resolve()
         info = _declared_bundle(path)
         if info is None:
