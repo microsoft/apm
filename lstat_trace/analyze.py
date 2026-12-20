@@ -30,7 +30,24 @@ def owner(k):
 
 
 a, pa = load(sys.argv[1]); b, pb = load(sys.argv[2]); l0, l1 = sys.argv[3], sys.argv[4]
-for fn in ("lstat", "stat", "realpath"):
+def mods(pat):
+    ms, imp = set(), {}
+    for f in sorted(glob.glob(pat)):
+        d = json.load(open(f))
+        ms |= set(d.get("modules", []))
+        for k, v in d.get("imports", {}).items():
+            imp.setdefault(k, v)
+    return ms, imp
+
+
+ma, ia = mods(sys.argv[1]); mb, ib = mods(sys.argv[2])
+print(f"== sys.modules at exit: {l0}={len(ma)} {l1}={len(mb)} DELTA={len(mb) - len(ma):+}")
+for m in sorted(mb - ma):
+    print(f"  +MODULE {m}  first imported by: {ib.get(m, '?')}")
+for m in sorted(ma - mb):
+    print(f"  -MODULE {m}  first imported by: {ia.get(m, '?')}")
+
+for fn in ("lstat", "stat", "realpath", "open"):
     A, B = a.get(fn, {}), b.get(fn, {})
     ta, tb = sum(v[0] for v in A.values()), sum(v[0] for v in B.values())
     print(f"== os.{fn}: {l0}={ta} ({pa} proc) {l1}={tb} ({pb} proc) DELTA={tb - ta:+}")
