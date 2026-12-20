@@ -370,11 +370,16 @@ class GitHubPackageDownloader:
     ) -> Path:
         """Return a persistent checkout using the canonical auth fallback."""
         from .git_auth_env import GitAuthEnvBuilder
+        from .host_backends import https_api_reference
 
+        cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
+        # The canonical remote is an https:// URL: its auth is resolved for the same
+        # HTTPS origin, never for an SSH dependency's port (#7253).
+        auth_ref = https_api_reference(dep_ref) if cache_remote == repository_url else dep_ref
         if (
             self.auth_resolver.uses_public_github_anonymous_first(
                 dep_ref.host or default_host(),
-                port=dep_ref.port,
+                port=auth_ref.port,
                 host_type=dep_ref.host_type,
             )
             is True
@@ -402,7 +407,7 @@ class GitHubPackageDownloader:
                 dep_ref.host or default_host(),
                 _checkout,
                 org=org,
-                port=dep_ref.port,
+                port=auth_ref.port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 unauth_first=True,
@@ -410,13 +415,12 @@ class GitHubPackageDownloader:
             )
 
         else:
-            cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
             checkout = cache.get_checkout(
                 cache_remote,
                 ref,
                 locked_sha=locked_sha,
                 env=self._cache_git_env(
-                    dep_ref,
+                    auth_ref,
                     remote_url=None if cache_remote == repository_url else cache_remote,
                 ),
                 sparse_paths=sparse_paths,

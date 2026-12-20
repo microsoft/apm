@@ -170,6 +170,17 @@ class DependencyReference(ProviderCoordinateMixin):
     subset_pairings: "SkillTargetSelection | None" = field(default=None, repr=False, compare=False)
 
     @property
+    def https_port(self) -> int | None:
+        """The port of this dependency's HTTPS API origin (#7253).
+
+        The declared port, except for a dependency declared over SSH: its port is
+        an SSH port and never names an HTTPS one, so its API origin keeps the
+        default HTTPS port. (A clone retried over HTTPS keeps the declared port,
+        as ``--allow-protocol-fallback`` documents, #786.)
+        """
+        return None if self.explicit_scheme == "ssh" else self.port
+
+    @property
     def source_reference(self) -> "DependencyReference":
         """Transport/cache coordinates without graph ownership redirection."""
         return replace(self, replacement=None) if self.replacement is not None else self
@@ -1941,7 +1952,8 @@ class DependencyReference(ProviderCoordinateMixin):
             return self.local_path
 
         host = self.host or default_host()
-        netloc = f"{host}:{self.port}" if self.port else host
+        # An https:// URL never carries an SSH dependency's port (#7253).
+        netloc = f"{host}:{self.https_port}" if self.https_port else host
         scheme = "http" if self.is_insecure else "https"
         if self.is_azure_devops():
             self.validate_provider_coordinates()

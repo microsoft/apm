@@ -59,6 +59,7 @@ from ..utils.path_security import (
     validate_path_segments,
 )
 from .github_rate_limit import GitHubThrottleError, raise_for_github_throttle
+from .host_backends import https_api_reference
 
 if TYPE_CHECKING:
     from ..models.dependency.reference import DependencyReference
@@ -171,7 +172,7 @@ def validate_virtual_package_exists(
             return (
                 downloader.auth_resolver.uses_public_github_anonymous_first(
                     host,
-                    port=dep_ref.port,
+                    port=dep_ref.https_port,
                     host_type=dep_ref.host_type,
                 )
                 is True
@@ -321,7 +322,8 @@ def _directory_exists_at_ref(
     from ..core.host_providers import github_api_base
 
     api_url = (
-        f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
+        f"{github_api_base(host, dep_ref.https_port)}/repos/{owner}/{repo}/contents/{encoded_path}"
+        f"?ref={encoded_ref}"
     )
 
     def _request(token: str | None, _git_env: dict[str, str]) -> bool:
@@ -356,7 +358,7 @@ def _directory_exists_at_ref(
         if (
             downloader.auth_resolver.uses_public_github_anonymous_first(
                 host,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 host_type=dep_ref.host_type,
             )
             is True
@@ -365,12 +367,12 @@ def _directory_exists_at_ref(
                 host,
                 _request,
                 org=owner,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 unauth_first=True,
             )
-        auth_ctx = downloader.auth_resolver.resolve_for_dep(dep_ref)
+        auth_ctx = downloader.auth_resolver.resolve_for_dep(https_api_reference(dep_ref))
         return _request(auth_ctx.token, auth_ctx.git_env)
     except GitHubThrottleError:
         raise
@@ -401,12 +403,15 @@ def _build_validation_attempts(
     if dep_ref.is_artifactory():
         return []
 
+    # The HTTPS attempts use the HTTPS origin; only the SSH attempt keeps an
+    # SSH dependency's port (#7253).
+    ssh_ref, dep_ref = dep_ref, https_api_reference(dep_ref)
     is_insecure: bool = bool(getattr(dep_ref, "is_insecure", False))
     is_ado: bool = dep_ref.is_azure_devops()
     host_info = (
         downloader.auth_resolver.classify_host(
             dep_ref.host,
-            port=dep_ref.port,
+            port=dep_ref.https_port,
             host_type=dep_ref.host_type,
         )
         if getattr(dep_ref, "host", None)
@@ -418,7 +423,7 @@ def _build_validation_attempts(
         and not is_insecure
         and downloader.auth_resolver.uses_public_github_anonymous_first(
             host_info.host,
-            port=dep_ref.port,
+            port=dep_ref.https_port,
             host_type=dep_ref.host_type,
         )
         is True
@@ -529,9 +534,9 @@ def _build_validation_attempts(
     if not is_insecure and _ssh_attempt_allowed(downloader):
         try:
             ssh_url = downloader._build_repo_url(
-                dep_ref.repo_url,
+                ssh_ref.repo_url,
                 use_ssh=True,
-                dep_ref=dep_ref,
+                dep_ref=ssh_ref,
             )
             ssh_env = dict(plain_env)
             ssh_env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=10"
@@ -600,7 +605,7 @@ def _ref_exists_via_ls_remote(
         not dep_ref.is_insecure
         and downloader.auth_resolver.uses_public_github_anonymous_first(
             host,
-            port=dep_ref.port,
+            port=dep_ref.https_port,
             host_type=dep_ref.host_type,
         )
         is True
@@ -637,7 +642,7 @@ def _ref_exists_via_ls_remote(
                 host,
                 _public_github_ref_probe,
                 org=org,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 unauth_first=True,
@@ -696,7 +701,7 @@ def _ref_exists_via_ls_remote(
                 dep_ref.host or "dev.azure.com",
                 _probe_ado,
                 org=dependency_repository_owner(dep_ref),
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 remote_url=primary_attempt.url,
