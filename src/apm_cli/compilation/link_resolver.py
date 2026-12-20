@@ -595,7 +595,7 @@ class UnifiedLinkResolver:
                 self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
                 return _REFUSED
             return potential_path if potential_path.is_file() else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop (< 3.13)
             return _REFUSED
 
     def _package_root_of(self, source_dir: Path) -> Path:
@@ -999,6 +999,27 @@ def validate_link_targets(
                 )
 
     return errors
+
+
+def primitive_link_errors(
+    primitive, resolver: UnifiedLinkResolver, single_file: bool
+) -> builtins.list[str]:
+    """The missing-link findings for *primitive*'s content, from its own directory.
+
+    A global instruction (no ``applyTo``) also renders through the single-file
+    inliner into ``.github/copilot-instructions.md``, which keeps a bare suffixed
+    link as written, so it is validated as single-file compile renders it (#7219).
+    """
+    from apm_cli.primitives.models import Instruction
+
+    global_instruction = isinstance(primitive, Instruction) and not primitive.apply_to
+    return validate_link_targets(
+        primitive.content,
+        primitive.file_path.parent,
+        resolver=resolver,
+        source_file=primitive.file_path,
+        single_file=single_file or global_instruction,
+    )
 
 
 def _is_explicit_path(path_part: str) -> bool:

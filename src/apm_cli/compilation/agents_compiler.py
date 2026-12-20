@@ -50,8 +50,8 @@ from .inventory import CompileInventory
 from .link_resolver import (
     UnifiedLinkResolver,
     instruction_link_inliner,
+    primitive_link_errors,
     resolve_markdown_links,
-    validate_link_targets,
 )
 from .managed_section import ManagedSectionError
 from .output_writer import output_error_message, refuse_unsafe_output
@@ -1392,14 +1392,7 @@ class AgentsCompiler:
 
             # Validate markdown links in each primitive's content using its own directory as base
             if hasattr(primitive, "content") and primitive.content:
-                primitive_dir = primitive.file_path.parent
-                link_errors = validate_link_targets(
-                    primitive.content,
-                    primitive_dir,
-                    resolver=resolver,
-                    source_file=primitive.file_path,
-                    single_file=single_file,
-                )
+                link_errors = primitive_link_errors(primitive, resolver, single_file)
                 if link_errors:
                     file_path = portable_relpath(primitive.file_path, self.source_dir)
 
