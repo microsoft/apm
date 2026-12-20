@@ -69,12 +69,12 @@ def check_executable_approval(
     # Executable authorization is bound to the resolver-owned dependency
     # identity. Package manifest metadata is display-only and must not become
     # an alternate security principal.
-    pkg_key = resolve_package_key(package_info, package_name)
-    candidate_keys = [pkg_key]
+    from apm_cli.install.bundle_trust_keys import package_trust_keys
 
-    name_blind = pkg_key.split("#", 1)[0]
-    if name_blind not in candidate_keys:
-        candidate_keys.append(name_blind)
+    pkg_key = resolve_package_key(package_info, package_name)
+    candidate_keys = list(
+        package_trust_keys(package_info, package_name, getattr(ctx, "project_root", None))
+    )
 
     from apm_cli.security.trust import hooks_package_admissible
 

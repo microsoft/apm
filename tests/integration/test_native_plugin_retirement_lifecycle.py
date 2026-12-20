@@ -103,11 +103,14 @@ def _revoke(world: World) -> None:
     manifest = world.project / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     identities = (_spec(world, _PLUGIN), _PLUGIN, f"{ORG}/{_PLUGIN}")
+    dropped = []
     for store in ("allow", "deny"):
         entries = (data.get("executables") or {}).get(store) or {}
         for entry in list(entries):
             if any(entry == i or entry.startswith(f"{i}#") for i in identities):
                 del entries[entry]
+                dropped.append(entry)
+    assert dropped, f"no approval of {_PLUGIN} to revoke in {data.get('executables')}"
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
