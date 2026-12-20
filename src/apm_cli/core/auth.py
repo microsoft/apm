@@ -44,6 +44,7 @@ from apm_cli.core.auth_chain import (  # AdoAuthChainExhaustedError: re-exported
     AdoAuthChainExhaustedError,  # noqa: F401
     AuthAttemptLog,
     HelperCredentialCache,
+    anonymous_git_env,
     authorization_headers,
     helper_cache_key,
     run_ado_chain,
@@ -1859,11 +1860,12 @@ class AuthResolver:
     ) -> dict[str, str]:
         """Build the canonical noninteractive Git environment for one remote.
 
-        Host and transport policy belongs to the provider registry. This method
-        only applies that selected policy to the resolved context, keeping
-        marketplace and dependency consumers from branching on transport.
+        The provider registry owns host and transport policy; this method applies
+        it to the resolved context so consumers never branch on transport.
         """
         policy = git_transport_policy(ctx.host_info.kind, remote_url)
+        if policy.isolate_home:
+            return anonymous_git_env(self, base_env)
         base_env = self.hardened_git_base_env() if base_env is None else dict(base_env)
         if policy.use_resolved_credentials:
             env = self.git_env_for_context(ctx, base_env=base_env)
@@ -1886,7 +1888,7 @@ class AuthResolver:
                     env[name] = caller_env[name]
         if not policy.use_resolved_credentials and not policy.suppress_credential_helpers:
             self._append_git_config(env, "http.extraheader", "")
-        self._clear_platform_token_env(env, remove=True, isolate_home=policy.isolate_home)
+        self._clear_platform_token_env(env, remove=True)
         if policy.reject_https_downgrade:
             from ..utils.git_env import validate_git_url_rewrite_safety
 
@@ -1900,6 +1902,8 @@ class AuthResolver:
     ) -> dict[str, str]:
         """Build a header-free Git environment that retains native helpers."""
         policy = git_transport_policy(host_info.kind, remote_url)
+        if policy.isolate_home:
+            return anonymous_git_env(self, None)
         env = self.build_noninteractive_git_env(
             base_env=self.hardened_git_base_env(),
             host_kind=host_info.kind,
@@ -1914,7 +1918,7 @@ class AuthResolver:
                 if name in caller_env:
                     env[name] = caller_env[name]
             self._append_git_config(env, "http.extraheader", "")
-        self._clear_platform_token_env(env, remove=True, isolate_home=policy.isolate_home)
+        self._clear_platform_token_env(env, remove=True)
         if policy.reject_https_downgrade:
             from ..utils.git_env import validate_git_url_rewrite_safety
 
@@ -1931,16 +1935,12 @@ class AuthResolver:
         return env
 
     @staticmethod
-    def _clear_platform_token_env(env: dict, *, remove: bool = False, isolate_home=False) -> None:
+    def _clear_platform_token_env(env: dict, *, remove: bool = False) -> None:
         """Scrub raw platform token sources before spawning git (empty values mask
         them in GitPython overlays; complete environments may remove them)."""
         from apm_cli.utils.git_env import clear_git_platform_token_env
 
         clear_git_platform_token_env(env, remove=remove)
-        if isolate_home:  # an origin declared by an ssh:// source (#7253)
-            from .ssh_origins import isolate_home as _isolate
-
-            _isolate(env)
 
     @staticmethod
     def _clear_git_auth_env(env: dict) -> None:

@@ -164,6 +164,57 @@ _FENCE_EDGES: tuple[tuple[str, str, str], ...] = (
         "parse_marketplace_source",
         "note_ssh_origin",
     ),
+    # The transport plan marks the attempts; every consumer of a marked attempt
+    # builds the one anonymous environment (G2).
+    ("src/apm_cli/deps/transport_selection.py", "TransportSelector.select", "_fence_ssh_port"),
+    ("src/apm_cli/core/auth_chain.py", "attempt_git_env", "anonymous_git_env"),
+    ("src/apm_cli/core/auth.py", "AuthResolver.git_env_for_remote", "anonymous_git_env"),
+    (
+        "src/apm_cli/core/auth.py",
+        "AuthResolver.build_native_git_credential_env",
+        "anonymous_git_env",
+    ),
+    ("src/apm_cli/deps/clone_engine.py", "CloneEngine.execute", "anonymous_git_env"),
+    (
+        "src/apm_cli/deps/git_reference_resolver.py",
+        "GitReferenceResolver._listing_git_env",
+        "anonymous_git_env",
+    ),
+    (
+        "src/apm_cli/deps/github_downloader_validation.py",
+        "_build_validation_attempts",
+        "anonymous_git_env",
+    ),
+    ("src/apm_cli/install/validation.py", "_validate_ado_git_package", "attempt_git_env"),
+    ("src/apm_cli/install/helpers/ref_reuse.py", "maybe_resolve_git_semver", "anonymous_git_env"),
+    (
+        "src/apm_cli/marketplace/ref_resolver.py",
+        "RefResolver._git_url_and_env",
+        "anonymous_git_env",
+    ),
+)
+# The anonymous attempt and environment themselves (F2: shape, not mentions).
+_OWNER_SHAPES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "src/apm_cli/deps/transport_selection.py",
+        "_fence_ssh_port",
+        ("ssh_derived_https_port(dep_ref)", "use_token=False, anonymous=True"),
+    ),
+    (
+        "src/apm_cli/core/auth_chain.py",
+        "attempt_git_env",
+        ("anonymous_git_env(resolver, None)", "resolver.git_env_for_remote(ctx, remote_url)"),
+    ),
+    (
+        "src/apm_cli/core/auth_chain.py",
+        "anonymous_git_env",
+        (
+            "suppress_credential_helpers=True",
+            "_clear_platform_token_env(env, remove=True)",
+            "'http.extraheader', ''",
+            "isolate_home(env)",
+        ),
+    ),
 )
 
 
@@ -207,6 +258,21 @@ def _check_ssh_port_anonymous(provider: FactsProvider) -> tuple[Violation, ...]:
                 line=getattr(function, "lineno", 1),
             )
         )
+    for path, qualname, needles in _OWNER_SHAPES:
+        index = provider.tree_index(path)
+        function = None if index is None else index.function(qualname)
+        text = "" if function is None else ast.unparse(function)
+        missing = [needle for needle in needles if needle not in text]
+        if missing:
+            findings.append(
+                violation(
+                    _ANONYMOUS_RULE_ID,
+                    path,
+                    f"{qualname} must keep {missing[0]!r}: the anonymous attempt sends "
+                    "nothing configured for the host",
+                    line=getattr(function, "lineno", 1),
+                )
+            )
     return tuple(findings)
 
 

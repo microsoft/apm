@@ -599,6 +599,10 @@ class GitReferenceResolver:
             clear_git_auth_env(ls_env)
             ls_env.pop("GIT_ASKPASS", None)
             return ls_env
+        if transport_attempt.anonymous:
+            from ..core.auth_chain import anonymous_git_env
+
+            return anonymous_git_env(host.auth_resolver, None)
         if dep_token and transport_attempt.use_token:
             return self._token_git_env(dep_ref, dep_token, dep_auth_ctx)
         if dep_ref.is_azure_devops():

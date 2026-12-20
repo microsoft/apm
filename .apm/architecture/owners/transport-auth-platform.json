@@ -71,6 +71,7 @@
         "src/apm_cli/core/credential_handle.py",
         "src/apm_cli/core/host_providers.py",
         "src/apm_cli/core/listing_route.py",
+        "src/apm_cli/core/ssh_origins.py",
         "src/apm_cli/core/token_manager.py",
         "src/apm_cli/deps/artifactory_orchestrator.py",
         "src/apm_cli/drift.py",

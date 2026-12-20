@@ -129,6 +129,29 @@ def initial_transport_scheme(
     return "ssh" if cli_pref == ProtocolPreference.SSH else "https"
 
 
+_FALLBACK_NOTICES: set[str] = set()
+_FALLBACK_NOTICES_LOCK = threading.Lock()
+
+
+def first_fallback_notice(message: str) -> bool:
+    """True the first time this run reaches a protocol fallback notice.
+
+    The one emission owner: a dependency resolved and then downloaded walks its
+    transport plan twice, and the user sees the notice once per run.
+    """
+    with _FALLBACK_NOTICES_LOCK:
+        if message in _FALLBACK_NOTICES:
+            return False
+        _FALLBACK_NOTICES.add(message)
+        return True
+
+
+def forget_fallback_notices() -> None:
+    """Start a new run's notice record (tests run many installs per process)."""
+    with _FALLBACK_NOTICES_LOCK:
+        _FALLBACK_NOTICES.clear()
+
+
 def fallback_port_warning(
     dep_ref: DependencyReference | None,
     plan: TransportPlan,

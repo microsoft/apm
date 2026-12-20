@@ -412,18 +412,31 @@ def ssh_origin_fence(
     return True, operation(None, anonymous_git_env(resolver, base_env))
 
 
+def attempt_git_env(
+    resolver: AuthResolver, attempt: Any, ctx: Any, remote_url: str
+) -> dict[str, str]:
+    """The Git environment of one transport-plan attempt (anonymous when it is marked so)."""
+    if getattr(attempt, "anonymous", False):
+        return anonymous_git_env(resolver, None)
+    return resolver.git_env_for_remote(ctx, remote_url)
+
+
 def anonymous_git_env(resolver: AuthResolver, base_env: dict[str, str] | None) -> dict[str, str]:
     """The one Git environment for a request that carries nothing configured (#7253).
 
     No token or header, no credential helper, no platform token variable, and an
     empty HOME so libcurl reads no ``~/.netrc``.
     """
+    from apm_cli.core.ssh_origins import isolate_home
+
     env = resolver.build_noninteractive_git_env(
         base_env=resolver.hardened_git_base_env() if base_env is None else dict(base_env),
         preserve_config_isolation=True,
         suppress_credential_helpers=True,
     )
-    resolver._clear_platform_token_env(env, remove=True, isolate_home=True)
+    resolver._clear_platform_token_env(env, remove=True)
+    resolver._append_git_config(env, "http.extraheader", "")
+    isolate_home(env)
     return env
 
 

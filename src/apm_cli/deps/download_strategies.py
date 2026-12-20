@@ -25,7 +25,7 @@ import requests
 
 from ..cache.url_normalize import normalize_repo_url
 from ..core.auth import AuthResolver, HostInfo
-from ..core.auth_chain import AdoAuthChainExhaustedError
+from ..core.auth_chain import AdoAuthChainExhaustedError, anonymous_git_env
 from ..core.auth_outcome import AuthAttemptFailed
 from ..core.host_providers import github_api_base, url_authority
 from ..models.apm_package import DependencyReference
@@ -56,8 +56,12 @@ from .git_file_transport import (
     GitSparseFileTransport,
 )
 from .github_rate_limit import GitHubThrottleError, github_throttle_error
-from .host_backends import backend_for, https_api_reference, ssh_derived_https_port
-from .transport_selection import fallback_port_warning, initial_transport_scheme
+from .host_backends import backend_for, https_api_reference
+from .transport_selection import (
+    fallback_port_warning,
+    first_fallback_notice,
+    initial_transport_scheme,
+)
 
 # ---------------------------------------------------------------------------
 # Module-level debug helper (mirrors the one in github_downloader so that
@@ -1028,7 +1032,7 @@ class DownloadDelegate:
             )
             effective_url = attempt.effective_url or requested_url
             # An HTTPS attempt carrying the SSH port goes anonymously (#7253).
-            anonymous = attempt.scheme == "https" and ssh_derived_https_port(dep_ref)
+            anonymous = attempt.anonymous
             attempt_ctx = (
                 None
                 if anonymous
@@ -1047,9 +1051,7 @@ class DownloadDelegate:
             if attempt_ctx is not None:
                 rest_token = attempt_ctx.token
             git_env = (
-                self._host._build_noninteractive_git_env(
-                    preserve_config_isolation=True, suppress_credential_helpers=True
-                )
+                anonymous_git_env(resolver, None)
                 if anonymous
                 else (
                     resolver.git_env_for_remote(attempt_ctx, effective_url)
@@ -1064,13 +1066,12 @@ class DownloadDelegate:
                 and previous_attempt is not None
                 and previous_attempt.scheme != attempt.scheme
             ):
-                _rich_warning(
-                    redact_git_diagnostic(
-                        f"Protocol fallback: {previous_attempt.label} GitLab sparse fetch of "
-                        f"{project_path} failed; retrying with {attempt.label}."
-                    ),
-                    symbol="warning",
+                notice = redact_git_diagnostic(
+                    f"Protocol fallback: {previous_attempt.label} GitLab sparse fetch of "
+                    f"{project_path} failed; retrying with {attempt.label}."
                 )
+                if first_fallback_notice(notice):
+                    _rich_warning(notice, symbol="warning")
             try:
                 content = self._download_gitlab_file_via_git(
                     dep_ref,

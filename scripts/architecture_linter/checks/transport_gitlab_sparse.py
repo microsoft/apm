@@ -105,11 +105,8 @@ def _top_index(index: TreeIndex, function: ast.FunctionDef, node: ast.AST) -> in
     return -1
 
 
-_ANONYMOUS = "attempt.scheme == 'https' and ssh_derived_https_port(dep_ref)"
-_ANONYMOUS_ENV = (
-    "self._host._build_noninteractive_git_env(preserve_config_isolation=True, "
-    "suppress_credential_helpers=True)"
-)
+_ANONYMOUS = "attempt.anonymous"
+_ANONYMOUS_ENV = "anonymous_git_env(resolver, None)"
 
 
 def _anonymous_attempt(index: TreeIndex, method: ast.FunctionDef) -> bool:
