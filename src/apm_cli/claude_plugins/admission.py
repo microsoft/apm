@@ -952,28 +952,68 @@ def refuse_owned_bundle_servers(ctx: Any, package_info: Any) -> None:
     bundle = detect_local_bundle(Path(install_path)) if (names or lsp) else None
     if bundle is None:
         return
+    key = package_info.dependency_ref.get_unique_key()
+    refuse_bundle_server_owners(
+        lockfile,
+        mcp_names=names,
+        lsp=lsp,
+        recorded=[key] if lockfile.get_dependency(key) is not None else [],
+        package_name=package.name,
+        package_dir=Path(install_path),
+        package_id=bundle.package_id,
+    )
+
+
+def refuse_bundle_server_owners(
+    lockfile: Any,
+    *,
+    mcp_names: Any,
+    lsp: list[Any],
+    recorded: list[str],
+    package_name: str,
+    package_dir: Path,
+    package_id: str,
+    inventory: tuple[Path, Path] | None = None,
+) -> None:
+    """The one identity rule for a local bundle's MCP and LSP server names (#7232).
+
+    A bundle the scope already declares (its *recorded* lock keys) owns the servers it
+    recorded; any other is the bundle an earlier loose install recorded under the loose
+    route's identity, its package id, so its own servers never conflict. *inventory*
+    (modules dir, lock dir) also holds names another locked package declares while its
+    servers are not yet live (QL 07:04).
+    """
     from apm_cli.install.lsp.integration import (
+        declared_lsp_owners,
         package_lsp_owner,
         refuse_bundle_lsp_owner_conflicts,
     )
     from apm_cli.install.mcp.ownership import refuse_mcp_owner_conflicts
-    from apm_cli.integration.mcp_config_view import bundle_mcp_owner_token, mcp_package_owner
+    from apm_cli.integration.mcp_config_view import (
+        bundle_mcp_owner_token,
+        mcp_package_owner,
+        recorded_declaration_fingerprints,
+    )
 
-    key = package_info.dependency_ref.get_unique_key()
-    recorded = lockfile.get_dependency(key) is not None
-    owner = mcp_package_owner(package.name, package_dir=Path(install_path))
-    # Not yet declared, the bundle is the one an earlier loose install recorded under
-    # the loose route's identity (its package id), so its own servers never conflict.
-    loose = bundle.package_id
-    refuse_mcp_owner_conflicts(
-        lockfile, names, owner if recorded else bundle_mcp_owner_token(loose)
+    token = (
+        mcp_package_owner(package_name, package_dir=package_dir)
+        if recorded
+        else bundle_mcp_owner_token(package_id)
     )
-    own_lsp = package_lsp_owner(key)
-    refuse_bundle_lsp_owner_conflicts(
-        lockfile,
-        [dep for dep in lsp if lockfile.lsp_config_provenance.get(dep.name) != own_lsp],
-        loose,
-    )
+    if inventory is None:
+        refuse_mcp_owner_conflicts(lockfile, mcp_names, token)
+    else:
+        own = recorded_declaration_fingerprints(lockfile, recorded, *inventory)
+        refuse_mcp_owner_conflicts(lockfile, mcp_names, token, own_parked=own)
+    owners = {package_lsp_owner(key) for key in recorded}
+    rest = [dep for dep in lsp if lockfile.lsp_config_provenance.get(dep.name) not in owners]
+    if inventory is None or not lsp:
+        refuse_bundle_lsp_owner_conflicts(lockfile, rest, package_id)
+        return
+    from apm_cli.deps.lockfile import get_lockfile_path
+
+    declared = declared_lsp_owners(inventory[0], get_lockfile_path(inventory[1]), recorded)
+    refuse_bundle_lsp_owner_conflicts(lockfile, rest, package_id, declared=declared)
 
 
 def queue_native_claude(
