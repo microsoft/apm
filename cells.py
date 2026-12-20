@@ -631,7 +631,9 @@ def _remedies(out):
 _LOCK_ROW_KEYS = ("content_hash:", "fingerprint:")
 
 
-def _repack_world(w, b, change=False):
+def _repack_world(w, b, change=False, scope="project"):
+    """Producer packs; consumer installs it (project, or -g from ~); the producer re-packs (identical, or 1 byte
+    changed). Returns (bundle, first-install rc, cwd, root, install-args prefix)."""
     import time as _t
     prod = w.root / "producer"
     w.write("apm.yml", "name: producer\nversion: 1.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
@@ -641,100 +643,119 @@ def _repack_world(w, b, change=False):
     w.run(b, "install", cwd=prod)
     w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
     bundle = w.root / "dist/producer-1.0.0"
-    w.write("apm.yml", "name: cons\nversion: 1.0.0\ntargets: [claude, copilot]\n")
-    r0 = w.run(b, "install", str(bundle))
+    if scope == "project":
+        w.write("apm.yml", "name: cons\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+        cwd, root, pre = w.proj, w.proj, ("install",)
+    else:
+        home = w.root / "home"
+        (home / ".claude").mkdir(parents=True, exist_ok=True)
+        w.own()
+        cwd, root, pre = home, home, ("install", "-g")
+    r0 = w.run(b, *pre, str(bundle), cwd=cwd)
     _t.sleep(1.1)
     if change:
         w.write(".apm/skills/s0/SKILL.md", "---\nname: s0\ndescription: s0\n---\nskill 0!\n", prod)
         w.run(b, "install", cwd=prod)
     w.rm_in(w.root / "dist")
     w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
-    return bundle, r0.rc
+    return bundle, r0.rc, cwd, root, pre
 
 
-def _refusals(w, b, bundle):
-    """#7375 bar: frozen rc 1 before any write, [x] naming the bundle + apm.lock.yaml, exactly ONE remedy (any scoped
-    'apm install ...' form that converges verbatim, QL 22:26), ASCII, no duplicate lines; audit --ci non-zero, ONE
-    finding naming the bundle, remedy text identical to frozen's (I3)."""
+_SNAP_SKIP_G = (".cache",)
+
+
+def _snap(root, scope):
+    return snapshot(root, SKIP) if scope == "project" else snapshot(root, _SNAP_SKIP_G)
+
+
+def _refusals(w, b, bundle, scope, cwd, root, pre):
+    """#7375 bar (QL 22:26): frozen rc 1 before any write, [x] naming the bundle + apm.lock.yaml, exactly ONE remedy
+    (any scoped 'apm install ...' form; at user scope it must carry -g), ASCII, no duplicate lines; audit --ci
+    non-zero with ONE finding for the bundle and remedy text IDENTICAL to frozen's (I3). Audit has no user-scope
+    mode, so the audit checks are N/A at -g."""
     names = (str(bundle), "producer-1.0.0")
-    s0 = snapshot(w.proj, SKIP)
-    fr = w.run(b, "install", "--frozen")
-    fr_wrote = diff(s0, snapshot(w.proj, SKIP))
-    au = w.run(b, "audit", "--ci")
+    s0 = _snap(root, scope)
+    fr = w.run(b, *pre, "--frozen", cwd=cwd)
+    fr_wrote = diff(s0, _snap(root, scope))
     fr_lines = [l.strip() for l in fr.out.splitlines() if l.strip()]
-    fr_x = [l for l in fr_lines if any(n in l for n in names)]
     fr_cmds = sorted(set(printed_commands(fr.out)) - {"apm compile"})
     fr_rem = _remedies(fr.out)
-    au_rows = [l for l in au.out.splitlines() if "[x]" in l and any(n in l for n in names)]
-    au_rem = _remedies(au.out)
     checks = {
         "frozen-rc1": fr.rc == 1,
         "frozen-before-any-write": not fr_wrote,
-        "frozen-names-bundle+lock": bool(fr_x) and "apm.lock.yaml" in fr.out,
-        "frozen-one-remedy": len(fr_cmds) == 1 and fr_cmds[0].startswith("apm install") and len(set(fr_rem)) == 1,  # any scoped form (QL 22:26)
+        "frozen-names-bundle+lock": any(any(n in l for n in names) for l in fr_lines) and "apm.lock.yaml" in fr.out,
+        "frozen-one-remedy": len(fr_cmds) == 1 and fr_cmds[0].startswith("apm install") and len(set(fr_rem)) == 1,
         "frozen-ascii": all(ord(ch) < 128 for ch in fr.out),
         "frozen-no-dup-lines": len(fr_lines) == len(set(fr_lines)),
-        "audit-nonzero": au.rc != 0,
-        "audit-one-finding": len(au_rows) == 1,
-        "audit-remedy-equal(I3)": len(set(au_rem)) == 1 and set(au_rem) == set(fr_rem),  # identical text across both commands
     }
-    return checks, {"frozen_cmds": fr_cmds, "frozen_remedy": fr_rem, "audit_remedy": au_rem, "audit_rows": len(au_rows),
-                    "frozen_wrote": fr_wrote[:2]}, (fr_cmds or [""])[0]
+    info = {"frozen_cmds": fr_cmds, "frozen_remedy": fr_rem, "frozen_wrote": fr_wrote[:2]}
+    if scope == "project":
+        au = w.run(b, "audit", "--ci", cwd=cwd)
+        au_rows = [l for l in au.out.splitlines() if "[x]" in l and any(n in l for n in names)]
+        au_rem = _remedies(au.out)
+        checks.update({"audit-nonzero": au.rc != 0, "audit-one-finding": len(au_rows) == 1,
+                       "audit-remedy-equal(I3)": len(set(au_rem)) == 1 and set(au_rem) == set(fr_rem)})
+        info.update({"audit_remedy": au_rem, "audit_rows": len(au_rows)})
+    else:
+        checks["remedy-carries-g"] = bool(fr_cmds) and "-g" in hint_argv(fr_cmds[0])
+        info["audit"] = "N/A at user scope (audit has no -g mode)"
+    return checks, info, (fr_cmds or [""])[0]
 
 
-def _changed_set(w, before_raw, before_text):
-    """Paths changed + for the consumer lock, the KEYS of changed lines (allowed: content_hash / fingerprint)."""
-    d = diff(before_raw, snapshot(w.proj, SKIP))
+def _changed_set(root, scope, before_raw, before_text, lock_rel):
+    d = diff(before_raw, _snap(root, scope))
     paths = sorted({x.split(":")[0] for x in d})
-    now = (w.proj / "apm.lock.yaml").read_text().splitlines()
     import difflib
+    now = (root / lock_rel).read_text().splitlines() if (root / lock_rel).exists() else []
     keys = sorted({l[1:].strip().split(" ")[0] for l in difflib.unified_diff(before_text, now, lineterm="", n=0)
                    if l[:1] in "+-" and l[:3] not in ("+++", "---")})
     return paths, keys
 
 
-def _allowed(paths, keys):
-    bundle_locks = [p for p in paths if p != "apm.lock.yaml" and p.endswith("/apm.lock.yaml") and "producer" in p]
-    other = [p for p in paths if p != "apm.lock.yaml" and p not in bundle_locks]
+def _allowed(paths, keys, lock_rel):
+    bundle_locks = [p for p in paths if p != lock_rel and p.endswith("/apm.lock.yaml") and "producer" in p]
+    other = [p for p in paths if p != lock_rel and p not in bundle_locks]
     return not other and all(k in _LOCK_ROW_KEYS for k in keys), other
 
 
-def _converged(w, b):
+def _converged(w, b, scope, cwd, root, pre):
     rows, ok = [], True
-    for name, args in (("frozen", ("install", "--frozen")), ("audit", ("audit", "--ci")), ("rerun", ("install",))):
-        s1 = snapshot(w.proj, SKIP)
-        r = w.run(b, *args)
-        d = diff(s1, snapshot(w.proj, SKIP))
+    legs = [("frozen", (*pre, "--frozen"))] + ([("audit", ("audit", "--ci"))] if scope == "project" else []) + [("rerun", pre)]
+    for name, args in legs:
+        s1 = _snap(root, scope)
+        r = w.run(b, *args, cwd=cwd)
+        d = diff(s1, _snap(root, scope))
         ok = ok and r.rc == 0 and not d
         rows.append(f"{name} rc={r.rc} changed={d[:2]}")
     return ok, rows
 
 
-def d9_repack_identical(b):
-    """#7375 bar (QL D14 via VER): identical re-pack -> honest refusal, verbatim remedy rewrites only the bundle's
-    lock row values + its deployed lock copy, then converged; a plain install behaves exactly like the remedy."""
+def _repack_identical_scope(b, scope):
     out, ok, sets = [], True, {}
+    lock_rel = "apm.lock.yaml" if scope == "project" else ".apm/apm.lock.yaml"
     for leg in ("remedy", "plain"):
         with World("rpk") as w:
-            bundle, r0 = _repack_world(w, b)
-            checks, info, remedy = _refusals(w, b, bundle)
+            bundle, r0, cwd, root, pre = _repack_world(w, b, scope=scope)
+            checks, info, remedy = _refusals(w, b, bundle, scope, cwd, root, pre)
             if leg == "remedy":
                 ok = ok and r0 == 0 and all(checks.values())
-                out.append("refusal: " + " ".join(f"{k}={v}" for k, v in checks.items()) +
-                           f" | frozen-cmds={info['frozen_cmds']} remedy={info['frozen_remedy'][:1]} audit-remedy={info['audit_remedy'][:2]}")
-            raw0, txt0 = snapshot(w.proj, SKIP), (w.proj / "apm.lock.yaml").read_text().splitlines()
-            r = w.run(b, *hint_argv(remedy)) if (leg == "remedy" and remedy) else w.run(b, "install")
-            paths, keys = _changed_set(w, raw0, txt0)
-            allowed, other = _allowed(paths, keys)
-            conv, rows = _converged(w, b)
+                out.append(f"[{scope}] refusal: " + " ".join(f"{k}={v}" for k, v in checks.items()) +
+                           f" | cmds={info['frozen_cmds']} remedy={info['frozen_remedy'][:1]}" +
+                           (f" audit-remedy={info['audit_remedy'][:2]}" if scope == "project" else f" audit={info['audit']}"))
+            raw0 = _snap(root, scope)
+            txt0 = (root / lock_rel).read_text().splitlines() if (root / lock_rel).exists() else []
+            r = w.run(b, *hint_argv(remedy), cwd=cwd) if (leg == "remedy" and remedy) else w.run(b, *pre, cwd=cwd)
+            paths, keys = _changed_set(root, scope, raw0, txt0, lock_rel)
+            allowed, other = _allowed(paths, keys, lock_rel)
+            conv, rows = _converged(w, b, scope, cwd, root, pre)
             sets[leg] = (paths, keys)
             ok = ok and r.rc == 0 and allowed and conv
-            out.append(f"{leg} leg ('{remedy if leg == 'remedy' else 'apm install'}'): rc={r.rc} changed={paths} lock-keys={keys} "
-                       f"only-allowed={allowed}{' other=' + str(other) if other else ''} then {'; '.join(rows)}")
+            out.append(f"[{scope}] {leg} leg ('{remedy if leg == 'remedy' else ' '.join(('apm',) + pre)}'): rc={r.rc} changed={paths} "
+                       f"lock-keys={keys} only-allowed={allowed}{' other=' + str(other) if other else ''} then {'; '.join(rows)}")
     same = sets.get("remedy") == sets.get("plain")
     ok = ok and same
-    out.append(f"plain install == remedy changed-set: {same}")
-    return ok, "-", "identical re-pack: " + " || ".join(out)
+    out.append(f"[{scope}] plain == remedy changed-set: {same}")
+    return ok, out
 
 
 def _samepack(fn):
@@ -747,19 +768,33 @@ def _samepack(fn):
     return cell
 
 
+def d9_repack_identical(b):
+    """#7375 bar (QL D14 + 22:26 via VER), project and user scope: identical re-pack -> honest refusal; the verbatim
+    remedy rewrites only the lock's content_hash/fingerprint + the bundle's lock copies, then converged; a plain
+    install behaves exactly like the remedy."""
+    ok_p, out_p = _repack_identical_scope(b, "project")
+    ok_g, out_g = _repack_identical_scope(b, "-g")
+    return ok_p and ok_g, "-", "identical re-pack: " + " || ".join(out_p + out_g)
+
+
 def d9_repack_changed(b):
-    """Negative control (#7375 bar): a 1-byte change re-packed -> the same refusal shape (frozen rc 1 before any
-    write, audit non-zero, equal remedy), and the change is visible in the deployed skill after the verbatim remedy."""
-    with World("rpc") as w:
-        bundle, r0 = _repack_world(w, b, change=True)
-        checks, info, remedy = _refusals(w, b, bundle)
-        shape = all(checks[k] for k in ("frozen-rc1", "frozen-before-any-write", "audit-nonzero", "audit-remedy-equal(I3)"))
-        r = w.run(b, *hint_argv(remedy)) if remedy else None
-        picked = [str(p.relative_to(w.proj)) for p in w.proj.rglob("SKILL.md")
-                  if "s0" in p.parts and b"skill 0!" in p.read_bytes() and "apm_modules" not in p.parts]
-        ok = r0 == 0 and shape and r is not None and r.rc == 0 and bool(picked)
-        return ok, f"{r.rc if r else '-'}", ("1-byte change re-packed: " + " ".join(f"{k}={v}" for k, v in checks.items()) +
-                                           f" | remedy='{remedy}' rc={r.rc if r else '-'} deployed new byte={picked[:2]}")
+    """Negative control (#7375 bar), project and user scope: a 1-byte change re-packed -> the same refusal shape, and
+    the change is visible in the deployed skill after the verbatim remedy."""
+    rows, ok = [], True
+    for scope in ("project", "-g"):
+        with World("rpc") as w:
+            bundle, r0, cwd, root, pre = _repack_world(w, b, change=True, scope=scope)
+            checks, info, remedy = _refusals(w, b, bundle, scope, cwd, root, pre)
+            need = ("frozen-rc1", "frozen-before-any-write") + (("audit-nonzero", "audit-remedy-equal(I3)") if scope == "project" else ("remedy-carries-g",))
+            shape = all(checks[k] for k in need)
+            r = w.run(b, *hint_argv(remedy), cwd=cwd) if remedy else None
+            picked = [str(p.relative_to(root)) for p in root.rglob("SKILL.md")
+                      if "s0" in p.parts and b"skill 0!" in p.read_bytes() and "apm_modules" not in p.parts]
+            good = r0 == 0 and shape and r is not None and r.rc == 0 and bool(picked)
+            ok = ok and good
+            rows.append(f"[{scope}] " + " ".join(f"{k}={v}" for k, v in checks.items()) +
+                        f" | remedy='{remedy}' rc={r.rc if r else '-'} deployed new byte={picked[:2]}")
+    return ok, "-", "1-byte change re-packed: " + " || ".join(rows)
 
 
 def f1_hint(b):
