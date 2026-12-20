@@ -694,13 +694,13 @@ def test_a_waiting_native_plugin_skill_keeps_waiting_when_its_script_changes(
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_waiting_native_plugin_skill_keeps_its_decision_on_a_frozen_reinstall(
+def test_a_waiting_native_plugin_keeps_its_decision_on_a_frozen_reinstall(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
 ) -> None:
-    """#7186 with #7197: a frozen re-install judges the locked row of a native plugin
-    whose skill waits for the package trust again and reaches the recorded decision:
-    it exits 0, the plugin stays unregistered and the lock keeps its bytes. ``apm
-    audit --ci`` reaches the same decision at project scope."""
+    """#7186 with #7197: a frozen re-install judges again the locked row of a native
+    plugin that waits for the package trust (its only executable) and reaches the
+    recorded decision: it exits 0, the plugin stays unregistered and the lock keeps its
+    bytes. ``apm audit --ci`` reaches the same decision at project scope."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = _frontmatter_hooked(scope.world)
     _gated(scope)
