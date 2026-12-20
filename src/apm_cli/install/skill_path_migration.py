@@ -528,6 +528,15 @@ def run_skill_path_migration(ctx: Any) -> None:
                 _warn_kept(folder, LINKED_REASON)
     detected = [p for p in detected if _legacy_folder(p.src_path, roots) not in linked]
     unrecorded = [p for p in unrecorded if _legacy_folder(p.src_path, roots) not in linked]
+    if user_scope:
+        # A folder holding a user's file stays whole on every install route (#6254).
+        linked.update(
+            keep_user_legacy_folders(
+                (plan.src_path for plan in (*detected, *unrecorded)), ctx.project_root
+            )
+        )
+        detected = [p for p in detected if _legacy_folder(p.src_path, roots) not in linked]
+        unrecorded = [p for p in unrecorded if _legacy_folder(p.src_path, roots) not in linked]
     # A recorded legacy directory still on disk is stale for the cleanup phase,
     # which already removed or kept it member by member: never decide it twice.
     # A recorded file the cleanup phase kept (edited, or not proven APM's) was
@@ -743,25 +752,11 @@ def _folder_kept_reason(
     """Why the legacy *folder* must stay, or None when every condition holds."""
     from apm_cli.utils.content_hash import compute_file_hash
 
-    folder_abs = home / folder
-    if not os.path.lexists(folder_abs):
+    if not os.path.lexists(home / folder):
         return None  # nothing on disk: only the lockfile row moves
-    linked = _link_reason(home, folder_abs)
-    if linked is not None:
-        return linked
-    legacy_root = next((old for old, _new in roots if folder.startswith(f"{old}/")), None)
-    try:
-        if legacy_root is None:
-            raise PathTraversalError(folder)
-        ensure_path_within(folder_abs, home / legacy_root)
-    except PathTraversalError:
-        return OUTSIDE_ROOT_REASON
-    recorded = {plan.src_path for plan in members}
-    if any(
-        path not in recorded and not any(path.startswith(f"{r}/") for r in recorded)
-        for path in _files_below(folder_abs, home)
-    ):
-        return EXTRA_FILES_REASON
+    shape = _folder_shape_reason(folder, {plan.src_path for plan in members}, home, roots)
+    if shape is not None:
+        return shape
     for plan in members:
         src = home / plan.src_path
         pairs = (
@@ -785,6 +780,54 @@ def _folder_kept_reason(
             ):
                 return UNVERIFIED_REASON.format(dst=canonical)
     return None
+
+
+def _folder_shape_reason(
+    folder: str, recorded: set[str], home: Path, roots: tuple[tuple[str, str], ...]
+) -> str | None:
+    """Why an existing legacy *folder* must stay whole whatever replaces it: a link
+    on its path, a place outside its legacy root, or a file APM did not write."""
+    folder_abs = home / folder
+    linked = _link_reason(home, folder_abs)
+    if linked is not None:
+        return linked
+    legacy_root = next((old for old, _new in roots if folder.startswith(f"{old}/")), None)
+    try:
+        if legacy_root is None:
+            raise PathTraversalError(folder)
+        ensure_path_within(folder_abs, home / legacy_root)
+    except PathTraversalError:
+        return OUTSIDE_ROOT_REASON
+    if any(
+        path not in recorded and not any(path.startswith(f"{r}/") for r in recorded)
+        for path in _files_below(folder_abs, home)
+    ):
+        return EXTRA_FILES_REASON
+    return None
+
+
+def keep_user_legacy_folders(paths: Iterable[str], home: Path) -> set[str]:
+    """The user-scope legacy skill folders holding *paths* (relative to *home*) that
+    stay whole, each named once: one outside its legacy root or holding a file APM
+    did not write there (#6254). The declared install route asks this before its
+    per-file migration, so both install routes keep the same folders."""
+    roots = legacy_skill_roots(user_scope=True)
+    by_folder: dict[str, set[str]] = {}
+    for path in paths:
+        if legacy_skill_split(path, roots) is not None:
+            by_folder.setdefault(_legacy_folder(path, roots), set()).add(path)
+    kept: set[str] = set()
+    for folder, recorded in sorted(by_folder.items()):
+        if not os.path.lexists(home / folder):
+            continue
+        try:
+            reason = _folder_shape_reason(folder, recorded, home, roots)
+        except OSError as exc:  # unreadable: keep and name it, never fail the install
+            reason = f"APM could not read it ({exc.strerror or type(exc).__name__})"
+        if reason is not None:
+            _warn_kept_user_folder(str(home / folder), reason)
+            kept.add(folder)
+    return kept
 
 
 def gate_user_legacy_plans(

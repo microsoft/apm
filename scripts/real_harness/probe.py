@@ -108,7 +108,7 @@ STRICT_ENVS = (
 # #5749 (J29): plugin upgrade and rollback at project scope; upgrade_cells.py owns it.
 UPGRADE_ENVS = ("upgrade",)
 # #5752: the probe plugin packed with apm pack, then installed (packed_cells.py).
-PACKED_ENVS = ("packed",)
+PACKED_ENVS = ("packed", "packed-declared")
 HOOK_PACKAGE = "rh-hooks"
 HOOK_GUARD_MATCHER = "bash|powershell"
 # The line Copilot prints when the guard below denies a call (1.0.106 to 1.0.122).
@@ -408,8 +408,10 @@ class Cell:
                 f"dependencies:\n  apm:\n    - {plugin}\n",
             )
             argv = [apm, "install", "--no-policy"]
-        elif self.agent_plugin:
-            # Agent Plugins refuse the imperative local-bundle route; declare them.
+        elif self.agent_plugin or self.env == "packed-declared":
+            # Agent Plugins refuse the imperative local-bundle route; declare them. The
+            # packed-declared cells declare a Claude bundle too: the route `apm pack`
+            # prints, and the one that loads it natively at user scope (#6823).
             _write(
                 self.home / ".apm" / "apm.yml",
                 f"name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - {plugin}\n",

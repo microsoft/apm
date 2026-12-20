@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 import click
 
 from apm_cli.core import remediation as _advice
+from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
 from apm_cli.core.scope import InstallScope, get_source_root, manifest_file
 from apm_cli.core.target_detection import (
     read_manifest_target as _read_apm_yml_target,  # noqa: F401 -- compatibility re-export
@@ -83,6 +84,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     _assert_scratch_bound,
     _clear_path,
     _copy_install_tree,
+    _filter_targets,
     _make_integrators,
     _only_retired_sources_differ,
     _owned_entries_by_source,
@@ -419,11 +421,8 @@ def _normalize_legacy_local_plugin_for_replay(
     return install_path
 
 
-def _build_package_info(
-    lock_dep: LockedDependency,
-    install_path: Path,
-):
-    """Construct ``PackageInfo`` with the selected manifest's package identity."""
+def _build_package_info(lock_dep: LockedDependency, install_path: Path, manifest_root=None, modules_dir=None):  # fmt: skip
+    """``PackageInfo`` with the selected manifest's identity; keys resolve from *manifest_root*."""
     from apm_cli.agent_plugins.errors import AgentPluginDeploymentBoundaryError, AgentPluginError
     from apm_cli.bundle.local_bundle import route_agent_plugin_package
     from apm_cli.codex_plugins.manifest import is_codex_compatibility_manifest
@@ -494,20 +493,17 @@ def _build_package_info(
     if not pkg.source:
         pkg.source = lock_dep.repo_url
 
-    return PackageInfo(
+    info = PackageInfo(
         package=pkg,
         install_path=install_path,
         resolved_reference=resolved_ref,
         dependency_ref=lock_dep.to_dependency_ref(),
         package_type=package_type,
+        replay_manifest_root=manifest_root,
     )
-
-
-def _filter_targets(all_targets, names: frozenset[str] | None):
-    """Restrict resolved targets to the explicit allowlist when provided."""
-    if not names:
-        return all_targets
-    return [t for t in all_targets if t.name in names]
+    if modules_dir is not None:  # the replay deploys from the locked install path
+        info.deployment_package_root = info.dependency_ref.get_install_path(modules_dir)
+    return info
 
 
 def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
@@ -692,12 +688,12 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         # The root deploys from where install read it; links render live (#4832).
                         package_info.deployment_package_root = self_source_root
                     else:
-                        package_info = _build_package_info(lock_dep, install_path)
-                        package_info.deployment_package_root = (
-                            lock_dep.to_dependency_ref().get_install_path(deployment_modules_dir)
+                        package_info = _build_package_info(
+                            lock_dep, install_path, self_source_root, deployment_modules_dir
                         )
                     package_info.deployment_frame = deployment_frame
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
+                    package_info.replay_recorded_loose = lock_dep.native_plugin is None
                     # Replay deploys the locked selection, as uninstall does (#3760, #5990).
                     selection = effective_dependency_selection(package_info.dependency_ref)
                     prepared.append((lock_dep, install_path, package_info, selection))
@@ -751,6 +747,12 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         bin_posture.prune()
                     except AgentPluginTargetExcludedError:
                         continue
+                    if getattr(package_info, "replay_route_switch", False):
+                        logger.route_switch(
+                            NATIVE_PLUGIN_SWITCH.bind(
+                                bundle=lock_dep.local_path or dep_key
+                            ).sentence()
+                        )
                     finish_replayed_package(
                         result,
                         lock_dep,

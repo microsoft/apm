@@ -33,7 +33,7 @@ from ...models.dependency.selection import (
 from ...models.dependency.selection import (
     parse_dependency_entry as _parse_dependency_entry,
 )
-from ...native_plugins.scopes import native_harnesses, native_source_current
+from ...native_plugins.scopes import native_harnesses
 from ...utils.path_security import PathTraversalError, ensure_path_within, safe_rmtree
 from ...utils.paths import portable_relpath
 from ...utils.realpath_win import release_held
@@ -1721,6 +1721,8 @@ def _restage_changed_local_survivors(
     hook whose local definition changed since approval is never re-judged.
     Returns the restaged lock keys; their lock rows record the new content hash.
     """
+    from ...bundle.local_bundle import looks_like_local_bundle
+    from ...install.local_archive_source import local_source_root
     from ...install.phases.local_content import (
         _copy_local_package,
         compute_local_package_hash,
@@ -1731,11 +1733,16 @@ def _restage_changed_local_survivors(
     for key, dep in sorted(lockfile.dependencies.items()):
         if key == "." or key in skip_keys or dep.source != "local" or dep.depth != 1:
             continue
-        if dep.native_plugin is not None and native_source_current(dep, source_root):
-            continue  # an unchanged native plugin is never re-copied (#3921)
         try:
             dep_ref = dep.to_dependency_ref()
-            source = (source_root / dep_ref.local_path).resolve()
+            declared = (source_root / dep_ref.local_path).resolve()
+            if dep.native_plugin is not None and looks_like_local_bundle(declared):
+                # A packed bundle's registered plugin is the deployment: only an
+                # install republishes it with its record (#7186). A plugin source
+                # folder is still re-judged here (#4446).
+                continue
+            # A declared bundle archive is read at its extracted root, as install reads it.
+            source = local_source_root(declared)
             install_path = dep_ref.get_install_path(modules_dir)
             current = compute_local_package_hash(source, framed=dep.content_hash_framed)
         except (OSError, ValueError, TypeError, PathTraversalError):
@@ -1983,7 +1990,11 @@ def _cleanup_stale_mcp(
             for claims in (*target_servers.values(), *retired.names.values())
             for server in claims
         }
-        retained_unowned = stale_servers - owned_servers
+        # A stale server no runtime claims is retained while ownership is unknown; with
+        # recorded ownership it was written nowhere (a native plugin's), so it goes.
+        retained_unowned = (
+            set() if lockfile._mcp_target_servers_present else stale_servers - owned_servers
+        )
     contracted_claims = {
         runtime: servers.intersection(new_mcp_servers)
         for runtime, servers in target_servers.items()

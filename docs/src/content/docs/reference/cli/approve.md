@@ -167,7 +167,10 @@ and exits 1. `--user` never turns the gate on.
 
 Naming a package lifts its deny in the store you write (`apm.yml`, or
 `$APM_HOME/config.json` with `--user`), the mirror of `apm deny` dropping the
-matching allow: approve prints `Cleared deny for <pkg>`. `--all` and
+matching allow: approve prints `Cleared deny for <pkg>`. A local bundle's
+path and its exact [content key](#local-bundles) name the same bytes: a deny on either wins,
+`apm deny <path>` also denies the key, and approving either lifts the denies
+both wrote in the same store. `--all` and
 `--recommended` skip a package that any layer denies (project, `--user` or org
 policy), say why, write no approval for it, and approve the rest. When a named
 package is still blocked by a deny in another layer, approve exits 1, names
@@ -324,7 +327,10 @@ prior grant.
 ### Local bundles
 
 `apm install <bundle>` parks a local bundle's hooks, MCP, and LSP servers until
-its exact content key is approved, and prints that key. Approve it with:
+its exact content key is approved, and prints that key. For a Claude target, a
+bundle made by `apm pack --format claude-plugin` installs as a native plugin
+instead, approved as one plugin ([Native plugins](../../../consumer/install-plugins/#native-plugins)).
+Approve a local bundle's key with:
 
 ```bash
 apm approve "hookpkg#1.0.0@sha256:<digest>"   # the key the install printed

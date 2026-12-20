@@ -379,10 +379,10 @@ class TestInstallLocalBundleE2E:
 
         clean = _make_project(tmp_path / "clean")
         installed = _invoke_install(
-            clean, str(bundle), "--target", "claude", monkeypatch=monkeypatch
+            clean, str(bundle), "--target", "copilot", monkeypatch=monkeypatch
         )
         assert installed.exit_code == 0, f"stdout={installed.output!r}\nstderr={installed.stderr!r}"
-        assert (clean / ".claude" / "skills" / "foo" / "SKILL.md").read_bytes() == (
+        assert (clean / ".agents" / "skills" / "foo" / "SKILL.md").read_bytes() == (
             skill_path.read_bytes()
         )
 
@@ -393,12 +393,12 @@ class TestInstallLocalBundleE2E:
         consumer = _make_project(tmp_path / "consumer")
 
         rejected = _invoke_install(
-            consumer, str(tampered), "--target", "claude", monkeypatch=monkeypatch
+            consumer, str(tampered), "--target", "copilot", monkeypatch=monkeypatch
         )
 
         assert rejected.exit_code != 0
         assert "skills/foo/SKILL.md" in " ".join(rejected.output.split())
-        assert not (consumer / ".claude" / "skills" / "foo").exists()
+        assert not (consumer / ".agents" / "skills" / "foo").exists()
         assert not (consumer / "apm.lock.yaml").exists()
 
     @pytest.mark.lifecycle_smoke
@@ -2212,3 +2212,83 @@ class TestLocalBundleCompileRoundTrip:
             f"compile did not include staged instruction marker in {out_name} "
             f"for target={target}; body head: {body[:400]!r}"
         )
+
+
+class TestClaudeBundleFolderPolicy:
+    """#6823: a Claude bundle folder installed for Claude stays on the local-bundle route,
+    whose bundle admission owner judges it before anything is written: org policy over the
+    packages it records and require_hashes refuse it, and --root reads it from the source
+    root, so its integrity is checked there."""
+
+    @staticmethod
+    def _install_under(
+        policy_yaml: str, project: Path, bundle: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Install *bundle* under the org policy *policy_yaml*, selected as a local file.
+
+        The real discovery owner reads it (``APM_POLICY_SOURCE``), as an org would set it.
+        """
+        source = project.parent / "org-policy.yml"
+        source.write_text(policy_yaml, encoding="utf-8")
+        monkeypatch.setenv("APM_POLICY_SOURCE", str(source))
+        return _invoke_install(project, str(bundle), "--target", "claude", monkeypatch=monkeypatch)
+
+    def test_a_lockless_folder_is_refused_when_policy_requires_hashes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bundle = _make_plugin_bundle(tmp_path / "source", include_lockfile=False)
+        project = _make_project(tmp_path / "consumer", targets=["claude"])
+        before = (project / "apm.yml").read_bytes()
+        policy = (
+            "name: org\nversion: 1.0.0\nenforcement: block\n"
+            "security:\n  integrity:\n    require_hashes: true\n"
+        )
+
+        result = self._install_under(policy, project, bundle, monkeypatch)
+
+        assert result.exit_code == 1, result.output
+        assert "requires integrity hashes" in result.output
+        assert (project / "apm.yml").read_bytes() == before
+        assert not (project / ".claude").exists()
+
+    def test_a_folder_recording_a_denied_package_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bundle = _make_plugin_bundle(tmp_path / "source")  # its lock records owner/test-plugin
+        project = _make_project(tmp_path / "consumer", targets=["claude"])
+        before = (project / "apm.yml").read_bytes()
+        policy = (
+            "name: org\nversion: 1.0.0\nenforcement: block\ndependencies:\n  deny:\n    - owner/*\n"
+        )
+
+        result = self._install_under(policy, project, bundle, monkeypatch)
+
+        assert result.exit_code == 1, result.output
+        assert "owner/test-plugin" in result.output
+        assert (project / "apm.yml").read_bytes() == before
+        assert not (project / ".claude").exists()
+
+    def test_root_reads_a_relative_bundle_from_the_source_root_and_checks_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--root deploys elsewhere, but ./dist/bundle names the source root's folder,
+        so the bundle is detected there and its integrity is checked before hand-off."""
+        project = _make_project(tmp_path / "consumer", targets=["claude"])
+        bundle = _make_plugin_bundle(project / "dist")
+        (bundle / "skills" / "coding" / "SKILL.md").write_text("# tampered\n", encoding="utf-8")
+        before = (project / "apm.yml").read_bytes()
+
+        result = _invoke_install(
+            project,
+            "./dist/bundle",
+            "--root",
+            "out",
+            "--target",
+            "claude",
+            "--no-policy",
+            monkeypatch=monkeypatch,
+        )
+
+        assert result.exit_code == 1, result.output
+        assert "integrity" in result.output.lower(), result.output
+        assert (project / "apm.yml").read_bytes() == before

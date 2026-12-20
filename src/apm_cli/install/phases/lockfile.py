@@ -877,11 +877,20 @@ class LockfileBuilder:
         if self.ctx.existing_lockfile:
             from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
+            # A loose claim a dependency deploys this run is that dependency's (#7273).
+            owned = {
+                path
+                for key, dependency in lockfile.dependencies.items()
+                if key != "."
+                for path in dependency.deployed_files
+            }
+            existing = self.ctx.existing_lockfile
+            claims = [path for path in existing.local_deployed_files if path not in owned]
             DeploymentLedgerCodec.replace_legacy_owner(
                 lockfile,
                 ".",
-                list(self.ctx.existing_lockfile.local_deployed_files),
-                copy.deepcopy(self.ctx.existing_lockfile.local_deployed_file_hashes),
+                claims,
+                {p: h for p, h in existing.local_deployed_file_hashes.items() if p in claims},
                 provenance=DeploymentLedgerCodec.from_lockfile(self.ctx.existing_lockfile),
                 current_targets=self.ctx.targets or (),
             )

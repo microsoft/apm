@@ -659,14 +659,28 @@ def _report_skill_read_overlap(ctx: InstallContext) -> None:
     """Print one line naming each harness that reads a skill from two written folders."""
     if ctx.dry_run or not ctx.logger:
         return
+    import click
+
+    from apm_cli.install.bundle_supersede import AFTER_RETIRE
     from apm_cli.install.skill_read_overlap import report_skill_read_overlap
 
     entries = [entry for files in ctx.package_deployed_files.values() for entry in files]
-    report_skill_read_overlap(
-        ctx.logger,
-        [*entries, *ctx.local_deployed_files],
-        (target.name for target in ctx.targets),
-        root=Path(ctx.project_root),
+    entries += ctx.local_deployed_files
+    root, harnesses = Path(ctx.project_root), [target.name for target in ctx.targets]
+    command = click.get_current_context(silent=True)
+    after = command.meta.get(AFTER_RETIRE) if command is not None else None
+    if after is None:
+        report_skill_read_overlap(ctx.logger, entries, harnesses, root=root)
+        return
+    # A bundle's loose install retires when this command closes: report what remains.
+    logger = ctx.logger
+    after.append(
+        lambda: report_skill_read_overlap(
+            logger,
+            [e for e in entries if (root / e).exists() or (root / e).is_symlink()],
+            harnesses,
+            root=root,
+        )
     )
 
 

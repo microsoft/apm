@@ -50,8 +50,11 @@ def audit_claims(
     # declared and no target that takes it, install refuses: nothing is promised (#7092).
     # "Declared" is the dependency list install's MCP stage collects (view.dependencies),
     # never the config baseline: bundle-owned baselines and only-apm omissions differ.
+    from ..integration.mcp_integrator_install import declares_runtime_mcp
+
+    declares_mcp = bool(view.dependencies) and declares_runtime_mcp(view.dependencies)
     selected_runtimes = mcp_runtime_selection(
-        project_root, user_scope=user_scope, manifest=manifest, declares_mcp=bool(view.dependencies)
+        project_root, user_scope=user_scope, manifest=manifest, declares_mcp=declares_mcp
     )
     # A pending row's config that cannot be read is reported, never read as absence;
     # an entry a current declaration selects is held, as the next install holds it.
