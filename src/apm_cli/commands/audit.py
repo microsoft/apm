@@ -2019,7 +2019,9 @@ def audit(  # noqa: PLR0913 -- Click handler
             )
 
         _warn_claude_marketplace_policy(project_root)
-        with _json_error_envelope(output_format):
+        from ..policy.explicit_source import replacing_policy_scope
+
+        with _json_error_envelope(output_format), replacing_policy_scope(policy_source):
             _audit_ci_gate(
                 cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift, additions
             )
