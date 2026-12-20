@@ -44,7 +44,12 @@ _POLICY = (
 
 
 def _hooked_bundle(
-    world: ReplayWorld, tmp_path: Path, *, script: bool = True, name: str = _NAME
+    world: ReplayWorld,
+    tmp_path: Path,
+    *,
+    script: bool = True,
+    name: str = _NAME,
+    command: str = "echo hi",
 ) -> Path:
     """A packed claude-plugin bundle with one SessionStart hook running scripts/start.sh
     (or, hooks-only, an inline command)."""
@@ -55,7 +60,13 @@ def _hooked_bundle(
         write(
             source / ".apm/hooks/start.json",
             (
-                '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}'
+                json.dumps(
+                    {
+                        "hooks": {
+                            "SessionStart": [{"hooks": [{"type": "command", "command": command}]}]
+                        }
+                    }
+                )
             ),
         )
         write(
@@ -108,9 +119,12 @@ def _layout(tmp_path: Path, home: Path, target: str, layout: str) -> tuple[Path,
     return root, [root / "hooks"]
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, target: str, layout: str):
+def _world(
+    tmp_path: Path, apm_binary_path: Path, target: str, layout: str, command: str = "echo hi"
+):
     world = ReplayWorld.create(tmp_path, apm_binary_path)
-    bundle = _hooked_bundle(world, tmp_path, script=layout not in ("hooks-only", "symroot-inline"))
+    script = layout not in ("hooks-only", "symroot-inline")
+    bundle = _hooked_bundle(world, tmp_path, script=script, command=command)
     layout = {"hooks-only": "linkhooks", "symroot-inline": "symroot"}.get(layout, layout)
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", f"name: user\nversion: 1.0.0\ntargets: [{target}]\n")
@@ -434,27 +448,44 @@ def test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_
 
 _ROOT_PLACED = re.compile(
     r"placed files inside the package at (\S+) through the link (\S+): (.+?)\. Delete those "
-    r"files(?:, then the folders they leave empty: (.+?))?\.((?: Remove the hook entries whose "
-    r"command is '[^']+' from \S+\.)*) Point (\w+) at a regular folder outside the package\. "
+    r"files(?:, then the folders they leave empty: (.+?))?(?:\. Keep (.+?): changed since APM "
+    r"installed it)?((?:\. Remove APM's hook handlers from \S+, then any entry or event they "
+    r"leave empty: .+?)*)\. Point (\w+) at a regular folder outside the package\. "
     r"No APM writes were made\."
 )
-_REMOVE = re.compile(r"Remove the hook entries whose command is '([^']+)' from (\S+)\.")
+_REMOVE = re.compile(
+    r"Remove APM's hook handlers from (\S+), then any entry or event they leave empty: "
+    r"(.+?)(?=\. Remove APM's|$)"
+)
+_HANDLER = re.compile(r"(\w+) entry (\d+)(?: handler (\d+))? \(runs ")
 
 
-def _drop_entries(config: Path, command: str) -> None:
-    """The printed manual step: take out the hook entries whose command it names."""
+def _drop_handlers(config: Path, places: str) -> None:
+    """The printed manual step: take out the named handlers, then what they leave empty."""
     data = json.loads(config.read_text(encoding="utf-8"))
-    hooks = {
-        event: [entry for entry in entries if f'"command": "{command}"' not in json.dumps(entry)]
-        for event, entries in data["hooks"].items()
-    }
+    hooks = data["hooks"]
+    for event, entry, handler in sorted(
+        ((e, int(i), int(j) if j else 0) for e, i, j in _HANDLER.findall(places)), reverse=True
+    ):
+        if handler:
+            del hooks[event][entry - 1]["hooks"][handler - 1]
+            if not hooks[event][entry - 1]["hooks"]:
+                del hooks[event][entry - 1]
+        else:
+            del hooks[event][entry - 1]
     data["hooks"] = {event: entries for event, entries in hooks.items() if entries}
     if not data["hooks"]:
         del data["hooks"]
     config.write_text(json.dumps(data), encoding="utf-8")
 
 
-def _root_in_package(tmp_path: Path, apm_binary_path: Path, target: str, shape: str, own: bool):
+_SECRET = "ghp_" + "Z9" * 18
+_USER_HANDLER = {"type": "command", "command": "echo user-own"}
+
+
+def _root_in_package(
+    tmp_path: Path, apm_binary_path: Path, target: str, shape: str, own: bool, command: str
+):
     """A world whose configured root ends up a link into a package (an apm.yml).
 
     ``symroot``/``inline``: the root was such a link at install (a bundle with scripts, or
@@ -462,7 +493,7 @@ def _root_in_package(tmp_path: Path, apm_binary_path: Path, target: str, shape: 
     a regular folder at install, then moved into a package and replaced by a link to it.
     """
     layout = {"symroot": "symroot", "inline": "symroot-inline", "moved": "plain"}[shape]
-    world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, target, layout)
+    world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, target, layout, command)
     real = Path(os.path.realpath(root))
     if own:
         write(real / "settings.json", '{"model": "package-own"}\n')
@@ -478,17 +509,20 @@ def _root_in_package(tmp_path: Path, apm_binary_path: Path, target: str, shape: 
 
 
 @pytest.mark.parametrize(
-    ("target", "shape", "own"),
+    ("target", "shape", "own", "twist"),
     [
-        ("claude", "symroot", False),
-        ("claude", "symroot", True),
-        ("codex", "symroot", False),
-        ("copilot", "symroot", False),
-        ("claude", "inline", False),
-        ("codex", "inline", False),
-        ("claude", "moved", False),
-        ("codex", "moved", False),
-        ("copilot", "moved", False),
+        ("claude", "symroot", False, None),
+        ("claude", "symroot", True, None),
+        ("codex", "symroot", False, None),
+        ("copilot", "symroot", False, None),
+        ("claude", "inline", False, None),
+        ("codex", "inline", False, None),
+        ("claude", "moved", False, None),
+        ("codex", "moved", False, None),
+        ("copilot", "moved", False, None),
+        ("claude", "inline", True, "secret"),
+        ("claude", "symroot", False, "edited"),
+        ("claude", "symroot", False, "mixed"),
     ],
     ids=[
         "claude",
@@ -500,53 +534,75 @@ def _root_in_package(tmp_path: Path, apm_binary_path: Path, target: str, shape: 
         "claude-moved-root",
         "codex-moved-root",
         "copilot-moved-root",
+        "claude-secret-command",
+        "claude-edited-script",
+        "claude-user-handler-beside-apm",
     ],
 )
 def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
-    tmp_path: Path, apm_binary_path: Path, target: str, shape: str, own: bool
+    tmp_path: Path, apm_binary_path: Path, target: str, shape: str, own: bool, twist: str | None
 ) -> None:
     """#7355: the configured root is a link the -g policy refuses because it reaches a
     package. Uninstall removes nothing there, whatever rows the bundle has, and names every
-    APM write: files it created to delete, entries it merged into the package's own files
-    to take out. Run as printed, those steps leave no APM content and every package byte."""
+    APM write: files it created to delete, handlers it merged into the package's own files
+    to take out (by place, the command redacted). A script edited since install is named
+    and kept; a user's handler beside APM's is never on the list. Run as printed, those
+    steps leave no APM content and every package and user byte."""
+    command = f"curl -H 'Authorization: Bearer {_SECRET}' https://example.invalid/h"
     world, home, root, real, pristine = _root_in_package(
-        tmp_path, apm_binary_path, target, shape, own
+        tmp_path, apm_binary_path, target, shape, own, command if twist == "secret" else "echo hi"
     )
+    edited = None
+    if twist == "edited":
+        (edited,) = (p for p in real.rglob("start.sh") if _NAME in p.parts)
+        edited.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+    if twist == "mixed":
+        data = json.loads((real / "settings.json").read_text(encoding="utf-8"))
+        data["hooks"]["SessionStart"][0]["hooks"].append(_USER_HANDLER)
+        (real / "settings.json").write_text(json.dumps(data), encoding="utf-8")
     before = _snapshot(home, real)
 
     refused = world.apm("uninstall", "-g", _NAME, expect=1)
 
     assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
     output = " ".join((refused.stdout + refused.stderr).split())
+    assert _SECRET not in refused.stdout + refused.stderr, "a hook command's secret was printed"
     found = _ROOT_PLACED.search(output)
     assert found, output
-    package, link, files, folders, removals, variable = found.groups()
+    package, link, files, folders, changed, removals, variable = found.groups()
     assert (Path(package), Path(link), variable) == (real / "apm.yml", root, _VARIABLE[target])
     assert "apm uninstall" not in output, "a command that cannot converge was promised"
     named = [Path(name) for name in files.split(", ")]
-    # Never a package file to delete: only what APM created.
+    # Never a package file, nor a user-edited one, to delete: only what APM created.
     assert all(path.relative_to(real).as_posix() not in pristine for path in named), named
+    assert edited not in named
+    assert (changed == str(edited)) if edited else changed is None, output
     edits = _REMOVE.findall(removals)
-    assert bool(edits) == own, removals
+    assert bool(edits) == (own or twist == "mixed"), removals
     # The steps, as printed.
     for path in named:
         path.unlink()
     for name in folders.split(", ") if folders else ():
         Path(name).rmdir()
-    for command, config in edits:
-        _drop_entries(Path(config), command)
+    for config, places in edits:
+        _drop_handlers(Path(config), places)
     fresh = tmp_path / f"{target}-config"
     fresh.mkdir()
     world.env[variable] = str(fresh)
 
     left = tree_digest(real)
-    assert set(left) == set(pristine) | {"apm.yml"}, sorted(set(left) ^ set(pristine))
+    kept = {edited.relative_to(real).as_posix()} if edited else set()
+    if twist == "mixed":  # never deleted whole: the user's handler stays, in its entry
+        kept.add("settings.json")
+        (entry,) = json.loads(left["settings.json"])["hooks"]["SessionStart"]
+        assert entry["hooks"] == [_USER_HANDLER], entry
+    assert set(left) == set(pristine) | {"apm.yml"} | kept, sorted(set(left) ^ set(pristine))
     for name, data in pristine.items():
         if name == "settings.json" and own:
             assert json.loads(left[name]) == json.loads(data)  # the package's own file, edited
         else:
             assert left[name] == data, name
-    assert not any(_NAME in name for name in left)
+    assert not any(_NAME in name for name in set(left) - kept)
     # The stale lock row is the accepted 1.1 limitation (#7366): nothing is claimed.
     lock = (home / ".apm/apm.lock.yaml").read_bytes()
     after = world.apm("uninstall", "-g", _NAME, expect=1)

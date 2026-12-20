@@ -455,13 +455,17 @@ def _refuse_root_link(root: tuple, slug: str, rows: dict, hashes: dict, lock: An
         if (real := _placed_copy(spelled, hashes.get(rel))) is not None
         and top in Path(real).parents
     ]
-    placed, merged = _root_link_items(top, placed, lock, slug)
+    placed, merged, changed = _root_link_items(top, placed, lock, slug)
     steps = f": {', '.join(placed)}. Delete those files" if placed else ""
     if folders := _left_empty(placed, top, None):
         steps += f", then the folders they leave empty: {', '.join(folders)}"
-    for config, commands in merged:
-        quoted = ", ".join(f"'{command}'" for command in commands)
-        steps += f". Remove the hook entries whose command is {quoted} from {config}"
+    if changed:
+        steps += f". Keep {', '.join(changed)}: changed since APM installed it"
+    for config, handlers in merged:
+        steps += (
+            f". Remove APM's hook handlers from {config}, then any entry or event they leave "
+            f"empty: {'; '.join(handlers)}"
+        )
     logger.error(
         f"Local bundle '{slug}' placed files inside the package at {package} through "
         f"the link {link}{steps}. Point {variable} at a regular folder outside the package. "
@@ -513,23 +517,26 @@ def _configured_root_into_package(targets: Any, slug: str, rows: Any) -> tuple |
 
 def _root_link_items(
     root: Path, placed: list[str], lock: Any, slug: str
-) -> tuple[list[str], list[tuple[str, list[str]]]]:
+) -> tuple[list[str], list[tuple[str, list[str]]], list[str]]:
     """What APM wrote in a relocated root that is a package (#7355): ``(files to delete,
-    [(package file, commands of APM's hook entries in it)])``.
+    [(package file, APM's hook handlers in it)], files changed since install)``.
 
     Created files are the bundle's hook files, every local-bundle row the lock records
-    there, APM's ``apm-hooks.json`` when it holds only *slug*'s entries, and a harness
-    config holding only APM's entries; a config with anything else is the package's, so
-    only APM's entries in it are named. APM's entries are the ones whose command is one
+    there with its recorded bytes (a changed one is named and kept), APM's
+    ``apm-hooks.json`` when it holds only *slug*'s entries, and a harness config whose
+    every handler is APM's; a config with anything else is the package's, so only APM's
+    handlers in it are named, by place and redacted command. APM's handlers run a command
     *slug*'s ``apm-hooks.json`` entries record (or one of its placed scripts).
     """
-    created = list(placed)
+    created, changed = list(placed), []
+    hashes = (getattr(lock, "local_deployed_file_hashes", None) or {}) if lock else {}
     for value in (getattr(lock, "local_deployed_files", None) or ()) if lock else ():
         path = Path(value)
         real = Path(os.path.realpath(path.parent)) / path.name
         if path.is_absolute() and root in real.parents and str(real) not in created:
             if real.is_file() and not real.is_symlink():
-                created.append(str(real))
+                ours = _placed_copy(path, hashes.get(value)) is not None
+                (created if ours else changed).append(str(real))
     sidecar = root / "apm-hooks.json"
     commands, only_ours = _sidecar_commands(sidecar, slug)
     if only_ours:
@@ -542,7 +549,7 @@ def _root_link_items(
             created.append(str(config))
         elif verdict:
             merged.append((str(config), verdict))
-    return created, merged
+    return created, merged, changed
 
 
 def _sidecar_commands(sidecar: Path, slug: str) -> tuple[set[str], bool]:
@@ -572,9 +579,12 @@ def _sidecar_commands(sidecar: Path, slug: str) -> tuple[set[str], bool]:
 
 
 def _apm_hook_entries(config: Path, commands: set[str]) -> bool | list[str] | None:
-    """``True`` when *config* holds only hook entries running *commands*, the commands its
-    APM entries run when it holds anything else too, or ``None`` when it runs none."""
+    """``True`` when every hook handler in *config* runs only *commands* and it holds
+    nothing else; otherwise each APM handler's place and redacted command (an entry with
+    a user's handler beside APM's keeps the user's); ``None`` when none is APM's."""
     import json
+
+    from ...hook_contract import display_hook_command
 
     try:
         data = json.loads(config.read_text(encoding="utf-8"))
@@ -583,16 +593,21 @@ def _apm_hook_entries(config: Path, commands: set[str]) -> bool | list[str] | No
     hooks = data.get("hooks") if isinstance(data, dict) else None
     if not isinstance(hooks, dict):
         return None
-    ran = sorted(set(_commands(hooks)) & commands)
-    if not ran:
+    ours, theirs = [], False
+    for event, entries in hooks.items():
+        for i, entry in enumerate(entries if isinstance(entries, list) else (), 1):
+            nested = isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
+            for j, handler in enumerate(entry["hooks"] if nested else [entry], 1):
+                ran = set(_commands(handler))
+                if ran and ran <= commands:
+                    place = f"{event} entry {i}" + (f" handler {j}" if nested else "")
+                    ours.append(f"{place} (runs {display_hook_command('; '.join(sorted(ran)))})")
+                else:
+                    theirs = True
+    if not ours:
         return None
-    kept = {
-        event: [entry for entry in entries if not set(_commands(entry)) & set(ran)]
-        for event, entries in hooks.items()
-        if isinstance(entries, list)
-    }
-    others = {key: value for key, value in data.items() if key != "hooks"}
-    return True if not any(kept.values()) and not others else ran
+    others = any(key != "hooks" for key in data)
+    return True if not theirs and not others else ours
 
 
 def _commands(node: Any):
