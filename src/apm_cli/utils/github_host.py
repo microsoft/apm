@@ -814,31 +814,28 @@ def is_ssh_auth_failure_signal(text: str | None) -> bool:
     return any(signal in lowered for signal in _SSH_AUTH_FAILURE_SIGNALS)
 
 
-def build_ado_ssh_url(org: str, project: str, repo: str, host: str = "ssh.dev.azure.com") -> str:
-    """Build Azure DevOps SSH clone URL for cloud or server.
+def build_ado_ssh_url(
+    org: str,
+    project: str,
+    repo: str,
+    host: str = "ssh.dev.azure.com",
+    port: int | None = None,
+) -> str:
+    """Build the Azure DevOps SSH clone URL for *host*, cloud or server.
 
-    For Azure DevOps Services (cloud):
+    Azure DevOps Services (``dev.azure.com``, ``ssh.dev.azure.com``,
+    ``*.visualstudio.com``) is served over SSH by ``ssh.dev.azure.com``:
         git@ssh.dev.azure.com:v3/{org}/{project}/{repo}
 
-    For Azure DevOps Server (on-premises):
-        ssh://git@{host}/{org}/{project}/_git/{repo}
-
-    Args:
-        org: Azure DevOps organization name
-        project: Azure DevOps project name
-        repo: Repository name
-        host: SSH host (default: ssh.dev.azure.com for cloud; set to your server for on-prem)
-
-    Returns:
-        str: SSH clone URL for Azure DevOps
+    An Azure DevOps Server keeps its own host and port (#7288):
+        ssh://git@{host}[:port]/{org}/{project}/_git/{repo}
     """
     quoted_project = urllib.parse.quote(project, safe="")
-    if host == "ssh.dev.azure.com":
-        # Cloud format
+    name = (host or "ssh.dev.azure.com").lower()
+    if name in {"dev.azure.com", "ssh.dev.azure.com"} or name.endswith(".visualstudio.com"):
         return f"git@ssh.dev.azure.com:v3/{org}/{quoted_project}/{repo}"
-    else:
-        # Server format (user@host is optional, but commonly 'git@host')
-        return f"ssh://git@{host}/{org}/{quoted_project}/_git/{repo}"
+    netloc = f"{host}:{port}" if port else host
+    return f"ssh://git@{netloc}/{org}/{quoted_project}/_git/{repo}"
 
 
 def build_ado_api_url(
