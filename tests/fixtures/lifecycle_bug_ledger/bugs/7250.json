@@ -1,0 +1,16 @@
+{
+  "issue": 7250,
+  "fixed_in": "Unreleased",
+  "summary": "An apm prune interrupted after it moved a re-keyed survivor's apm_modules copy (a local package one parent spells through a link alias, here c-alias) and before it committed apm.lock.yaml left the lock naming the old copy path. The rerun exited 1 ('Cannot prune: _local/c-alias stays, but its apm_modules copy ... is missing') and never converged; audit --ci failed while install --frozen passed. One predicate, core/deployment_reanchor.moved_copy_settled, now recognises the copy an interrupted re-anchor already moved: the row's own copy is gone and the re-anchored directory hashes as the row records. The orphan owner (install/orphans) keeps that directory instead of deleting it as an orphan, and the re-anchor planner (commands/uninstall/local_reanchor) adopts it, so the move is a no-op and the lock commits. One rerun converges byte-equal to an uninterrupted prune. Nothing extra is hashed unless a kept local row's copy is missing.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.committed_command_finishes"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/crash/test_prune_rerun_kill.py::test_a_prune_killed_at_any_step_converges_on_one_rerun"
+  ],
+  "why_missed": "The crash law's kill points (tests/lifecycle/crash) covered install, update, uninstall, approve and targets journals and commits, never prune; prune's re-anchor moves a copy before the lock commit, and no cell killed it in between. The re-anchor's refusal of a missing copy assumed only a user could remove it.",
+  "negative_control": "Mutation: moved_copy_settled returns False -> the [move_materializations-after] and [_commit-before] cells of both layouts fail: the rerun exits 1 on 'Cannot prune: ... its apm_modules copy ... is missing' (main b140ea09 the same)."
+}

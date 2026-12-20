@@ -4,8 +4,8 @@ converges on one rerun.
 PROMISE: P-LAW-transaction.committed_command_finishes -- after a kill at any step,
 one ``apm prune`` exits 0 and leaves the project byte-equal to an uninterrupted
 prune; ``install --frozen`` and ``audit --ci`` then both exit 0 (source: #7250).
-CELL: OP=prune SRC=local PRIM=skill SCOPE=project LAYOUT=A/B->C with B spelling C
-through the link alias c-alias, so prune re-keys C and moves its copy
+CELL: OP=prune SRC=local PRIM=instruction|skill SCOPE=project LAYOUT=a/b->c with one of
+them spelling c through the link alias c-alias, so prune re-keys c and moves its copy
 KILL=<phase>:<before|after> (SIGKILL through the seam's injected kill point; no timing)
 """
 
@@ -20,6 +20,7 @@ from tests.lifecycle.crash import seam
 from tests.lifecycle.crash.kill_points import SIDES
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_evidence import expect_output_violation
 
 pytestmark = [
     pytest.mark.integration,
@@ -42,48 +43,63 @@ _POLICY = (
 )
 
 
-def _package(root: Path, name: str, deps: tuple[str, ...] = ()) -> None:
+def _package(root: Path, name: str, primitive: str, deps: tuple[str, ...] = ()) -> None:
     root.mkdir(parents=True)
     manifest = f"name: {name}\nversion: 1.0.0\n"
     if deps:
         manifest += "dependencies:\n  apm:\n" + "".join(f"    - {dep}\n" for dep in deps)
     (root / "apm.yml").write_text(manifest, encoding="ascii")
-    skill = root / ".apm" / "skills" / f"{name}-skill" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text(
-        f"---\nname: {name}-skill\ndescription: Skill of {name}\n---\n# {name}\n", "ascii"
-    )
+    stem = root.name
+    if primitive == "skill":
+        path = root / ".apm" / "skills" / f"{stem}-skill" / "SKILL.md"
+        text = f"---\nname: {stem}-skill\ndescription: Skill of {stem}\n---\n# {stem}\n"
+    else:
+        path = root / ".apm" / "instructions" / f"{stem}.instructions.md"
+        text = f"---\napplyTo: '**/*.{stem}'\n---\n# {stem} rules\n"
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="ascii")
 
 
-def _declare(project: Path, deps: list[str]) -> None:
+def _declare(project: Path, deps: list[str], targets: str) -> None:
     (project / "apm.yml").write_text(
-        "name: proj\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        f"name: c\nversion: 1.0.0\ntargets: [{targets}]\ndependencies:\n  apm:\n"
         + "".join(f"    - {dep}\n" for dep in deps),
         encoding="ascii",
     )
 
 
-class _World:
-    """A and B both depend on C; B spells C through the link alias c-alias. Installed,
-    then apm.yml drops A, so prune removes A and re-keys C under B's spelling."""
+# (primitive, targets, a's spelling of c, b's spelling of c, link target written)
+_LAYOUTS = {
+    # The issue's world as Quality measured it: a reaches c through the relative link
+    # alias c-alias, b through c; prune keeps c under b's spelling.
+    "alias-via-a": ("instruction", "claude, copilot", "../c-alias", "../c", "c"),
+    # The mirror: b reaches c through an absolute link alias; c is re-keyed to c-alias.
+    "alias-via-b": ("skill", "claude", "../c", "../c-alias", None),
+}
 
-    def __init__(self, root: Path, command: tuple[str, ...]) -> None:
+
+class _World:
+    """a and b both depend on c, one of them through the link alias c-alias. Installed,
+    then apm.yml drops a, so prune removes a and re-keys c under b's spelling."""
+
+    def __init__(self, root: Path, command: tuple[str, ...], layout: str) -> None:
+        primitive, self.targets, a_spells, b_spells, relative = _LAYOUTS[layout]
         isolated = IsolatedApmEnvironment.create(root / "w", base_env=dict(os.environ))
         self.env = isolated.subprocess_env()
         self.project = isolated.work_root / "proj"
         vendor = self.project / "vendor"
-        _package(vendor / "c", "c")
-        os.symlink(vendor / "c", vendor / "c-alias", target_is_directory=True)
-        _package(vendor / "a", "a", ("../c",))
-        _package(vendor / "b", "b", ("../c-alias",))
-        _declare(self.project, ["./vendor/a", "./vendor/b"])
+        _package(vendor / "c", "pc", primitive)
+        os.symlink(relative or vendor / "c", vendor / "c-alias", target_is_directory=True)
+        _package(vendor / "a", "pa", primitive, (a_spells,))
+        _package(vendor / "b", "pb", primitive, (b_spells,))
+        _declare(self.project, ["./vendor/a", "./vendor/b"], self.targets)
         (self.project / ".claude").mkdir()
         self.policy = root / "org-policy.yml"
         self.policy.write_text(_POLICY, encoding="ascii")
         self.runner = ApmLifecycleRunner(command, timeout_seconds=180)
         installed = self.apm("install")
         assert installed.returncode == 0, installed.stdout + installed.stderr
-        _declare(self.project, ["./vendor/b"])
+        _declare(self.project, ["./vendor/b"], self.targets)
 
     def apm(self, *args: str, env: dict | None = None) -> CommandResult:
         return self.runner.run(args, cwd=self.project, env=env or self.env)
@@ -94,8 +110,9 @@ class _World:
 
 @pytest.mark.parametrize("side", [*SIDES, None], ids=[*SIDES, "uninterrupted"])
 @pytest.mark.parametrize("phase", _PHASES, ids=[p.rsplit(":", 1)[1] for p in _PHASES])
+@pytest.mark.parametrize("layout", list(_LAYOUTS))
 def test_a_prune_killed_at_any_step_converges_on_one_rerun(
-    tmp_path: Path, phase: str, side: str | None
+    tmp_path: Path, layout: str, phase: str, side: str | None
 ) -> None:
     """Killed before or after each step, one rerun of ``apm prune`` exits 0 and leaves
     every byte as an uninterrupted prune does (main: a kill after the copy move and
@@ -104,24 +121,25 @@ def test_a_prune_killed_at_any_step_converges_on_one_rerun(
     if side is None and phase != _PHASES[0]:
         pytest.skip("one uninterrupted control")
     command = seam.candidate_command()
-    control = _World(tmp_path / "control", command)
+    control = _World(tmp_path / "control", command, layout)
     pruned = control.apm("prune")
     assert pruned.returncode == 0, pruned.stdout + pruned.stderr
-    own = _World(tmp_path / "own", command)
+    own = _World(tmp_path / "own", command, layout)
     if side is not None:
         hook = tmp_path / "hook"
         hook.mkdir()
         (hook / "sitecustomize.py").write_text(seam._PREAMBLE, encoding="utf-8")
         log = tmp_path / "kill.log"
-        killed = own.apm(
-            "prune",
-            env={
-                **own.env,
-                "PYTHONPATH": os.pathsep.join([str(hook), own.env.get("PYTHONPATH", "")]),
-                "APM_TEST_KILL_PHASE": f"{phase}:{side}",
-                "APM_TEST_KILL_LOG": str(log),
-            },
-        )
+        with expect_output_violation("I8", reason="the seam SIGKILLs"):
+            killed = own.apm(
+                "prune",
+                env={
+                    **own.env,
+                    "PYTHONPATH": os.pathsep.join([str(hook), own.env.get("PYTHONPATH", "")]),
+                    "APM_TEST_KILL_PHASE": f"{phase}:{side}",
+                    "APM_TEST_KILL_LOG": str(log),
+                },
+            )
         assert killed.returncode in seam.KILLED, killed.stdout + killed.stderr
         assert f"{phase}:{side}" in log.read_text(encoding="ascii")
 
