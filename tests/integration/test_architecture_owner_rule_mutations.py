@@ -2607,6 +2607,36 @@ def test_overwrite_evidence_guard_is_closed_world(path: str, old: str, new: str)
     assert any(violation.rule_id == rule_id for violation in report.violations)
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            "logger=logger, bundles=bundles)\n"
+            "        _approve_bundles(manifest, user_scope, allow, deny, bundles, logger=logger)\n",
+            "logger=logger, bundles=bundles)\n        pass\n",
+        ),
+        (
+            "    pending, bundles, effective, ctx = _pending_set(manifest, logger=logger)\n",
+            "    pending, bundles, effective, ctx = [], [], None, None\n",
+        ),
+    ],
+    ids=["all-skips-bundles", "pending-lists-its-own-set"],
+)
+def test_approve_pending_and_all_share_one_pending_set(old: str, new: str) -> None:
+    """#7371: --all approves exactly what --pending lists, through one owner."""
+    path = "src/apm_cli/commands/approve.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new)
+
+    report = run_selected_rules(
+        ROOT, ("install-deployment-approve-command",), source_overrides={path: mutated}
+    )
+
+    assert report.failures == ()
+    assert any("_pending_set" in violation.message for violation in report.violations)
+
+
 @dataclass(frozen=True)
 class MutationCase:
     """One guard's minimal source mutation and the rule that must catch it.

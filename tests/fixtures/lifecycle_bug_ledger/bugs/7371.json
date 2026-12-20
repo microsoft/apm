@@ -1,0 +1,17 @@
+{
+  "issue": 7371,
+  "fixed_in": "Unreleased",
+  "summary": "apm approve --all approved the lifecycle packages apm approve --pending listed but skipped the local bundles it listed, so a bundle stayed parked after --all and the next install kept it parked, contradicting the reference ('Pin and approve every package --pending lists'). One owner, _pending_set, now decides the pending set both flags use: --all approves each listed bundle under the content-bound key --pending printed, so the grant covers only the listed bytes.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the --all cells covered only lifecycle packages and the bundle cells approved the printed key one at a time; no cell ran --all with a parked local bundle and then asked --pending again",
+  "negative_control": "Mutation: _approve_all_pending skips _approve_bundles -> test_approve_all_approves_exactly_what_pending_lists fails at the one '[+] Approved local bundle' line ('All packages with executables are already approved.'), as on main 13d9b108",
+  "regression_tests": [
+    "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_approves_exactly_what_pending_lists",
+    "tests/integration/test_architecture_owner_rule_mutations.py::test_approve_pending_and_all_share_one_pending_set"
+  ]
+}
