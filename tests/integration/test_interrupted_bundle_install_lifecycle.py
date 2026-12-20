@@ -42,6 +42,13 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.skipif(os.name == "nt", reason="POSIX signals"),
+    # The stops are a sitecustomize seam a Python entry point loads; a packaged
+    # binary never imports it, so under that driver no stop would happen at all.
+    pytest.mark.skipif(
+        driver.selected_driver() == "binary",
+        reason="engine-only: the interrupt seam (tests/integration/_deploy_kill) is a "
+        "sitecustomize hook the packaged binary does not load",
+    ),
     pytest.mark.promise("P-INV-I7", "P-INV-I2"),
 ]
 
@@ -210,9 +217,9 @@ class _World:
             part for part in (str(_KILL_HOOK), env.get("PYTHONPATH", "")) if part
         )
         return subprocess.run(
-            (*driver.driver_command("engine"), *self.args),
+            (*driver.driver_command(), *self.args),
             cwd=self.cwd,
-            env=driver.driver_env(env, "engine"),
+            env=driver.driver_env(env),
             capture_output=True,
             text=True,
             timeout=180,
@@ -234,9 +241,11 @@ def _assert_interrupt_converges(world: _World, seam: str) -> None:
 
     stopped = world.faulted(seam)
 
-    # I7: the interrupted command fails and leaves the scope as it found it.
+    # I7: the interrupted command fails and leaves the scope as it found it, put back
+    # once: no restore is reported as failed.
     assert stopped.returncode != 0, _evidence(stopped)
     assert "Traceback" not in stopped.stdout, _evidence(stopped)
+    assert "Could not put" not in stopped.stdout + stopped.stderr, _evidence(stopped)
     assert world.state() == before, _evidence(stopped)
 
     rerun = world.install()
@@ -340,3 +349,27 @@ def test_the_install_after_an_interrupted_bundle_reinstall_removes_its_apm_modul
     assert not modules.exists(), _evidence(rerun)
     assert world.state() == clean
     assert world.lockfile() == lock
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["bundle-install", "declared-install"])
+def test_an_empty_apm_modules_a_user_made_survives_an_install(
+    tmp_path: Path, apm_binary_path: Path, declared: bool
+) -> None:
+    """An ``apm_modules`` folder the user made before the install is theirs: an install
+    whose journals each mark the folder (#6383) never removes it as a stopped run's."""
+    world = _World(tmp_path, apm_binary_path, "project", "hooked")
+    if declared:
+        bundle = world.args[-1]
+        (world.cwd / "apm.yml").write_text(
+            "name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+            f"dependencies:\n  apm:\n    - {bundle}\n",
+            encoding="utf-8",
+        )
+        world.args = ("install",)
+    modules = world.cwd / "apm_modules"
+    modules.mkdir()
+
+    world.install()
+
+    assert modules.is_dir()
+    assert not (modules / ".apm-install-unfinished").exists()

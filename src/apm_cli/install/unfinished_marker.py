@@ -126,7 +126,8 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     if _linked_modules(workspace):
         return  # never written through a link: a linked apm_modules counts as marked
     path = marker_path(workspace)
-    stale = _state(workspace) is True  # a marker an earlier, stopped run left (#7262)
+    # A marker an earlier, stopped run left (#7262); never this run's own from a first mark.
+    stale = _state(workspace) is True and path not in _MARKED
     _note(workspace, True)  # from here on a reader must take the full check
     known = _known(workspace) or {}
     missing, folder = [], path.parent

@@ -109,10 +109,16 @@ def bind_bundle_journal(
     """
     from apm_cli.deps import lockfile_write_authority as authority
 
+    def put_back_once() -> None:
+        # A journal put back or settled already (#7229's restore of a raising deploy
+        # discards its store) has nothing left to restore: never restore it twice.
+        if journal.store is not None:
+            _put_back(journal)
+
     if abandoned:
-        _put_back(journal)
+        put_back_once()
         return
-    authority.unless_lockfile_commits(lambda: _put_back(journal))
+    authority.unless_lockfile_commits(put_back_once)
     authority.before_lockfile_write(journal._note_intent)
     authority.after_lockfile_commit(settle, first=True)
 
