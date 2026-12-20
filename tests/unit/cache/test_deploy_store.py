@@ -640,3 +640,13 @@ def test_a_replay_never_writes_an_executable_file_and_matches_modes_exactly() ->
     finally:
         os.umask(previous)
         process_umask.cache_clear()
+
+
+def test_without_posix_file_modes_a_replay_judges_bytes_only() -> None:
+    """#7352: where files have no POSIX modes (Windows), no mode declines a replay."""
+    from apm_cli.cache.deploy_store import replay_mode_matches
+
+    record = {"v": 2, "files": _EXEC_RECORD_FILES, "modes": {"a/run.sh": 0o755}}
+    for rel, mode in (("a/run.sh", 0o666), ("a/SKILL.md", 0o444), ("a/SKILL.md", 0o777)):
+        assert replay_mode_matches(record, rel, mode, posix=False)
+        assert not replay_mode_matches(record, rel, mode, posix=True)

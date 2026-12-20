@@ -454,14 +454,22 @@ def recordable_file_mode(mode: int | None) -> str | None:
     return "exec" if mode == executable_file_mode() else None
 
 
-def replay_mode_matches(record: dict, rel: str, mode: int | None) -> bool:
+def posix_file_modes() -> bool:
+    """Whether this platform has POSIX file modes; the one platform seam of the replay
+    mode rules (Windows has none: a replay there judges bytes only)."""
+    return os.name != "nt"
+
+
+def replay_mode_matches(
+    record: dict, rel: str, mode: int | None, *, posix: bool | None = None
+) -> bool:
     """Whether a present deployed file's *mode* is the one its record recorded.
 
     A file the record names as executable must still have exactly that mode, and
     any other file a plain one: a mode the user changed takes the full run, and a
     replay never changes a mode either way (#7352).
     """
-    if os.name == "nt":
+    if not (posix_file_modes() if posix is None else posix):
         return True  # no POSIX modes: a replay there judges bytes only, as before #7352
     modes = record.get("modes") or {}
     if rel in modes:
