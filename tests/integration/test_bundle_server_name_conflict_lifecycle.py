@@ -191,6 +191,7 @@ def test_a_native_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     bundle = (
         world.packages[f"{package}:bundle"].spec if variant == "same-name" else _other_bundle(world)
     )
+    _approve_held(world, bundle)
     before = _tree(world.project)
     server = _CONFLICT[package].rsplit(": ", 1)[1]
     assert server in before["apm.lock.yaml"].decode("utf-8"), sorted(before)
@@ -207,6 +208,29 @@ def test_a_native_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     frozen = _apm(world, "install", "--frozen")
     assert (audit.returncode, frozen.returncode) == (0, 0), (_evidence(audit), _evidence(frozen))
     assert _tree(world.project) == before
+
+
+def _approve_held(world: World, bundle: str) -> None:
+    """Install *bundle* while its plugin waits for approval, as 1.0.0 did (#7186: the
+    local-bundle route, rc 0, its server held), then approve the exact-content key that
+    install records, so the next ``apm install <bundle>`` takes the native route."""
+    owners = _owners(world)
+    _ok(world, "install", bundle)
+    assert _owners(world) == owners, (owners, _owners(world))
+    pending = _ok(world, "approve", "--pending")
+    keys = re.findall(r"^\s*apm approve '([^']+)'\s*$", pending.stdout, re.M)
+    assert keys, _evidence(pending)
+    for key in keys:
+        _ok(world, "approve", key)
+
+
+def _owners(world: World) -> dict:
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8")) if lock_path.is_file() else {}
+    return {key: (lock or {}).get(key) for key in _PROVENANCE}
+
+
+_PROVENANCE = ("mcp_config_provenance", "lsp_config_provenance")
 
 
 def _native_targets(world: World) -> None:
@@ -240,6 +264,7 @@ def test_a_native_bundle_refuses_a_server_name_a_parked_dependency_declares(
     world = lifecycle_world
     _native_targets(world)
     _ok(world, "install", world.packages[f"{package}:git"].spec)
+    _approve_held(world, world.packages[f"{package}:bundle"].spec)
     before = _tree(world.project)
 
     result = _apm(world, "install", world.packages[f"{package}:bundle"].spec)

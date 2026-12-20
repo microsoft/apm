@@ -300,3 +300,59 @@ def _commit(project: Path, env: dict[str, str]) -> None:
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false"]
     for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "seed"]):
         subprocess.run([*git, *argv], cwd=project, env=env, check=True)
+
+
+def _gated_bundle(world: ReplayWorld, tmp_path: Path) -> Path:
+    """A packed bundle without hooks whose one executable is an MCP server."""
+    producer = world.sources / "gated"
+    apm_package(producer, "gated")
+    server = "  mcp:\n    - name: gated-mcp\n      registry: false\n      transport: stdio\n"
+    write(
+        producer / "apm.yml",
+        "name: gated\nversion: 1.0.0\ndescription: g\nlicense: MIT\ndependencies:\n"
+        f"  apm: []\n{server}      command: gated-server\n",
+    )
+    world.apm("install", NO_POLICY, "--target", "claude", cwd=producer)
+    out = tmp_path / "gated-out"
+    world.apm("pack", "-o", str(out), cwd=producer)
+    bundle = out / "gated-1.0.0"
+    assert (bundle / "plugin.json").is_file() and not (bundle / ".claude-plugin").exists()
+    return bundle
+
+
+def test_a_declared_bundle_not_yet_approved_installs_as_on_1_0_0_then_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Executables gate on, nothing approved: a bundle that is a Claude plugin only through
+    its sealed root plugin.json installs loose as 1.0.0 did (its files, not its server),
+    declares no plugin, and approving it then converges it to the native plugin."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    bundle = _gated_bundle(world, tmp_path)
+    project = world.project
+    write(
+        project / "apm.yml",
+        "name: proj\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+        f"dependencies:\n  apm:\n    - {bundle.as_posix()}\nexecutables:\n  allow: {{}}\n",
+    )
+    manifest = (project / "apm.yml").read_bytes()
+
+    world.apm("install")
+
+    assert (project / ".claude/rules/glob.md").is_file()
+    assert (project / ".claude/skills/helper/SKILL.md").is_file()
+    assert not (project / ".agents/plugins").exists()
+    assert (
+        "gated-mcp" not in (project / ".mcp.json").read_text(encoding="utf-8")
+        if (project / ".mcp.json").exists()
+        else True
+    )
+    assert (project / "apm.yml").read_bytes() == manifest
+    world.apm("audit", "--ci")
+
+    world.apm("approve", "--all")
+    world.apm("install")
+
+    assert (project / ".agents/plugins/gated/plugin.json").is_file()
+    assert not (project / ".claude/skills/helper").exists()
+    assert (project / ".claude/rules/glob.md").is_file()
+    world.audit_clean()

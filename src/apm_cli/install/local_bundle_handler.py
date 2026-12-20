@@ -700,16 +700,13 @@ def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool) -
 
 def _bundle_approval_key(bundle_info, allow_executables) -> str | None:
     """The exact-content approval key, or None when the gate admits everything."""
-    from ..security.executables import exec_map_authorizes_all, local_bundle_approval_key
+    from ..security.executables import exec_map_authorizes_all
 
     if exec_map_authorizes_all(allow_executables):
         return None
-    return local_bundle_approval_key(
-        bundle_info.package_id,
-        str(bundle_info.plugin_json.get("version") or ""),
-        bundle_info.source_dir,
-        bundle_info.lockfile,
-    )
+    from .bundle_trust_keys import bundle_content_key
+
+    return bundle_content_key(bundle_info)
 
 
 def _stage_bundle_executables(
@@ -735,6 +732,10 @@ def _stage_bundle_executables(
     from .local_bundle_paths import declared_bundle_exec_types
 
     declared = declared_bundle_exec_types(bundle_info, *service_deps, create_config=create_config)
+    from .bundle_trust_keys import native_exec_types
+
+    native = native_exec_types(bundle_info)
+    declared = (*declared, *(t for t in native if t not in declared))
     return BundleRecordStage(
         scope_dir,
         slug,

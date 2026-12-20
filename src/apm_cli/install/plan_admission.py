@@ -68,7 +68,7 @@ def native_plugin_verdict(
 
     if package_name == FIRST_PARTY_PACKAGE:
         return None
-    from apm_cli.install.exec_gate import resolve_package_key
+    from apm_cli.install.bundle_trust_keys import package_trust_keys
     from apm_cli.security.trust import admit_native_plugin
 
     # A gate-off map still asks the owner (transitive MCP needs trust); replay
@@ -82,8 +82,7 @@ def native_plugin_verdict(
     else:
         source = closed_exec_map(allow_executables)
 
-    pkg_key = resolve_package_key(package_info, package_name)
-    keys = tuple(dict.fromkeys((pkg_key, pkg_key.split("#", 1)[0])))
+    keys = package_trust_keys(package_info, package_name, getattr(ctx, "project_root", None))
     return admit_native_plugin(
         source,
         keys,

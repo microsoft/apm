@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml, load_yaml_str
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml, load_yaml_str
 from tests.integration._claude_plugin_bundle_kit import (
     _PLUGIN,
     _SERVER,
@@ -593,6 +593,33 @@ def _apm_and_source_roots(scope: _Scope) -> tuple[Path, ...]:
 
 
 _APPROVE = re.compile(r"Re-approve: (apm approve (?:-g )?\S+)")
+_PENDING_KEY = re.compile(r"^\s*apm approve (?:-g )?'([^']+)'\s*$", re.M)
+
+
+def _approval(scope: _Scope, text: str) -> tuple[list[str], str]:
+    """The approve command a held install asks for, and the listing that names it.
+
+    The native plugin's printed re-approve when the bundle took the declared route;
+    a bundle held at its first install takes 1.0.0's local-bundle route instead
+    (#7186), whose exact-content key ``apm approve --pending`` prints.
+    """
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    listed = " ".join((pending.stdout + pending.stderr).split())
+    assert pending.returncode == 0, _evidence(pending)
+    found = _APPROVE.findall(text)
+    if found:
+        return found[0].split()[1:], listed
+    (key,) = _PENDING_KEY.findall(pending.stdout)
+    return ["approve", *scope.flags, key], listed
+
+
+def _load(scope: _Scope, bundle: Path, *again: str):
+    """Load the approved bundle as the install asked: a plain install once it is
+    declared, else the bundle install again (*again*, by default ``scope.install``),
+    which then declares it natively."""
+    if str(bundle) in scope.manifest.read_text(encoding="utf-8"):
+        return scope.apm("install", *scope.flags, "--no-policy")
+    return scope.apm(*again) if again else scope.install(bundle)
 
 
 def _hook_references(scope: _Scope) -> list[str]:
@@ -649,13 +676,11 @@ def test_a_native_plugin_waits_for_the_package_trust(
     assert not copilot.is_file() or _ours(copilot) == [], copilot.read_text(encoding="utf-8")
     assert not scope.settings.is_file() or _ours(scope.settings) == [], _evidence(parked)
     assert _hook_references(scope) == [], _evidence(parked)
-    pending = scope.apm("approve", *scope.flags, "--pending")
-    listed = " ".join((pending.stdout + pending.stderr).split())
-    assert pending.returncode == 0 and str(bundle) in listed, _evidence(pending)
-    (hint,) = _APPROVE.findall(text)
-    approved = scope.apm(*hint.split()[1:])
+    command, listed = _approval(scope, text)
+    assert command[-1] in listed, listed
+    approved = scope.apm(*command)
     assert approved.returncode == 0, _evidence(approved)
-    loaded = scope.apm("install", *scope.flags, "--no-policy")
+    loaded = _load(scope, bundle)
     assert loaded.returncode == 0, _evidence(loaded)
     plugin = _registered(scope.settings)
     assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(loaded)
@@ -729,7 +754,12 @@ def test_a_waiting_native_plugin_keeps_its_decision_on_a_frozen_reinstall(
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = _frontmatter_hooked(scope.world)
     _gated(scope)
-    parked = scope.install(bundle)
+    # Declared: a bundle named on the command line waits on 1.0.0's local-bundle route
+    # instead, which locks nothing it did not deploy (#7186).
+    manifest = load_yaml(scope.manifest)
+    manifest["dependencies"] = {"apm": [str(bundle)]}
+    dump_yaml(manifest, scope.manifest)
+    parked = scope.apm("install", *scope.flags, "--no-policy")
     assert parked.returncode == 0 and _registered(scope.settings) is None, _evidence(parked)
     lock = scope.manifest.parent / "apm.lock.yaml"
     recorded = lock.read_bytes()
@@ -792,14 +822,12 @@ def test_one_install_for_claude_and_copilot_parks_both_then_loads_each_once(
     assert _skill_copies(scope) == {"claude": [], "copilot": []}, _evidence(parked)
     assert _unapproved_scripts(scope) == [], _evidence(parked)
     assert _hook_references(scope) == [], _evidence(parked)
-    hints = _APPROVE.findall(text)
-    assert len(hints) == 1, text
-    pending = scope.apm("approve", *scope.flags, "--pending")
-    listed = " ".join((pending.stdout + pending.stderr).split())
-    assert listed.count(str(bundle)) == 1, listed
-    approved = scope.apm(*hints[0].split()[1:])
+    assert len(_APPROVE.findall(text)) <= 1, text
+    command, listed = _approval(scope, text)
+    assert listed.count(f"apm approve {' '.join([*scope.flags, ''])}") == 1, listed
+    approved = scope.apm(*command)
     assert approved.returncode == 0, _evidence(approved)
-    loaded = scope.apm("install", *scope.flags, "--no-policy")
+    loaded = _load(scope, bundle, "install", *scope.flags, "--no-policy", str(bundle))
     assert loaded.returncode == 0, _evidence(loaded)
     copies = _skill_copies(scope)
     assert {name: len(found) for name, found in copies.items()} == {"claude": 1, "copilot": 1}, (
@@ -821,9 +849,9 @@ def test_a_trusted_native_plugin_whose_bundle_file_changes_waits_again(
     bundle = _frontmatter_hooked(scope.world)
     _gated(scope)
     parked = scope.install(bundle)
-    (hint,) = _APPROVE.findall(" ".join((parked.stdout + parked.stderr).split()))
-    assert scope.apm(*hint.split()[1:]).returncode == 0
-    loaded = scope.apm("install", *scope.flags, "--no-policy")
+    command, _ = _approval(scope, " ".join((parked.stdout + parked.stderr).split()))
+    assert scope.apm(*command).returncode == 0
+    loaded = _load(scope, bundle)
     assert _registered(scope.settings) is not None, _evidence(loaded)
     (bundle / "skills" / "s" / "run.sh").write_text("#!/bin/sh\necho changed\n", "utf-8")
     _rehash(bundle, "skills/s/run.sh")
@@ -843,7 +871,8 @@ def test_a_trusted_native_plugin_whose_bundle_file_changes_waits_again(
     ]
     assert loose == [], _evidence(result)
     assert _hook_references(scope) == [], _evidence(result)
-    assert _APPROVE.search(" ".join((result.stdout + result.stderr).split())), _evidence(result)
+    printed = " ".join((result.stdout + result.stderr).split())
+    assert _APPROVE.search(printed) or "Trust one: apm approve" in printed, _evidence(result)
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
@@ -1079,9 +1108,10 @@ def test_denying_an_approved_bundle_leaves_nothing_of_it_active(
     )
     parked = scope.install(bundle)
     assert parked.returncode == 0 and _registered(scope.settings) is None, _evidence(parked)
-    approved = scope.apm("approve", *scope.flags, str(bundle))
+    command, _ = _approval(scope, " ".join((parked.stdout + parked.stderr).split()))
+    approved = scope.apm(*command)
     assert approved.returncode == 0, _evidence(approved)
-    registered = scope.apm("install", *scope.flags, "--no-policy")
+    registered = _load(scope, bundle)
     assert registered.returncode == 0, _evidence(registered)
     assert _registered(scope.settings) is not None, _evidence(registered)
 
@@ -1229,3 +1259,95 @@ def test_lsp_servers_named_by_a_file_path_install_like_the_inline_object(
     assert result.returncode == 0 and "Traceback" not in result.stderr, _evidence(result)
     _same_outcome(_outcome(scope, result), control, result)
     assert _unresolved(scope.root) == [], _evidence(result)
+
+
+def _hooked_with_server(world: _World) -> Path:
+    """A packed bundle with a hook and an MCP server that do not run from the plugin
+    root, so the local-bundle route records both classes for its exact content."""
+    source = world.work / "hooked-server"
+    (source / ".apm" / "skills" / "s").mkdir(parents=True)
+    (source / ".apm" / "skills" / "s" / "SKILL.md").write_text(
+        "---\nname: s\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+    )
+    (source / ".apm" / "hooks").mkdir(parents=True)
+    hook = {"type": "command", "command": "echo hi"}
+    (source / ".apm" / "hooks" / "start.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8"
+    )
+    server = {"name": _SERVER, "registry": False, "transport": "stdio", "command": "srv"}
+    (source / "apm.yml").write_text(
+        f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+        "targets: [claude]\ndependencies:\n  apm: []\n  mcp:\n"
+        f"    - {json.dumps(server)}\n",
+        encoding="utf-8",
+    )
+    for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
+        result = world.apm(source, *args)
+        assert result.returncode == 0, _evidence(result)
+    (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
+    return bundle
+
+
+@pytest.mark.parametrize(
+    "case", ["approved", "approved-plugin-root-server", "bytes-changed", "class-missing"]
+)
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_bundle_held_at_its_first_install_converges_on_its_exact_content_key(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, case: str
+) -> None:
+    """#7186 with the executables gate: a bundle whose native plugin is not admitted
+    installs by 1.0.0's local-bundle route (nothing declared, its server not written).
+    `apm approve` of the exact-content key `apm approve --pending` prints, then
+    `apm install <bundle>` again, loads it natively with nothing left parked. A grant
+    that misses a class the plugin makes live, or bytes changed after the grant, keeps
+    it on that route with nothing declared."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    # A server run from the plugin root is skipped by that route, yet its class is in
+    # the key it prints: approving that key converges the plugin that runs it.
+    plugin_root = case == "approved-plugin-root-server"
+    bundle = scope.world.pack()[0] if plugin_root else _hooked_with_server(scope.world)
+    _gated(scope)
+    manifest = scope.manifest.read_bytes()
+
+    held = scope.install(bundle)
+
+    assert held.returncode == 0, _evidence(held)
+    assert _registered(scope.settings) is None, _evidence(held)
+    assert scope.manifest.read_bytes() == manifest, _evidence(held)
+    if not scope.user:  # apm audit judges a project
+        audit = scope.apm("audit", "--ci")
+        assert audit.returncode == 0, _evidence(audit)
+    command, _ = _approval(scope, " ".join((held.stdout + held.stderr).split()))
+    if case == "class-missing":
+        scope.grant(command[-1], types=("hooks",))
+    else:
+        assert scope.apm(*command).returncode == 0
+    if case == "bytes-changed":
+        (bundle / "skills" / "s" / "SKILL.md").write_text(
+            "---\nname: s\ndescription: marker\n---\nChanged.\n", encoding="utf-8"
+        )
+        _rehash(bundle, "skills/s/SKILL.md")
+    granted = scope.manifest.read_bytes()
+
+    again = scope.install(bundle)
+
+    assert again.returncode == 0, _evidence(again)
+    if case not in ("approved", "approved-plugin-root-server"):
+        assert _registered(scope.settings) is None, _evidence(again)
+        assert scope.manifest.read_bytes() == granted, _evidence(again)
+        return
+    text = " ".join((again.stdout + again.stderr).split())
+    assert _registered(scope.settings) is not None, _evidence(again)
+    assert str(bundle) in scope.manifest.read_text(encoding="utf-8"), _evidence(again)
+    assert "parked" not in text.lower(), text
+    assert _skill_copies(scope)["claude"] == [
+        scope.root / ".agents" / "plugins" / _PLUGIN / "skills" / "s"
+    ], _evidence(again)
+    lock = (scope.manifest.parent / "apm.lock.yaml").read_bytes()
+    noop = scope.apm("install", *scope.flags, "--no-policy")
+    assert noop.returncode == 0 and "parked" not in noop.stdout.lower(), _evidence(noop)
+    assert (scope.manifest.parent / "apm.lock.yaml").read_bytes() == lock
+    frozen = scope.apm("install", *scope.flags, "--no-policy", "--frozen")
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert (scope.manifest.parent / "apm.lock.yaml").read_bytes() == lock
+    assert _registered(scope.settings) is not None, _evidence(frozen)

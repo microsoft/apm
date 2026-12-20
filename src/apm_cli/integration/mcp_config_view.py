@@ -1380,6 +1380,10 @@ def _collect_locked_dependencies(
             fingerprints.setdefault(mcp_dependency.name, fingerprint)
             approval_keys = locked_dependency_approval_keys(dependency)
             target = _strip_version(approval_keys[0]) if approval_keys else package_key
+            if dependency.source == "local" and dependency.depth == 1:
+                from apm_cli.install.bundle_trust_keys import declared_bundle_content_keys
+
+                approval_keys += declared_bundle_content_keys(dependency.local_path, project_root)
             result.approval_targets.setdefault(mcp_dependency.name, target)
             if mcp_dependency.requires_transitive_trust and dependency.depth > 1:
                 refusable.add(mcp_dependency.name)

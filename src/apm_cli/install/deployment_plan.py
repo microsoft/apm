@@ -394,6 +394,20 @@ def planned_local_skills(
     return names
 
 
+def _admitted_or_main_route(native: Any, package_info: Any) -> Any:
+    """*native*, or ``None`` when the package takes 1.0.0's loose route this run.
+
+    A package is a native Claude plugin through its sealed root ``plugin.json``
+    alone only since #7186; until its plugin is admitted it installs as on 1.0.0,
+    loose under the executables gate, and approving it converges it natively.
+    """
+    if native is None or not (native.parked or getattr(native, "held", False)):
+        return native
+    from apm_cli.claude_plugins.admission import materializes_manifest
+
+    return None if materializes_manifest(Path(package_info.install_path)) else native
+
+
 def _withheld_skills(package_info, native_plugin, scope, diagnostics, package_name):
     """A loose project install of a packed bundle withholds its plugin-root skills."""
     from apm_cli.core.scope import InstallScope
@@ -576,6 +590,7 @@ def prepare_package_deployment(  # noqa: PLR0913
             personal=personal,
         )
     )
+    native_claude_plugin = _admitted_or_main_route(native_claude_plugin, package_info)
     projection_targets = PackageDeploymentPlan(
         selection, codex_native=codex_native, claude_native=native_claude_plugin
     ).projection_targets
