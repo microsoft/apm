@@ -748,7 +748,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     except AgentPluginTargetExcludedError:
                         continue
                     if package_info.replay_route_switch:
-                        logger.route_switch(lock_dep.local_path or dep_key)
+                        from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
+
+                        name = lock_dep.local_path or dep_key
+                        logger.route_switch(NATIVE_PLUGIN_SWITCH.bind(bundle=name).sentence())
                     finish_replayed_package(
                         result,
                         lock_dep,

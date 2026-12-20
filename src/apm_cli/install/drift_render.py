@@ -73,10 +73,8 @@ class CheckLogger(CommandLogger):
     def replay_complete(self, n: int) -> None:
         self._emit("check", f"Replayed {n} package(s)")
 
-    def route_switch(self, name: str) -> None:
-        from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
-
-        self._emit("info", NATIVE_PLUGIN_SWITCH.bind(bundle=name).sentence())
+    def route_switch(self, sentence: str) -> None:
+        self._emit("info", sentence)
 
     def clean(self) -> None:
         self._emit("check", "No drift detected")

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 873,
+  "unmapped_ceiling": 872,
   "ceiling_history": [
     {
       "from": 848,
@@ -26,11 +26,6 @@
       "from": 877,
       "to": 892,
       "reason": "Final absorb at #6417's merge of main 254ce183 (QL ruling, one time): 15 remedy sites main shipped before this gate, each to be mapped by #6617: commands/_update_json.py::_resolve_scope (apm self-update, apm self-update --check, apm update --dry-run --format json; #6369); commands/profile.py::apply_cmd, ::delete_cmd (apm profile reset {name}) and ::save_cmd (apm profile apply {name} --dry-run; #6358); personal/apply.py::_refuse_changed (apm profile apply {name}), personal/plan.py::_fill (apm profile reset {name}) and ::team_lockfile (apm install), personal/store.py::load_profile (apm profile save {name}; #6358); install/manifest_journal.py::unfinished_manifest_advice (apm install, apm install {packages}, apm update; #6398); integration/protected_sources.py::_warn_unresolved (apm install; #6553); mcp_env_reference.py::argument_variable_notice (apm install -g; #6557). #6589 moves uninstall/cli.py::_cleanup_stale_lsp to cli_steps.py (no count change); 'produced' joins the prose words ('apm update produced no report' is not a remedy). No row from #6417, #6575 or #6588. 14/906 mapped, 892 unmapped."
-    },
-    {
-      "from": 872,
-      "to": 873,
-      "reason": "#7186 Regent A (QL 03:26 ruling, ratchet raise): remedy id native-plugin-switch (install/drift_render.py::CheckLogger.route_switch, 'apm install' to switch <bundle> to a native plugin). No journey can start from a lock 1.0.0 wrote; the executing proof is tests/lifecycle/upgrade/test_packed_bundle_native_convergence.py::test_a_previous_loose_declared_bundle_converges_on_the_next_plain_install (prints once, the printed command runs, converges, audit rc 0). Debt owner: the upgrade-journey lane maps it once a journey can start from a 1.0.0 lock (held 1.1 item)."
     }
   ],
   "unrendered_catalog": [
@@ -3667,14 +3662,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "lockfile-missing"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/drift_render.py::CheckLogger.route_switch | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
+        "lockfile-missing",
         "native-plugin-switch"
       ]
     },

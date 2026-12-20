@@ -386,12 +386,12 @@ def test_markdown_without_a_hooks_key_is_never_parsed_from_the_deploy_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The deploy-text judgement costs no parse for Markdown the owner's prefilter clears."""
-    from apm_cli.utils import yaml_io
+    import yaml
 
     def refuse(*_a: object, **_k: object) -> None:
         raise AssertionError("parsed")
 
-    monkeypatch.setattr(yaml_io, "loads_frontmatter", refuse)
+    monkeypatch.setattr(yaml, "load", refuse)  # the YAML parser boundary
     text = "---\ndescription: " + ROOT + "/x.sh\n---\nbody\n"
 
     assert markdown_plugin_root_skip("commands/run.md", tmp_path / "x", "Fix it.", text) is None
