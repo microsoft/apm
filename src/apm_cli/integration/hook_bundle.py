@@ -35,6 +35,9 @@ _HOOK_SCRIPT_EXTENSIONS = {".js", ".mjs", ".cjs", ".ts"}
 # Targets whose hook loader scans the deployed bundle for JSON descriptors, so
 # the bundle deploys no JSON assets and no module-type package.json.
 _JSON_EXCLUDING_HOOK_TARGETS = frozenset({"copilot"})
+# Targets whose user root an absolute variable relocates outside HOME
+# (CLAUDE_CONFIG_DIR, COPILOT_HOME); their hooks are contained by that root.
+_RELOCATED_HOOK_ROOTS = frozenset({"claude", "copilot"})
 _log = logging.getLogger(__name__)
 
 
@@ -294,16 +297,17 @@ def _written_path(target_file: Path, checked: Path) -> Path:
 
 
 def hook_containment_root(target, project_root: Path) -> Path:
-    """Return the root a target's deployed hook bundle must stay within (#4772).
+    """Return the root a target's deployed hook bundle must stay within (#4772, #7229).
 
-    A Claude target relocated by an absolute ``CLAUDE_CONFIG_DIR`` outside the
-    deploy root is contained by that directory, so hooks deploy where Claude
-    reads them. Every other target keeps *project_root*; so does a Claude root
-    at the filesystem root or at an ancestor of HOME, which therefore stays
-    refused as before.
+    A Claude or Copilot target relocated by an absolute ``CLAUDE_CONFIG_DIR``
+    or ``COPILOT_HOME`` outside the deploy root is contained by that directory,
+    so hooks deploy where the harness reads them. Every other target keeps
+    *project_root*; so does a relocated root at the filesystem root or at an
+    ancestor of HOME, which therefore stays refused as before.
     """
     root = getattr(target, "managed_deploy_root", None)
-    if getattr(target, "name", None) != "claude" or root is None or not root.is_absolute():
+    relocatable = getattr(target, "name", None) in _RELOCATED_HOOK_ROOTS
+    if not relocatable or root is None or not root.is_absolute():
         return project_root
     resolved = root.resolve()
     if resolved == Path(resolved.anchor) or Path.home().resolve().is_relative_to(resolved):

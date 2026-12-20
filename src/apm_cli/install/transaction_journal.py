@@ -21,24 +21,42 @@ def _defer_to_lockfile_commit(journal: DeployJournal) -> bool:
         unless_lockfile_commits,
     )
 
-    def put_back() -> None:
-        # restore() discards the journal once every path is back, and otherwise keeps
-        # the pre-command copies in a recovery folder: never delete that folder here.
-        issues = journal.restore()
-        if issues:  # never let a failed commit read as "nothing changed"
-            from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
-            from apm_cli.utils.console import _rich_error, _rich_warning
-
-            for path, why in issues:
-                if why == RETAINED_COPIES_REASON:
-                    _rich_warning(f"The pre-command copies are kept in {path}.")
-                else:
-                    _rich_error(f"Could not put {path} back after the failed command: {why}")
-
-    if not unless_lockfile_commits(put_back):
+    if not unless_lockfile_commits(lambda: _put_back(journal)):
         return False
     after_lockfile_commit(journal.discard)
     return True
+
+
+def _put_back(journal: DeployJournal) -> None:
+    """Restore every path *journal* recorded, naming each one that could not be."""
+    # restore() discards the journal once every path is back, and otherwise keeps
+    # the pre-command copies in a recovery folder: never delete that folder here.
+    issues = journal.restore()
+    if issues:  # never let a failed commit read as "nothing changed"
+        from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+        from apm_cli.utils.console import _rich_error, _rich_warning
+
+        for path, why in issues:
+            if why == RETAINED_COPIES_REASON:
+                _rich_warning(f"The pre-command copies are kept in {path}.")
+            else:
+                _rich_error(f"Could not put {path} back after the failed command: {why}")
+
+
+def restore_unrecorded_deploy(journal: DeployJournal, workspace: Path, seam) -> None:
+    """Put back a local-bundle deploy that failed before its lockfile was staged (#7229).
+
+    A refused install then leaves every path as it found it. Once the lockfile
+    is staged the deploy is recorded, and a later failure keeps what it wrote
+    (a kept LSP entry, an unproven legacy skill), as before.
+    """
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_write_authority import has_staged_lockfile
+    from apm_cli.integration import write_seam
+
+    write_seam.stop_listening(seam)
+    if not has_staged_lockfile(get_lockfile_path(workspace)):
+        _put_back(journal)
 
 
 def _deploy_root_of(apm_modules_dir: Path) -> Path:

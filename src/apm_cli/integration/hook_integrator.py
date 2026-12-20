@@ -1224,6 +1224,7 @@ class HookIntegrator(BaseIntegrator):
                 exclude_json_files=True,
                 source_plan=source_plan,
                 selected_bundle_files=hook_sources.bundle_for("copilot"),
+                target=target,
             )
             scripts_copied += copy_result.scripts_copied
             scripts_adopted += copy_result.files_adopted

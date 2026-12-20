@@ -118,7 +118,7 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
     from apm_cli.deps import lockfile_write_authority as authority
     from apm_cli.install.deploy_snapshot import DeployJournal
-    from apm_cli.install.transaction_journal import _deploy_root_of
+    from apm_cli.install.transaction_journal import _deploy_root_of, restore_unrecorded_deploy
     from apm_cli.integration import write_seam
 
     apm_modules_dir = get_modules_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
@@ -143,6 +143,9 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     write_seam.listen(seam, journal.after_write)
     try:
         yield
+    except BaseException:
+        restore_unrecorded_deploy(journal, workspace, seam)
+        raise
     finally:
         write_seam.stop_listening(seam)
         authority.unless_lockfile_commits(journal.discard)
