@@ -12,7 +12,7 @@
     "ownership.preserve_unowned"
   ],
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_install_names_a_harness_reading_a_skill_twice",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder",
     "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy",
     "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_reinstall_keeps_and_names_an_edited_earlier_opencode_copy",
     "tests/unit/install/test_skill_read_overlap.py::test_a_harness_reading_a_skill_twice_is_named_under_any_home",
@@ -28,5 +28,5 @@
     "tests/unit/install/test_user_legacy_skill_gate.py::test_a_real_junction_inside_a_legacy_folder_keeps_the_whole_folder",
     "tests/unit/install/test_user_legacy_skill_gate.py::test_an_unreadable_legacy_file_keeps_and_names_its_folder"
   ],
-  "negative_control": "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_install_names_a_harness_reading_a_skill_twice"
+  "negative_control": "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder"
 }
