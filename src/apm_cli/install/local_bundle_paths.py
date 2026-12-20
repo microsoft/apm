@@ -203,7 +203,7 @@ def bundle_deploy_skip_warning(
     if target is not None and not _is_primitive_deploy_path(deploy_rel, target):
         from .primitive_classification import runs_as_hook_script
 
-        if hooks_approved and runs_as_hook_script(rel_path, source):
+        if hooks_approved and target.supports("hooks") and runs_as_hook_script(rel_path, source):
             return None  # the hook integrator deploys it (#7308)
         return (
             f"Skipped packed bundle path {rel_path!r} for target {target_name}: "

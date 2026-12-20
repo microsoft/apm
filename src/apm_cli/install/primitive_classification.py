@@ -326,6 +326,7 @@ def packed_hook_scripts(bundle_root: Path) -> frozenset[str]:
 def _hook_script_files(bundle_root: Path):
     import json
 
+    from apm_cli.hook_contract import walk_hook_commands
     from apm_cli.integration.hook_command_paths import (
         iter_plugin_root_paths,
         iter_relative_script_paths,
@@ -338,14 +339,15 @@ def _hook_script_files(bundle_root: Path):
         resolve_relative_hook_script,
     )
     from apm_cli.utils.path_security import PathTraversalError
+    from apm_cli.utils.sealed_probe import read_package_text
 
     for hook_file in HookIntegrator().find_hook_files(bundle_root):
         try:
-            data = json.loads(hook_file.read_text(encoding="utf-8"))
+            data = json.loads(read_package_text(hook_file))
         except (OSError, ValueError):
             continue
-        for command in _hook_commands(data, HookIntegrator.HOOK_COMMAND_KEYS):
-            command = normalize_quoted_plugin_root(command)
+        for declaration in walk_hook_commands(data):
+            command = normalize_quoted_plugin_root(declaration.command)
             for match in iter_plugin_root_paths(command):
                 try:
                     rel = plugin_root_relative_path(match.group(1))
@@ -359,15 +361,3 @@ def _hook_script_files(bundle_root: Path):
                 source = resolve_relative_hook_script(bundle_root, hook_file.parent, rel)
                 if source is not None and source.is_file():
                     yield portable_relpath(source, bundle_root)
-
-
-def _hook_commands(data: Any, keys: tuple[str, ...]):
-    """Every hook command string, flat (Copilot) or nested (Claude), as the integrator reads."""
-    hooks = data.get("hooks", {}) if isinstance(data, dict) else {}
-    for matchers in hooks.values() if isinstance(hooks, dict) else ():
-        for matcher in matchers if isinstance(matchers, list) else ():
-            if not isinstance(matcher, dict):
-                continue
-            for hook in [matcher, *(matcher.get("hooks") or [])]:
-                if isinstance(hook, dict):
-                    yield from (hook[k] for k in keys if isinstance(hook.get(k), str))

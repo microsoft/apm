@@ -15,8 +15,17 @@
     "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[codex-project]",
     "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[codex-user]",
     "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[copilot-project]",
-    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[copilot-user]"
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_the_install_deploys_is_never_reported_skipped[copilot-user]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_of_hooks_not_permitted_is_reported_skipped[project]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_a_hook_script_of_hooks_not_permitted_is_reported_skipped[user]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_the_skip_report_decision_matches_the_scripts_the_hook_step_deploys[antigravity]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_the_skip_report_decision_matches_the_scripts_the_hook_step_deploys[claude]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_the_skip_report_decision_matches_the_scripts_the_hook_step_deploys[codex]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_the_skip_report_decision_matches_the_scripts_the_hook_step_deploys[copilot]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_the_skip_report_decision_matches_the_scripts_the_hook_step_deploys[cursor]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_the_skip_report_decision_matches_the_scripts_the_hook_step_deploys[gemini]",
+    "tests/integration/test_local_bundle_hook_script_skip_lifecycle.py::test_the_skip_report_decision_matches_the_scripts_the_hook_step_deploys[kiro]"
   ],
   "why_missed": "The bundle skip-report cells covered non-primitive files nothing deploys (plugin.json) and hooks without scripts; no cell installed a claude-plugin bundle whose hook runs a ${CLAUDE_PLUGIN_ROOT} script and checked the skip lines against the deployed files.",
-  "negative_control": "mutation: bundle_deploy_skip_warning ignores runs_as_hook_script -> test_a_hook_script_the_install_deploys_is_never_reported_skipped[claude-project] red ('scripts/start.sh' in the skip lines while start.sh is deployed)"
+  "negative_control": "mutation: bundle_deploy_skip_warning ignores runs_as_hook_script -> test_a_hook_script_the_install_deploys_is_never_reported_skipped[claude-project] red ('scripts/start.sh' in the skip lines while start.sh is deployed); mutation: _hook_script_files drops its relative-reference loop (iter_relative_script_paths) -> test_the_skip_report_decision_matches_the_scripts_the_hook_step_deploys[*] red (the integrator copies scripts/rel.sh and scripts/flat.sh, the report decision lacks them)"
 }
