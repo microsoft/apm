@@ -800,7 +800,7 @@ class UnifiedLinkResolver:
 
         try:
             candidate = (source_dir / path_part).resolve()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop (< 3.13)
             return None
 
         if not candidate.exists() or not candidate.is_file():

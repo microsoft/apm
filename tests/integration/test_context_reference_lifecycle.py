@@ -1095,3 +1095,31 @@ def test_install_never_lets_a_fragment_select_a_context_file(
         "[!]   .github/instructions/shared-rules.instructions.md: Referenced file not found: "
         "../context/missing.context.md (in link 'missing-frag')"
     ], missing
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink loop needs POSIX symlinks")
+def test_install_leaves_a_suffixed_link_through_a_symlink_loop_as_written(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7220 review: a project instruction's suffixed link whose path runs through a
+    self-referencing ``loop`` directory, next to a registered ``other.context.md``, stays
+    as written and install
+    exits 0. On Python 3.11 and 3.12 resolving the loop raises RuntimeError, which the
+    asset probe now treats as not found, as compile does since #7228."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    _context(project, "other", "# Other\n")
+    (project.root / ".apm" / "context" / "loop").symlink_to("loop")
+    line = "- [x](../context/loop/missing.context.md#sub/other.context.md)\n"
+    packages.add_instruction(
+        project, "loop-rules", "---\ndescription: rules\napplyTo: '**'\n---\n" + line
+    )
+
+    installed = _install(runner, project, env)
+
+    said = installed.stdout + installed.stderr
+    assert installed.returncode == 0, said
+    assert "enforcement=block" in said, said
+    deployed = project.root / ".github" / "instructions" / "loop-rules.instructions.md"
+    assert line in deployed.read_text(encoding="utf-8"), deployed.read_text("utf-8")
