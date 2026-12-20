@@ -128,12 +128,20 @@ def _refuse_owned_servers(
     if bundle_info.source_dir is None:
         return
     from ..bundle.local_bundle import bundle_declares_mcp
-    from ..core.scope import InstallScope, get_apm_dir
+    from ..core.scope import InstallScope, get_apm_dir, get_modules_dir
     from ..deps.lockfile import LockFile, get_lockfile_path
-    from ..integration.mcp_config_view import bundle_mcp_owner_token, mcp_package_owner
+    from ..integration.mcp_config_view import (
+        bundle_mcp_owner_token,
+        mcp_package_owner,
+        recorded_declaration_fingerprints,
+    )
     from ..integration.mcp_integrator import MCPIntegrator
     from .local_bundle_handler import _parse_bundle_lsp_servers, _parse_legacy_bundle_mcp_servers
-    from .lsp.integration import package_lsp_owner, refuse_bundle_lsp_owner_conflicts
+    from .lsp.integration import (
+        declared_lsp_owners,
+        package_lsp_owner,
+        refuse_bundle_lsp_owner_conflicts,
+    )
     from .mcp.ownership import refuse_mcp_owner_conflicts
 
     source = Path(bundle_info.source_dir)
@@ -143,7 +151,8 @@ def _refuse_owned_servers(
         else []
     )
     lsp = list(_parse_bundle_lsp_servers(source))
-    lock_dir = get_apm_dir(InstallScope.USER if global_ else InstallScope.PROJECT)
+    scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    lock_dir = get_apm_dir(scope)
     lockfile = LockFile.read(get_lockfile_path(lock_dir)) if (mcp or lsp) else None
     if lockfile is None:
         return
@@ -161,12 +170,19 @@ def _refuse_owned_servers(
         if recorded
         else bundle_mcp_owner_token(bundle_info.package_id)
     )
-    refuse_mcp_owner_conflicts(lockfile, MCPIntegrator.get_server_names(mcp), token)
+    own = recorded_declaration_fingerprints(lockfile, recorded, get_modules_dir(scope), lock_dir)
+    refuse_mcp_owner_conflicts(lockfile, MCPIntegrator.get_server_names(mcp), token, own_parked=own)
     own = {package_lsp_owner(key) for key in recorded}
+    declared = (
+        declared_lsp_owners(get_modules_dir(scope), get_lockfile_path(lock_dir), recorded)
+        if lsp
+        else {}
+    )
     refuse_bundle_lsp_owner_conflicts(
         lockfile,
         [dep for dep in lsp if lockfile.lsp_config_provenance.get(dep.name) not in own],
         bundle_info.package_id,
+        declared=declared,
     )
 
 

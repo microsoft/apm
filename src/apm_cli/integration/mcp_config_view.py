@@ -818,6 +818,45 @@ def _get_server_configs(dependencies: list[Any] | tuple[Any, ...]) -> dict[str, 
 BUNDLE_MCP_OWNER_PREFIX = "bundle:"
 
 
+def recorded_declaration_fingerprints(
+    lockfile: LockFile, keys: Iterable[str], modules_root: Path, project_root: Path
+) -> frozenset[str]:
+    """The omission fingerprints the collector binds to the locked rows *keys*.
+
+    The same manifest selection and fingerprint the MCP view records parked
+    evidence with, so a caller can tell its own parked servers from another
+    owner's. A row whose manifest cannot be read contributes none.
+    """
+    from apm_cli.utils.yaml_io import load_yaml
+
+    found: set[str] = set()
+    parent_index = build_local_parent_index(lockfile)
+    with ExitStack() as scratch:
+        for key in keys:
+            dependency = lockfile.dependencies.get(key)
+            if dependency is None:
+                continue
+            try:
+                manifest = load_yaml(
+                    _package_manifest_path(
+                        dependency,
+                        lockfile,
+                        modules_root,
+                        project_root,
+                        scratch=scratch,
+                        parent_index=parent_index,
+                        resolved_cache={},
+                    )
+                )
+                declarations = (
+                    _authored_mcp_declarations(manifest) if isinstance(manifest, dict) else {}
+                )
+            except (OSError, ValueError, UnicodeError, yaml.YAMLError):
+                continue
+            found.update(_declaration_fingerprint(dependency, d) for d in declarations.values())
+    return frozenset(found)
+
+
 def bundle_mcp_owner_token(owner: str) -> str:
     """Return the ``mcp_config_provenance`` token for a local bundle's MCP servers."""
     return f"{BUNDLE_MCP_OWNER_PREFIX}{owner}"
