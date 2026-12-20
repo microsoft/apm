@@ -67,7 +67,11 @@ from .discovery_support import (
     merged_outcome,
     with_admin_layer,
 )
-from .explicit_source import audit_policy_is_required, compose_explicit_policy
+from .explicit_source import (
+    audit_policy_is_required,
+    compose_explicit_policy,
+    with_replacing_selection,
+)
 from .outcome_routing import keep_policy_answer
 from .parser import (
     PolicyValidationError,
@@ -248,6 +252,7 @@ def policy_disabled_by_env(*, requested: bool = False) -> bool:
     return requested or required_admin_file() is None
 
 
+@with_replacing_selection
 @memoized_per_invocation("policy-chain", keep=keep_policy_answer)
 @with_admin_layer
 def discover_policy_with_chain(
