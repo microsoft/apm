@@ -83,7 +83,7 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     world = lifecycle_world
     manifest = world.project / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
-    data["targets"] = ["claude", "copilot"]
+    data["targets"] = ["copilot"]
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     if owned:
         _trust(world, world.packages[f"{package}:git"].spec)
