@@ -2336,7 +2336,9 @@
       ],
       "catalog": [
         "local-bundle-uninstall-slot"
-      ]
+      ],
+      "step": "J11:15",
+      "outcome": "over a record with no source, the printed apm uninstall nb-inst removes the installed bundle's hooks: .github/hooks/nb-inst-hooks.json is gone"
     },
     {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_replaced_slot | apm uninstall {path}",
@@ -2346,7 +2348,9 @@
       ],
       "catalog": [
         "local-bundle-uninstall-replacing"
-      ]
+      ],
+      "step": "J11:11",
+      "outcome": "the printed apm uninstall of the replacing bundle's path removes its hooks: .github/hooks/nb-inst-hooks.json is gone"
     },
     {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_unproven_bundle_hooks | apm uninstall {packages}",

@@ -2058,6 +2058,126 @@ journeys:
     files: []
     oracles:
     - O7
+  - n: 6
+    cmd: create ../twin-a and ../twin-b (two hook bundles named nb-inst) && cd ../twin-a
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 7
+    cmd: apm install && apm pack && cd ../twin-b
+    argv:
+    - - apm
+      - install
+    - - apm
+      - pack
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 8
+    cmd: apm install && apm pack && cd ../project
+    argv:
+    - - apm
+      - install
+    - - apm
+      - pack
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 9
+    cmd: apm install <bundle A>; apm install <bundle B> (B replaces A in slot nb-inst)
+    argv:
+    - - apm
+      - install
+      - <bundle>
+    - - apm
+      - install
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 10
+    cmd: apm uninstall <bundle A> (refused, naming B's path)
+    argv:
+    - - apm
+      - uninstall
+      - <bundle>
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 11
+    cmd: apm uninstall <bundle B> (step 10's printed remedy, run as printed)
+    argv:
+    - - apm
+      - uninstall
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 12
+    cmd: apm install <bundle A>; apm install <bundle B>
+    argv:
+    - - apm
+      - install
+      - <bundle>
+    - - apm
+      - install
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 13
+    cmd: drop the local bundle record (as APM 1.0.0 left a keyless install)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 14
+    cmd: apm uninstall <bundle A> (refused by the installed name)
+    argv:
+    - - apm
+      - uninstall
+      - <bundle>
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 15
+    cmd: apm uninstall nb-inst (step 14's printed remedy, run as printed)
+    argv:
+    - - apm
+      - uninstall
+      - nb-inst
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
 - id: J12
   persona: consumer
   title: Local edit, drift and recovery

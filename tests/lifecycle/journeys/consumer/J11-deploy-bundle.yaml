@@ -51,4 +51,70 @@ steps:
     key_lines:
       - "[!] 'apm unpack' is deprecated and will be removed in a future release. Repack with the default plugin format, then run 'apm install <bundle-path>' to install the bundle."
     forbidden_lines: ["[!] No files were unpacked"]
+  # Steps 6-15 (#7243, #7261): twin bundles packed under one name share a slot. After
+  # B replaces A, 'apm uninstall <A>' refuses, changes nothing and names B's path; run
+  # as printed, it uninstalls B. A record as APM 1.0.0 left it (a keyless install wrote
+  # none) is refused by name; the printed 'apm uninstall nb-inst' then uninstalls it.
+  - n: 6
+    run:
+      - "python -c \"from pathlib import Path as P; import json; r = P('../twin-a'); h = r / '.apm/hooks'; (h / 'scripts').mkdir(parents=True); s = r / '.apm/skills/s1'; s.mkdir(parents=True); (r / 'apm.yml').write_text('name: nb-inst\\nversion: 1.0.0\\ndescription: d\\nlicense: MIT\\ntargets: [copilot]\\ndependencies:\\n  apm: []\\n'); (s / 'SKILL.md').write_text('---\\nname: s1\\ndescription: d\\n---\\n\\nBody a.\\n'); (h / 'hooks.json').write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': './scripts/x.sh'}]}]}})); (h / 'scripts/x.sh').write_text('#!/bin/sh\\necho a\\n')\""
+      - "python -c \"from pathlib import Path as P; import json; r = P('../twin-b'); h = r / '.apm/hooks'; (h / 'scripts').mkdir(parents=True); s = r / '.apm/skills/s1'; s.mkdir(parents=True); (r / 'apm.yml').write_text('name: nb-inst\\nversion: 1.0.0\\ndescription: d\\nlicense: MIT\\ntargets: [copilot]\\ndependencies:\\n  apm: []\\n'); (s / 'SKILL.md').write_text('---\\nname: s1\\ndescription: d\\n---\\n\\nBody b.\\n'); (h / 'hooks.json').write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': './scripts/x.sh'}]}]}})); (h / 'scripts/x.sh').write_text('#!/bin/sh\\necho b\\n')\""
+    exit: 0
+    chdir: ../twin-a
+    note: two hook bundles named nb-inst, next to the consumer
+  - n: 7
+    run: [apm install, apm pack]
+    exit: 0
+    chdir: ../twin-b
+    files: []
+  - n: 8
+    run: [apm install, apm pack]
+    exit: 0
+    chdir: ../project
+    files: []
+  - n: 9
+    run: [apm install ../twin-a/build/nb-inst-1.0.0, apm install ../twin-b/build/nb-inst-1.0.0]
+    exit: 0
+    files: ["*"]
+  - n: 10
+    run: [apm uninstall ../twin-a/build/nb-inst-1.0.0]
+    exit: 1
+    files: []
+    key_lines:
+      - "'../twin-a/build/nb-inst-1.0.0' is no longer installed: local bundle 'nb-inst' now holds the bundle installed from ../twin-b/build/nb-inst-1.0.0; no changes were made."
+  - n: 11
+    hint:
+      from: 10
+      advice: apm uninstall ../twin-b/build/nb-inst-1.0.0
+      outcome:
+        absent: [.github/hooks/nb-inst-hooks.json]
+    run: [apm uninstall ../twin-b/build/nb-inst-1.0.0]
+    exit: 0
+    files: ["*"]
+    key_lines: ["Removed hooks from local bundle 'nb-inst'"]
+  - n: 12
+    run: [apm install ../twin-a/build/nb-inst-1.0.0, apm install ../twin-b/build/nb-inst-1.0.0]
+    exit: 0
+    files: ["*"]
+  - n: 13
+    run: ["python -c \"from pathlib import Path; Path('apm_modules/.local-bundle-pending.json').unlink(missing_ok=True)\""]
+    exit: 0
+    files: ["*"]
+    note: the local bundle record as APM 1.0.0 left it after a keyless install
+  - n: 14
+    run: [apm uninstall ../twin-a/build/nb-inst-1.0.0]
+    exit: 1
+    files: []
+    key_lines:
+      - "'../twin-a/build/nb-inst-1.0.0' cannot be matched to local bundle 'nb-inst': its install recorded neither its source nor its content; no changes were made."
+  - n: 15
+    hint:
+      from: 14
+      advice: apm uninstall nb-inst
+      outcome:
+        absent: [.github/hooks/nb-inst-hooks.json]
+    run: [apm uninstall nb-inst]
+    exit: 0
+    files: ["*"]
+    key_lines: ["Removed hooks from local bundle 'nb-inst'"]
 known_cells:
