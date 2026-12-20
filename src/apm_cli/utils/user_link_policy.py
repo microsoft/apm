@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import ParamSpec, TypeVar
 
 # The harness roots whose user-owned links a user-scope (-g) command writes
@@ -44,3 +46,28 @@ def strict_user_links(func: Callable[_P, _R]) -> Callable[_P, _R]:
             USER_LINK_ROOTS.reset(token)
 
     return strict
+
+
+def package_source_reached(link: str) -> Path | None:
+    """The ``apm.yml``, plugin ``plugin.json`` (an ``apm pack`` bundle or a plugin) or
+    ``apm_modules`` tree *link* resolves into (#5648, #7259).
+
+    HOME itself is excluded: a project may be rooted there.
+    """
+    from apm_cli.core.scope import manifest_file
+
+    real = os.path.realpath(link)
+    home = os.path.realpath(os.path.expanduser("~"))
+    current = real if os.path.isdir(real) else os.path.dirname(real)
+    while current and current != home:
+        if os.path.basename(current) == "apm_modules":
+            return Path(current)
+        if manifest_file(Path(current)).is_file():
+            return manifest_file(Path(current))
+        if os.path.isfile(os.path.join(current, "plugin.json")):
+            return Path(current) / "plugin.json"
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return None

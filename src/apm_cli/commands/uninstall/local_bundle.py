@@ -366,6 +366,44 @@ def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
     )
 
 
+def _refuse_files_placed_in_a_package(bundle_scope: Any, slugs: list[str], scope: Any, logger: Any):
+    """Refuse when a -g install wrote through a harness link into a package's own folder
+    (1.0.0 did; #7259). It names only the files APM placed there, as the lock records them
+    and with their recorded bytes, never the package's own files."""
+    from ...core.scope import is_user_scope
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...install.local_bundle_hook_trust import bundle_hook_paths
+    from ...utils.content_hash import compute_file_hash
+    from ...utils.path_security import package_link_reached
+
+    if not is_user_scope(scope) or not slugs:
+        return
+    lock = LockFile.read(get_lockfile_path(bundle_scope.lock_dir))
+    hashes = (lock.local_deployed_file_hashes if lock else None) or {}
+    for slug in slugs:
+        placed, link, package = [], None, None
+        paths = bundle_hook_paths(
+            bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
+        )
+        for rel in paths:
+            reached = package_link_reached(bundle_scope.root / rel)
+            if reached is None:
+                continue
+            link, package = reached
+            real = Path(os.path.realpath(bundle_scope.root / rel))
+            if real.is_file() and compute_file_hash(real) == hashes.get(rel):
+                placed.append(str(real))
+        if link is None:
+            continue
+        files = f": {', '.join(placed)}. Delete those files, replace" if placed else ". Replace"
+        logger.error(
+            f"Local bundle '{slug}' placed files inside the package at {package} through "
+            f"the link {link}{files} {link} with a regular directory, then "
+            f"{_by_name_remedy(scope).clause()}. No changes were made."
+        )
+        sys.exit(1)
+
+
 def uninstall_local_bundles(
     slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
 ) -> None:
@@ -394,6 +432,9 @@ def uninstall_local_bundles(
                 f"{_by_name_remedy(scope).sentence()}"
             )
         sys.exit(1)
+    _refuse_files_placed_in_a_package(
+        bundle_scope, [s for s in slugs if s in deployed], scope, logger
+    )
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
     from ...core.scope import is_user_scope
