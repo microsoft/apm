@@ -266,6 +266,8 @@ def maybe_resolve_git_semver(
                 dep_ref.ado_organization,
                 dep_ref.ado_project,
                 dep_ref.ado_repo,
+                host=dep_ref.host or "dev.azure.com",
+                port=dep_ref.port,
             )
         else:
             from apm_cli.utils.github_host import build_ssh_url

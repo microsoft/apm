@@ -661,8 +661,7 @@ def _report_skill_read_overlap(ctx: InstallContext) -> None:
         return
     import click
 
-    from apm_cli.install.bundle_supersede import AFTER_RETIRE
-    from apm_cli.install.skill_read_overlap import report_skill_read_overlap
+    from apm_cli.install.skill_read_overlap import AFTER_RETIRE, report_skill_read_overlap
 
     entries = [entry for files in ctx.package_deployed_files.values() for entry in files]
     entries += ctx.local_deployed_files

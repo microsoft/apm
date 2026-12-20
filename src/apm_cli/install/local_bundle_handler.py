@@ -665,9 +665,10 @@ def _filter_bundle_executables(
     noun = "executable" if len(dependencies) == 1 else "executables"
     lead = f"Skipped {len(dependencies)} bundle {exec_type.upper()} {noun} from {bundle_info.package_id}"
     if bundle_type_denied(allow_executables, approval_key, exec_type):
-        logger.warning(
-            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope)}"
+        hint = bundle_denied_hint(
+            approval_key, exec_type, user_scope=user_scope, org=allow_executables
         )
+        logger.warning(f"{lead}: {hint}")
     else:
         logger.warning(
             f"{lead}. " + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
@@ -683,15 +684,14 @@ def bundle_type_denied(allow_executables: Any, approval_key: str, exec_type: str
     return package_denies_type(context, (approval_key,), exec_type)
 
 
-def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool) -> str:
-    """Name the deny and the user's own command that lifts it (RA-041).
-
-    The one wording for a denied local bundle's hooks, MCP and LSP: a deny is
-    never reported as a pending approval.
-    """
+def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool, org=None) -> str:
+    """Name the deny and the user's command that lifts it, never as a pending approval
+    (RA-041); an org deny (*org*: the gate's allow map) names the policy, no command."""
     from ..core.remediation import LOCAL_BUNDLE_EXECUTABLES_DENIED
-    from ..security.trust import approve_command
+    from ..security.trust import approve_command, org_deny_message
 
+    if (message := org_deny_message(org, approval_key, exec_type)) is not None:
+        return message
     install = "apm install -g <bundle-path>" if user_scope else "apm install <bundle-path>"
     remedy = LOCAL_BUNDLE_EXECUTABLES_DENIED.bind(
         key=approval_key, exec_type=exec_type, install=install

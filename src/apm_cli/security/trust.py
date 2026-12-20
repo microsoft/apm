@@ -1332,6 +1332,22 @@ def package_denies_type(
     return _type_decision(ctx, package_keys, exec_type).trust_state == TRUST_DENIED
 
 
+def org_deny_message(allow_map: Any, package_key: str, exec_type: str) -> str | None:
+    """Why an org rule (``executables.deny_all`` or ``executables.deny``) withholds
+    *exec_type* from the package, or ``None`` when no org deny decides it. No approval
+    lifts an org deny, so the reason names the policy and no command (#7186 B5)."""
+    from .executables import LAYER_ORG_DENY, LAYER_ORG_DENY_ALL
+
+    ctx = getattr(allow_map, "trust_context", None)
+    if ctx is None:
+        return None
+    layer = _type_decision(ctx, (package_key,), exec_type).deciding_layer
+    rule = {LAYER_ORG_DENY_ALL: "executables.deny_all", LAYER_ORG_DENY: "executables.deny"}
+    if layer not in rule:
+        return None
+    return f"{exec_type} is denied by your organization's policy ({rule[layer]}); no approval lifts it."
+
+
 def package_type_verdicts(
     ctx: ExecTrustContext,
     package_keys: tuple[str, ...],

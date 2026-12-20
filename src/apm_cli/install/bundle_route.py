@@ -36,6 +36,7 @@ def route_bundle(
         return bundle_info, False
     clean_up_on_exit(ctx, bundle_info)
     _refuse_unloadable(bundle_info, path, targets, global_)
+    _refuse_unusable_harness_homes(global_)
     from .bundle_admission import admit_declared_bundle
 
     admit_declared_bundle(bundle_info, targets, user_scope=global_, logger=logger, flags=params)
@@ -208,19 +209,21 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     from ..core.scope import is_user_scope
 
     base = getattr(apm_package, "package_path", None)
-    if base is None or not _reaches_claude(scope, apm_package, cli_target):
+    if base is None:
         return
     from .bundle_trust_keys import declared_bundle_shape
 
-    bundles = [
-        path.resolve()
-        for path in (
-            _declared_path(base, dependency.local_path)
-            for dependency in apm_package.get_apm_dependencies()
-            if getattr(dependency, "is_local", False) and dependency.local_path
-        )
-        if declared_bundle_shape(path)
+    declared = [
+        _declared_path(base, dependency.local_path)
+        for dependency in apm_package.get_apm_dependencies()
+        if getattr(dependency, "is_local", False) and dependency.local_path
     ]
+    # No local dependency, no Claude: nothing to probe, no target resolution either.
+    if not declared or not _reaches_claude(scope, apm_package, cli_target):
+        return
+    bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]
+    if bundles:
+        _refuse_linked_native_state(scope)
     global_ = is_user_scope(scope)
     for path in bundles:
         info = _declared_bundle(path)
@@ -233,6 +236,20 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
         finally:
             if info.temp_dir is not None:
                 shutil.rmtree(info.temp_dir, ignore_errors=True)
+
+
+def _refuse_linked_native_state(scope: Any) -> None:
+    """A native install refuses linked native state before any lock, .gitignore or
+    primitive write (I7), with the declaration's own refusal (native_plugins/layout)."""
+    import click
+
+    from ..core.scope import get_deploy_root, is_user_scope
+    from ..native_plugins.layout import NativeLayoutError, refuse_linked_native_state
+
+    try:
+        refuse_linked_native_state(get_deploy_root(scope), user_scope=is_user_scope(scope))
+    except NativeLayoutError as exc:
+        raise click.ClickException(f"Native plugin declaration failed: {exc}") from exc
 
 
 def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> bool:
@@ -356,6 +373,18 @@ def declared_package(packages: tuple[str, ...], declared: bool) -> tuple[str, ..
     if argument.startswith(_LOCAL_PREFIXES) or Path(argument).is_absolute():
         return packages
     return (f"./{argument}",)
+
+
+def _refuse_unusable_harness_homes(global_: bool) -> None:
+    """A relocated harness home the hook containment owner refuses (the filesystem root,
+    or a folder holding HOME) fails the native route before any preview or write, as it
+    fails the loose route (#7186). The settings owner asks that owner for each harness."""
+    if not global_:
+        return
+    from ..native_plugins.scopes import HARNESSES, settings_path
+
+    for harness in HARNESSES:
+        settings_path(harness, user_scope=True, project_root=Path.home())
 
 
 def _refuse_unloadable(bundle_info: Any, path: Path, targets: list[Any], global_: bool) -> None:
@@ -559,7 +588,6 @@ def withheld_plugin_root_skills(
     """
     from ..claude_plugins.admission import claude_manifest_path
     from ..models.validation import PackageType
-    from .local_bundle_hook_roots import _frontmatter_plugin_root_command
 
     # Only a Claude plugin can be such a bundle: any other package costs no probe.
     if user_scope or package_info.package_type is not PackageType.MARKETPLACE_PLUGIN:
@@ -567,6 +595,8 @@ def withheld_plugin_root_skills(
     root = Path(package_info.install_path)
     if claude_manifest_path(root) is None:
         return frozenset()
+    from .local_bundle_hook_roots import _frontmatter_plugin_root_command
+
     skills = root / "skills"
     withheld = set()
     for skill in sorted(skills.iterdir()) if skills.is_dir() else ():

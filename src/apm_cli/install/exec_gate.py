@@ -17,7 +17,6 @@ from apm_cli.core.remediation import (
     BIN_EXECUTABLES_NOT_RETRUSTED,
     BIN_EXECUTABLES_UNTRUSTED,
 )
-from apm_cli.install.bundle_trust_keys import package_trust_keys
 from apm_cli.install.exec_skip_reasons import executable_skip_reason
 from apm_cli.install.plan_admission import (  # noqa: F401 -- re-exported for callers
     _declared_exec_types,
@@ -218,6 +217,13 @@ def native_install(package_info: Any) -> bool:
     return admits_native_plugin(package_info)
 
 
+def _trust_keys(package_info: Any, package_name: str) -> tuple[str, ...]:
+    """Install's approval keys for a package (the one owner, loaded only when asked)."""
+    from apm_cli.install.bundle_trust_keys import package_trust_keys
+
+    return package_trust_keys(package_info, package_name, None)
+
+
 class ExecPolicyUnavailable(Exception):
     """Org policy could not be read, so the current trust decision is unknown."""
 
@@ -251,7 +257,7 @@ def current_exec_decision(
     if not types:
         return None, ()
     # The keys install judges by (a bundle's exact-content key included): I3.
-    trust, keys = trust_ctx_provider(), package_trust_keys(package_info, package_name, None)
+    trust, keys = trust_ctx_provider(), _trust_keys(package_info, package_name)
     return package_exec_decision(
         trust, keys, install, types, native=native, withheld=withheld, transitive=transitive
     )
@@ -325,7 +331,7 @@ def withheld_executables(
                 exec_types = _recorded_deployed_types(dep, declared)
                 verdicts = package_withheld_verdicts(
                     _trust_ctx() if exec_types else None,
-                    package_trust_keys(info, key, None),
+                    _trust_keys(info, key),
                     install,
                     exec_types,
                     native=native,
@@ -984,7 +990,7 @@ def locked_hook_pin_mismatches(
         found.extend(
             recorded_hook_pin_mismatches(
                 _ctx,
-                package_trust_keys(package_info, dep.get_unique_key(), None),
+                _trust_keys(package_info, dep.get_unique_key()),
                 install_path,
                 package=_strip_version(pkg_key),
                 recorded_status=dep.exec_status,

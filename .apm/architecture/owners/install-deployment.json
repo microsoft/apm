@@ -700,7 +700,8 @@
       ],
       "guards": [
         "install-deployment-bundle-admission-owner",
-        "install-deployment-native-bundle-admission"
+        "install-deployment-native-bundle-admission",
+        "install-deployment-native-harness-home-containment"
       ]
     },
     {

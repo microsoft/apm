@@ -24,6 +24,7 @@ import pytest
 
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.native_plugins.scopes import plugin_harnesses
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
 
@@ -891,13 +892,13 @@ def test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree(
     assert _tree_bytes(guarded) == guarded_before, "wrote into a package or APM tree"
     assert link.is_symlink() and os.readlink(link) == pointer
     remedy = "Replace the symlink with a regular directory or remove it, then retry."
-    if destination == "package-source":  # R153: an apm.yml found is named, with the way out
-        remedy = (
-            f"It resolves into the APM package at {package.resolve() / 'apm.yml'}: point "
-            f".claude/{kind} at a directory without an apm.yml, or install at project scope "
-            "(without -g)."
-        )
     refusal = f"Refusing deployment through a symlinked path component: .claude/{kind} -> {pointer}. {remedy}"
+    if destination == "package-source":  # R153, #7259: one message, whichever guard meets it
+        refusal = (
+            f"Refusing to write through the link {link} -> {pointer}. It resolves into the APM "
+            f"package at {package.resolve() / 'apm.yml'}: point {link} at a directory without "
+            "an apm.yml, or install at project scope (without -g)."
+        )
     assert text.count(refusal) == 1, text
 
 
@@ -955,13 +956,10 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
     assert _home_state(home) == before, text  # nothing written, checked first
     assert link.is_symlink() and os.readlink(link) == pointer
     assert not any((dotfiles / "claude").iterdir()), "wrote into the package"
-    assert (
-        text.count(f"Refusing deployment through a symlinked path component: .claude -> {pointer}.")
-        == 1
-    )
     remedy = (
-        f"It resolves into the APM package at {dotfiles.resolve() / 'apm.yml'}: point .claude"
-        " at a directory without an apm.yml, or install at project scope (without -g)."
+        f"Refusing to write through the link {link} -> {pointer}. It resolves into the APM "
+        f"package at {dotfiles.resolve() / 'apm.yml'}: point {link} at a directory without "
+        "an apm.yml, or install at project scope (without -g)."
     )
     assert text.count(remedy) == 1, text  # R153: the link, the apm.yml found, the way out
 
@@ -1644,8 +1642,14 @@ def _packed_hook_bundle(world: ReplayWorld) -> Path:
     return source / "dist" / "hooked-1.0.0"
 
 
+# At -g a packed bundle loads natively in the harnesses that load plugins (#7186): its hooks
+# stay in the plugin copy and never go through the harness's hooks folder.
+_NATIVE_AT_USER_SCOPE = plugin_harnesses(agent_plugin=False, user_scope=True)
+_LINKED_HOOK_TARGETS = ("copilot", "claude")
+
+
 @pytest.mark.parametrize("where", ["under-home", "outside-home"])
-@pytest.mark.parametrize("target", ["copilot", "claude"])
+@pytest.mark.parametrize("target", sorted(set(_LINKED_HOOK_TARGETS) - _NATIVE_AT_USER_SCOPE))
 def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
     tmp_path: Path, apm_binary_path: Path, target: str, where: str
 ) -> None:
@@ -1677,5 +1681,51 @@ def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
     assert [path for path in folder.rglob("*") if path.is_file()] == [], said
     assert "hooked" not in lock.read_text(encoding="utf-8"), said
     assert folder.is_dir(), said
+    assert link.is_symlink() and Path(os.readlink(link)) == folder, said
+    _assert_logical_lock_rows(world)
+
+
+@pytest.mark.parametrize("where", ["under-home", "outside-home"])
+@pytest.mark.parametrize("target", sorted(set(_LINKED_HOOK_TARGETS) & _NATIVE_AT_USER_SCOPE))
+def test_a_native_install_and_uninstall_leave_a_linked_hooks_folder_alone(
+    tmp_path: Path, apm_binary_path: Path, target: str, where: str
+) -> None:
+    """The native twin: with ~/.<harness>/hooks linked to a dotfiles folder, install -g
+    writes nothing through it, and uninstall -g removes exactly the plugin copy and its
+    declaration, exit 0, keeping the link and the folder."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    bundle = _packed_hook_bundle(world)
+    dump_yaml(
+        {"name": "me", "version": "1.0.0", "targets": [target]},
+        world.isolated.config_root / "apm.yml",
+    )
+    folder = home / "dotfiles" / "hooks" if where == "under-home" else tmp_path / "dotfiles-hooks"
+    folder.mkdir(parents=True)
+    mine = folder / "mine.json"
+    mine.write_text("{}\n", encoding="utf-8")
+    link = home / _root(target) / "hooks"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(folder, link, target_is_directory=True)
+    settings = home / _root(target) / "settings.json"
+    plugin = home / ".agents" / "plugins" / "hooked"
+
+    installed = world.apm("install", "-g", str(bundle), cwd=home)
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert (plugin / ".claude-plugin" / "plugin.json").is_file(), said
+    assert '"hooked@' in settings.read_text(encoding="utf-8"), said
+    assert sorted(p.name for p in folder.rglob("*")) == ["mine.json"], said
+    lock = world.isolated.config_root / "apm.lock.yaml"
+
+    removed = world.apm("uninstall", "-g", str(bundle), cwd=home, expect=None)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert not plugin.exists(), said
+    assert '"hooked@' not in settings.read_text(encoding="utf-8"), said
+    assert "hooked" not in lock.read_text(encoding="utf-8"), said
+    assert sorted(p.name for p in folder.rglob("*")) == ["mine.json"], said
+    assert mine.read_text(encoding="utf-8") == "{}\n", said
     assert link.is_symlink() and Path(os.readlink(link)) == folder, said
     _assert_logical_lock_rows(world)

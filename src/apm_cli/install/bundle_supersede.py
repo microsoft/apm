@@ -16,6 +16,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .skill_read_overlap import AFTER_RETIRE
+
 
 def retire_on_publication(
     ctx: Any, bundle_info: Any, targets: list[Any], *, global_: bool, logger: Any
@@ -36,9 +38,6 @@ def retire_on_publication(
             report()
 
     ctx.call_on_close(_close)
-
-
-AFTER_RETIRE = "apm.bundle_supersede.after_retire"
 
 
 def retire_superseded(

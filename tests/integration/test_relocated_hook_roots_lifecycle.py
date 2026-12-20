@@ -24,6 +24,7 @@ import pytest
 from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.integration.hook_bundle import relocatable_hook_targets
 from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
+from apm_cli.native_plugins.scopes import plugin_harnesses
 from apm_cli.security.executables import local_bundle_approval_key
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, output, write
 from tests.integration.test_copilot_home_bundle_hooks_lifecycle import (
@@ -46,6 +47,11 @@ pytestmark = [
     ),
 ]
 
+# At -g a packed hooked bundle loads natively in the harnesses that load plugins (#7186):
+# their promises are the native twins at the end of this module; the rest stay loose.
+_LOOSE_AT_USER_SCOPE = sorted(
+    relocatable_hook_targets() - plugin_harnesses(agent_plugin=False, user_scope=True)
+)
 _CODEX_FILES = {"hooks.json", "apm-hooks.json", "hooks/hookpkg/hooks/scripts/x.sh"}
 
 
@@ -208,7 +214,7 @@ def _errors(result) -> list[str]:
     return [line.strip() for line in lines if "[x] Error" in line]
 
 
-@pytest.mark.parametrize("target", sorted(relocatable_hook_targets()))
+@pytest.mark.parametrize("target", _LOOSE_AT_USER_SCOPE)
 def test_a_dry_run_and_the_install_agree_on_a_relocated_root(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -251,13 +257,14 @@ def _scratch_trees(world: MarketplacePackWorld) -> list[str]:
 def test_a_dry_run_under_a_relocated_root_reads_only_the_hook_files(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Other files in the relocated root are neither read nor copied by the preview."""
-    world, bundle = _world(tmp_path, apm_binary_path, "claude")
-    profile = world.isolated.root / "claude-profile"
+    """Other files in the relocated root are neither read nor copied by the preview (the
+    native twin is test_a_native_install_under_a_relocated_claude_root_reads_only_its_settings)."""
+    world, bundle = _world(tmp_path, apm_binary_path, "codex")
+    profile = world.isolated.root / "codex-profile"
     profile.mkdir()
     private = write(profile / ".credentials.json", '{"token": "x"}\n')
     private.chmod(0o000)  # any read of it would fail the dry run
-    world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+    world.env["CODEX_HOME"] = str(profile)
     try:
         planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=0)
     finally:
@@ -287,7 +294,7 @@ def test_a_home_folder_named_like_a_preview_stand_in_is_left_alone(
     assert mine.read_text() == "{}\n"
 
 
-@pytest.mark.parametrize("target", sorted(relocatable_hook_targets()))
+@pytest.mark.parametrize("target", _LOOSE_AT_USER_SCOPE)
 def test_a_reinstall_dry_run_under_a_relocated_root_lists_what_the_first_one_did(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -314,7 +321,7 @@ def _refusals(result) -> list[str]:
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
-@pytest.mark.parametrize("target", sorted(relocatable_hook_targets()))
+@pytest.mark.parametrize("target", _LOOSE_AT_USER_SCOPE)
 def test_a_dry_run_reports_the_refusal_the_install_reports_for_a_linked_hook_file(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -357,3 +364,207 @@ def test_a_dry_run_reports_the_refusal_the_install_reports_for_a_linked_hook_fil
     _apm(world, "install", "-g", str(bundle), expect=0)
     apm_state = _apm_state(world)
     assert not {c for c in _changed(converged, _state(world)) if not _under(c, apm_state)}
+
+
+# --- #7186 native-plugin route twins (iv) ---------------------------------------------
+# A packed bundle with a root plugin.json, Claude targeted, takes the native route: the
+# plugin copy goes under <scope>/.agents/plugins/ and its declaration into the Claude
+# settings (relocated by CLAUDE_CONFIG_DIR at -g). It keeps the bundle route's promises:
+# root resolution, dry run == real, and the link refusal, at project scope and -g.
+
+
+def _native_world(tmp_path: Path, apm_binary_path: Path, scope: str):
+    """The claude-plugin kit's hooked bundle, a scope targeting Claude (gate off, policy
+    on), and the cwd/flags that scope installs with."""
+    from tests.integration._claude_plugin_bundle_kit import _World as _KitWorld
+
+    world = _KitWorld(tmp_path / "native", apm_binary_path)
+    bundle, _key = world.pack()
+    if scope == "user":
+        write(world.home / ".apm" / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+        (world.home / ".claude").mkdir(exist_ok=True)
+        return world, bundle, world.home, world.work, ("-g",)
+    project = world.project("consumer")
+    return world, bundle, project, project, ()
+
+
+def _native_state(world) -> dict[str, str]:
+    """Every file and link under the world (links by pointer), APM's caches aside."""
+    base = world.home.parent
+    found: dict[str, str] = {}
+    for path in sorted(base.rglob("*")):
+        rel = path.relative_to(base).as_posix()
+        if rel.split("/")[0] == "cache" or ".apm-local" in rel or "lifecycle.lock" in rel:
+            continue
+        if path.is_symlink():
+            found[rel] = "-> " + os.readlink(path)
+        elif path.is_file():
+            found[rel] = path.read_bytes().hex()
+    return found
+
+
+def _native(world, cwd: Path, flags: tuple, bundle: Path, *extra: str):
+    return world.apm(cwd, "install", *flags, "--target", "claude", *extra, str(bundle))
+
+
+def _said(result) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _failures(result) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    return [line.strip() for line in lines if line.strip().startswith("[x]")]
+
+
+def test_a_native_bundle_is_declared_in_the_relocated_claude_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g with CLAUDE_CONFIG_DIR outside HOME: the declaration lands in that root's
+    settings.json and nothing is written to ~/.claude."""
+    from tests.integration._claude_plugin_bundle_kit import _registered
+
+    world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, "user")
+    profile = world.home.parent / "claude-profile"
+    profile.mkdir()
+    world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+
+    installed = _native(world, cwd, flags, bundle)
+
+    assert installed.returncode == 0, _said(installed)
+    plugin = root / ".agents" / "plugins" / "rh-pack"
+    assert (plugin / ".claude-plugin" / "plugin.json").is_file(), _said(installed)  # native
+    assert _registered(profile / "settings.json") == plugin.resolve(), _said(installed)
+    assert not (world.home / ".claude" / "settings.json").exists(), _said(installed)
+    assert str(profile / "settings.json") in _said(installed), _said(installed)
+
+
+def test_a_native_install_under_a_relocated_claude_root_reads_only_its_settings(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A private file beside the relocated settings is neither read nor copied, by the
+    dry run or the install."""
+    world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, "user")
+    profile = world.home.parent / "claude-profile"
+    profile.mkdir()
+    private = write(profile / ".credentials.json", '{"token": "x"}\n')
+    world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+    private.chmod(0o000)  # any read of it would fail the command
+    try:
+        planned = _native(world, cwd, flags, bundle, "--dry-run")
+        installed = _native(world, cwd, flags, bundle)
+    finally:
+        private.chmod(0o600)
+
+    assert planned.returncode == installed.returncode == 0, (_said(planned), _said(installed))
+    assert (root / ".agents" / "plugins" / "rh-pack" / ".claude-plugin" / "plugin.json").is_file()
+    assert (profile / "settings.json").is_file(), _said(installed)
+    copies = [p for p in world.home.parent.rglob(".credentials.json") if p != private]
+    assert copies == [], copies
+    assert private.read_bytes() == b'{"token": "x"}\n'
+
+
+@pytest.mark.parametrize("kind", ["relative", "holds-home"])
+def test_a_native_bundle_under_an_unusable_claude_root_is_refused_alike(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """A CLAUDE_CONFIG_DIR the bundle route refuses (relative, or a folder holding HOME)
+    is refused by the native route too: the dry run and the install fail with the same
+    lines and nothing is written."""
+    world, bundle, _root, cwd, flags = _native_world(tmp_path, apm_binary_path, "user")
+    world.env["CLAUDE_CONFIG_DIR"] = "claude-rel" if kind == "relative" else str(world.home.parent)
+    before = _native_state(world)
+
+    planned = _native(world, cwd, flags, bundle, "--dry-run")
+    refused = _native(world, cwd, flags, bundle)
+
+    assert (planned.returncode, refused.returncode) == (1, 1), _said(planned) + _said(refused)
+    assert _failures(planned)[:1] == _failures(refused)[:1] != [], _said(refused)
+    assert _native_state(world) == before
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_native_dry_run_names_the_bundle_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """The dry run names the bundle it would install, writes nothing and exits as the
+    install then does; the refusal parity is the next cell's. The listing of every file
+    the native route writes is #7287's."""
+    world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, scope)
+    if scope == "user":
+        profile = world.home.parent / "claude-profile"
+        profile.mkdir()
+        world.env["CLAUDE_CONFIG_DIR"] = str(profile)
+    before = _native_state(world)
+
+    planned = _native(world, cwd, flags, bundle, "--dry-run")
+    assert _native_state(world) == before, _said(planned)
+    named = [line for line in planned.stdout.splitlines() if bundle.name in line]
+    assert any(line.rstrip().endswith("-> install") for line in named), _said(planned)
+    installed = _native(world, cwd, flags, bundle)
+
+    assert planned.returncode == installed.returncode == 0, (_said(planned), _said(installed))
+    assert (root / ".agents" / "plugins" / "rh-pack" / ".claude-plugin" / "plugin.json").is_file()
+    assert _native_state(world) != before, _said(installed)
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_native_dry_run_reports_the_link_refusal_the_install_reports(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """A deployed plugin file replaced by a link pointing elsewhere: the install refuses
+    (rc 1, one [x] cause) and its dry run reports the same cause once as "[!] Would fail:"
+    with rc 0 (#7294's preview contract), both changing nothing; the remedy converges."""
+    world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, scope)
+    first = _native(world, cwd, flags, bundle)
+    assert first.returncode == 0, _said(first)
+    script = root / ".agents" / "plugins" / "rh-pack" / "scripts" / "start.sh"
+    assert script.is_file(), _said(first)
+    elsewhere = write(world.home.parent / "elsewhere" / "start.sh", "#!/bin/sh\necho mine\n")
+    script.unlink()
+    os.symlink(elsewhere, script)
+    before = _native_state(world)
+
+    planned = _native(world, cwd, flags, bundle, "--dry-run")
+    refused = _native(world, cwd, flags, bundle)
+
+    assert (planned.returncode, refused.returncode) == (0, 1), _said(planned) + _said(refused)
+    cause = _failures(refused)[0].removeprefix("[x] ")
+    assert str(script) in cause, _said(refused)
+    assert _said(planned).count("Would fail:") == 1, _said(planned)
+    assert f"[!] Would fail: {cause}" in _said(planned), _said(planned)
+    assert _native_state(world) == before
+    assert elsewhere.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    script.unlink()  # the remedy: remove the link, then retry
+    retried = _native(world, cwd, flags, bundle)
+    assert retried.returncode == 0, _said(retried)
+    assert script.is_file() and not script.is_symlink(), _said(retried)
+    settled = _native_state(world)
+    again = _native(world, cwd, flags, bundle)
+    assert again.returncode == 0, _said(again)
+    assert _native_state(world) == settled
+
+
+def test_an_outside_home_codex_home_is_treated_alike_by_both_routes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g --target codex with CODEX_HOME outside HOME: the native route and the loose
+    (local-bundle) route decide that home alike, dry run and install agreeing, and write
+    the same files into it (#7186; the admitted relocated root of #7229)."""
+    outcomes = []
+    for route in ("native", "loose"):
+        world, bundle, _root, cwd, flags = _native_world(tmp_path / route, apm_binary_path, "user")
+        profile = world.home.parent / "codex-profile"
+        profile.mkdir()
+        world.env["CODEX_HOME"] = str(profile)
+        alias = ("--as", "rh-pack") if route == "loose" else ()
+        args = ("install", *flags, "--target", "codex", *alias)
+        before = _native_state(world)
+        planned = world.apm(cwd, *args, "--dry-run", str(bundle))
+        assert _native_state(world) == before, _said(planned)
+        installed = world.apm(cwd, *args, str(bundle))
+        assert planned.returncode == installed.returncode, _said(planned) + _said(installed)
+        assert _failures(planned)[:1] == _failures(installed)[:1], _said(installed)
+        written = sorted(p.relative_to(profile).as_posix() for p in profile.rglob("*"))
+        outcomes.append((installed.returncode, written))
+    assert outcomes[0] == outcomes[1], outcomes

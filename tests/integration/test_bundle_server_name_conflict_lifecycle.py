@@ -401,3 +401,34 @@ def test_a_declared_bundle_naming_an_owned_server_never_replaces_it_for_any_targ
         assert after == before, sorted(
             name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
         )
+
+
+def test_a_declared_bundle_project_still_refuses_a_linked_claude_root(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """The server-name preflight skips projects without a local dependency; a project
+    that declares a packed bundle still resolves its targets with root validation, so
+    a .claude/skills link out of the project refuses the install before any write."""
+    world = lifecycle_world
+    _native_targets(world)
+    bundle = world.packages["p-exec:bundle"].spec
+    _approve_held(world, bundle)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.setdefault("dependencies", {}).setdefault("apm", []).append(bundle)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    outside = world.root / "outside-skills"
+    outside.mkdir()
+    shutil.rmtree(world.project / ".claude" / "skills", ignore_errors=True)
+    (world.project / ".claude").mkdir(exist_ok=True)
+    (world.project / ".claude" / "skills").symlink_to(outside, target_is_directory=True)
+    before = _tree(world.project)
+
+    result = _apm(world, "install")
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, _evidence(result)
+    refusal = "Refusing deployment through a symlinked path component: .claude/skills"
+    assert text.count(refusal) == 1, text
+    assert list(outside.iterdir()) == [], _evidence(result)
+    assert _tree(world.project) == before, _evidence(result)

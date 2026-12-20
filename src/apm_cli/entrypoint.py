@@ -3,10 +3,47 @@
 import sys
 
 
+def _early_interrupt(signum: int, frame: object) -> None:
+    """Ctrl+C before the CLI routes it (#7274): recorded by core/termination, or, before
+    that module loads, marked on the package for it to adopt; then raised."""
+    termination = sys.modules.get("apm_cli.core.termination")
+    if termination is not None:
+        termination.interrupt_early(signum, frame)
+        return
+    sys.modules["apm_cli"]._sigterm_before_owner = True
+    raise KeyboardInterrupt
+
+
+def _quiet_dropped_interrupt(unraisable: object) -> None:
+    """A ``KeyboardInterrupt`` Python could not raise prints nothing: it is recorded (#7235)."""
+    if not isinstance(getattr(unraisable, "exc_value", None), KeyboardInterrupt):
+        sys.__unraisablehook__(unraisable)
+
+
+def _route_interrupt_early() -> None:
+    """Before any other import (the builtin ``_signal`` only): only over Python's own handler,
+    so an ignored SIGINT stays ignored. One ``getsignal`` and one ``sigaction``."""
+    import _signal
+
+    if _signal.getsignal(_signal.SIGINT) is _signal.default_int_handler:
+        _signal.signal(_signal.SIGINT, _early_interrupt)
+        sys.unraisablehook = _quiet_dropped_interrupt
+
+
 def main() -> None:
     """Run the CLI; an interrupt anywhere ends as click's own does (#7235)."""
     try:
-        _main()
+        # First: a Ctrl+C Python drops inside an import-lock callback is recorded, and
+        # raised below if nothing raised it earlier (#7274).
+        _route_interrupt_early()
+        from apm_cli.core.termination import raise_deferred_termination
+
+        try:
+            _main()
+        except SystemExit:
+            raise_deferred_termination()  # a clean exit becomes the interrupt
+            raise
+        raise_deferred_termination()
     except KeyboardInterrupt:
         # Before click takes over (imports, the record replay) nothing prints
         # "Aborted!"; end exactly as click does: a newline, "Aborted!", exit 1.

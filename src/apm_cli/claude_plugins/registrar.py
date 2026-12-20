@@ -162,6 +162,34 @@ def _machine_hash(root: Path) -> str:
         raise ClaudeNativePluginError(f"Cannot fingerprint native plugin {root}: {exc}") from exc
 
 
+def preview_native_refusal(
+    *, scope: Any, deploy_root: Path | None, lockfile: Any, keys: Collection[str] | None
+) -> str | None:
+    """The refusal the install's native declaration raises on a deployed root, for a dry run.
+
+    The install fingerprints each deployed copy it converges (``deploy_plugin`` with
+    :func:`_machine_hash`); a copy holding a link or a file it cannot hash refuses
+    there. The dry run asks this same owner, for the locked plugins of *keys*, and
+    reports the same cause; ``None`` when the install would not refuse here.
+    """
+    if lockfile is None:
+        return None
+    if is_user_scope(scope):
+        deploy_root = get_deploy_root(InstallScope.USER) if deploy_root is None else deploy_root
+    if deploy_root is None:
+        return None
+    root = plugins_root(Path(deploy_root).absolute())
+    for key, own in native_ownership(lockfile).items():
+        destination = root / own.record.name
+        if (keys is not None and key not in keys) or not destination.is_dir():
+            continue
+        try:
+            _machine_hash(destination)
+        except ClaudeNativePluginError as exc:
+            return str(exc)
+    return None
+
+
 def _source_pin(locked: Any) -> str:
     revision = (
         locked.local_path
@@ -336,8 +364,6 @@ def reconcile_native_plugins(
     run created; the caller restores the lock. Retirement runs only after the
     commit and keeps (with a warning) any root it cannot safely remove.
     """
-    if dry_run:
-        return {}
     user_scope = is_user_scope(scope)
     modules_dir = Path(modules_dir).absolute()
     if user_scope:
@@ -345,13 +371,16 @@ def reconcile_native_plugins(
     elif deploy_root is None:
         deploy_root = modules_dir.parent
     deploy_root = Path(deploy_root).absolute()
-    root = plugins_root(deploy_root)
-    fingerprint_of = _fingerprinter(user_scope)
-    hint = "apm install --global" if user_scope else "apm install"
+    # The dry run is refused alike: an unusable relocated harness home fails here (#7186).
     settings_paths = {
         harness: settings_path(harness, user_scope=user_scope, project_root=deploy_root)
         for harness in HARNESSES
     }
+    if dry_run:
+        return {}
+    root = plugins_root(deploy_root)
+    fingerprint_of = _fingerprinter(user_scope)
+    hint = "apm install --global" if user_scope else "apm install"
     rollback = _Rollback(root, settings_paths.values(), fingerprint_of)
     prior = dict(previous or {})
     prior_names = {own.record.name for own in prior.values()}
@@ -420,7 +449,9 @@ def reconcile_native_plugins(
         for name, (key, own, source) in declared.items():
             if source is None:
                 continue
-            fresh = not (root / name).exists()
+            if not (root / name).exists():
+                # Known before the copy: an interrupt right after it still drops it (I7).
+                rollback.created.append(name)
             plan = (prepared or {}).get(key)
             deployment = deploy_plugin(
                 root,
@@ -435,8 +466,6 @@ def reconcile_native_plugins(
             )
             if deployment.changed:
                 changed += 1
-                if fresh:
-                    rollback.created.append(name)
                 if deployment.replaced is not None:
                     rollback.replaced[name] = deployment.replaced
                     if locked_before.get(name) == own.record.fingerprint:
@@ -454,6 +483,9 @@ def reconcile_native_plugins(
         # A sealed member that changed after its seal (hashing or staging) rolls back
         # like any refusal, and its integrity diagnostic reaches the caller (#6825).
         rollback.undo(prior_names)
+        raise
+    except BaseException:
+        rollback.undo(prior_names)  # an interrupt leaves no half declaration (I7)
         raise
     rollback.commit()
     if legacy is not None:

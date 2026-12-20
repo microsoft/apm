@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import _deployment_legacy, _deployment_queries
+from apm_cli.core import _deployment_legacy, _deployment_queries, receipt_root
 from apm_cli.core.deployment_state import (
     DeploymentIntent,
     DeploymentLedger,
@@ -223,8 +223,9 @@ class DeploymentMaterializationSession:
         self.scope = scope
         self.state_path, self.identity_path = materialization_evidence_paths(self.root, scope)
         self.mcp_state_path = self.state_path.parent / "mcp" / self.state_path.name
-        # Containment anchors above APM_HOME ($HOME by default); else the symlink check guards.
-        self._receipts_base = self.state_path.parent.parent.parent
+        # Anchored at APM_HOME: the home folder may be a link alias (#7284); a link
+        # below it is still refused.
+        self._receipts_base = self.state_path.parent.parent
         self._records: dict[str, DeploymentRecord] = {}
         self._destinations: dict[str, str] = {}
         self._bindings: dict[str, list[str]] = {}
@@ -272,12 +273,16 @@ class DeploymentMaterializationSession:
             (self.root, self.identity_path),
             (self.root, self.identity_path.parent / ".gitignore"),
         ):
-            ensure_path_within(path, base)
-            if has_symlink_component(base, path, raise_on_error=True):
-                raise PathTraversalError(
-                    f"Refusing symlinked materialization evidence at {path}. "
-                    "Restore a regular local state path before installing."
-                )
+            try:
+                ensure_path_within(path, base)
+                linked = has_symlink_component(base, path, raise_on_error=True)
+            except PathTraversalError:
+                # Only a refusal walks the components, to name the link (#7284).
+                if (named := receipt_root.linked_evidence_refusal(base, path)) is not None:
+                    raise PathTraversalError(named) from None
+                raise
+            if linked:
+                raise PathTraversalError(receipt_root.evidence_link_refusal(base, path))
             if path.exists() and not path.is_file():
                 raise ValueError(
                     f"Refusing non-regular materialization evidence at {path}. "

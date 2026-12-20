@@ -357,6 +357,8 @@ def test_a_no_op_install_also_removes_a_staging_file_an_interrupted_write_left(
 # Where the dropped interrupt lands: before the install's safe points (raised again at
 # the next one), or after the last one (raised again only as the CLI closes).
 _DROPPED_AT = {
+    # Before the CLI routes Ctrl+C: the entrypoint's early handler records it (#7274).
+    "during-startup": "callback:apm_cli.install.verdict_record:replay",
     "before-safe-points": "callback:apm_cli.install.transaction:InstallTransaction.__init__",
     "after-the-last-safe-point": "callback:apm_cli.cli:_raise_deferred_termination",
 }
@@ -387,11 +389,31 @@ def test_an_interrupt_python_drops_inside_a_callback_still_aborts_the_install(
     assert "Exception ignored" not in interrupted.stderr, interrupted.stderr
     # The state the exit reports: rolled back before the commit; after it, the
     # completed install a Ctrl+C after the commit leaves (as on main).
-    expected = before if point == "before-safe-points" else converged
+    expected = converged if point == "after-the-last-safe-point" else before
     assert _project_state(world.project, base) == expected
     _disarm(world)
     world.apm("install", package)
     assert _project_state(world.project, tmp_path / "interrupted") == converged
+
+
+def test_an_ignored_ctrl_c_stays_ignored_from_the_first_statement(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
+    """#7274 control: a Ctrl+C the parent ignores (SIG_IGN, a background job) stays
+    ignored, as on main: the same startup interrupt neither aborts nor prints anything."""
+    world, package = _user_world(tmp_path, apm_engine_command)
+    write(world.project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+    ignoring = ("/bin/sh", "-c", 'trap "" INT; exec "$0" "$@"', *apm_engine_command)
+    world.runner = ApmLifecycleRunner(ignoring, timeout_seconds=240, scenario_timeout_seconds=1800)
+    spec = _DROPPED_AT["during-startup"]
+    log = _interrupting(world, tmp_path, spec)
+
+    result = world.apm("install", package)
+
+    assert log.read_text(encoding="ascii").split() == [spec], "interrupt point not reached"
+    output = result.stdout + result.stderr
+    assert "Aborted!" not in output and "Exception ignored" not in output, output
+    assert (world.project / "apm.lock.yaml").is_file()
 
 
 @pytest.mark.parametrize("apm_home", ["default", "linked-home", "relative"])
