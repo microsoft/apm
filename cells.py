@@ -563,6 +563,63 @@ def f1(b):
     return r1[0] and r2[0], f"{r1[1]}/{r2[1]}", f"fifo: {r1[2]} | symlink->fifo: {r2[2]}"
 
 
+_BASELINE_OK = "MCP configs match lockfile baseline"
+
+
+def _a6_break(w, mj, mode):
+    if mode == "entry-removed":
+        j = jload(mj) or {}
+        j.setdefault("mcpServers", {}).pop("echo-srv", None)
+        mj.write_text(json.dumps(j, indent=2) + "\n")
+    elif mode == "file-deleted":
+        w.rm_in(mj)
+    else:
+        w.rm_in(mj)
+        os.mkfifo(mj)
+
+
+def a6_mcp_drift(b, wording_only=False):
+    """B1 (QL 18:28, VER): a server the lock records as deployed is gone from its config (entry removed / file deleted /
+    file replaced by a FIFO). audit --ci must fail and must not print the 'match lockfile baseline' all-good line.
+    Project scope: .mcp.json. User scope (-g, ~/.claude.json): audit has no user-scope mode, so it must at least not
+    report all-good from ~."""
+    rows, ok = [], True
+    for scope in ("project", "-g"):
+        for mode in ("entry-removed", "file-deleted", "fifo"):
+            with World("a6") as w:
+                if scope == "project":
+                    _mcp_world(w, "targets: [claude]")
+                    i = w.run(b, "install")
+                    mj, lkp, cwd = w.proj / ".mcp.json", w.proj / "apm.lock.yaml", w.proj
+                else:
+                    home = w.root / "home"
+                    w.write("apm.yml", "name: pkgmcp\nversion: 1.0.0\ndependencies:\n  mcp:\n    - name: echo-srv\n"
+                            "      registry: false\n      transport: stdio\n      command: echo\n", w.root / "pkgmcp")
+                    (home / ".claude").mkdir(parents=True, exist_ok=True)
+                    w.own()
+                    i = w.run(b, "install", "-g", "--target", "claude", str(w.root / "pkgmcp"), cwd=home)
+                    mj, lkp, cwd = home / ".claude.json", home / ".apm/apm.lock.yaml", home
+                had = "echo-srv" in ((jload(mj) or {}).get("mcpServers") or {})
+                recorded = lkp.is_file() and "echo-srv" in lkp.read_text()
+                _a6_break(w, mj, mode)
+                a = w.run(b, "audit", "--ci", cwd=cwd, timeout=60)
+                says_ok = _BASELINE_OK in a.out
+                if wording_only:  # binding for 1.0.1 (QL 18:31): no all-good claim while the deployed config disagrees
+                    good = i.rc == 0 and had and recorded and not says_ok and not a.timed_out
+                else:  # INFO (1.1 feature): audit --ci fails and names the server
+                    good = i.rc == 0 and had and recorded and a.rc != 0 and not says_ok and not a.timed_out
+                    if scope == "project":
+                        good = good and "echo-srv" in a.out
+                ok = ok and good
+                rows.append(f"{scope}/{mode}: deployed={had} lock-records={recorded} audit --ci rc={a.rc} says-'{_BASELINE_OK}'={says_ok}"
+                            + (f" names-echo-srv={'echo-srv' in a.out}" if scope == "project" else ""))
+    return ok, "-", " | ".join(rows)
+
+
+# INFO cells: reported, never a FAIL line (QL 18:31: the deployed-MCP-entry audit check is a 1.1 feature).
+INFO_CELLS = {"A6-mcp-drift"}
+
+
 def f1_hint(b):
     """S-rule (#7324): audit's printed "Run 'apm install' to re-sync deployed files" followed verbatim must re-sync."""
     r1 = _f1_one(b, False)
@@ -599,6 +656,8 @@ CELLS = {
     "L1": l1,
     "F1": f1,
     "F1-hint": f1_hint,
+    "A6-mcp-drift": a6_mcp_drift,
+    "A6-wording": lambda b: a6_mcp_drift(b, wording_only=True),
 }
 
 
