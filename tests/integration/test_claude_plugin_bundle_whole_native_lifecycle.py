@@ -693,6 +693,70 @@ def test_a_parked_native_hooked_skill_stays_parked_when_its_script_changes(
     assert _hook_references(scope) == [], _evidence(result)
 
 
+def _skill_copies(scope: _Scope) -> dict[str, list[Path]]:
+    """Each place a harness would load skill ``s`` from at this scope: its own skills
+    folder (from KNOWN_TARGETS) and, when its settings enable it, the native plugin."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    copies: dict[str, list[Path]] = {}
+    for name, settings in (("claude", scope.settings), ("copilot", scope.root / _COPILOT)):
+        target = KNOWN_TARGETS[name]
+        skills = target.primitives["skills"]
+        base = skills.deploy_root or (
+            target.user_root_dir if scope.user and target.user_root_dir else target.root_dir
+        )
+        found = [p for p in [scope.root / base / skills.subdir / "s"] if p.exists()]
+        if settings.is_file():
+            enabled = json.loads(settings.read_text(encoding="utf-8")).get("enabledPlugins") or {}
+            if any(key.startswith(f"{_PLUGIN}@") and on for key, on in enabled.items()):
+                found.append(scope.root / ".agents" / "plugins" / _PLUGIN / "skills" / "s")
+        copies[name] = found
+    return copies
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_one_install_for_claude_and_copilot_parks_both_then_loads_each_once(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """#7186 D6=B with #7197: one install of a bundle whose skill declares hooks, into a
+    manifest that targets Claude and Copilot, parks both: no harness can load the skill,
+    no unapproved byte lands outside APM's stores, and `apm approve --pending` and the
+    printed remedy name the bundle once. After the printed approval, each harness loads
+    the skill from exactly one place, with the approved bytes."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _frontmatter_hooked(scope.world)
+    _gated(scope)
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8").replace(
+            "targets: [claude]", "targets: [claude, copilot]"
+        ),
+        encoding="utf-8",
+    )
+
+    parked = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+
+    text = " ".join((parked.stdout + parked.stderr).split())
+    assert parked.returncode == 0, _evidence(parked)
+    assert _skill_copies(scope) == {"claude": [], "copilot": []}, _evidence(parked)
+    assert _unapproved_scripts(scope) == [], _evidence(parked)
+    assert _hook_references(scope) == [], _evidence(parked)
+    hints = _APPROVE.findall(text)
+    assert len(hints) == 1, text
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    listed = " ".join((pending.stdout + pending.stderr).split())
+    assert listed.count(str(bundle)) == 1, listed
+    approved = scope.apm(*hints[0].split()[1:])
+    assert approved.returncode == 0, _evidence(approved)
+    loaded = scope.apm("install", *scope.flags, "--no-policy")
+    assert loaded.returncode == 0, _evidence(loaded)
+    copies = _skill_copies(scope)
+    assert {name: len(found) for name, found in copies.items()} == {"claude": 1, "copilot": 1}, (
+        copies
+    )
+    for found in copies.values():
+        assert (found[0] / "run.sh").read_bytes() == b"#!/bin/sh\necho hi\n", found
+
+
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_native_hooked_skill_whose_script_changes_after_approval_is_parked_again(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
