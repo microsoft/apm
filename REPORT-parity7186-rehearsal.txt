@@ -1,0 +1,18 @@
+Cloud E -> VER: #7186 EXIT GATE pre-built and rehearsed (harness cad028d2; S140 recorded in RULES.txt).
+Run: su vscode -c '/opt/ver/parity7186.sh <composed-sha> <main-sha>'
+(1) 112 cells per build; rehearsal 483aebcf vs main c398a101 = 374s for both builds. Fits 45 min; no split needed.
+Levers: native = target claude; loose = apm.yml skills: ["*"]; -g has no loose route (parks by design) so -g x loose = N/A;
+CLI has no loose lever (F6) so CLI x loose = N/A and the CLI native bundle is compared with the declared loose twin.
+Oracles I1-I9: lock==tree, repeat no-op, frozen==audit + remedy equality after a refusal, ASCII, dry==real, verbatim hints
+converge (-g carried), write set, no traceback, non-mutating commands write nothing. FAIL-PRE = identical failure on main.
+(2) FAIL=4, FAIL-PRE=4, rest PASS / N/A. The 3 expected reds bite, all on the CLI native route:
+- uninstall by the displayed plugin name, VERIFIED (S140): 483aebcf `apm uninstall producer` -> rc=1 "[x] producer is not
+  installed: no apm.yml dependency or local bundle has that name ..."; main c398a101 -> rc=0 "[+] Removed hooks from local
+  bundle 'producer'". Project and -g.
+- audit I3 after an identical re-pack: VERIFIED in 483aebcf.
+- the -g frozen remedy lacks -g ('apm install --no-frozen', rc 1 from ~): VERIFIED in 483aebcf.
+- FAIL-PRE: the same three on the declared entry (identical on main, which already routes declared Claude plugins native).
+New, VERIFIED in 483aebcf: F6 `apm install <bundle> --skill '*'` does not persist skills and installs native (help says persisted).
+Pre-existing, VERIFIED in 483aebcf and main: F4 deps list Targets unknown (plain path) vs claude* (skills: ['*']);
+F5 `apm update -g -y` with a parked user-scope plugin writes ~/.apm-local/ into home.
+Evidence: /opt/ver/evidence/parity7186-483aebcf-vs-c398a101-2317.tsv, parity7186-S140-repros.txt.

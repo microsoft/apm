@@ -5,6 +5,7 @@
 !/*.sh
 !/expected.tsv
 !/RULES.txt
+!/REPORT-*.txt
 !/cells/
 !/conf/
 !/lstat_trace/
