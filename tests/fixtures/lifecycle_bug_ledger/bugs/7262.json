@@ -1,6 +1,6 @@
 {
   "issue": 7262,
-  "pr": 0,
+  "pr": 7283,
   "fixed_in": "Unreleased",
   "summary": "An `apm install <bundle>` (project or -g) interrupted with Ctrl+C after its deploy kept what it had written, MCP configuration included, with no lockfile: the local-bundle deploy journal (install/transaction.py _local_bundle_journal) discarded itself when the command was abandoned instead of putting the writes back. The rerun then found the Copilot per-file hook config or the MCP servers unrecorded, skipped them as user content, and never wrote the hook record (apm-hooks.json) or their lockfile rows. An abandoned bundle install (an interrupt or a check refusal, per lockfile_write_authority.commits_on_failure) now restores its journal in process, as the install transaction's rollback does (install/transaction_journal.py bind_bundle_journal), and so does a staged lockfile that never reaches disk. Separately, an install stopped between creating apm_modules for its unfinished-install marker and removing it again left that folder, which no later install removed: the stopping run now removes a folder it made before its marker is durable or after unlinking it, and the next install removes a folder a stopped run left holding only its marker (install/unfinished_marker.py mark/clear).",
   "failure_modes": [
