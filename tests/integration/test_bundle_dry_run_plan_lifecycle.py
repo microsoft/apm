@@ -100,6 +100,23 @@ def _plan(stdout: str) -> tuple[int, list[str]]:
     return count, listed
 
 
+_EMPTY = hashlib.sha256(b"").hexdigest()
+# What every apm command writes, a dry run included, at the same bytes on main:
+# - the daily update-check stamp: utils/version_checker.py:468-472, through
+#   check_for_updates (:498), which commands/_helpers.py:432 runs for every command;
+# - the deployment-root mutex every locked command takes, shared by every APM_HOME:
+#   install/locking.py:80, acquired by acquire_lifecycle_lock (:303).
+# Each is admitted only when NEW with these exact bytes; nothing else under
+# ~/.cache/apm or ~/.apm-local may change. The download cache is APM_CACHE_DIR.
+_EVERY_COMMAND = {
+    "home/.cache": "dir",
+    "home/.cache/apm": "dir",
+    "home/.cache/apm/last_version_check": _EMPTY,
+    "home/.apm-local": "dir",
+    "home/.apm-local/.apm-lifecycle.lock": _EMPTY,
+}
+
+
 def _bytes(world: MarketplacePackWorld) -> dict[str, str]:
     """Every entry under the world root, staging included, but the shared download cache."""
     isolated = world.isolated
@@ -118,38 +135,40 @@ def _bytes(world: MarketplacePackWorld) -> dict[str, str]:
     return state
 
 
-def _plan_and_write(world: MarketplacePackWorld, bundle: Path) -> tuple:
-    """(dry run, planned count, listed paths, written paths): the dry run changes no byte."""
+def _dry_run_changes(untouched: dict[str, str], after: dict[str, str]) -> list[str]:
+    """Every entry the dry run changed, less the new every-command entries above."""
+    return sorted(
+        path
+        for path in _changed(untouched, after)
+        if not (path not in untouched and after.get(path) == _EVERY_COMMAND.get(path))
+    )
+
+
+def _plan_and_write(world: MarketplacePackWorld, bundle: Path, *, scope: tuple = ("-g",)) -> tuple:
+    """(dry run, planned count, listed paths, written paths, install): the dry run changes no byte."""
     home = world.isolated.home
     keep = (
         f"{_rel(world, home)}/.apm/",
         f"{_rel(world, home)}/.apm-local/",
         f"{_rel(world, home)}/.cache/",
         f"{_rel(world, world.isolated.config_root)}/",
+        f"{_rel(world, world.isolated.work_root)}/apm.lock.yaml",
+        f"{_rel(world, world.isolated.work_root)}/apm_modules/",
+        f"{_rel(world, world.isolated.work_root)}/.apm-local/",
     )
     untouched = _bytes(world)
     before = _state(world)
-    planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=0)
-    after_dry_run = _bytes(world)
-    # Every apm command takes the empty deployment-root mutex and stamps its daily
-    # update check; main's dry run writes the same two files (named, nothing else).
-    every_command = {
-        "home/.apm-local": "dir",
-        "home/.apm-local/.apm-lifecycle.lock": hashlib.sha256(b"").hexdigest(),
-        "home/.cache": "dir",
-        "home/.cache/apm": "dir",
-        "home/.cache/apm/last_version_check": hashlib.sha256(b"").hexdigest(),
-    }
-    changed = sorted(
-        path
-        for path in _changed(untouched, after_dry_run)
-        if not (path not in untouched and after_dry_run.get(path) == every_command.get(path))
-    )
+    planned = _apm(world, "install", *scope, str(bundle), "--dry-run", expect=None)
+    changed = _dry_run_changes(untouched, _bytes(world))
     assert changed == [], f"{changed}\n{evidence(planned)}"
-    installed = _apm(world, "install", "-g", str(bundle), expect=0)
+    installed = _apm(world, "install", *scope, str(bundle), expect=None)
+    assert planned.returncode == installed.returncode == 0, (
+        f"{evidence(planned)}\n{evidence(installed)}"
+    )
     root = world.isolated.root
+    base = home if scope else world.isolated.work_root
     written = {
-        (root / c).relative_to(home).as_posix()
+        (root / c).relative_to(base).as_posix()
         for c in _changed(before, _state(world))
         if not _under(c, keep) and (root / c).is_file()
     }
@@ -196,15 +215,10 @@ def test_a_bundle_dry_run_lists_the_mcp_configuration_the_install_writes(
     assert [p for p in listed if p.endswith((".json", ".yaml")) and "skills" not in p]
 
 
-def _placeholder_targets() -> list:
-    # These two refuse the server at write time until the local-bundle route skips it (#6823).
-    pending = {"antigravity", "codex"}
-    return [
-        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="refused at write time"))
-        if name in pending
-        else name
-        for name in _user_mcp_targets()
-    ]
+def _placeholder_targets() -> list[str]:
+    # Codex and Antigravity refuse such a server at write time on this base; the
+    # local-bundle route's plugin-root skip that #7272 records lands with #7186.
+    return [name for name in _user_mcp_targets() if name not in {"antigravity", "codex"}]
 
 
 @pytest.mark.parametrize("target", _placeholder_targets())
@@ -235,3 +249,62 @@ def test_a_bundle_without_servers_plans_what_it_writes_as_before(
     assert planned.returncode == 0
     assert set(listed) == written, evidence(planned)
     assert not [p for p in listed if p.endswith(".claude.json")]
+
+
+def _project_mcp_targets() -> list[str]:
+    """Every target with a project-scope MCP client, from the target registry."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    names = []
+    for name in KNOWN_TARGETS:
+        try:
+            ClientFactory.create_client(name, project_root=Path.cwd(), user_scope=False)
+        except ValueError:
+            continue
+        names.append(name)
+    return sorted(names)
+
+
+@pytest.mark.parametrize("target", _project_mcp_targets())
+def test_a_project_bundle_dry_run_lists_what_the_install_writes(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """At project scope too, the dry run lists the install's write set and changes nothing."""
+    world, bundle = _world(tmp_path, apm_binary_path, target)
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    project = world.isolated.work_root
+    (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
+    user = load_yaml(world.isolated.home / ".apm" / "apm.yml")
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "0.1.0",
+            "targets": [target],
+            "executables": user["executables"],
+        },
+        project / "apm.yml",
+    )
+
+    planned, count, listed, written, installed = _plan_and_write(world, bundle, scope=())
+
+    assert planned.returncode == installed.returncode == 0
+    assert count == len(listed), evidence(planned)
+    assert set(listed) == written, f"{evidence(planned)}\n{evidence(installed)}"
+
+
+def test_a_global_dry_run_without_a_user_manifest_leaves_apm_home_uncreated(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world, bundle = _world(tmp_path, apm_binary_path, "claude")
+    apm_home = world.isolated.config_root
+    for path in sorted(apm_home.rglob("*"), reverse=True):
+        path.unlink() if path.is_file() else path.rmdir()
+    apm_home.rmdir()
+    untouched = _bytes(world)
+
+    planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=None)
+
+    assert not apm_home.exists(), evidence(planned)
+    assert _dry_run_changes(untouched, _bytes(world)) == [], evidence(planned)
