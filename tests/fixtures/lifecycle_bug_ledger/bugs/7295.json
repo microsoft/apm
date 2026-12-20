@@ -1,0 +1,19 @@
+{
+  "issue": 7295,
+  "pr": 7305,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g of a local bundle with a target selected in ~/.apm/apm.yml or by --target, and that target's user root missing (~/.codex, or a CODEX_HOME that does not exist), deployed skills but silently no hooks, while the registry route creates the root and writes them. Both routes now create the selected roots through one owner, and the bundle dry run lists the hook writes.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.translatable_guard_kept"
+  ],
+  "why_missed": "the bundle hook cells always created the harness root first, and the one cell with a missing CODEX_HOME pinned the silent skip as expected; no cell compared the bundle route with the registry route for a selected target whose root is missing",
+  "negative_control": "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_target_the_user_did_not_select_gets_no_root",
+  "regression_tests": [
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_bundle_creates_a_missing_codex_home",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_the_registry_route_creates_the_same_root"
+  ]
+}
