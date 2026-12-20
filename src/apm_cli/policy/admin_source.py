@@ -1063,7 +1063,7 @@ def _admin_unmanaged_floor(admin, lower, merged):
 
         roots = dict.fromkeys([*default_governance_dirs(), *floor.directories])
         floor = replace(floor, directories=tuple(roots))
-    from .inheritance import with_floors
+    from .attribution import with_floors
 
     return replace(merged, unmanaged_files=with_floors(floor, merged.unmanaged_files.floors))
 

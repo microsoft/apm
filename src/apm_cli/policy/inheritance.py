@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from .attribution import with_floors, with_origin
 from .schema import (
     ApmPolicy,
     AuditPolicy,
@@ -352,24 +353,6 @@ def _merge_unmanaged_files(
     return with_origin(with_floors(merged, floors), child.origin if sets_action else parent.origin)
 
 
-def with_floors(rule: UnmanagedFilesPolicy, floors: tuple) -> UnmanagedFilesPolicy:
-    """A copy of *rule* carrying the ancestor floor chain (#7084); the one writer."""
-    copy = replace(rule)
-    if floors:
-        object.__setattr__(copy, "floors", tuple(floors))
-    if rule.origin:
-        object.__setattr__(copy, "origin", rule.origin)
-    return copy
-
-
-def with_origin(rule: UnmanagedFilesPolicy, origin: str | None) -> UnmanagedFilesPolicy:
-    """A copy of *rule* naming the policy layer that set its action (#7091); the one writer."""
-    copy = with_floors(rule, rule.floors)
-    if origin:
-        object.__setattr__(copy, "origin", origin)
-    return copy
-
-
 def _merge_security(parent: SecurityPolicy, child: SecurityPolicy) -> SecurityPolicy:
     """Merge the security section: audit tightens but never relaxes.
 
@@ -518,35 +501,3 @@ def _extract_ct_allow(content_types: dict | None) -> tuple[str, ...] | None:
     if isinstance(allow_val, (list, tuple)):
         return tuple(allow_val)
     return None
-
-
-def floors_to_cache(policy: ApmPolicy) -> list[dict]:
-    """The unmanaged-files floor chain (#7084) as the cache sidecar records it."""
-    return [
-        {
-            "action": f.action,
-            "directories": list(f.directories or ()),
-            "exclude": f.exclude,
-            **({"source": f.origin} if f.origin else {}),
-        }
-        for f in policy.unmanaged_files.floors
-    ]
-
-
-def with_cached_floors(policy: ApmPolicy, raw: object) -> ApmPolicy:
-    """Restore the floor chain a cached merged policy was written with (#7084)."""
-    if not isinstance(raw, list) or not raw:
-        return policy
-    floors = tuple(
-        with_origin(
-            UnmanagedFilesPolicy(
-                action=entry.get("action"),
-                directories=tuple(entry.get("directories") or ()),
-                exclude=None if entry.get("exclude") is None else tuple(entry["exclude"]),
-            ),
-            entry.get("source") if isinstance(entry.get("source"), str) else None,
-        )
-        for entry in raw
-        if isinstance(entry, dict)
-    )
-    return replace(policy, unmanaged_files=with_floors(policy.unmanaged_files, floors))

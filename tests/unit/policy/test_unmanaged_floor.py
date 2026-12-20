@@ -12,11 +12,15 @@ from pathlib import Path
 import pytest
 
 from apm_cli.core.command_logger import InstallLogger
-from apm_cli.policy.inheritance import (
+from apm_cli.policy.attribution import (
     floors_to_cache,
+    unmanaged_to_cache,
+    with_cached_floors,
+    with_cached_unmanaged,
+)
+from apm_cli.policy.inheritance import (
     merge_policies,
     resolve_policy_chain,
-    with_cached_floors,
 )
 from apm_cli.policy.install_preflight import emit_check_violations
 from apm_cli.policy.models import CheckResult, CIAuditResult
@@ -201,8 +205,8 @@ def test_a_cached_parent_chain_is_never_credited_to_the_wrong_policy(
 ) -> None:
     # #7202 review: enterprise denies docs; org adds secrets with warn (enterprise's deny
     # wins); repo excludes secrets/**. The secrets finding's deny is enterprise's. A
-    # cached org chain carries no origin for its own merged rule: it may stay generic,
-    # never name org.
+    # cached org chain keeps the origin of its own merged rule (#7210), so it names
+    # enterprise as a fresh chain does, never org.
     root = _world(tmp_path, "secrets/key.txt")
     ent = _layer("deny", ("docs",))
     org = _layer("warn", ("secrets",))
@@ -210,8 +214,8 @@ def test_a_cached_parent_chain_is_never_credited_to_the_wrong_policy(
     if cached:
         org_chain = resolve_policy_chain([ent, org], ["file:/p/ent.yml", "file:/p/org.yml"])
         rule = org_chain.unmanaged_files
-        reread = with_cached_floors(
-            _layer(rule.action, rule.directories, rule.exclude), floors_to_cache(org_chain)
+        reread = with_cached_unmanaged(
+            _layer(rule.action, rule.directories, rule.exclude), unmanaged_to_cache(org_chain)
         )
         layers, sources = [reread, repo], ["file:/p/org.yml", "file:/p/repo.yml"]
     else:
@@ -224,7 +228,8 @@ def test_a_cached_parent_chain_is_never_credited_to_the_wrong_policy(
 
     assert result.passed is False, result
     assert any("secrets/key.txt" in line for line in result.details), result.details
-    assert result.rule_source == (None if cached else "file:/p/ent.yml"), result
+    assert result.rule_source == "file:/p/ent.yml", result
+    assert "(file:/p/ent.yml)" in result.details[-1], result.details
     assert "org.yml" not in result.details[-1], result.details
 
 
