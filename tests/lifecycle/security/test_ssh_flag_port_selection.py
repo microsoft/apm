@@ -51,6 +51,8 @@ _POLICY = (
     "name: org\nversion: '1.0'\nenforcement: block\n"
     "dependencies:\n  deny:\n    - contoso/forbidden\n"
 )
+_PAT_SECRET = "ghp_" + "LifecycleSshFlagPortSentinel".ljust(36, "0")
+_HELPER_SECRET = "LifecycleSshFlagHelperAnswerFor8443"
 _PORT_ARG = re.compile(r"(?:^| )-p (\d+)(?= |$)")
 
 
@@ -58,8 +60,12 @@ def _output(result: CommandResult) -> str:
     return result.stdout + result.stderr
 
 
-def _world(world: World, family: str, entry: str) -> tuple[Path, Path]:
-    """Serve the kit, declare *entry*, write a block policy; return (ssh log, policy)."""
+def _world(
+    world: World, family: str, entry: str, ssh_ports: tuple[int, ...] = (22, _SSH_PORT)
+) -> tuple[Path, Path]:
+    """Serve the kit, declare *entry*, write a block policy; return (ssh log, policy).
+
+    The ssh shim accepts only *ssh_ports*; with none, it refuses every key."""
     tree = world.root / "kit"
     prompt = tree / ".apm" / "prompts" / "review.prompt.md"
     prompt.parent.mkdir(parents=True)
@@ -80,7 +86,7 @@ def _world(world: World, family: str, entry: str) -> tuple[Path, Path]:
         "prev=",
         'for a; do [ "$prev" = "-p" ] && port="$a"; prev="$a"; done',
         'case "$port" in',
-        f"  22|{_SSH_PORT}) ;;",
+        f"  {'|'.join(str(port) for port in ssh_ports) or 'none'}) ;;",
         '  *) echo "ssh: connect to host port $port: Connection refused" >&2; exit 255 ;;',
         "esac",
         "for last; do :; done",
@@ -199,3 +205,57 @@ def test_without_the_ssh_flag_an_https_port_shorthand_stays_on_https(
     assert result.returncode == 0, output
     assert "kit" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8"), output
     _only_host(host, targets, [])
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+def test_ssh_flag_without_fallback_makes_no_https_connection(
+    lifecycle_world: World, family: str
+) -> None:
+    """``--ssh`` without ``--allow-protocol-fallback``: the shorthand installs over SSH
+    on port 22 and APM opens no HTTPS connection at all (the #7269 fence rule)."""
+    world = lifecycle_world
+    host = _FAMILIES[family]
+    log, policy = _world(world, family, f"{host}:{_HTTPS_PORT}/{_SLUG}")
+
+    result, targets = _run(world, ["install", "--ssh", "--policy", str(policy)])
+
+    output = _output(result)
+    assert targets == [], (targets, _ssh_calls(log), output)
+    assert world.services.proxy.requests_to(host) == (), output
+    assert _ssh_ports(_ssh_calls(log)) == {22}, (_ssh_calls(log), output)
+    assert result.returncode == 0, output
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+def test_ssh_flag_with_fallback_scopes_https_credentials_to_the_declared_origin(
+    lifecycle_world: World, family: str
+) -> None:
+    """``--ssh --allow-protocol-fallback`` with every SSH key refused: the HTTPS retry
+    goes to host:8443, the declared HTTPS origin, and the configured PAT and Git
+    helper answer reach no other origin."""
+    world = lifecycle_world
+    host = _FAMILIES[family]
+    log, policy = _world(world, family, f"{host}:{_HTTPS_PORT}/{_SLUG}", ssh_ports=())
+    world.env["GITHUB_APM_PAT"] = _PAT_SECRET
+    world.env["GITLAB_APM_PAT"] = _PAT_SECRET
+    with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="ascii") as config:
+        config.write(
+            f'[credential "https://{host}:{_HTTPS_PORT}"]\n'
+            '\thelper = "!f() { echo username=x; '
+            f'echo password={_HELPER_SECRET}; }}; f"\n'
+        )
+
+    argv = ["install", "--ssh", "--allow-protocol-fallback", "--policy", str(policy)]
+    result, targets = _run(world, argv)
+
+    output = _output(result)
+    origin = f"{host}:{_HTTPS_PORT}"
+    assert _ssh_calls(log), output
+    assert _HTTPS_PORT not in _ssh_ports(_ssh_calls(log)), (_ssh_calls(log), output)
+    assert set(targets) == {origin}, (targets, output)
+    assert world.services.proxy.requests_to(host, port=_HTTPS_PORT), output
+    for secret in (_PAT_SECRET, _HELPER_SECRET):
+        assert world.services.proxy.authorities_receiving(secret) <= {origin}, output
+        assert secret not in output
+    assert result.returncode == 0, output
+    assert "kit" in (world.project / "apm.lock.yaml").read_text(encoding="utf-8"), output
