@@ -964,15 +964,19 @@ def diff_scratch_against_project(
         )
         unmanaged = unmanaged_skill or claims.unclaimed(rel)
         try:
+            from apm_cli.utils.path_security import read_regular_file as _read
+
+            # A project file is read only if it is regular: a FIFO is a finding, never a hang.
             s_bytes = _normalize(scratch_path.read_bytes())
-            p_bytes = _normalize(project_path.read_bytes())
+            p_bytes = _normalize(_read(project_path, follow_links=True))
             if projection_spec := merge_config_specs.get(rel):
                 from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
 
                 sidecar_rel, key = projection_spec
                 # This scope's rows only, before the duplicate check (#5658).
                 rows = [
-                    _normalize((r / sidecar_rel).read_bytes()) for r in (scratch_root, project_root)
+                    _normalize(_read(r / sidecar_rel, follow_links=True))
+                    for r in (scratch_root, project_root)
                 ]
                 rows = own_scope(tuple(rows), targets, sidecar_rel, project_root)
                 s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], key)

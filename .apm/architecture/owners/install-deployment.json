@@ -263,7 +263,8 @@
         "src/apm_cli/install/transaction_journal.py",
         "src/apm_cli/integration/write_seam.py",
         "src/apm_cli/policy/depth_check.py",
-        "src/apm_cli/policy/unmanaged_scan.py"
+        "src/apm_cli/policy/unmanaged_scan.py",
+        "src/apm_cli/policy/unmanaged_remedy.py"
       ],
       "guards": ["install-deployment-install-commit-order", "install-deployment-install-transactional-pipeline", "install-deployment-deploy-write-seam", "install-deployment-install-lockfile-preflight", "install-deployment-uninstall-preflight", "install-deployment-uninstall-preflight-consent-kept-link-route", "install-deployment-uninstall-preflight-hook-sync-consent-route", "install-deployment-uninstall-preflight-hook-sync-route", "install-deployment-unfinished-gate-liveness", "install-deployment-journal-fs-safety"]
     },

@@ -6471,16 +6471,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/policy_checks.py::<module> | apm install <ref>",
-      "command": "apm install <ref>",
-      "placeholders": [
-        "<ref>"
-      ],
-      "catalog": [
-        "unmanaged-file-track"
-      ]
-    },
-    {
       "id": "src/apm_cli/policy/policy_checks.py::_check_dependency_content_hashes | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -6568,6 +6558,16 @@
       "catalog": [
         "shared-mcp-config-unusable",
         "shared-mcp-entry-missing"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/unmanaged_remedy.py::<module> | apm install <ref>",
+      "command": "apm install <ref>",
+      "placeholders": [
+        "<ref>"
+      ],
+      "catalog": [
+        "unmanaged-file-track"
       ]
     },
     {

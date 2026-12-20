@@ -1,0 +1,20 @@
+{
+  "issue": 7203,
+  "pr": 7212,
+  "fixed_in": "Unreleased",
+  "summary": "The docs said an MCP server's static values are written as authored, but for a registry server most targets write a runtime reference for an apm.yml env: value (Claude Code, Copilot, Cursor, Gemini, JetBrains Copilot, Kiro and Pi, in env or a Docker -e argument), so a user who set LOG_LEVEL: debug in apm.yml got ${LOG_LEVEL} and no hint. The docs (manifest-schema.md, install-mcp-servers.md, apm-usage dependencies.md) now name what each target writes: OpenCode as authored (a reference for a Docker package), Codex, Hermes Agent, Windsurf and user-scope Antigravity the collected value, project-scope Antigravity skips the server. The Claude Code and Copilot warning about an unset runtime variable now also says its apm.yml value was not written, for an env entry or a Docker -e argument. MCP config bytes are unchanged; writing the authored value everywhere is #7206.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_registry_env_overlay_warning.py::test_a_reference_target_names_the_apm_yml_value_it_did_not_write",
+    "tests/integration/test_mcp_registry_env_overlay_warning.py::test_a_docker_package_names_the_apm_yml_value_its_e_argument_did_not_write",
+    "tests/integration/test_mcp_registry_env_overlay_warning.py::test_a_literal_target_writes_the_apm_yml_value_and_adds_no_warning",
+    "tests/integration/test_mcp_registry_env_overlay_warning.py::test_every_target_writes_the_same_mcp_config_bytes_as_main"
+  ],
+  "why_missed": "The registry overlay cells asserted that an overlay key is emitted and that a secret is never written resolved, but none put a static apm.yml env: value on a registry server and compared what each target wrote with the docs sentence 'static values are written as authored'; the runtime-variable warning named the variable without saying the user's apm.yml value was dropped (law: the output says what was written).",
+  "negative_control": "On main 970ee2ed (the red-first run of these cells) test_a_reference_target_names_the_apm_yml_value_it_did_not_write[claude|copilot] and test_a_docker_package_names_the_apm_yml_value_its_e_argument_did_not_write[claude|copilot] are red (no 'The value set in apm.yml for LOG_LEVEL is not written for' line) while the Codex control and all 20 test_every_target_writes_the_same_mcp_config_bytes_as_main cells pass. Mutation: _note_unwritten_overlay reads only the env block (the #7212 head before the Docker fold, 4f6d7097) -> only the two Docker cells fail."
+}
