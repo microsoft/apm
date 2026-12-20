@@ -14,7 +14,7 @@ S1="P7151,P7151R,N4S"
 S2="CUTS,ISMOKE,N1,N2,N4${CONF_S2:+,$CONF_S2}"
 S4="D9_7243,D9_7261,D9_7229,D9_7204,D9_7224,D9_7230,D9_7234,OVL,UPG,INSTR,RELOC,N4B${CONF_S4:+,$CONF_S4}"
 T0=$(date +%s); echo "FINAL $SHA start $(date +%H:%M:%S) main $MAIN | s1: $S1 | s2: $S2 | s3: $S3 | s4: $S4" | tee $LOG/summary.txt
-run() { local t0=$(date +%s); DISK_GATE=20 MAIN_SHA=$MAIN TAG=$1 KEEP=1 nice -n 10 bash $F/nb-run.sh $SHA $2 > $LOG/$1.log 2>&1; echo "$1 exit $? wall $(( ($(date +%s)-t0)/60 )) min" >> $LOG/summary.txt; }
+run() { local t0=$(date +%s); DISK_GATE=20 MAIN_SHA=$MAIN TAG=$1 KEEP=1 nice -n 10 ${HOST_GUARD:-$HOME/.agents/skills/regent/scripts/host_guard.sh} bash $F/nb-run.sh $SHA $2 > $LOG/$1.log 2>&1; echo "$1 exit $? wall $(( ($(date +%s)-t0)/60 )) min" >> $LOG/summary.txt; }
 run s3 "$S3" & P3=$!
 for i in $(seq 1 180); do grep -q "main control build\|provenance DIFFERS\|DISK" $LOG/s3.log 2>/dev/null && break; sleep 10; done
 run s1 "$S1" & P1=$!; run s2 "$S2" & P2=$!; run s4 "$S4" & P4=$!
