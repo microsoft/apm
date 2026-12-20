@@ -744,14 +744,23 @@ def _repack_identical_scope(b, scope):
                            (f" audit-remedy={info['audit_remedy'][:2]}" if scope == "project" else f" audit={info['audit']}"))
             raw0 = _snap(root, scope)
             txt0 = (root / lock_rel).read_text().splitlines() if (root / lock_rel).exists() else []
+            pre_bytes = {n: (root / ".apm" / n).read_bytes() if (root / ".apm" / n).exists() else None for n in ("apm.lock.yaml", "apm.yml")}
             r = w.run(b, *hint_argv(remedy), cwd=cwd) if (leg == "remedy" and remedy) else w.run(b, *pre, cwd=cwd)
             paths, keys = _changed_set(root, scope, raw0, txt0, lock_rel)
+            prev_note = ""
+            if scope == "-g" and any(p == ".apm/previous" or p.startswith(".apm/previous/") for p in paths):
+                # VER ruling: ~/.apm/previous/ is allowed iff it is a real rollback snapshot of the PRE-command lock + manifest
+                real = all((root / ".apm/previous" / n).exists() and (root / ".apm/previous" / n).read_bytes() == pre_bytes[n]
+                           for n in ("apm.lock.yaml", "apm.yml"))
+                prev_note = f" previous/=rollback-snapshot-of-pre-command:{real}"
+                if real:
+                    paths = [p for p in paths if not (p == ".apm/previous" or p.startswith(".apm/previous/"))]
             allowed, other = _allowed(paths, keys, lock_rel)
             conv, rows = _converged(w, b, scope, cwd, root, pre)
             sets[leg] = (paths, keys)
             ok = ok and r.rc == 0 and allowed and conv
             out.append(f"[{scope}] {leg} leg ('{remedy if leg == 'remedy' else ' '.join(('apm',) + pre)}'): rc={r.rc} changed={paths} "
-                       f"lock-keys={keys} only-allowed={allowed}{' other=' + str(other) if other else ''} then {'; '.join(rows)}")
+                       f"lock-keys={keys} only-allowed={allowed}{' other=' + str(other) if other else ''}{prev_note} then {'; '.join(rows)}")
     same = sets.get("remedy") == sets.get("plain")
     ok = ok and same
     out.append(f"[{scope}] plain == remedy changed-set: {same}")
