@@ -136,10 +136,17 @@ def declared_route_targets(
     from ..core.scope import InstallScope, get_deploy_root
 
     root = get_deploy_root(InstallScope.USER if global_ else InstallScope.PROJECT)
+    import click
+
     # Routing reads target names only; the route that installs validates its roots.
-    _, names = bundle_targets(
-        root, target=target, global_=global_, create_config=False, validate=False
-    )
+    try:
+        _, names = bundle_targets(
+            root, target=target, global_=global_, create_config=False, validate=False
+        )
+    except click.UsageError:
+        raise
+    except Exception:
+        return None  # the local-bundle route names an unreadable manifest once (#5667)
     if not any(getattr(resolved, "name", None) == CLAUDE for resolved in names):
         return None  # no Claude target: nothing of the bundle is read for routing
     manifest = claude_manifest_path(Path(source))
