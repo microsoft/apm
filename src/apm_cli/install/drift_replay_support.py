@@ -525,4 +525,4 @@ def unrecorded_bin_findings(project_root: Path, lockfile, findings) -> list:
                 rel = f"{folder}/bin/{path.relative_to(live).as_posix()}"
                 if (path.is_file() or path.is_symlink()) and rel not in known:
                     found.append(DriftFinding(path=rel, kind="unrecorded", package=key))
-    return found
+    return sorted(found, key=lambda finding: (finding.path, finding.package))
