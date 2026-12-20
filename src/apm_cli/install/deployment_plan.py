@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 
 # Primitive kinds whose loose files run nothing; a parked plan may keep them.
 _INERT_PRIMITIVES = ("skills", "instructions", "agents", "commands", "prompts")
+# No native plugin format carries these, so a native harness keeps them loose (#7186).
+_UNCARRIED_BY_PLUGINS = frozenset({"instructions"})
 # Plugin binaries and their activation descriptor deploy inside a skill dir;
 # they are executable members, never kept as inert files.
 _EXECUTABLE_SEGMENTS = frozenset({"bin", ".claude-plugin"})
@@ -71,6 +73,20 @@ class PackageDeploymentPlan:
         targets = list(self.target_selection.targets)
         native_target_names = self.claude_native.harnesses if self.claude_native else set()
         return [target for target in targets if target.name not in native_target_names]
+
+    def loose_targets(self, primitive: str) -> list[TargetProfile]:
+        """The targets *primitive* deploys to loose: the loose projection, plus every
+        native Claude harness for a primitive no plugin format carries (instructions:
+        they land as on the loose route beside the registered plugin, #7186)."""
+        projection = self.projection_targets
+        if primitive not in _UNCARRIED_BY_PLUGINS or not self.loose_beside_native:
+            return projection
+        return list(self.target_selection.targets)
+
+    @property
+    def loose_beside_native(self) -> bool:
+        """Whether a registered native Claude plugin still gets loose primitives."""
+        return self.claude_native is not None and not getattr(self.claude_native, "held", False)
 
     def kept_loose_values(
         self,

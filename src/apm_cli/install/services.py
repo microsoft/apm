@@ -401,7 +401,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # or identity-target instructions from the same package active.
     if integrators.instruction is not None:
         integrators.instruction.preflight_instructions_for_targets(
-            projection_targets,
+            deployment_plan.loose_targets("instructions"),
             package_info,
             project_root,
             source_plan,
@@ -430,11 +430,6 @@ def integrate_package_primitives(  # noqa: PLR0913
             package_name,
             " --global" if scope is InstallScope.USER else "",
         )
-        from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
-
-        if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
-            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
-            return result
 
     if codex_native is not None:
         _rc = (
@@ -453,8 +448,8 @@ def integrate_package_primitives(  # noqa: PLR0913
     _hooks_retired = 0  # merged hook entries retired this run (#5541)
 
     for _prim_name, _entry in _dispatch.items():
-        if _entry.multi_target:
-            continue  # skills handled separately
+        if _entry.multi_target or not deployment_plan.loose_targets(_prim_name):
+            continue  # skills handled separately; nothing loose for this primitive
         # Executable approval gate: skip hooks if not approved, and retire
         # the hooks this package deployed before it was gated (#3924).
         if _prim_name == "hooks" and not _hooks_approved:
@@ -516,7 +511,8 @@ def integrate_package_primitives(  # noqa: PLR0913
         _label = _prim_name
         for _target in targets:
             if _target not in projection_targets:
-                continue
+                if _target not in deployment_plan.loose_targets(_prim_name):
+                    continue
             _mapping = _target.primitives.get(_prim_name)
             if _mapping is None:
                 continue
@@ -651,6 +647,12 @@ def integrate_package_primitives(  # noqa: PLR0913
             )
         _emit_integration_hints(_prim_name, _info, _log_integration)
     _paths.log_hook_state(_log_integration, _hook_state, _verbose)
+    # A plugin that loads whole (or is held) deploys only what no plugin carries (#7186).
+    from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
+
+    if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
+        queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
+        return result
 
     getattr(integrators.skill, "serve_natively", lambda _harnesses: None)(
         frozenset(native_target_names)
