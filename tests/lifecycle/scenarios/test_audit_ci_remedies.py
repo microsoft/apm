@@ -6,8 +6,9 @@ finding names the persistent ``compilation: {strategy: single-file}`` setting, n
 makes ``audit --ci`` pass; the detection keys on the root AGENTS.md (a stale nested
 one stays its own drift line), sees the Spec Kit constitution the CLI writes, and
 never offers the setting where the effective policy enforces another strategy; a
-stale default compile keeps main's ``apm compile`` remedy byte for byte
-(source: #7230 scope record 7882628423).
+stale default compile keeps main's ``apm compile`` remedy byte for byte, and
+``apm compile --check`` (which resolves no policy) keeps main's output byte for
+byte (source: #7230 scope record 7882628423, QL ruling A).
 PROMISE: P-INV-I8 -- ``apm audit --ci`` from the home directory after ``install -g``
 says it audits a project and does not cover user-scope installs, with the same exit
 code as before and no ``apm init`` suggestion, whether APM_HOME is inside HOME or
@@ -78,6 +79,12 @@ _DELETED_MANIFEST_ROW = {
     "remediations": [
         {"id": "project-manifest-missing", "command": "apm init --yes", "fixes": "create apm.yml"}
     ],
+}
+_ENFORCE_DISTRIBUTED = {
+    "name": "enforce-distributed",
+    "version": "1.0",
+    "enforcement": "block",
+    "compilation": {"strategy": {"enforce": "distributed"}},
 }
 _HOME_ROW = {
     "name": "manifest-missing",
@@ -222,13 +229,7 @@ def test_a_policy_enforcing_distributed_keeps_the_compile_remedy(lifecycle_world
     """Under a blocking policy that enforces the distributed strategy, the setting would
     fail compilation-strategy, so the finding keeps main's remedy, which converges."""
     scenario = _compiled_project(lifecycle_world)
-    document = {
-        "name": "enforce-distributed",
-        "version": "1.0",
-        "enforcement": "block",
-        "compilation": {"strategy": {"enforce": "distributed"}},
-    }
-    _admin_policy(lifecycle_world, document)
+    _admin_policy(lifecycle_world, _ENFORCE_DISTRIBUTED)
     scenario.run("compile --single-agents")
 
     audited = scenario.run("audit --ci --no-fail-fast -f json", read_only=True, exit=1)
@@ -240,6 +241,32 @@ def test_a_policy_enforcing_distributed_keeps_the_compile_remedy(lifecycle_world
     # The printed remedy, executed.
     scenario.run("compile")
     scenario.run("audit --ci", read_only=True, exit=0)
+    scenario.finish()
+
+
+# main's ``apm compile --check`` lines for a stale root AGENTS.md (the control).
+_COMPILE_CHECK_LINES = [
+    "[x] AGENTS.md is out of date",
+    "[i] AGENTS.md is out of date with its sources. Run 'apm compile' to update AGENTS.md.",
+]
+
+
+@pytest.mark.parametrize("policy", ["allow", "enforce-distributed"])
+def test_compile_check_keeps_main_output_after_a_single_file_compile(lifecycle_world, policy):
+    """Control: ``apm compile --check`` resolves no org policy, so after a single-file
+    compile it prints main's lines byte for byte, with or without a strategy policy."""
+    scenario = _compiled_project(lifecycle_world)
+    if policy == "enforce-distributed":
+        _admin_policy(lifecycle_world, _ENFORCE_DISTRIBUTED)
+    scenario.run("compile --single-agents")
+
+    checked = scenario.run("compile --check", read_only=True, exit=1)
+
+    lines = (checked.result.stdout + checked.result.stderr).splitlines()
+    assert [line.rstrip() for line in lines if line.strip()] == _COMPILE_CHECK_LINES, lines
+    # The printed remedy, executed.
+    scenario.run("compile")
+    scenario.run("compile --check", read_only=True, exit=0)
     scenario.finish()
 
 

@@ -130,8 +130,15 @@ def _single_file_root(project_root: Path, compile_target: object, drifts: list[D
     return False
 
 
+# A caller that resolved no org policy (``apm compile --check``) keeps main's remedy:
+# only a caller that resolved it (``apm audit --ci``) may offer the setting (#7230).
+UNRESOLVED_POLICY = object()
+
+
 def _policy_allows_single_file(policy: object | None) -> bool:
-    """Whether the effective policy leaves ``compilation.strategy: single-file`` compliant."""
+    """Whether the resolved policy leaves ``compilation.strategy: single-file`` compliant."""
+    if policy is UNRESOLVED_POLICY:
+        return False
     if policy is None or getattr(policy, "enforcement", "block") == "off":
         return True
     enforced = policy.compilation.strategy.enforce  # type: ignore[attr-defined]
@@ -164,12 +171,15 @@ def drift_messages(project_root: Path, drifts: list[Drift]) -> list[str]:
     return [f"{_relative(project_root, d.path)} is out of date" for d in drifts]
 
 
-def agents_md_check(project_root: Path, targets: Iterable[object], *, policy: object | None = None):
+def agents_md_check(
+    project_root: Path, targets: Iterable[object], *, policy: object | None = UNRESOLVED_POLICY
+):
     """``apm audit --ci``'s ``agents-md-current`` result, or ``None`` when no team
     target reads AGENTS.md. Judges only APM-owned content (see the module docstring).
 
-    *policy* is the effective org policy: the single-file setting is offered only
-    when it leaves that setting compliant (#7230)."""
+    *policy* is the org policy the caller resolved (``None``: none applies). The
+    single-file setting is offered only when that policy leaves it compliant, never
+    when the caller resolved no policy (:data:`UNRESOLVED_POLICY`, #7230)."""
     from ..policy.models import CheckResult
 
     if team_compile_target(project_root, targets) is None:
