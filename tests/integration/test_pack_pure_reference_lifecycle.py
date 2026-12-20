@@ -235,3 +235,38 @@ def test_the_sentinel_warning_skips_an_unchanged_server_on_reinstall(
     servers = json.loads((world.consumer / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
     assert servers["srv-ok"]["url"] == "https://ok2.example.test/mcp"
     assert servers["srv-red"]["headers"] == _RED_HEADER
+
+
+def test_the_sentinel_warning_names_a_written_server_when_a_later_write_fails(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7356: the bundle's servers are written to Claude, then the Cursor write fails
+    (its config path is a folder). The install fails, and the servers it did write
+    with the sentinel are still named, in exactly one warning."""
+    world = _World(tmp_path, apm_binary_path)
+    manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude", "cursor"]}
+    (world.consumer / "apm.yml").write_text(yaml.safe_dump(manifest), "utf-8")
+    (world.consumer / ".claude").mkdir()
+    (world.consumer / ".cursor" / "mcp.json").mkdir(parents=True)  # the write fails here
+    red = _http("red", headers=_RED_HEADER)
+    bundle = _hand_bundle(world.consumer.parent / "hb", {"srv-ok": _http("ok"), "srv-red": red})
+
+    result = world.install(bundle)
+
+    assert result.returncode != 0, _evidence(result)
+    assert (result.stdout + result.stderr).isascii(), _evidence(result)
+    written = json.loads((world.consumer / ".mcp.json").read_text(encoding="utf-8"))
+    assert written["mcpServers"]["srv-red"]["headers"] == _RED_HEADER, _evidence(result)
+    output = _words(result)
+    assert output.count(_WARNING) == 1, _evidence(result)
+    named = output.split(_WARNING, 1)[1].split(" Re-pack", 1)[0]
+    assert named.endswith("that text: srv-red.headers.X-Api-Key."), output
+    # The printed remedy: fix the failed runtime's config and rerun the same install.
+    assert "rerun the original install command" in output, output
+    (world.consumer / ".cursor" / "mcp.json").rmdir()
+    rerun = world.install(bundle)
+    assert rerun.returncode == 0, _evidence(rerun)
+    cursor = json.loads((world.consumer / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
+    assert cursor["mcpServers"]["srv-red"]["headers"] == _RED_HEADER, _evidence(rerun)
+    # The rerun writes srv-red to Cursor, so it names it once more.
+    assert _words(rerun).count(_WARNING) == 1, _evidence(rerun)

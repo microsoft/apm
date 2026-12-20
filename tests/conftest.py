@@ -261,6 +261,7 @@ def reset_console_singletons() -> None:
     """
     import rich
 
+    from apm_cli.deps.transport_selection import forget_fallback_notices
     from apm_cli.utils import themed_console
     from apm_cli.utils.console import _reset_console
     from apm_cli.utils.credential_rendering import forget_declared_values
@@ -273,6 +274,7 @@ def reset_console_singletons() -> None:
     rich._console = None
     themed_console._console = None
     forget_declared_values()
+    forget_fallback_notices()
 
 
 @pytest.fixture(autouse=True)

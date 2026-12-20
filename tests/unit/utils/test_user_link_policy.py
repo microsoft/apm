@@ -986,3 +986,66 @@ def test_a_named_probe_has_the_listing_memos_in_command_window_and_no_more(
     assert before == stale == (False, False)
     assert fresh == (True, True)
     assert config.is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("kind", "said"),
+    [
+        ("loop", "it resolves nowhere (it is a symlink loop)"),
+        ("dangling", "it resolves nowhere (its target does not exist)"),
+        ("unsearchable", "it cannot be followed (EACCES: Permission denied)"),
+    ],
+)
+def test_the_g_preflight_names_why_a_hooks_link_cannot_be_followed(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, said: str
+) -> None:
+    """#7279: the -g delete preflight refuses a hooks link it cannot follow, naming the
+    link by its absolute path and the cause: a loop or a missing target resolves nowhere;
+    a folder without search permission is named as itself, never read as absent."""
+    from apm_cli.utils.path_security import (
+        close_preflight_link_pins,
+        following_user_links,
+        pin_user_links_before_changes,
+    )
+
+    if kind == "unsearchable" and os.geteuid() == 0:
+        pytest.skip("chmod 000 is not enforced for root")
+    monkeypatch.setenv("HOME", str(home))
+    root = home / ".copilot"
+    root.mkdir()
+    link = root / "hooks"
+    target = tmp_path / "dotfiles-hooks"
+    target.mkdir()
+    os.symlink(
+        "hooks" if kind == "loop" else target if kind == "unsearchable" else tmp_path / "gone", link
+    )
+    deployed = link / "nb" / "scripts" / "check.sh"
+    if kind == "unsearchable":
+        root.chmod(0)
+    try:
+        with following_user_links([root]):
+            refusal = pin_user_links_before_changes([deployed])
+            close_preflight_link_pins()
+    finally:
+        root.chmod(0o755)
+
+    assert refusal is not None
+    assert refusal.startswith(f"Refusing to remove through the link {link}"), refusal
+    assert said in refusal, refusal
+    if kind == "unsearchable":
+        assert "resolves nowhere" not in refusal, refusal
+        assert refusal.endswith("Make its target reachable, then retry."), refusal
+    else:
+        assert "Point it at the directory it named" in refusal, refusal
+
+
+def test_a_link_that_resolves_is_not_refused(home: Path, tmp_path: Path) -> None:
+    from apm_cli.utils.user_link_policy import unresolved_link_refusal
+
+    target = tmp_path / "dotfiles-hooks"
+    target.mkdir()
+    link = home / ".copilot" / "hooks"
+    link.parent.mkdir(parents=True)
+    os.symlink(target, link)
+
+    assert unresolved_link_refusal(link) is None

@@ -179,8 +179,9 @@ def _github_candidate_refs(
     """Cache refs of the GitHub org policy candidates (none for other hosts)."""
     if other_host:
         return ()
-    prefix = f"{host}/" if host and host != "github.com" else ""
-    return tuple(f"{prefix}{org}/{candidate}" for candidate in candidates)
+    from ._remote import github_policy_refs
+
+    return tuple(github_policy_refs(org, host, candidates))
 
 
 def _cache_key(repo_ref: str) -> str:

@@ -174,8 +174,11 @@ def install_local_bundle(  # noqa: PLR0913
         from .bundle_admission import (
             admit_bundle,
             bundle_policy_subjects,
+            filter_bundle_services,
             plugin_bundle_integrity,
             refuse_unmanaged_bundle_files,
+            warn_all,
+            with_path_subject,
         )
 
         policy_subjects = bundle_policy_subjects(bundle_info)
@@ -221,22 +224,12 @@ def install_local_bundle(  # noqa: PLR0913
             create_config=create_config,
             policy_subjects=policy_subjects,
         )
-        bundle_mcp_deps = _filter_bundle_executables(
+        bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
-            bundle_info=bundle_info,
-            allow_executables=allow_executables,
-            approval_key=bundle_approval_key,
-            exec_type="mcp",
-            logger=logger,
-            user_scope=global_,
-        )
-        bundle_lsp_deps = _filter_bundle_executables(
             bundle_lsp_deps,
             bundle_info=bundle_info,
             allow_executables=allow_executables,
             approval_key=bundle_approval_key,
-            exec_type="lsp",
-            logger=logger,
             user_scope=global_,
         )
         deployment_decision = EffectiveTargetDecision(
@@ -252,8 +245,9 @@ def install_local_bundle(  # noqa: PLR0913
             logger=logger,
             dry_run=dry_run,
             fetch_result=policy_fetch_result,
-            bundled_deps=policy_subjects,
+            bundled_deps=with_path_subject(policy_subjects, bundle_arg),
         )
+        warn_all(logger, approval_notices)  # only once policy admits the bundle (#7341)
         from .commit_gate import judge_bundle_manifest_scripts
 
         judge_bundle_manifest_scripts(
@@ -335,7 +329,7 @@ def install_local_bundle(  # noqa: PLR0913
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
-                mcp=(bundle_mcp_deps, targets, bundle_policy, global_),
+                mcp=(bundle_mcp_deps, targets, global_),
             )
             return
 
@@ -634,42 +628,6 @@ def effective_bundle_allow_map(
     )
 
 
-def _filter_bundle_executables(
-    dependencies: list[Any],
-    *,
-    bundle_info,
-    allow_executables: dict[str, dict[str, bool]] | None,
-    approval_key: str | None,
-    exec_type: str,
-    logger,
-    user_scope: bool,
-) -> list[Any]:
-    """Apply executable trust to the exact bundle artifact, never its claimed name."""
-    from ..security.executables import (
-        exec_map_authorizes_all,
-        local_bundle_approval_hint,
-        package_type_approved,
-    )
-
-    if not dependencies or exec_map_authorizes_all(allow_executables):
-        return dependencies
-    if approval_key is None:
-        raise ValueError("Local bundle executable approval requires an artifact digest")
-    if package_type_approved(allow_executables, (approval_key,), exec_type):
-        return dependencies
-    noun = "executable" if len(dependencies) == 1 else "executables"
-    lead = f"Skipped {len(dependencies)} bundle {exec_type.upper()} {noun} from {bundle_info.package_id}"
-    if bundle_type_denied(allow_executables, approval_key, exec_type):
-        logger.warning(
-            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope)}"
-        )
-    else:
-        logger.warning(
-            f"{lead}. " + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
-        )
-    return []
-
-
 def bundle_type_denied(allow_executables: Any, approval_key: str, exec_type: str) -> bool:
     """Whether a deny of this exact bundle, not a missing approval, withholds *exec_type*."""
     from ..security.trust import package_denies_type
@@ -836,40 +794,43 @@ def _wire_legacy_bundle_mcp_servers(
         return 0
 
     target_names = [t.name for t in targets]
-    if owner is None:
-        from apm_cli.integration.mcp_integrator import MCPIntegrator
+    from apm_cli.install.mcp.write_receipts import journaled_mcp_names
+    from apm_cli.models.dependency.mcp import warn_pack_redacted
 
-        count = MCPIntegrator.install(
-            deps,
-            verbose=verbose,
-            apm_config={"targets": target_names, "scripts": {}},
-            project_root=project_root,
-            user_scope=user_scope,
-            explicit_target=target_names,
-            logger=logger,
-            fail_on_write_error=True,
-        )
-    else:
-        from apm_cli.deps.lockfile import get_lockfile_path
-        from apm_cli.install.mcp.integration import run_owned_mcp_integration
+    try:
+        if owner is None:
+            from apm_cli.integration.mcp_integrator import MCPIntegrator
 
-        count = run_owned_mcp_integration(
-            dependencies=deps,
-            owner=owner,
-            lock_path=get_lockfile_path(_bundle_lock_root(user_scope)),
-            target_runtimes=target_names,
-            verbose=verbose,
-            project_root=project_root,
-            user_scope=user_scope,
-            logger=logger,
-        )
+            count = MCPIntegrator.install(
+                deps,
+                verbose=verbose,
+                apm_config={"targets": target_names, "scripts": {}},
+                project_root=project_root,
+                user_scope=user_scope,
+                explicit_target=target_names,
+                logger=logger,
+                fail_on_write_error=True,
+            )
+        else:
+            from apm_cli.deps.lockfile import get_lockfile_path
+            from apm_cli.install.mcp.integration import run_owned_mcp_integration
+
+            count = run_owned_mcp_integration(
+                dependencies=deps,
+                owner=owner,
+                lock_path=get_lockfile_path(_bundle_lock_root(user_scope)),
+                target_runtimes=target_names,
+                verbose=verbose,
+                project_root=project_root,
+                user_scope=user_scope,
+                logger=logger,
+            )
+    finally:
+        # Only servers this run wrote: never a skipped or unchanged one (#7335), and
+        # also when a later write failed after earlier ones landed (#7356).
+        warn_pack_redacted([d for d in deps if d.name in journaled_mcp_names()], logger)
 
     if count:
-        from apm_cli.install.mcp.write_receipts import journaled_mcp_names
-        from apm_cli.models.dependency.mcp import warn_pack_redacted
-
-        # Only servers this run wrote: never a skipped or unchanged one (#7335).
-        warn_pack_redacted([d for d in deps if d.name in journaled_mcp_names()], logger)
         joined = ", ".join(target_names)
         logger.success(f"Wired {count} MCP server(s) from bundle .mcp.json (target(s): {joined})")
     elif deps:  # none applied (all gated out or already configured): a paper trail

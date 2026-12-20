@@ -33,6 +33,7 @@ def _make_dep(
 
 def _make_ctx(update_refs=True, deps=None):
     ctx = MagicMock()
+    ctx.allow_protocol_fallback = False  # an InstallContext carries a bool here
     ctx.deps_to_install = deps or [_make_dep()]
     ctx.update_refs = update_refs
     return ctx

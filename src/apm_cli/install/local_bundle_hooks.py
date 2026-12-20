@@ -24,6 +24,7 @@ from .local_bundle_paths import is_plugin_hook_path
 from .local_bundle_relocated_preview import (
     relocated_record,
     relocated_stand_ins,
+    seed_hook_file,
     seed_stand_ins,
     stand_in_claims,
 )
@@ -451,17 +452,26 @@ def _preview_hook_claims(
                 if reached is not None and not _under_roots(record, reached):
                     continue  # unreached under HOME
                 live = project_root / real
+                # The scratch decides at project scope, but an unreadable file was seeded
+                # empty there, so the install's own verdict decides it, as under HOME.
                 verdict = (
                     HookIntegrator.collision_verdict(live, real, managed_files, force)
-                    if reached is not None
+                    if reached is not None or (live.is_file() and not os.access(live, os.R_OK))
                     else "write"
                 )
                 if verdict == "refuse":
                     # A link is never seeded: the collision owner refuses it here, as in
                     # the install, with the same error and remedy.
                     HookIntegrator.check_collision(live, real, managed_files, force)
+                if force and live.is_file():
+                    # --force replaces the file and backs it up first: one APM may not
+                    # read fails the install there, so the preview reads it alike.
+                    live.resolve().read_bytes()  # sealed-source-exempt: the user's file
                 if verdict == "skip" and live.is_file():
-                    kept = live.read_bytes()  # sealed-source-exempt: the user's deployed file
+                    try:
+                        kept = live.read_bytes()  # sealed-source-exempt: the user's deployed file
+                    except OSError:
+                        continue  # unreadable: the install keeps it as a differing user file
                     rendered = Path(target_path).read_bytes()  # sealed-source-exempt: scratch copy
                     if kept != rendered:
                         continue  # a differing unseeded user file: the install keeps it
@@ -636,6 +646,7 @@ def _seed_preview_destinations(
                 ignore=lambda directory, names: [
                     name for name in names if not _is_seedable(Path(directory) / name)
                 ],
+                copy_function=seed_hook_file,
             )
     for rel in config_files:
         src = project_root / rel

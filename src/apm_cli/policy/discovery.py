@@ -50,6 +50,14 @@ from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     _git_remote_origin_url,
     _parse_remote_url,
     _remote_url_parts,
+    ado_parent_override,
+    extends_origin_crossed,
+    github_policy_host,
+    github_policy_origin,
+    github_policy_refs,
+    github_policy_repo,
+    project_https_port,
+    remote_https_port,
 )
 from .discovery_support import (
     PolicyFetchResult,
@@ -134,9 +142,7 @@ def _derive_leaf_identity(source: str, project_root: Path) -> tuple[str | None, 
     if org_and_host is None:
         return None, None
     _, host = org_and_host
-    identity = _extract_org_host_port_from_git_remote(project_root)
-    port = identity[2] if identity is not None and identity[1].lower() == host.lower() else None
-    return host.lower(), port
+    return host.lower(), project_https_port(project_root, host)
 
 
 def _derive_leaf_host(source: str, project_root: Path) -> str | None:
@@ -554,7 +560,9 @@ def _extract_extends_host(ref: str, leaf_host: str | None = None) -> str | None:
     return None
 
 
-def _validate_extends_host(leaf_host: str | None, extends_ref: str) -> None:
+def _validate_extends_host(
+    leaf_host: str | None, extends_ref: str, leaf_port: int | None = None
+) -> None:
     """Reject ``extends:`` refs that point at a different host than the leaf.
 
     Raises :class:`PolicyInheritanceError` (imported lazily to avoid a
@@ -585,6 +593,8 @@ def _validate_extends_host(leaf_host: str | None, extends_ref: str) -> None:
             f"(leaf host: {leaf_host}, extends host: {extends_host}); "
             f"cross-host policy chains are not allowed"
         )
+    if crossed := extends_origin_crossed(leaf_host, leaf_port, extends_ref):
+        raise _inheritance_mod.PolicyInheritanceError(crossed)
 
 
 def _resolve_ado_parent_ref(
@@ -667,23 +677,19 @@ def _fetch_chain_parent(
                 error=f"Invalid Azure DevOps policy reference: {parent_ref}",
                 outcome="cache_miss_fetch_fail",
             )
-        org, project, repo, host = resolved
-        if parent_ref == "org":
-            return _fetch_ado_org_policy(
-                org=org,
-                host=host,
-                project_root=project_root,
-                no_cache=no_cache,
-                cache_only=cache_only,
+        if override := ado_parent_override(parent_ref, resolved, leaf_host, leaf_port):
+            # Another origin of the leaf's host: read exactly as the URL form is (#7236).
+            return discover_policy(
+                project_root, policy_override=override, no_cache=no_cache, **cache_kwargs
             )
+        org, project, repo, host = resolved
+        # A parent on the leaf's host is read on the leaf's port (#7236).
+        port = leaf_port if host == leaf_host else None
+        ado = {"org": org, "host": host, "port": port, "project_root": project_root}
+        if parent_ref == "org":
+            return _fetch_ado_org_policy(**ado, no_cache=no_cache, cache_only=cache_only)
         return _fetch_from_ado_repo(
-            org=org,
-            project=project,
-            repo=repo,
-            host=host,
-            project_root=project_root,
-            no_cache=no_cache,
-            **cache_kwargs,
+            **ado, project=project, repo=repo, no_cache=no_cache, **cache_kwargs
         )
     if leaf_host and is_gitlab_hostname(leaf_host):
         return _gitlab._fetch_gitlab_chain_parent(
@@ -699,7 +705,7 @@ def _fetch_chain_parent(
     normalized_ref = parent_ref
     if leaf_host and leaf_host != "github.com" and _extract_extends_host(parent_ref) is None:
         if "/" in parent_ref:
-            normalized_ref = f"{leaf_host}/{parent_ref}"
+            normalized_ref = f"{github_policy_origin(leaf_host, leaf_port)}/{parent_ref}"
     return discover_policy(
         project_root,
         policy_override=normalized_ref,
@@ -781,7 +787,7 @@ def _resolve_and_persist_chain(
             next_ref = _ref_kind.extends_from(current.extends, segment[-1][1])
             # Host pin enforcement: must validate BEFORE any fetch so we never
             # call git credential fill against an attacker-controlled host.
-            _validate_extends_host(leaf_host, next_ref)
+            _validate_extends_host(leaf_host, next_ref, leaf_port)
             if _inheritance_mod.detect_cycle(visited, next_ref):
                 raise _chain_error("cycle", visited, next_ref)
             parent_result = None
@@ -1090,11 +1096,13 @@ def _auto_discover(
         )
 
     org, host, port = identity
+    port = remote_https_port(remote_url, port)  # never an SSH port, for any host (#7253)
     try:
         candidates = _policy_repo_candidates(host)
     except ValueError as exc:
         return PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
     is_ado = is_azure_devops_hostname(host)
+    api_host = github_policy_host(remote_url, host, port)  # the remote's exact origin (#7236)
     masked_private_hint: str | None = None
 
     for index, candidate_repo in enumerate(candidates):
@@ -1122,9 +1130,7 @@ def _auto_discover(
                 cache_only=cache_only,
             )
         else:
-            repo_ref = f"{org}/{candidate_repo}"
-            if host and host != "github.com":
-                repo_ref = f"{host}/{repo_ref}"
+            repo_ref = github_policy_refs(org, api_host, (candidate_repo,))[0]
             result = _fetch_from_repo(
                 repo_ref,
                 project_root,
@@ -1153,7 +1159,7 @@ def _auto_discover(
 
             # A recorded resolution lets an unreachable candidate that was absent
             # when the policy was cached fall through to that policy (#4456).
-            refs = resolved.candidate_refs(org, host, candidates)
+            refs = resolved.candidate_refs(org, api_host, candidates)
             resolved.record(result, refs, index, project_root)
             if not (no_cache or cache_only):
                 fallback = resolved.after_failure(result, refs, index, project_root, expected_hash)
@@ -1161,7 +1167,7 @@ def _auto_discover(
 
         # Any other outcome (found, error, malformed, etc.) -> return immediately
         if result.outcome == "cache_miss_fetch_fail" and _rejected_pinned_cache(
-            _github_candidate_refs(org, host, candidates, is_ado or is_gitlab_hostname(host)),
+            _github_candidate_refs(org, api_host, candidates, is_ado or is_gitlab_hostname(host)),
             project_root,
             expected_hash,
         ):
@@ -1415,20 +1421,12 @@ def _fetch_github_contents(
     """
     import requests
 
-    # Parse repo_ref: "owner/repo" or "host/owner/repo"
-    parts = repo_ref.split("/")
-    if len(parts) == 2:
-        host = "github.com"
-        owner, repo = parts
-    elif len(parts) >= 3:
-        host = parts[0]
-        owner = parts[1]
-        repo = "/".join(parts[2:])
-    else:
+    parsed = github_policy_repo(repo_ref)  # "[host[:port]/]owner/repo"
+    if parsed is None:
         return None, f"Invalid repo reference: {repo_ref}"
-
+    host, port, owner, repo = parsed
     try:  # the host-provider owner builds the API base (#5575)
-        api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"
+        api_url = f"{github_api_base(host, port)}/repos/{owner}/{repo}/contents/{file_path}"
     except ValueError as exc:
         return None, str(exc)
 
@@ -1451,6 +1449,7 @@ def _fetch_github_contents(
             host,
             _request,
             org=owner,
+            port=port,
             path=f"{owner}/{repo}",
             unauth_first=False,
         )
