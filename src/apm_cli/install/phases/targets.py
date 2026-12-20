@@ -10,7 +10,6 @@ This is the second phase of the install pipeline, running after resolve.
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -182,9 +181,10 @@ def deploy_with_selected_roots(
             dry_run=dry_run, logger=logger, create_config=create_config
         )
     except BaseException:
-        for root in reversed(created):
-            with contextlib.suppress(OSError):
-                Path(root).rmdir()
+        from ..deploy_snapshot import remove_empty_directories
+
+        # The registry route's rollback owner (InstallTransaction._remove_created_target_roots).
+        remove_empty_directories(Path(root) for root in created)
         raise
 
 

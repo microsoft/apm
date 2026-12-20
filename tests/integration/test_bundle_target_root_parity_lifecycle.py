@@ -211,6 +211,8 @@ def test_the_registry_route_creates_the_same_root(
     bundled_world, bundle = _world(tmp_path / "bundle", apm_binary_path, target)
     bundled = _install(bundled_world, bundle, [])
 
+    assert installed.returncode == bundled.returncode == 0
+    assert _root(world, target).is_dir() and _root(bundled_world, target).is_dir()
     registry, local = _tree(_root(world, target)), _tree(_root(bundled_world, target))
     assert registry and set(registry) == set(local), f"{evidence(installed)}\n{evidence(bundled)}"
     scripts = [rel for rel in registry if not rel.endswith(".json")]
@@ -264,7 +266,8 @@ def test_an_auto_detected_target_plans_what_it_installs(
     assert _state(world) == before, evidence(planned)
     installed = _install(world, bundle, [])
 
-    assert _hook_files(root), evidence(installed)
+    assert installed.returncode == planned.returncode == 0
+    assert root.is_dir() and _hook_files(root), evidence(installed)
     assert _plan(world, planned) == _written(world, before), evidence(planned)
 
 
