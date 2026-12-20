@@ -1216,7 +1216,13 @@ def _audit_ci_gate(
 
     from .audit_ci_checks import add_ci_report_checks
 
-    add_ci_report_checks(ci_result, cfg.project_root, agents_md=not fail_fast or ci_result.passed)
+    enforced = fetch_result.policy if fetch_result is not None and fetch_result.found else None
+    add_ci_report_checks(
+        ci_result,
+        cfg.project_root,
+        agents_md=not fail_fast or ci_result.passed,
+        policy=enforced,
+    )
 
     effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
