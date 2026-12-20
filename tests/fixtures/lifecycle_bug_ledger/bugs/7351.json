@@ -1,0 +1,18 @@
+{
+  "issue": 7351,
+  "pr": 7362,
+  "fixed_in": "Unreleased",
+  "summary": "A deploy record let a later apm install restore deleted deployed files only when every file had plain_file_mode() (0o666 & ~umask), but skill files copied from the git cache keep the 0o644 the cache wrote. Under umask 0002 one package deploys both 0o644 and 0o664, so no package was ever recorded and the replay never ran. cache/deploy_store.replayable_file_modes() now owns the modes a record binds ({0o644, 0o666} & ~umask); the replay still writes 0o666 & ~umask and never adds an exec bit. Executables stay on the full run (#7352).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "regression_tests": [
+    "tests/integration/test_deploy_record_umask_lifecycle.py::test_deleted_deployed_files_replay_from_the_store_under_either_umask",
+    "tests/integration/test_deploy_record_umask_lifecycle.py::test_a_package_with_an_executable_file_stays_on_the_full_run"
+  ],
+  "why_missed": "CI umask 0022: every runner and every lifecycle cell ran with umask 0022, where the cache copy (0o644) and a new file (0o666 & ~0o022) share one mode, so the record gate's single-mode assumption never failed; no cell set umask 0002.",
+  "negative_control": "On main c398a101 src with these tests, the umask-0002 cell fails (0 deploy records, 10 expected) and the executable control fails (0 records, 9 expected); the umask-0022 cell passes on both. Restoring the single-mode gate (_file_mode(...) != plain_file_mode()) turns the umask-0002 cell red again."
+}
