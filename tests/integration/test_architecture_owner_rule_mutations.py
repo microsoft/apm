@@ -7317,19 +7317,16 @@ REPOINT_CALLER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-local-reparent-rule",
         rule_id="install-deployment-local-reparent-rule",
         path="src/apm_cli/commands/uninstall/cli.py",
-        old=(
-            "            lockfile_updated |= repoint_stale_declaring_parents"
-            "(lockfile, manifest_path.parent)\n"
-        ),
-        new="",
+        old="repoint_stale_declaring_parents(lockfile, manifest_path.parent)\n",
+        new="False\n",
         intent="Uninstall skips the shared declaring-parent repoint, so the lock names a removed row.",
     ),
     MutationCase(
         guard_id="install-deployment-local-reparent-rule",
         rule_id="install-deployment-local-reparent-rule",
         path="src/apm_cli/commands/prune.py",
-        old="            repoint_stale_declaring_parents(lockfile, project_root)\n",
-        new="",
+        old="repoint_stale_declaring_parents(lockfile, project_root)\n",
+        new="None\n",
         intent="Prune skips the shared declaring-parent repoint, so the lock names a pruned row.",
     ),
 )
