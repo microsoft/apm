@@ -559,3 +559,99 @@ def test_the_audit_never_calls_a_gated_hooked_skill_in_sync_whatever_the_lock_re
     assert audited.returncode == 1, _evidence(audited)
     assert "now gated_pending_approval" in audited.stdout + audited.stderr, _evidence(audited)
     assert law_c.capture(roots) == released, _evidence(audited)
+
+
+def _pack_hooked_and_plain(world: _World) -> Path:
+    """A root-plugin.json bundle with a hooked skill ``s`` and a plain skill ``t``."""
+    source = world.work / f"{_PLUGIN}-hooked-and-plain"
+    for skill in ("s", "t"):
+        (source / ".apm" / "skills" / skill).mkdir(parents=True)
+        (source / ".apm" / "skills" / skill / "SKILL.md").write_text(
+            f"---\nname: {skill}\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+        )
+    (source / "apm.yml").write_text(
+        f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+        "targets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
+        result = world.apm(source, *args)
+        assert result.returncode == 0, _evidence(result)
+    (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
+    (bundle / "skills" / "s" / "SKILL.md").write_text(
+        _FRONTMATTER.format(command="echo bundled"), encoding="utf-8"
+    )
+    _rehash(bundle, "skills/s/SKILL.md")
+    return bundle
+
+
+_REAPPROVE = "Re-approve: "
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["untouched", "edited"])
+def test_a_parked_plugin_retires_the_hooked_skill_folders_the_gate_parks(
+    tmp_path: Path, edited: bool
+) -> None:
+    """I4 (QL 02:51): 1.0.0 installed a declared bundle loose, its hooked skill included,
+    under a manifest that approves nothing. The next install parks the native plugin
+    and keeps the plain loose skill, but the hooked skill folder the gate parks
+    retires: nothing unapproved stays deployed. A file the user edited is kept and
+    named instead. After approval the plugin loads natively, once."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle = _pack_hooked_and_plain(scope.world)
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8")
+        + f"executables: {{}}\ndependencies:\n  apm:\n    - {bundle}\n",
+        encoding="utf-8",
+    )
+    previous = subprocess.run(
+        [*producer_engine(PREVIOUS).command, "install", "--no-policy"],
+        cwd=scope.cwd,
+        env=scope.world.env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+    assert previous.returncode == 0, _evidence(previous)
+    skills = scope.root / ".claude" / "skills"
+    hooked, plain = skills / "s" / "SKILL.md", skills / "t" / "SKILL.md"
+    assert hooked.is_file() and plain.is_file(), _evidence(previous)
+    if edited:
+        hooked.write_text(hooked.read_text(encoding="utf-8") + "mine\n", encoding="utf-8")
+
+    parked = _plain_install(scope)
+
+    text = parked.stdout + parked.stderr
+    assert parked.returncode == 0, _evidence(parked)
+    assert _registered(scope.settings) is None, _evidence(parked)
+    assert plain.is_file(), _evidence(parked)
+    if edited:
+        assert hooked.is_file(), _evidence(parked)
+        assert ".claude/skills/s/SKILL.md" in text, _evidence(parked)
+        assert _audit_ci(scope).returncode == 1
+        return
+    assert not (skills / "s").exists(), _evidence(parked)
+    assert _audit_ci(scope).returncode == 0
+    (hint,) = [ln.split(_REAPPROVE, 1)[1].strip() for ln in text.splitlines() if _REAPPROVE in ln]
+    approved = subprocess.run(
+        [*candidate_engine().command, *hint.split()[1:]],
+        cwd=scope.cwd,
+        env=scope.world.env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+    assert approved.returncode == 0, _evidence(approved)
+
+    loaded = _plain_install(scope)
+
+    assert loaded.returncode == 0, _evidence(loaded)
+    plugin = _registered(scope.settings)
+    assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(loaded)
+    assert not skills.exists(), _evidence(loaded)
+    assert _audit_ci(scope).returncode == 0

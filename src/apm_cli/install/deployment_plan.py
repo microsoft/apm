@@ -117,7 +117,25 @@ class PackageDeploymentPlan:
             if prefixes
             and value.startswith(prefixes)
             and _EXECUTABLE_SEGMENTS.isdisjoint(value.split("/"))
+            and not self._parked_hooked_skill(value, prefixes)
         )
+
+    def _parked_hooked_skill(self, value: str, prefixes: tuple[str, ...]) -> bool:
+        """Whether *value* lies in a loose skill folder whose packed source declares
+        hooks: the gate parks it, so it is never kept (I4, QL 02:51). The packed bytes
+        decide, never the deployed copy; the stale-file owner then retires only what
+        it recorded, and keeps and names an edited file. Cost: one owner call per kept
+        loose skill value, only while the native plugin is parked."""
+        hooks_approved = self.approvals[0]
+        source = self.source_plan.source_root if self.source_plan is not None else None
+        prefix = next((p for p in prefixes if value.startswith(p)), "")
+        if hooks_approved or source is None or "/skills/" not in f"/{prefix}":
+            return False
+        from apm_cli.security.frontmatter_hooks import hooked_skill_folder
+
+        # Any member path below the value: the owner judges every folder above it.
+        rel = f"skills/{value[len(prefix) :].strip('/')}/_"
+        return hooked_skill_folder(Path(source), rel) is not None
 
 
 def _inert_prefixes(targets: Iterable[TargetProfile]) -> tuple[str, ...]:
