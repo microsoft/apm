@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -36,9 +37,18 @@ _DECLARED = (
 _UNDECLARED_ROOTS = (".github", ".codex", ".opencode", ".gemini")
 
 
-def _packed_bundle(world: ReplayWorld, tmp_path: Path, *, archive: bool) -> Path:
+def _packed_bundle(
+    world: ReplayWorld, tmp_path: Path, *, archive: bool, hooked: bool = False
+) -> Path:
     producer = world.sources / "bundler"
     apm_package(producer, "bundler")
+    if hooked:
+        write(producer / "scripts/start.sh", "#!/bin/sh\necho hi\n")
+        hook = {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/scripts/start.sh"}
+        write(
+            producer / ".apm/hooks/start.json",
+            json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}),
+        )
     write(
         producer / "apm.yml",
         "name: bundler\nversion: 1.0.0\ndescription: b\nlicense: MIT\ndependencies:\n  apm: []\n",
@@ -242,3 +252,49 @@ def test_a_named_bundle_installs_as_its_declared_path_does(
 
     assert _installed(project) == named
     assert (project / ".agents" / "plugins" / "bundler" / "plugin.json").is_file()
+
+
+@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+@pytest.mark.parametrize("home", ["no-claude", "personal-claude"])
+@pytest.mark.parametrize("route", ["explicit", "declared"])
+def test_a_bundle_lands_its_instructions_only_for_the_project_targets(
+    tmp_path: Path, apm_binary_path: Path, route: str, home: str, hooked: bool
+) -> None:
+    """D6 = B (#7186): the instructions a bundle lands beside its plugin follow the
+    project's targets. A [copilot]-only project gets Copilot's instructions, as the
+    loose route lands them, and nothing under .claude, also when the developer has
+    a personal Claude in their home folder."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    artifact = _packed_bundle(world, tmp_path, archive=False, hooked=hooked)
+    twin = world.project.parent / "twin"
+    write(twin / "apm.yml", "name: twin\nversion: 1.0.0\ntargets: [copilot]\n")
+    world.apm("install", str(artifact), "--as", "loose-twin", NO_POLICY, cwd=twin)
+    loose = _rules(twin)
+    assert ".github/instructions/glob.instructions.md" in loose, sorted(loose)
+    project = world.project
+    manifest = "name: proj\nversion: 1.0.0\ntargets: [copilot]\n"
+    if route == "declared":
+        manifest += f"dependencies:\n  apm:\n    - {artifact}\n"
+    write(project / "apm.yml", manifest)
+    write(project / ".gitignore", "apm_modules/\n")
+    # The user's own Claude settings: a folder the project does not target.
+    write(project / ".claude/settings.json", "{}\n")
+    if home == "personal-claude":
+        user_home = Path(world.env["HOME"])
+        (user_home / ".claude").mkdir(parents=True, exist_ok=True)
+        trusted = {"projects": {str(project): {"hasTrustDialogAccepted": True}}}
+        write(user_home / ".claude.json", json.dumps(trusted) + "\n")
+        _commit(project, world.env)
+
+    world.apm("install", *((str(artifact),) if route == "explicit" else ()), NO_POLICY)
+
+    claude = sorted(p.relative_to(project).as_posix() for p in (project / ".claude").rglob("*"))
+    assert claude == [".claude/settings.json"], claude
+    assert _rules(project) == loose
+    world.audit_clean()
+
+
+def _commit(project: Path, env: dict[str, str]) -> None:
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false"]
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "seed"]):
+        subprocess.run([*git, *argv], cwd=project, env=env, check=True)

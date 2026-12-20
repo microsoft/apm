@@ -58,6 +58,9 @@ class PackageDeploymentPlan:
     hook_recheck: Callable[[DeployableSourcePlan], DeployableSourcePlan] | None = field(
         default=None, compare=False
     )
+    # Personal harnesses (the developer's own, outside the team targets): a native
+    # plugin is never turned on for them (overlay_notes.name_native_withheld).
+    personal_harnesses: frozenset[str] = frozenset()
 
     def recheck_hook_pins(self, source: DeployableSourcePlan | None) -> DeployableSourcePlan:
         """*source* with every pinned hook file re-checked just before writing (#6802)."""
@@ -77,11 +80,13 @@ class PackageDeploymentPlan:
     def loose_targets(self, primitive: str) -> list[TargetProfile]:
         """The targets *primitive* deploys to loose: the loose projection, plus every
         native Claude harness for a primitive no plugin format carries (instructions:
-        they land as on the loose route beside the registered plugin, #7186)."""
+        they land as on the loose route beside the registered plugin, #7186). A
+        personal harness the plugin is withheld from gets none of them either."""
         projection = self.projection_targets
         if primitive not in _UNCARRIED_BY_PLUGINS or not self.loose_beside_native:
             return projection
-        return list(self.target_selection.targets)
+        withheld = self.personal_harnesses & self.claude_native.harnesses
+        return [t for t in self.target_selection.targets if t.name not in withheld]
 
     @property
     def loose_beside_native(self) -> bool:
@@ -629,7 +634,15 @@ def prepare_package_deployment(  # noqa: PLR0913
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     claude = native_claude_plugin
     return PackageDeploymentPlan(
-        selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck
+        selection,
+        approvals,
+        skip_bin,
+        reason,
+        codex_native,
+        source_plan,
+        claude,
+        recheck,
+        personal_harnesses=frozenset(getattr(ctx, "personal_targets", ()) or ()),
     )
 
 
