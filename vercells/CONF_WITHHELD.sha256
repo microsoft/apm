@@ -1,4 +1,5 @@
 # CONF-withheld files (S133 CONF screen). Kept local only on Cloud A; sha256 for later verification.
+eb6d684cde1a4b2fcf7a593f7ec128da5971c3146be4ef790431485f9adba7f5  bin/d7326.py
 55a56a74a0dfc1bd812f56ef8e2436310ddeff85b0ace10fd1da10e5dcec5238  bin/cells.py
 89c1e14d600cb45445291fad37abe2c151a1cc1c03e5a937d11e15de9f7476ad  bin/fakegh.py
 bf4f3cbacab7f6f43393419eccd1c0458032234f40db235f9c47b37f0c87ca4d  bin/d9_7259.py

@@ -2,7 +2,7 @@
 # S133: resync the non-CONF harness into the scratch repo and push ver/harness-cloud-a. CONF list is fixed below.
 set -euo pipefail
 V=/opt/vercells; R=$(cat $V/results/.s133_dir)/repo
-CONF="cells.py fakegh.py d9_7259.py d9_7259_refusal_probe.py d9_7259_upgrade.py d9_7259_wording.py f1f2.py twins303.py d9_7276.py d9_7279.py d9_7279b.py twobundle.py claude_reloc_repro.py pack_probe.py"
+CONF="d7326.py cells.py fakegh.py d9_7259.py d9_7259_refusal_probe.py d9_7259_upgrade.py d9_7259_wording.py f1f2.py twins303.py d9_7276.py d9_7279.py d9_7279b.py twobundle.py claude_reloc_repro.py pack_probe.py"
 CONFTOP="run_cells.sh run_final.sh"
 for f in $V/bin/*; do b=$(basename $f); case " $CONF " in *" $b "*) continue;; esac; sudo -u vscode cp $f $R/vercells/bin/; done
 for f in $V/run_*.sh $V/s133_push.sh; do b=$(basename $f); case " $CONFTOP " in *" $b "*) continue;; esac; sudo -u vscode cp $f $R/vercells/; done
