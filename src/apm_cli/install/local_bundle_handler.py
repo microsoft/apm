@@ -174,8 +174,11 @@ def install_local_bundle(  # noqa: PLR0913
         from .bundle_admission import (
             admit_bundle,
             bundle_policy_subjects,
+            filter_bundle_services,
             plugin_bundle_integrity,
             refuse_unmanaged_bundle_files,
+            warn_all,
+            with_path_subject,
         )
 
         policy_subjects = bundle_policy_subjects(bundle_info)
@@ -221,22 +224,12 @@ def install_local_bundle(  # noqa: PLR0913
             create_config=create_config,
             policy_subjects=policy_subjects,
         )
-        bundle_mcp_deps = _filter_bundle_executables(
+        bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
-            bundle_info=bundle_info,
-            allow_executables=allow_executables,
-            approval_key=bundle_approval_key,
-            exec_type="mcp",
-            logger=logger,
-            user_scope=global_,
-        )
-        bundle_lsp_deps = _filter_bundle_executables(
             bundle_lsp_deps,
             bundle_info=bundle_info,
             allow_executables=allow_executables,
             approval_key=bundle_approval_key,
-            exec_type="lsp",
-            logger=logger,
             user_scope=global_,
         )
         deployment_decision = EffectiveTargetDecision(
@@ -252,8 +245,9 @@ def install_local_bundle(  # noqa: PLR0913
             logger=logger,
             dry_run=dry_run,
             fetch_result=policy_fetch_result,
-            bundled_deps=policy_subjects,
+            bundled_deps=with_path_subject(policy_subjects, bundle_arg),
         )
+        warn_all(logger, approval_notices)  # only once policy admits the bundle (#7341)
         from .commit_gate import judge_bundle_manifest_scripts
 
         judge_bundle_manifest_scripts(
@@ -632,42 +626,6 @@ def effective_bundle_allow_map(
             migrate_user_legacy=migrate_user_legacy,
         )
     )
-
-
-def _filter_bundle_executables(
-    dependencies: list[Any],
-    *,
-    bundle_info,
-    allow_executables: dict[str, dict[str, bool]] | None,
-    approval_key: str | None,
-    exec_type: str,
-    logger,
-    user_scope: bool,
-) -> list[Any]:
-    """Apply executable trust to the exact bundle artifact, never its claimed name."""
-    from ..security.executables import (
-        exec_map_authorizes_all,
-        local_bundle_approval_hint,
-        package_type_approved,
-    )
-
-    if not dependencies or exec_map_authorizes_all(allow_executables):
-        return dependencies
-    if approval_key is None:
-        raise ValueError("Local bundle executable approval requires an artifact digest")
-    if package_type_approved(allow_executables, (approval_key,), exec_type):
-        return dependencies
-    noun = "executable" if len(dependencies) == 1 else "executables"
-    lead = f"Skipped {len(dependencies)} bundle {exec_type.upper()} {noun} from {bundle_info.package_id}"
-    if bundle_type_denied(allow_executables, approval_key, exec_type):
-        logger.warning(
-            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope)}"
-        )
-    else:
-        logger.warning(
-            f"{lead}. " + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
-        )
-    return []
 
 
 def bundle_type_denied(allow_executables: Any, approval_key: str, exec_type: str) -> bool:

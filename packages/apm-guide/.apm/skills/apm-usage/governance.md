@@ -165,9 +165,11 @@ dependencies:
 - Hostless patterns (`contoso/**`) keep matching every host.
 - Enforced at install and by `apm audit` (direct deps incl. dev deps and
   `replace` sources, plus lockfile transitives).
-- `deny` also applies to `apm install <bundle>` (the bundle's own name as
-  `_local/<name>`, so `**/<name>` matches, plus every package its embedded
-  lockfile records; an unreadable embedded lockfile is refused) and to
+- `deny` also applies to `apm install <bundle>` and to a bundle path
+  declared in `apm.yml`, at project and user scope (the bundle's path as
+  given, its own name as `_local/<name>`, so `**/<name>` matches, plus every
+  package its embedded lockfile records; an unreadable embedded lockfile is
+  refused) and to
   `apm pack`, which refuses to ship a denied declared or locked package
   (`Pack blocked by org policy: <pkg>`, exit 1). Pack applies deny only:
   allow, require and pin rules do not apply to it.
