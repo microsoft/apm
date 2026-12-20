@@ -204,6 +204,8 @@ class InstallContext:
     diagnostics: Any = None  # DiagnosticCollector
     registry_config: Any = None  # RegistryConfig (proxy registry; pre-existing)
     registry_resolver: Any = None  # RegistryPackageResolver -- dedicated registry resolver
+    # Explicit release selections by Git identity, verified before deployment.
+    exact_releases: dict[str, Any] = field(default_factory=dict)
     # Per-dep git-source semver resolutions (issue #1488). Keyed by
     # dep_key (DependencyReference.get_unique_key()), populated by the
     # BFS download_callback when a git-source dep has ref_kind == "semver",

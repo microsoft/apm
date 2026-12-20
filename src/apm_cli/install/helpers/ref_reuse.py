@@ -211,9 +211,29 @@ def maybe_resolve_git_semver(
     ref_resolver_cache_lock: Any = None,
     transport_selector: TransportSelector | None = None,
     protocol_pref: ProtocolPreference | None = None,
+    save_exact: bool = False,
+    exact_releases: dict | None = None,
 ) -> Any:
     """Resolve a git-source semver range or replay its locked resolution."""
-    if not is_git_semver_resolution_eligible(dep_ref):
+    selected = exact_releases.get(dep_ref.get_identity()) if exact_releases else None
+    if selected is not None and dep_ref.reference == selected.resolved_tag:
+        from ..save_exact import bind_release
+
+        return bind_release(dep_ref, exact_releases)
+    if save_exact:
+        from dataclasses import replace
+
+        # A previous graph pick belongs to its constraint, never the new CLI selector.
+        dep_ref = replace(
+            dep_ref,
+            range_pick=None,
+            range_constraint=None,
+            range_parent=None,
+            range_tag=None,
+            range_sha=None,
+            fetch_commit=None,
+        )
+    elif not is_git_semver_resolution_eligible(dep_ref):
         return None
 
     constraint = dep_ref.reference
@@ -373,7 +393,17 @@ def maybe_resolve_git_semver(
             else None
         )
     )
-    resolution = GitSemverResolver(ref_resolver).resolve(
+    if save_exact:
+        resolver = GitSemverResolver(
+            ref_resolver,
+            stable_only=True,
+            literal_tag=constraint
+            if dep_ref.ref_kind == "literal" or _is_exact_semver_constraint(constraint)
+            else None,
+        )
+    else:
+        resolver = GitSemverResolver(ref_resolver)
+    resolution = resolver.resolve(
         owner_repo=owner_repo,
         package_name=package_name,
         constraint=_range_pin(dep_ref, "range_pick") or constraint,
@@ -386,6 +416,14 @@ def maybe_resolve_git_semver(
     # A diamond pick (#6797): fetch the release every range admits, record the
     # forcing chain's range (constraint and resolved_by name the same chain).
     return _replace(resolution, constraint=_range_pin(dep_ref, "range_constraint") or constraint)
+
+
+def record_git_resolution(ctx, dep_ref, resolution, callback_lock):
+    """Retain the constraint for lock writing and use the tag for drift and fetch."""
+    if resolution is not None:
+        with callback_lock:
+            ctx.git_semver_resolutions[dep_ref.get_unique_key()] = resolution
+        dep_ref.reference = resolution.resolved_tag
 
 
 def _picked_release(dep_ref: DependencyReference, constraint: str):

@@ -108,6 +108,19 @@ class TestMaybeResolveGitSemver:
             is None
         )
 
+    def test_exact_release_for_same_identity_different_constraint_falls_through(self):
+        dep = _make_dep_ref(reference="^1.2.0")
+        selected = MagicMock(resolved_tag="v2.0.0")
+        with patch("apm_cli.install.helpers.ref_reuse.replay_locked_git_semver") as replay:
+            resolution = _maybe_resolve_git_semver(
+                dep_ref=dep,
+                existing_lockfile=None,
+                update_refs=False,
+                exact_releases={dep.get_identity(): selected},
+            )
+        replay.assert_called_once_with(dep, None)
+        assert resolution is replay.return_value
+
     def test_lockfile_replay_on_unchanged_constraint(self):
         """When lockfile already records the same constraint, replay without network."""
         dep = _make_dep_ref(reference="^1.2.0")
@@ -595,3 +608,37 @@ class TestMaybeResolveGitSemverAuthThreading:
 
         assert isinstance(resolution, GitSemverResolution)
         auth_resolver.resolve_for_dep.assert_not_called()
+
+
+def test_save_exact_discards_prior_range_metadata():
+    dep = _make_dep_ref(reference="^2.0.0")
+    dep.range_constraint = "^1.0.0"
+    dep.range_pick = "1.0.0"
+    dep.range_sha = "a" * 40
+    dep.range_tag = "v1.0.0"
+    dep.skill_subset = ["find-skills"]
+    with patch("apm_cli.install.helpers.ref_reuse.get_shared_ref_resolver") as resolver:
+        resolver.return_value.list_remote_refs.return_value = [
+            RemoteRef(name="refs/tags/v2.1.0", sha="b" * 40)
+        ]
+        release = _maybe_resolve_git_semver(
+            dep_ref=dep, existing_lockfile=None, update_refs=True, save_exact=True
+        )
+    assert release.constraint == "^2.0.0"
+    assert release.resolved_tag == "v2.1.0"
+    assert release.resolved_sha == "b" * 40
+    assert dep.skill_subset == ["find-skills"]
+
+
+@pytest.mark.parametrize("sha", ["", "abc1234", "z" * 40, "a" * 40 + " "])
+def test_save_exact_rejects_invalid_sha_before_recording(sha):
+    from apm_cli.install.save_exact import select_release
+
+    dep = _make_dep_ref()
+    selected = {}
+    with patch("apm_cli.install.save_exact.maybe_resolve_git_semver") as resolve:
+        resolve.return_value.resolved_sha = sha
+        with pytest.raises(ValueError, match="stable Git release"):
+            select_release(dep, [], selected, None, None, None, MagicMock(), None)
+    assert not selected
+    assert dep.reference == "^1.2.0"

@@ -381,6 +381,22 @@ such as `plugins/my-plugin-1.2.3`, including positional `--dry-run` previews.
 Directory content and path validation still apply. Git directory probes reject
 files, symbolic links, and submodules.
 
+### Save a Git release tag
+
+```bash
+apm install 'vercel-labs/skills#>=1.5.12' --skill find-skills --save-exact
+```
+
+The range selects the release. Here `>=1.5.12` permits a new major version.
+Use `^1.5.12` to stay on 1.x. For each explicitly named direct Git dependency,
+`--save-exact` saves the selected stable tag in `apm.yml` and locks its commit
+in `apm.lock.yaml`. Without the flag, the manifest keeps the range.
+An explicit release tag stays pinned. Supply a range again to select afresh.
+
+Use `--dry-run` to preview or `-g` for user scope. Registry and marketplace
+packages, branches and commit IDs are unsupported. Selection fails if the
+source is unavailable or no stable release matches.
+
 `apm install` validates subdirectory packages (`owner/repo/path#ref`) before writing to `apm.yml` using the same credential chain as the actual install. Git-source semver ranges (for example, `owner/repo/path#^1.2.0`) defer raw-ref validation to semver tag resolution; registry-routed dependencies retain registry version validation. See [Authentication > Install validation chain](./authentication.md#install-validation-chain) for the full probe sequence and troubleshooting.
 
 When a default registry is configured, plain shorthand deps (`owner/repo#<ref>`) bypass the GitHub probe. `apm install` requires a version selector before writing to `apm.yml`; deps with no `#<ref>` at all are rejected. Semver selectors (`1.0.0`, `^1.2.3`) use range matching; non-semver selectors (`stable`, `v1.4.2`, any opaque label) are matched exactly against the registry's published versions.

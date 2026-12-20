@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import REPLACEMENT_RULES_PARTIAL_INSTALL
-from apm_cli.install.helpers.ref_reuse import annotate_update_plan_refs, reselected
+from apm_cli.install.helpers.ref_reuse import (
+    annotate_update_plan_refs,
+    record_git_resolution,
+    reselected,
+)
 from apm_cli.install.helpers.ref_reuse import (
     maybe_resolve_git_semver as _maybe_resolve_git_semver,
 )
@@ -629,6 +633,7 @@ def _resolve_dependencies(
             # with the concrete tag so build_download_ref / clone use a
             # literal git ref.
             _semver_resolution = _maybe_resolve_git_semver(
+                exact_releases=getattr(ctx, "exact_releases", None),
                 dep_ref=dep_ref,
                 existing_lockfile=existing_lockfile,
                 update_refs=update_refs,
@@ -638,14 +643,7 @@ def _resolve_dependencies(
                 transport_selector=ctx.downloader._transport_selector,
                 protocol_pref=ctx.downloader._protocol_pref,
             )
-            if _semver_resolution is not None:
-                with callback_lock:
-                    ctx.git_semver_resolutions[dep_ref.get_unique_key()] = _semver_resolution
-                # Rewrite the dep_ref's ref to the concrete tag so the
-                # rest of the pipeline (drift detection, download, etc.)
-                # operates on a literal git ref. The original constraint
-                # is preserved in the resolution dataclass.
-                dep_ref.reference = _semver_resolution.resolved_tag
+            record_git_resolution(ctx, dep_ref, _semver_resolution, callback_lock)
 
             # T5: Use locked commit for reproducibility, unless the manifest
             # ref has drifted from what the lockfile recorded (spec drift).

@@ -229,3 +229,155 @@ def test_an_unlocked_sibling_beside_a_targeted_update_never_gets_a_commitless_ro
     if "lint" in locked:
         assert locked["lint"][0] == "lint-v1.0.0", locked
         assert world.deployed("lint") == "1.0.0"
+
+
+def test_save_exact_scoped_tag(tmp_path, apm_binary_path):
+    """P-INV-I2/I7: selection advances only the named package."""
+    world = _World(tmp_path, apm_binary_path)
+    _ok(world.apm(*_INSTALL))
+    lint = world.locked()["lint"]
+    world.publish_review("1.2.0")
+    _ok(world.apm(*_INSTALL, _REVIEW + "#^1.0.0", "--save-exact"))
+    entries = load_yaml(world.project / "apm.yml")["dependencies"]["apm"]
+    assert entries[0] == {"git": _SKILLS, "path": "packages/review", "ref": "review-v1.2.0"}
+    assert world.locked()["lint"] == lint
+    assert world.deployed("review") == "1.2.0"
+
+
+@pytest.mark.parametrize(("prefix", "user"), [("v", False), ("", True), ("skills--v", False)])
+def test_save_exact_skill(tmp_path, apm_binary_path, prefix, user):
+    """P-INV-I2/I7: manifest, locked commit and deployed skill agree."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
+    project = isolated.work_root / "project"
+    project.mkdir()
+    source = LocalPackageFactory(isolated.package_root).create("skills")
+    repo = factory.create("skills", source_tree=source.root)
+    env = factory.url_rewrite_subprocess_env(repo, _SKILLS)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    root = Path(env["APM_HOME"]) if user else project
+    deploy = Path(env["HOME"]) if user else project
+    skill = deploy / ".claude/skills/find-skills/SKILL.md"
+    commits = {}
+
+    def publish(version):
+        for name in ("find-skills", "other"):
+            folder = repo.worktree / ".apm/skills" / name
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Example skill.\n---\n{version}\n",
+                encoding="utf-8",
+            )
+        commits[version] = factory.commit(repo, message=version)
+        factory.tag(repo, prefix + version, commits[version], annotated=True)
+
+    def install(selector, *extra):
+        args = [
+            "install",
+            "git.example.test/acme/skills#" + selector,
+            "--skill",
+            "find-skills",
+            "--save-exact",
+            "--target",
+            "claude",
+            *extra,
+        ]
+        if user:
+            args.append("-g")
+        return runner.run(args, cwd=project, env=env, scenario_id="issue-1962")
+
+    def check(version):
+        (entry,) = load_yaml(root / "apm.yml")["dependencies"]["apm"]
+        assert entry["ref"] == prefix + version
+        assert entry["skills"] == ["find-skills"]
+        (row,) = load_yaml(root / "apm.lock.yaml")["dependencies"]
+        assert row["resolved_commit"] == commits[version].sha
+        assert skill.read_text().strip().endswith(version)
+        assert not (skill.parent.parent / "other").exists()
+
+    publish("1.5.12")
+    publish("2.0.0")
+    publish("3.0.0-beta.1")
+    _ok(install("^1.5.12"))
+    check("1.5.12")
+    publish("1.6.0")
+    paths = (root / "apm.yml", root / "apm.lock.yaml", skill)
+    before = [p.read_bytes() for p in paths]
+    assert prefix + "1.6.0" in _ok(install("^1.5.12", "--dry-run"))
+    assert [p.read_bytes() for p in paths] == before
+    for extra in ("--frozen", "--refresh", "--update", "--only=mcp"):
+        result = install("^1.5.12", extra)
+        assert result.returncode != 0 and "--save-exact" in result.stderr
+    result = install("^1.5.12", "--skill", "missing")
+    assert result.returncode != 0, result.stdout
+    for selector in ("^9.0.0", "main"):
+        result = install(selector)
+        assert result.returncode != 0, result.stdout
+    assert [p.read_bytes() for p in paths] == before
+    _ok(install("^1.5.12"))
+    check("1.6.0")
+    if not prefix:
+        factory.tag(repo, "v1.6.0", commits["2.0.0"])
+        _ok(install("1.5.12"))
+        check("1.5.12")
+    _ok(install(prefix + "1.6.0"))
+    check("1.6.0")
+    if not prefix:
+        factory.tag(repo, "v2.0.0", commits["2.0.0"])
+        prefix = "v"
+    _ok(install(">=1.5.12"))
+    check("2.0.0")
+    before = [p.read_bytes() for p in paths]
+    repo.origin.rename(repo.origin.with_name("unavailable.git"))
+    result = install(">=1.5.12")
+    assert result.returncode != 0, result.stdout
+    assert [p.read_bytes() for p in paths] == before
+
+
+@pytest.mark.parametrize("alias", [None, "review-alias"])
+def test_save_exact_existing_git_default_registry(tmp_path, apm_binary_path, alias):
+    world = _World(tmp_path, apm_binary_path)
+    path = world.project / "apm.yml"
+    data = load_yaml(path)
+    entry = data["dependencies"]["apm"][0]
+    selector = _REVIEW
+    if alias:
+        entry["alias"] = alias
+        entry["skills"] = ["review"]
+    else:
+        selector = "git.example.test/acme/skills"
+        entry = selector + "#1.0.x"
+        repo = world.repos["review"]
+        for version in ("1.0.0", "1.2.0"):
+            _release(repo.worktree, "review", version)
+            skill = repo.worktree / ".apm/skills/review"
+            skill.mkdir(parents=True, exist_ok=True)
+            (skill / "SKILL.md").write_bytes(
+                (repo.worktree / "packages/review/.apm/skills/review/SKILL.md").read_bytes()
+            )
+            commit = world.repositories.commit(repo, message=version)
+            world.repositories.tag(repo, "v" + version, commit)
+    data["dependencies"]["apm"] = [entry]
+    dump_yaml(data, path)
+    _ok(world.apm(*_INSTALL))
+    _ok(world.apm("experimental", "enable", "registries"))
+    data["registries"] = {"default": "corp", "corp": {"url": "https://registry.example.test/apm"}}
+    dump_yaml(data, path)
+    if alias:
+        extra = world.repos["review"].worktree / "packages/review/.apm/skills/extra"
+        extra.mkdir(parents=True)
+        (extra / "SKILL.md").write_text(
+            "---\nname: extra\ndescription: Extra skill.\n---\nExtra content\n", encoding="utf-8"
+        )
+        world.publish_review("1.2.0")
+    skills = ("--skill", "extra") if alias else ()
+    _ok(world.apm(*_INSTALL, selector + "#~1.2.0", "--save-exact", *skills))
+    (saved,) = load_yaml(path)["dependencies"]["apm"]
+    assert saved["ref"] == ("review-v1.2.0" if alias else "v1.2.0")
+    assert saved.get("alias") == alias
+    if alias:
+        assert sorted(saved["skills"]) == ["extra", "review"]
+        assert saved["path"] == "packages/review"
+        assert (world.project / ".claude/skills/extra/SKILL.md").is_file()
+    assert "git" in saved
+    assert world.deployed("review") == "1.2.0"
