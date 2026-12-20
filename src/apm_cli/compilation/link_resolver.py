@@ -383,10 +383,8 @@ class UnifiedLinkResolver:
             if self._is_external_url(link_path):
                 return match.group(0)  # Return unchanged
 
-            # Context / memory files. Compile classifies by the path part and keeps
-            # the #fragment or ?query (#7162); install classifies the whole link.
-            classified = self._split_link_target(link_path)[0] if ctx.compile_lookup else link_path
-            if classified and self._is_context_file(classified):
+            # Context / memory files, classified by the path part only (#7162, #7220).
+            if self._is_context_link(link_path, compile_lookup=ctx.compile_lookup):
                 resolved_path = self._resolve_context_link(link_path, ctx)
                 if resolved_path:
                     return f"[{link_text}]({resolved_path})"
@@ -668,6 +666,21 @@ class UnifiedLinkResolver:
         """
         path_lower = path.lower()
         return any(path_lower.endswith(ext) for ext in self.CONTEXT_EXTENSIONS)
+
+    def _is_context_link(self, link_path: str, *, compile_lookup: bool) -> bool:
+        """Whether *link_path* takes the context-link lookup (#7162, #7220).
+
+        A ``#fragment`` or ``?query`` never names a file: the link is classified
+        by its path part alone, for compile and install alike. Compile resolves a
+        suffixed context link by its path and keeps the suffix. Install's lookup is
+        by name, so a suffixed link never takes it; the in-package asset pass then
+        resolves the path part the author wrote and keeps the suffix, or leaves the
+        link as written.
+        """
+        path_part, suffix = self._split_link_target(link_path)
+        if not path_part or not self._is_context_file(path_part):
+            return False
+        return compile_lookup or not suffix
 
     # ------------------------------------------------------------------
     # In-package asset link rewriting (#1147)
