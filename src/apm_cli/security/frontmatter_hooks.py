@@ -131,6 +131,24 @@ def skill_declares_hooks(skill_file: Path) -> bool | None:
     return verdict
 
 
+def hooked_skill_folder(bundle_root: Path, rel_path: str) -> str | None:
+    """The hooked skill folder holding *rel_path*, if any: the nearest folder above it
+    whose ``SKILL.md`` declares hooks.
+
+    A hooked skill waits for approval as one unit: its hooks run its own files, so
+    every file under its folder waits with it, a nested skill's files included. That
+    folder holds every member the approval pin binds (``trust_fingerprint.
+    _skill_members`` walks it whole). The bundle root is no skill folder.
+    """
+    parts = rel_path.split("/")[:-1]
+    while parts:
+        folder = "/".join(parts)
+        if skill_declares_hooks(bundle_root / folder / SKILL_FILE):
+            return folder
+        parts.pop()
+    return None
+
+
 def _child_dirs(root: Path) -> list[Path]:
     """The real (not linked) folders directly under *root*; none when it is absent."""
     import os

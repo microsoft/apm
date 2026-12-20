@@ -1007,7 +1007,7 @@ def integrate_local_bundle(
                     canvas_approved=_canvas_ok,
                     source=src,
                 ):
-                    _skips.append((_rel_norm, _skip_warning))
+                    _skips.append((_rel_norm, _skip_warning, src))
                 continue
             _first_seg = _deploy_rel.split("/", 1)[0] if "/" in _deploy_rel else ""
             _staged = _first_seg == "instructions" and "instructions" not in target.primitives
@@ -1072,7 +1072,7 @@ def integrate_local_bundle(
                 _rel_norm, _allowed_deploy_prefixes, _known_deploy_prefixes, target=target
             ):
                 if _judge and (_root_skip := _md_root.skip(_rel_norm, src, None)):
-                    _skips.append((_rel_norm, _root_skip))  # never written broken
+                    _skips.append((_rel_norm, _root_skip, src))  # never written broken
                     continue
                 skipped += _deploy_bundle_codex_agent(
                     src,
@@ -1095,7 +1095,7 @@ def integrate_local_bundle(
 
             _text = _normalized_bundle_text(src)
             if _judge and (_root_skip := _md_root.skip(_rel_norm, src, _text)):
-                _skips.append((_rel_norm, _root_skip))  # never written broken
+                _skips.append((_rel_norm, _root_skip, src))  # never written broken
                 continue
             normalized_text, _unrenderable = _render_bundle_rule(
                 _text,

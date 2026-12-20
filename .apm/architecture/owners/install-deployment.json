@@ -721,8 +721,8 @@
     },
     {
       "id": "frontmatter-hooks",
-      "decision": "Whether a Markdown file's frontmatter declares hooks, and which SKILL.md files of a package are hooks items under the executables gate: a hooked skill deploys only on the package's hooks approval and its own pin, otherwise the whole skill is parked and named",
-      "owner": "security/frontmatter_hooks.py (markdown_declares_hooks, hooked_skill_files); consumers: install/deployable_source_plan.py (DeployableSourcePlan.create admission), security/executables.py (scan_package_executables inventory), security/trust.py (hook_item_files, hook_subject, package_pins), security/trust_fingerprint.py (skill_hook_fingerprint), install/local_bundle_paths.py and install/local_bundle_markdown_hooks.py (packed bundle Markdown)",
+      "decision": "Whether a Markdown file's frontmatter declares hooks, and which SKILL.md files of a package are hooks items under the executables gate: a hooked skill deploys only on the package's hooks approval and its own pin, otherwise the whole skill is parked and named; on the local bundle route every file of its folder waits with it",
+      "owner": "security/frontmatter_hooks.py (markdown_declares_hooks, hooked_skill_files, hooked_skill_folder); consumers: install/deployable_source_plan.py (DeployableSourcePlan.create admission), security/executables.py (scan_package_executables inventory), security/trust.py (hook_item_files, hook_subject, package_pins), security/trust_fingerprint.py (skill_hook_fingerprint), install/local_bundle_paths.py and install/local_bundle_markdown_hooks.py (packed bundle Markdown)",
       "selectors": ["src/apm_cli/security/frontmatter_hooks.py"],
       "guards": ["install-deployment-frontmatter-hooks-owner"]
     },

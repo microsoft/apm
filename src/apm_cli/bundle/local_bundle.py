@@ -454,10 +454,17 @@ def verify_bundle_integrity(bundle_dir: Path, lockfile: dict[str, Any]) -> list[
     listed_rels: set[str] = set()
     for rel, expected in sorted(bundle_files.items()):
         # Reject lockfile-content keys that try to escape the bundle root.
+        # One spelling per file: an empty, dot-only or backslash segment would name a
+        # listed file a second way.
         try:
-            validate_path_segments(str(rel), context="bundle_files key")
+            validate_path_segments(
+                str(rel), context="bundle_files key", reject_empty=True, reject_all_dots=True
+            )
         except PathTraversalError as exc:
             errors.append(f"Unsafe bundle_files entry {rel!r}: {exc}")
+            continue
+        if "\\" in str(rel):
+            errors.append(f"Unsafe bundle_files entry {rel!r}: a backslash is not a separator")
             continue
         target = bundle_dir / rel
         try:

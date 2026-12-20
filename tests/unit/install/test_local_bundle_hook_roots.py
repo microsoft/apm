@@ -256,7 +256,7 @@ def test_a_nested_script_with_the_same_tail_never_hides_a_real_skip() -> None:
     logger = _Warnings()
 
     reported = warn_bundle_skips(
-        [("scripts/start.sh", "Skipped scripts/start.sh")],
+        [("scripts/start.sh", "Skipped scripts/start.sh", Path("scripts/start.sh"))],
         {"nested/demo/scripts/start.sh"},
         "demo",
         None,
@@ -297,7 +297,7 @@ def test_a_script_the_hook_stage_rebased_is_not_reported_skipped(tmp_path: Path)
     )
     logger = _Warnings()
     reported = warn_bundle_skips(
-        [("hooks/scripts/start.sh", "Skipped hooks/scripts/start.sh")],
+        [("hooks/scripts/start.sh", "Skipped hooks/scripts/start.sh", script)],
         _bundle_sources(integrator, stage),
         "demo",
         None,
