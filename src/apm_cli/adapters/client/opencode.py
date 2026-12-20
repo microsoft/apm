@@ -118,12 +118,6 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
         """Return the project or user-scope OpenCode config path."""
         return str(self.config_path_for(self.project_root, self.user_scope))
 
-    def write_refusal(self) -> str | None:
-        """Why this adapter writes no server here: a project needs its .opencode/ folder."""
-        if not self.user_scope and not (self.project_root / ".opencode").is_dir():
-            return "the project has no .opencode/ folder"
-        return None
-
     def update_config(self, config_updates, enabled: Any = True):
         """Merge *config_updates* into the ``mcp`` section of ``opencode.json``.
 
@@ -135,7 +129,8 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
         Translates Copilot-format entries (``command``/``args``/``env``) into
         OpenCode format (``command`` array / ``environment``).
         """
-        if self.write_refusal():
+        opencode_dir = self.project_root / ".opencode"
+        if not self.user_scope and not opencode_dir.is_dir():
             return None
 
         config_path = Path(self.get_config_path())
@@ -292,7 +287,8 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
             library_logger().error("server_url cannot be empty")
             return False
 
-        if self.write_refusal():
+        opencode_dir = self.project_root / ".opencode"
+        if not self.user_scope and not opencode_dir.is_dir():
             return False
 
         try:

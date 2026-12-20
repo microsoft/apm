@@ -22,7 +22,7 @@ import pytest
 from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.security.executables import local_bundle_approval_key
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, output, write
+from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, write
 from tests.integration.test_copilot_home_bundle_hooks_lifecycle import (
     _apm,
     _changed,
@@ -162,14 +162,9 @@ def _plan_and_write(world: MarketplacePackWorld, bundle: Path, *, scope: tuple =
     changed = _dry_run_changes(untouched, _bytes(world))
     assert changed == [], f"{changed}\n{evidence(planned)}"
     installed = _apm(world, "install", *scope, str(bundle), expect=None)
-    assert planned.returncode == 0, evidence(planned)
-    if installed.returncode != 0:
-        # A server the writer cannot write fails the install; the dry run names it once.
-        would = [line for line in planned.stdout.splitlines() if "Would fail: " in line]
-        failed = output(installed)
-        assert len(would) == 1 and would[0].split("Would fail: ", 1)[1].split(":")[0] in failed, (
-            f"{evidence(planned)}\n{evidence(installed)}"
-        )
+    assert planned.returncode == installed.returncode == 0, (
+        f"{evidence(planned)}\n{evidence(installed)}"
+    )
     root = world.isolated.root
     base = home if scope else world.isolated.work_root
     # A file outside the scope root (a user-home config a project install edits) is
@@ -296,14 +291,9 @@ def test_a_project_bundle_dry_run_lists_what_the_install_writes(
 
     planned, count, listed, written, installed = _plan_and_write(world, bundle, scope=())
 
-    assert planned.returncode == 0
+    assert planned.returncode == installed.returncode == 0
     assert count == len(listed), evidence(planned)
-    if installed.returncode == 0:
-        assert set(listed) == written, f"{evidence(planned)}\n{evidence(installed)}"
-    else:
-        # The refused server's config is neither listed nor written.
-        assert "Would fail: " in planned.stdout, evidence(planned)
-        assert set(listed) >= written, f"{evidence(planned)}\n{evidence(installed)}"
+    assert set(listed) == written, f"{evidence(planned)}\n{evidence(installed)}"
 
 
 def test_a_global_dry_run_without_a_user_manifest_leaves_apm_home_uncreated(

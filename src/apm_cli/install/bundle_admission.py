@@ -170,9 +170,7 @@ def list_bundle_dry_run(
 def _admitted_runtimes(
     runtimes: Sequence[str], mcp_deps: Sequence[Any], project_root: Any, user_scope: bool, warn
 ) -> list[str]:
-    """*runtimes* less those the MCP writer skips every reaching self-defined server for,
-    or would fail to write (each such server named with the writer's own reason)."""
-    from ..adapters.client._remote_shapes import harness_label
+    """*runtimes* less those the MCP writer skips every reaching self-defined server for."""
     from ..factory import ClientFactory
     from ..integration.mcp_install_support import render_skipped
     from ..integration.mcp_integrator import MCPIntegrator
@@ -183,7 +181,12 @@ def _admitted_runtimes(
     kept = set(active)
     for runtime in active:
         reaching = [dep for dep in mcp_deps if runtime in mcp_dependency_runtimes(dep, active)]
-        if not reaching:
+        judged = [
+            dep
+            for dep in reaching
+            if getattr(dep, "is_self_defined", False) and runtime not in native_runtimes_of(dep)
+        ]
+        if not reaching or len(judged) < len(reaching):
             continue
         try:
             client = ClientFactory.create_client(
@@ -191,28 +194,13 @@ def _admitted_runtimes(
             )
         except ValueError:
             continue
-        judged = [
-            dep
-            for dep in reaching
-            if getattr(dep, "is_self_defined", False) and runtime not in native_runtimes_of(dep)
-        ]
         skipped = [
             render_skipped(
                 client, dep.name, MCPIntegrator._build_self_defined_info(dep), warn, declaration=dep
             )
             for dep in judged
         ]
-        if len(judged) == len(reaching) and all(skipped):
-            kept.discard(runtime)
-            continue
-        refusal = getattr(client, "write_refusal", None)
-        if callable(refusal) and (reason := refusal()):
-            dropped = {id(dep) for dep, gone in zip(judged, skipped, strict=True) if gone}
-            for dep in reaching:
-                if id(dep) not in dropped:
-                    warn(
-                        f"Would fail: Failed to install {dep.name} for {harness_label(runtime)}: {reason}"
-                    )
+        if all(skipped):
             kept.discard(runtime)
     return [runtime for runtime in active if runtime in kept]
 
