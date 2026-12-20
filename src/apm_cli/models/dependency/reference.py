@@ -1808,13 +1808,10 @@ class DependencyReference(ProviderCoordinateMixin):
         if host == "ssh.dev.azure.com":
             _parts = repo_url.split("/")
             if len(_parts) >= 4 and _parts[0] == "v3":
-                # Rebuild the echo from validated parts: generic redaction
-                # drops the git@ user from ssh:// forms (#7291).
-                _echo = (
-                    f"ssh://{ssh_user}@{host}/{repo_url}"
-                    if dependency_str.strip().lower().startswith("ssh://")
-                    else f"{ssh_user}@{host}:{repo_url}"
-                )
+                # Echo the input as typed (port, .git, #ref kept) through
+                # the credential-safe renderer: conventional git@ stays,
+                # any other userinfo is redacted (#7291).
+                _echo = _support.source_preview(dependency_str)
                 raise ValueError(
                     f"Invalid Azure DevOps repository format: "
                     f"{_echo}. "

@@ -624,7 +624,8 @@ def _first_of(text: str, chars: str, start: int) -> int:
 def redact_url_userinfo(url: object, *, drop_query: bool = False) -> str:
     """Return *url* for display without credentials.
 
-    Removes ``user:password@`` userinfo and masks every query value (and
+    Removes ``user:password@`` userinfo (keeping conventional SSH ``git@``
+    with no password) and masks every query value (and
     ``key=value`` fragment values), since query parameters such as
     ``?token=`` or ``?sig=`` can carry credentials under any name or
     encoding. With ``drop_query`` the query is removed instead. A URL with
@@ -641,7 +642,9 @@ def redact_url_userinfo(url: object, *, drop_query: bool = False) -> str:
         # ``git@host:path`` is left as written. The query and fragment are
         # still masked below.
         userinfo = schemeless_userinfo(url)
-        url = url[len(userinfo) + 1 :] if userinfo else url
+        # Conventional SSH ``git@`` names no credential; keep it (#7291).
+        if userinfo and userinfo != "git":
+            url = url[len(userinfo) + 1 :]
     hidden = _hidden_userinfo(url)
     if hidden is not None:
         scheme, rest = hidden
@@ -662,6 +665,14 @@ def redact_url_userinfo(url: object, *, drop_query: bool = False) -> str:
                 host = f"[{host}]"
             port = parts.port
             netloc = f"{host}:{port}" if port is not None else host
+            # Conventional SSH ``git@`` (no password) is not a credential;
+            # keep it so diagnostics echo the form the user typed (#7291).
+            if (
+                parts.scheme.lower() in ("ssh", "git+ssh")
+                and parts.username == "git"
+                and parts.password is None
+            ):
+                netloc = f"git@{netloc}"
         query = "" if drop_query or not parts.query else _mask_parameters(parts.query)
         fragment = _mask_parameters(parts.fragment) if has_fragment_values else parts.fragment
         return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
@@ -728,6 +739,11 @@ def _credential_components(source: str) -> list[tuple[str, str]]:
         else:
             userinfo = schemeless_userinfo(text)
         user, _, password = userinfo.partition(":")
+        scheme = text.split("://", 1)[0].lower() if "://" in text else ""
+        # Conventional SSH ``git@`` with no password is not a credential
+        # component; masking it would mangle the echoed form (#7291).
+        if user == "git" and not password and scheme in ("", "ssh", "git+ssh"):
+            user = ""
         found += [("", part) for part in (user, password) if part]
         try:
             parts = urlsplit(text)
