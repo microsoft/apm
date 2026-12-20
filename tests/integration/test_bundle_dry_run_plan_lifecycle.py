@@ -48,13 +48,15 @@ _SERVER = {
 }
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, target: str, *, mcp: bool = True):
+def _world(
+    tmp_path: Path, apm_binary_path: Path, target: str, *, mcp: bool = True, args: tuple = ()
+):
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _hooked_package(world.isolated.work_root / "hookpkg", "hookpkg", "Bash", "hs")
     manifest = load_yaml(producer / "apm.yml")
     manifest["targets"] = ["claude", "copilot", "codex", "hermes", "opencode", "pi"]
     if mcp:
-        manifest["dependencies"]["mcp"] = [dict(_SERVER)]
+        manifest["dependencies"]["mcp"] = [{**_SERVER, **({"args": list(args)} if args else {})}]
     dump_yaml(manifest, producer / "apm.yml")
     # The author builds the bundle under another HOME: its own MCP setup is not the user's.
     user_env = dict(world.env)
@@ -144,7 +146,7 @@ def _plan_and_write(world: MarketplacePackWorld, bundle: Path) -> tuple:
         if not (path not in untouched and after_dry_run.get(path) == every_command.get(path))
     )
     assert changed == [], f"{changed}\n{evidence(planned)}"
-    _apm(world, "install", "-g", str(bundle), expect=0)
+    installed = _apm(world, "install", "-g", str(bundle), expect=0)
     root = world.isolated.root
     written = {
         (root / c).relative_to(home).as_posix()
@@ -152,7 +154,15 @@ def _plan_and_write(world: MarketplacePackWorld, bundle: Path) -> tuple:
         if not _under(c, keep) and (root / c).is_file()
     }
     count, listed = _plan(planned.stdout)
-    return planned, count, listed, written
+    return planned, count, listed, written, installed
+
+
+def _skips(result) -> list[str]:
+    return [
+        line.strip()
+        for line in (result.stdout + result.stderr).splitlines()
+        if line.strip().startswith("[!] Skipping MCP server")
+    ]
 
 
 def _user_mcp_targets() -> list[str]:
@@ -178,12 +188,40 @@ def test_a_bundle_dry_run_lists_the_mcp_configuration_the_install_writes(
 ) -> None:
     world, bundle = _world(tmp_path, apm_binary_path, target)
 
-    planned, count, listed, written = _plan_and_write(world, bundle)
+    planned, count, listed, written, _installed = _plan_and_write(world, bundle)
 
     assert planned.returncode == 0
     assert count == len(listed), evidence(planned)
     assert set(listed) == written, evidence(planned)
     assert [p for p in listed if p.endswith((".json", ".yaml")) and "skills" not in p]
+
+
+def _placeholder_targets() -> list:
+    # These two refuse the server at write time until the local-bundle route skips it (#6823).
+    pending = {"antigravity", "codex"}
+    return [
+        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="refused at write time"))
+        if name in pending
+        else name
+        for name in _user_mcp_targets()
+    ]
+
+
+@pytest.mark.parametrize("target", _placeholder_targets())
+def test_a_bundle_dry_run_skips_the_servers_the_install_skips(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A server whose launcher keeps the plugin-root variable is planned as it is written."""
+    world, bundle = _world(
+        tmp_path, apm_binary_path, target, args=("${CLAUDE_PLUGIN_ROOT}/skills/hs/server.js",)
+    )
+
+    planned, count, listed, written, installed = _plan_and_write(world, bundle)
+
+    assert planned.returncode == 0
+    assert count == len(listed), evidence(planned)
+    assert set(listed) == written, f"{evidence(planned)}\n{evidence(installed)}"
+    assert _skips(planned) == _skips(installed), f"{evidence(planned)}\n{evidence(installed)}"
 
 
 def test_a_bundle_without_servers_plans_what_it_writes_as_before(
@@ -192,7 +230,7 @@ def test_a_bundle_without_servers_plans_what_it_writes_as_before(
     """Control: a bundle that declares no server lists the same paths as on main."""
     world, bundle = _world(tmp_path, apm_binary_path, "claude", mcp=False)
 
-    planned, _count, listed, written = _plan_and_write(world, bundle)
+    planned, _count, listed, written, _installed = _plan_and_write(world, bundle)
 
     assert planned.returncode == 0
     assert set(listed) == written, evidence(planned)

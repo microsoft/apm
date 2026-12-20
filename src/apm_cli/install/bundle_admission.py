@@ -145,9 +145,15 @@ def list_bundle_dry_run(
     would remove (#6254)."""
     from .skill_path_migration import preview_bundle_legacy_skills
 
-    *writes, wires_mcp = services
+    mcp_deps, lsp_deps, runtimes, wires_mcp = services
+    # The writer's own per-runtime skip decides which configs it writes, and warns here as there.
+    admitted = _admitted_runtimes(runtimes, mcp_deps, home, user_scope, logger.warning)
     servers = service_config_files(
-        tuple(writes), home, user_scope=user_scope, files=paths, wires_mcp=wires_mcp
+        (mcp_deps, lsp_deps, admitted),
+        home,
+        user_scope=user_scope,
+        files=paths,
+        wires_mcp=wires_mcp,
     )
     files = list(dict.fromkeys(paths))
     edited = [path for path in dict.fromkeys((*configs, *servers)) if path not in files]
@@ -159,6 +165,44 @@ def list_bundle_dry_run(
         for path in edited:
             logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+
+
+def _admitted_runtimes(
+    runtimes: Sequence[str], mcp_deps: Sequence[Any], project_root: Any, user_scope: bool, warn
+) -> list[str]:
+    """*runtimes* less those the MCP writer skips every reaching self-defined server for."""
+    from ..factory import ClientFactory
+    from ..integration.mcp_install_support import render_skipped
+    from ..integration.mcp_integrator import MCPIntegrator
+    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+    from .mcp.native_runtimes import native_runtimes_of
+
+    active = list(runtimes)
+    kept = set(active)
+    for runtime in active:
+        reaching = [dep for dep in mcp_deps if runtime in mcp_dependency_runtimes(dep, active)]
+        judged = [
+            dep
+            for dep in reaching
+            if getattr(dep, "is_self_defined", False) and runtime not in native_runtimes_of(dep)
+        ]
+        if not reaching or len(judged) < len(reaching):
+            continue
+        try:
+            client = ClientFactory.create_client(
+                runtime, project_root=Path(project_root), user_scope=user_scope
+            )
+        except ValueError:
+            continue
+        skipped = [
+            render_skipped(
+                client, dep.name, MCPIntegrator._build_self_defined_info(dep), warn, declaration=dep
+            )
+            for dep in judged
+        ]
+        if all(skipped):
+            kept.discard(runtime)
+    return [runtime for runtime in active if runtime in kept]
 
 
 def service_config_files(
