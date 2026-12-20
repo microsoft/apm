@@ -53,6 +53,7 @@ from tests.lifecycle.machines._kit import (
     MachineBase,
     Step,
     WorldPool,
+    _quiet_lock,
     earned_cells,
     machine_settings,
 )
@@ -322,6 +323,13 @@ _EXPECTED_KINDS: Mapping[str, frozenset[str]] = {
 _NAMES = sorted({*KINDS, "p-registry", INLINE_SERVER}, key=len, reverse=True)
 
 
+# Rule (e), #7186 (ledger N12): the p-exec bundle ships p-exec-mcp, the server every
+# declared form of the p-exec package ships. A native install of the bundle (claude
+# among the targets) refuses it while that package is declared, its server parked or
+# written; a loose install refuses it once the package's server is written, as on main.
+# Refused, it writes nothing (Law C) and the bundle keeps its earlier loose install.
+_SERVER_TWINS = {"p-exec-bundle": ("remote-exec", "p-exec-mcp")}
+_OWNED_REFUSAL = "Bundle MCP server name conflicts with another owner: {server}"
 # The p-lsp bundle's LSP server shares the name of the local p-lsp package's: once the
 # bundle is approved and installed it owns the server, and the manifest install of p-lsp
 # is refused (an installed bundle owner never transfers). The spine leaves it parked.
@@ -851,6 +859,7 @@ class SourceMachine(MachineBase):
         choices: Collection[Choice],
         dry_run: bool,
         verify: Callable[[Step], None] | None = None,
+        exits: frozenset[int] | None = None,
     ) -> Step:
         """Run *op* (after its ``--dry-run`` preview when asked) and credit T3/T5 cells."""
         # The lock state this step starts from (absent is read from the observation).
@@ -866,7 +875,7 @@ class SourceMachine(MachineBase):
         instructions = self.instruction_set()
         step = self.step(
             (op, *args),
-            exits=self.exits(op),
+            exits=exits or self.exits(op),
             cells=self.cells(op, "real", choices),
             converged=converged,
             model=allowed,
@@ -1142,9 +1151,18 @@ class SourceMachine(MachineBase):
         self.slots[choice.slot] = choice
         self.converged = False
         copied = self.bundle_targets.get(choice.slot)
+        refused = self.owner_refuses(choice)
         if choice.form == "bundle":
             self.bundle_targets[choice.slot] = self.model.targets
-        step = self.command("install", args, (choice,), dry_run and choice.form not in _MCP_FORMS)
+        step = self.command(
+            "install",
+            args,
+            (choice,),
+            dry_run and choice.form not in _MCP_FORMS and not refused,
+            exits=frozenset({1}) if refused else None,
+        )
+        if refused:
+            self.assert_owner_refusal(step, choice)
         if step.result.returncode != 0:
             if choice.form == "bundle":
                 self.bundle_targets.pop(choice.slot)
@@ -1160,6 +1178,28 @@ class SourceMachine(MachineBase):
         # plugin-at-mkt install declares its entry; undeclaring the slot removes it.
         if choice.form in ("plugin-at-mkt", "bundle") and added:
             self.entries[choice.slot] = added[0]
+
+    def owner_refuses(self, choice: Choice) -> bool:
+        """Whether ``apm install <bundle>`` refuses *choice* for a server another owns."""
+        twin = _SERVER_TWINS.get(choice.package)
+        if twin is None or twin[0] not in self.slots:
+            return False
+        if "claude" in self.model.targets:
+            return True  # native: the declared owner holds the name, parked or written
+        lock = _quiet_lock(self.bench.lock_path)
+        owner = None if lock is None else lock.mcp_config_provenance.get(twin[1])
+        return owner is not None and not owner.startswith("bundle:")
+
+    def assert_owner_refusal(self, step: Step, choice: Choice) -> None:
+        """The refusal names the server and leaves every project root byte-equal."""
+        server = _SERVER_TWINS[choice.package][1]
+        output = f"{step.result.stdout}\n{step.result.stderr}"
+        assert _OWNED_REFUSAL.format(server=server) in output, output
+        diff = step.before.artifacts.snapshot("project").diff(
+            step.after.artifacts.snapshot("project")
+        )
+        assert not (diff.added | diff.removed | diff.changed), diff
+        assert step.before.lock == step.after.lock
 
     def _apm_entries(self) -> list:
         return list(self.bench.manifest().get("dependencies", {}).get("apm") or [])
@@ -1440,7 +1480,10 @@ class SourceMachine(MachineBase):
         # Rule (e), D6 = B: the explicit p-exec bundle install declares it, and it loads
         # natively for Claude and Copilot; its plugin owns the p-exec MCP server name,
         # so the p-exec package's server gets no loose entry while the bundle is declared.
-        if "p-exec-bundle" in self.slots:
+        # With the p-exec package declared first the native install is refused
+        # (_SERVER_TWINS), so only a declared bundle path takes the name.
+        declared = self.entries.get("p-exec-bundle")
+        if "p-exec-bundle" in self.slots and declared in self._apm_entries():
             wanted -= {f"p-exec/mcp/{target}" for target in ("claude", "copilot")}
         deployed = set(step.after.deployed)
         assert deployed == wanted, f"deployed {sorted(deployed)}, model {sorted(wanted)}"
@@ -1518,7 +1561,21 @@ class SourceMachine(MachineBase):
         manifest = [c for c in self._choices() if c.form != "bundle"]
         self.command("install", ("--force", "--update", *selected), manifest, False)
         self.command("install", ("--frozen",), manifest, False)
-        bundle = next((c for c in self._choices() if c.form == "bundle"), None)
+        # A bundle whose server another declared package owns is refused (rule (e),
+        # _SERVER_TWINS); the CLI forms then run on a bundle whose names are free.
+        for choice in self._choices():
+            if choice.form == "bundle" and self.owner_refuses(choice):
+                self.declare_by_cli(choice, False)
+        bundle = next(
+            (
+                c
+                for c in self._choices()
+                if c.form == "bundle"
+                and c.package not in _PARKED_BUNDLES
+                and not self.owner_refuses(c)
+            ),
+            None,
+        )
         if bundle is not None:
             # The first install under the new targets widens them; the second is unchanged.
             self.declare_by_cli(bundle, False)
