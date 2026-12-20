@@ -1,0 +1,218 @@
+"""An unchanged install replays a package with an executable file, and a replay never
+grants a mode (#7352).
+
+PROMISE: P-LAW-replay.equals_full_run -- the no-op replay of an unchanged install
+leaves every deployed byte and file mode as the full run left them; a file mode
+the user changed, or a deploy record APM cannot trust for a mode, takes the full
+run (source: #7352 record; cache/deploy_store.py, the one owner of replay modes).
+CELL: OP=install(x2) SRC=git(offline) PRIM=skills+script SCOPE=project UMASK=0022|0002.
+OWNER: cache/deploy_store.py (recordable_file_mode, replay_mode_matches, replay_writes).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import stat
+from pathlib import Path
+
+import pytest
+
+from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.integration.test_install_umask_replay import _deployed, _install, _records, _state
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-replay.equals_full_run"),
+    pytest.mark.skipif(os.name == "nt", reason="POSIX deployment modes"),
+]
+
+
+def _world(tmp_path: Path):
+    """tree-10 with one executable skill script; returns (tree, script's deployed suffix)."""
+    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "fixture")
+    name = tree.roots[0]
+    script = tree.packages[name] / "skills" / f"{name}-skill-0" / "scripts" / "run.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\necho ok\n", encoding="ascii")
+    script.chmod(0o755)
+    return tree
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def _record_naming(cache: Path, rel: str) -> Path:
+    (found,) = [
+        path
+        for path in (cache / "deploy_v1" / "records").rglob("*.json")
+        if rel in json.loads(path.read_text(encoding="utf-8")).get("files", {})
+    ]
+    return found
+
+
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+    "mcp:\n  trust_transitive: true\n"  # tree-10 ships a transitive MCP server
+)
+
+
+@contextlib.contextmanager
+def _installed(tmp_path: Path, apm: Path, umask: str):
+    """A project after one full install, policy on; yields (world, project, deployed,
+    every deployed path, the executable script's path)."""
+    tree = _world(tmp_path)
+    with serve_offline(tree, tmp_path / "world") as world:
+        policy = tmp_path / "org-policy.yml"
+        policy.write_text(_POLICY, encoding="ascii")
+        world.env = {**world.env, "APM_POLICY_SOURCE": str(policy)}
+        project = tmp_path / "project"
+        shutil.copytree(tree.project, project)
+        assert _install(apm, project, world.env, umask).startswith("full run")
+        deployed = _deployed(project)
+        paths = sorted(rel for rels in deployed.values() for rel in rels)
+        (executable,) = [rel for rel in paths if rel.endswith("/scripts/run.sh")]
+        yield world, project, deployed, paths, executable
+
+
+@pytest.mark.parametrize("umask", ["0022", "0002"])
+def test_an_unchanged_install_with_an_executable_file_replays(
+    apm_binary_path: Path, tmp_path: Path, umask: str
+) -> None:
+    mask = int(umask, 8)
+    with _installed(tmp_path, apm_binary_path, umask) as (
+        world,
+        project,
+        deployed,
+        paths,
+        executable,
+    ):
+        full = _state(project, paths)
+        assert full[executable][1] == 0o755 & ~mask, oct(full[executable][1])
+        # Every package now has a record; the executable one names its mode (v2).
+        assert _records(world.cache_dir) == len(deployed)
+        record = json.loads(_record_naming(world.cache_dir, executable).read_text("utf-8"))
+        assert (record["v"], record["modes"]) == (2, {executable: 0o755 & ~mask})
+
+        decision = _install(apm_binary_path, project, world.env, umask)
+
+        assert decision == "no-op (desired state already deployed)", decision
+        assert _state(project, paths) == full
+
+
+@pytest.mark.parametrize("change", ["executable-made-plain", "plain-made-executable"])
+def test_a_mode_the_user_changed_takes_the_full_run(
+    apm_binary_path: Path, tmp_path: Path, change: str
+) -> None:
+    with _installed(tmp_path, apm_binary_path, "0022") as (
+        world,
+        project,
+        _,
+        paths,
+        executable,
+    ):
+        plain = next(rel for rel in paths if rel != executable and rel.endswith(".md"))
+        target, mode = (executable, 0o644) if change == "executable-made-plain" else (plain, 0o755)
+        (project / target).chmod(mode)
+        before = _state(project, paths)
+
+        decision = _install(apm_binary_path, project, world.env, "0022")
+
+        assert decision == "full run (deployed file mode)", decision
+        # The full run keeps the user's file as it is, bytes and mode.
+        assert _state(project, paths) == before
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["present", "deleted"])
+def test_a_record_claiming_an_executable_mode_never_grants_it(
+    apm_binary_path: Path, tmp_path: Path, deleted: bool
+) -> None:
+    """SECURITY: a deploy record tampered to name a plain file executable never makes
+    that file executable: present, its mode no longer matches and the full run keeps
+    it; deleted, the replay refuses to write an executable file and the full run
+    restores it plain."""
+    with _installed(tmp_path, apm_binary_path, "0022") as (
+        world,
+        project,
+        _,
+        paths,
+        executable,
+    ):
+        plain = next(rel for rel in paths if rel != executable and rel.endswith(".md"))
+        source = _record_naming(world.cache_dir, plain)
+        record = json.loads(source.read_text("utf-8"))
+        record["v"] = 2
+        record.setdefault("modes", {})[plain] = 0o755
+        source.write_text(json.dumps(record), encoding="utf-8")
+        if deleted:
+            (project / plain).unlink()
+
+        decision = _install(apm_binary_path, project, world.env, "0022")
+
+        expected = "missing executable file" if deleted else "deployed file mode"
+        assert decision == f"full run ({expected})", decision
+        assert _mode(project / plain) == 0o644, oct(_mode(project / plain))
+
+
+@pytest.mark.parametrize("claimed", [0o4755, 0o777, 0o644])
+def test_a_record_naming_any_other_mode_is_not_trusted(
+    apm_binary_path: Path, tmp_path: Path, claimed: int
+) -> None:
+    """SECURITY: a v2 record whose mode is anything but this process's executable mode
+    (a setuid bit, world write, a plain mode) is not a record: the full run decides,
+    and no file gains a bit."""
+    with _installed(tmp_path, apm_binary_path, "0022") as (
+        world,
+        project,
+        _,
+        paths,
+        executable,
+    ):
+        source = _record_naming(world.cache_dir, executable)
+        record = json.loads(source.read_text("utf-8"))
+        record["modes"][executable] = claimed
+        source.write_text(json.dumps(record), encoding="utf-8")
+        (project / executable).unlink()
+        before = {
+            rel: mode
+            for rel, (_data, mode) in _state(project, [p for p in paths if p != executable]).items()
+        }
+
+        decision = _install(apm_binary_path, project, world.env, "0022")
+
+        assert decision.startswith("full run"), decision
+        assert _mode(project / executable) == 0o755
+        after = _state(project, [p for p in paths if p != executable])
+        assert {rel: mode for rel, (_data, mode) in after.items()} == before
+
+
+def test_a_v1_record_never_yields_an_executable_bit(apm_binary_path: Path, tmp_path: Path) -> None:
+    """SECURITY: an older-format (v1) record carries no mode, so whatever it names, a
+    file it restores is plain: it never yields an executable bit."""
+    with _installed(tmp_path, apm_binary_path, "0022") as (
+        world,
+        project,
+        deployed,
+        _paths,
+        executable,
+    ):
+        source = _record_naming(world.cache_dir, executable)
+        record = json.loads(source.read_text("utf-8"))
+        record["v"] = 1
+        del record["modes"]
+        source.write_text(json.dumps(record), encoding="utf-8")
+        # The replay restores a whole package (a partial package diff takes the full run).
+        owner = next(rels for rels in deployed.values() if executable in rels)
+        for rel in owner:
+            (project / rel).unlink()
+
+        decision = _install(apm_binary_path, project, world.env, "0022")
+
+        assert decision == f"applied a verified diff ({len(owner)} files)", decision
+        assert not _mode(project / executable) & 0o111, oct(_mode(project / executable))
