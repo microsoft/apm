@@ -219,7 +219,12 @@ def test_the_registry_route_creates_the_same_root(
     assert registry and local, f"{evidence(installed)}\n{evidence(bundled)}"
 
     def configs(tree: dict[str, bytes]) -> set[str]:
-        return {rel for rel in tree if "/" not in rel}
+        """Hook config names, wherever the target keeps them; not APM's own index."""
+        return {
+            Path(rel).name
+            for rel in tree
+            if rel.endswith(".json") and Path(rel).name != "apm-hooks.json"
+        }
 
     def scripts(tree: dict[str, bytes]) -> dict[str, bytes]:
         return {Path(rel).name: body for rel, body in tree.items() if not rel.endswith(".json")}
