@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
@@ -315,6 +315,32 @@ def _deploy_relative_candidate(
     return rel_path[len(matched_prefix) :] if matched_prefix else rel_path
 
 
+def report_bundle_skip(
+    warning: str, source: Path, diagnostics: Any, logger: Any, package: str
+) -> int:
+    """Name a skipped bundle file and return how many skips it counts (0 or 1).
+
+    A file is named once per command, however many targets skip it with the same
+    reason. A silent pass (no diagnostics, no logger, such as a policy preview)
+    names nothing and leaves the file unnamed for the real pass.
+    """
+    if diagnostics is None and logger is None:
+        return 1
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("local-bundle-skip-warnings")
+    key = (str(source), warning)
+    if memo is not None:
+        if key in memo:
+            return 0
+        memo[key] = True
+    if diagnostics is not None:
+        diagnostics.warn(message=warning, package=package)
+    else:
+        logger.warning(warning)
+    return 1
+
+
 def _declares_unapproved_hooks(
     rel_path: str,
     allowed_prefixes: frozenset[str],
@@ -324,10 +350,16 @@ def _declares_unapproved_hooks(
     *,
     hooks_approved: bool,
 ) -> bool:
-    """Whether a packed Markdown *source* declares frontmatter hooks without approval."""
+    """Whether a packed *source* waits for hook approval: Markdown whose frontmatter
+    declares hooks, or any file of a skill folder whose ``SKILL.md`` does."""
     if hooks_approved or source is None:
         return False
-    from ..security.frontmatter_hooks import markdown_declares_hooks
+    from ..security.frontmatter_hooks import hooked_skill_folder, markdown_declares_hooks
+
+    parts = PurePosixPath(rel_path.replace("\\", "/")).parts
+    bundle_root = source.parents[len(parts) - 1]
+    if hooked_skill_folder(bundle_root, "/".join(parts)) is not None:
+        return True
 
     converted = target is not None and bool(
         bundle_rule_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
