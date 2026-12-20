@@ -403,6 +403,9 @@ def _build_validation_attempts(
     if dep_ref.is_artifactory():
         return []
 
+    # The HTTPS attempts use the HTTPS origin; only the SSH attempt keeps an
+    # SSH dependency's port (#7253).
+    ssh_ref, dep_ref = dep_ref, https_api_reference(dep_ref)
     is_insecure: bool = bool(getattr(dep_ref, "is_insecure", False))
     is_ado: bool = dep_ref.is_azure_devops()
     host_info = (
@@ -531,9 +534,9 @@ def _build_validation_attempts(
     if not is_insecure and _ssh_attempt_allowed(downloader):
         try:
             ssh_url = downloader._build_repo_url(
-                dep_ref.repo_url,
+                ssh_ref.repo_url,
                 use_ssh=True,
-                dep_ref=dep_ref,
+                dep_ref=ssh_ref,
             )
             ssh_env = dict(plain_env)
             ssh_env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=10"

@@ -1952,7 +1952,8 @@ class DependencyReference(ProviderCoordinateMixin):
             return self.local_path
 
         host = self.host or default_host()
-        netloc = f"{host}:{self.port}" if self.port else host
+        # An https:// URL never carries an SSH dependency's port (#7253).
+        netloc = f"{host}:{self.https_port}" if self.https_port else host
         scheme = "http" if self.is_insecure else "https"
         if self.is_azure_devops():
             self.validate_provider_coordinates()

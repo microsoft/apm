@@ -26,9 +26,11 @@ target with its port and refuses ``host:443``, as a server that serves only
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
@@ -111,6 +113,33 @@ def _declare(world: World, path: str) -> None:
     entry = {"git": f"https://{_GHES}:{_PORT}/{_KIT}.git", "path": path}
     data["dependencies"]["apm"] = [entry]
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _serve_over_ssh(world: World, bare: Path) -> Path:
+    """Answer ``ssh`` for the world's git host from *bare*; return the call log.
+
+    The world has no SSH server: an ``ssh`` on PATH records its arguments (the
+    port git asked for included) and runs ``git upload-pack`` on *bare*.
+    """
+    shim = world.root / "ssh-shim"
+    shim.mkdir()
+    log = world.root / "ssh-calls.log"
+    log.write_text("", encoding="ascii")
+    script = shim / "ssh"
+    lines = [
+        "#!/bin/sh",
+        f"printf '%s\\n' \"$*\" >> '{log}'",
+        "for last; do :; done",
+        'case "$last" in',
+        f"  git-upload-pack*) exec git upload-pack '{bare}' ;;",
+        "esac",
+        "exit 1",
+    ]
+    script.write_text("\n".join(lines) + "\n", encoding="ascii")
+    script.chmod(0o755)
+    world.env["PATH"] = f"{shim}{os.pathsep}{world.env['PATH']}"
+    world.env["GIT_ALLOW_PROTOCOL"] = "file:https:ssh"
+    return log
 
 
 @contextmanager
@@ -274,3 +303,58 @@ def test_a_ported_ado_leaf_reads_its_extends_parent_on_its_port(lifecycle_world:
     assert _carrying(world, ADO_HOST, "/parent-policy/items"), world.services.egress_log()
     assert world.services.proxy.hosts_receiving(_SENTINEL) == {ADO_HOST}
     assert _SENTINEL not in output
+
+
+@pytest.mark.parametrize(
+    ("path", "deployed", "read"),
+    [
+        (_PROMPT, ".github/prompts/review.prompt.md", f"/contents/{_PROMPT}"),
+        (_BUNDLE, f".agents/skills/{_BUNDLE_SKILL}/SKILL.md", f"/{_KIT}/git-upload-pack"),
+    ],
+    ids=["virtual-file", "virtual-subdirectory"],
+)
+def test_an_ssh_port_is_never_used_as_an_https_port(
+    lifecycle_world: World, path: str, deployed: str, read: str
+) -> None:
+    """#7253: a dependency declared from ``ssh://host:2222`` with ``path:`` clones
+    over SSH on port 2222, and every HTTPS request for it (the Contents API read,
+    the directory probe, the validation ls-remote) goes to the default HTTPS port.
+    The virtual-subdirectory case is red on main (validation tried
+    https://host:2222); the virtual-file case is red on the port-aware send sites
+    without the SSH rule (the Contents API read went to https://host:2222)."""
+    world = lifecycle_world
+    _publish_kit(world)
+    listing = [{"type": "dir", "name": "skills", "path": f"{_BUNDLE}/skills"}]
+    world.services.script(
+        _GHES,
+        f"/api/v3/repos/{_KIT}/contents/{_BUNDLE}",
+        200,
+        {"Content-Type": "application/json"},
+        json.dumps(listing).encode("ascii"),
+        when=lambda request: unquote(request.path).endswith(f"/contents/{_BUNDLE}"),
+    )
+    _on_ghes(world)
+    ssh_log = _serve_over_ssh(world, world.services.served_repository(_KIT))
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [{"git": f"ssh://git@{_GHES}:2222/{_KIT}.git", "path": path}]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "", refused=(f"{_GHES}:2222",))
+    before = dict(world.env)
+    _route_through(world, proxy)
+    try:
+        result = driver.run(world, ["install"])
+    finally:
+        proxy.close()
+        world.env.clear()
+        world.env.update(before)
+
+    output = _output(result)
+    assert _ports(proxy, _GHES) == {f"{_GHES}:443"}, (proxy.targets, output)
+    assert result.returncode == 0, output
+    assert (world.project / deployed).is_file(), output
+    reads = [unquote(request.path) for request in world.services.proxy.requests_to(_GHES)]
+    assert any(path.endswith(read) for path in reads), reads
+    ssh_calls = ssh_log.read_text(encoding="ascii").splitlines()
+    assert ssh_calls, output
+    assert all(" -p 2222 " in f" {call} " for call in ssh_calls), ssh_calls
