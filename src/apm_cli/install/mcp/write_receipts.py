@@ -197,21 +197,16 @@ def journal_mcp_writes(
                 logger.warning(str(exc))  # never silent: the evidence stays unbound (#5649)
             else:
                 _log.debug("MCP write evidence left unchanged", exc_info=True)
-        if not user_scope and _writes_user_wide(writes):
-            from apm_cli.install.mcp.user_wide_notice import user_wide_notice
+        if not user_scope and writes:
+            from apm_cli.factory import ClientFactory
 
-            written = ((runtime, name, info) for runtime, name, _hash, info in writes)
-            if notice := user_wide_notice(written, Path(project_root), bundle=bundle):
-                logger.warning(notice)
+            # The notice module loads only for a user-wide write (#7354).
+            if any(ClientFactory.user_wide_config_display(w[0]) for w in writes):
+                from apm_cli.install.mcp.user_wide_notice import user_wide_notice
 
-
-def _writes_user_wide(writes: list[_Write]) -> bool:
-    """Whether any of *writes* went to a user-wide MCP config; the notice loads only then."""
-    if not writes:
-        return False
-    from apm_cli.factory import ClientFactory
-
-    return any(ClientFactory.user_wide_config_display(write[0]) for write in writes)
+                written = ((runtime, name, info) for runtime, name, _hash, info in writes)
+                if notice := user_wide_notice(written, Path(project_root), bundle=bundle):
+                    logger.warning(notice)
 
 
 class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
