@@ -617,7 +617,7 @@ def a6_mcp_drift(b, wording_only=False):
 
 
 # INFO cells: reported, never a FAIL line (QL 18:31: the deployed-MCP-entry audit check is a 1.1 feature).
-INFO_CELLS = {"A6-mcp-drift"}
+INFO_CELLS = {"A6-mcp-drift", "D9-7262-res-samepack", "D9-7262-journal-samepack"}
 
 
 def d9_repack_identical(b):
@@ -647,6 +647,47 @@ def d9_repack_identical(b):
             x = (xlines(r.out) or [""])[0].replace(str(w.root), "<W>")
             rows.append(f"{name}: rc={r.rc} changed={d[:3]}" + (f" x='{short(x, 110)}'" if r.rc else ""))
         return ok, "-", "re-pack of identical content: " + " | ".join(rows)
+
+
+def _samepack(fn):
+    def cell(b):
+        SHARED_PACK[0] = True
+        try:
+            return fn(b)
+        finally:
+            SHARED_PACK[0] = False
+    return cell
+
+
+def d9_repack_changed(b):
+    """Negative control for D9-repack-identical (QL): a 1-byte content change, re-packed, IS a change:
+    --frozen refuses, audit --ci flags it, and a plain install picks the new byte up."""
+    import time as _t
+    with World("rpc") as w:
+        prod = w.root / "producer"
+        w.write("apm.yml", "name: producer\nversion: 1.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
+        for i in range(3):
+            w.write(f".apm/instructions/i{i}.instructions.md", f"---\ndescription: i{i}\napplyTo: '**'\n---\nrule {i}\n", prod)
+            w.write(f".apm/skills/s{i}/SKILL.md", f"---\nname: s{i}\ndescription: s{i}\n---\nskill {i}\n", prod)
+        w.run(b, "install", cwd=prod)
+        w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
+        bundle = w.root / "dist/producer-1.0.0"
+        w.write("apm.yml", "name: cons\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+        r0 = w.run(b, "install", str(bundle))
+        _t.sleep(1.1)
+        w.write(".apm/skills/s0/SKILL.md", "---\nname: s0\ndescription: s0\n---\nskill 0!\n", prod)  # +1 byte
+        w.run(b, "install", cwd=prod)
+        w.rm_in(w.root / "dist")
+        w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
+        s0 = snapshot(w.proj, SKIP)
+        fr = w.run(b, "install", "--frozen")
+        fr_same = not diff(s0, snapshot(w.proj, SKIP))
+        au = w.run(b, "audit", "--ci")
+        ins = w.run(b, "install")
+        picked = [p for p in w.proj.rglob("SKILL.md") if "s0" in p.parts and b"skill 0!" in p.read_bytes() and "apm_modules" not in p.parts]
+        ok = r0.rc == 0 and fr.rc != 0 and fr_same and au.rc != 0 and ins.rc == 0 and bool(picked)
+        return ok, f"{fr.rc}/{au.rc}/{ins.rc}", (f"1-byte change re-packed: --frozen rc={fr.rc} (refuses, wrote nothing={fr_same}) | audit --ci rc={au.rc} | "
+                                               f"install rc={ins.rc} deployed new byte={[str(p.relative_to(w.proj)) for p in picked][:2]}")
 
 
 def f1_hint(b):
@@ -687,6 +728,7 @@ CELLS = {
     "F1-hint": f1_hint,
     "A6-mcp-drift": a6_mcp_drift,
     "D9-repack-identical": d9_repack_identical,
+    "D9-repack-changed": d9_repack_changed,
     "A6-wording": lambda b: a6_mcp_drift(b, wording_only=True),
 }
 
@@ -1526,10 +1568,13 @@ def _pack_cache_dir():
     return Path(_PACK_CACHE["dir"])
 
 
+SHARED_PACK = [False]  # True only inside the *-samepack cells
+
+
 def _producer(w, name="producer", variant=1):
     key = (BUILD_BIN[0], name, variant)
     dest = w.root / f"dist{variant}"
-    if key not in _PACK_CACHE:
+    if not SHARED_PACK[0] or key not in _PACK_CACHE:
         prod = w.root / name
         w.write("apm.yml", f"name: {name}\nversion: {variant}.0.0\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
         n = 6 if variant == 1 else 5
@@ -1541,9 +1586,10 @@ def _producer(w, name="producer", variant=1):
             w.write(".apm/skills/snew/SKILL.md", "---\nname: snew\ndescription: n\n---\nnew\n", prod)
         w.run(BUILD_BIN[0], "install", cwd=prod)
         w.run(BUILD_BIN[0], "pack", "-o", str(dest), cwd=prod)
-        cached = _pack_cache_dir() / f"{len(_PACK_CACHE)}-{name}-{variant}"
-        shutil.copytree(dest / f"{name}-{variant}.0.0", cached / f"{name}-{variant}.0.0", symlinks=True)
-        _PACK_CACHE[key] = cached
+        if SHARED_PACK[0]:
+            cached = _pack_cache_dir() / f"{len(_PACK_CACHE)}-{name}-{variant}"
+            shutil.copytree(dest / f"{name}-{variant}.0.0", cached / f"{name}-{variant}.0.0", symlinks=True)
+            _PACK_CACHE[key] = cached
     else:
         shutil.copytree(_PACK_CACHE[key] / f"{name}-{variant}.0.0", dest / f"{name}-{variant}.0.0", symlinks=True)
     return str(dest / f"{name}-{variant}.0.0")
@@ -1731,3 +1777,9 @@ _conf("hooks7270")
 
 
 _conf("apmhome_guard2")
+
+
+# Pack-once variants (harness-artifact isolation only): one bundle copied into every world. Binding are the
+# per-world-pack D9-7262-res/-journal cells (VER 21:0x): identical content packed twice must compare equal.
+CELLS["D9-7262-res-samepack"] = _samepack(d9_7262_res)
+CELLS["D9-7262-journal-samepack"] = _samepack(d9_7262_journal)

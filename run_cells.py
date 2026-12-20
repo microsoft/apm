@@ -9,7 +9,7 @@ nocontrol = "--no-control" in sys.argv
 only = None
 if "--only" in sys.argv:
     only = set(sys.argv[sys.argv.index("--only") + 1].split(","))
-ORDER = ["D9-7211", "D9-7220", "D9-7244", "D9-7223", "D9-7223w", "D9-7223g", "D9-7223gf", "D9-7223p", "D9-APMHOME", "D9-APMHOME-guard", "D9-7235", "D9-7235d", "D9-7262-res", "D9-7262-journal", "D9-7262-own", "D9-7262-g", "D9-7270-render", "D9-7270-upgrade", "D9-7270-deny", "7249-loop", "7249-loopc", "P-plain", "P-alias", "P-int", "P-lockfail", "P-repeat", "A1", "A2", "A2c", "A3", "A4", "A5", "A6-mcp-drift", "A6-wording", "D9-repack-identical", "L1", "F1", "F1-hint"]
+ORDER = ["D9-7211", "D9-7220", "D9-7244", "D9-7223", "D9-7223w", "D9-7223g", "D9-7223gf", "D9-7223p", "D9-APMHOME", "D9-APMHOME-guard", "D9-7235", "D9-7235d", "D9-7262-res", "D9-7262-journal", "D9-7262-res-samepack", "D9-7262-journal-samepack", "D9-7262-own", "D9-7262-g", "D9-7270-render", "D9-7270-upgrade", "D9-7270-deny", "7249-loop", "7249-loopc", "P-plain", "P-alias", "P-int", "P-lockfail", "P-repeat", "A1", "A2", "A2c", "A3", "A4", "A5", "A6-mcp-drift", "A6-wording", "D9-repack-identical", "D9-repack-changed", "L1", "F1", "F1-hint"]
 cache_p = "/opt/ver/evidence/v100-control.json"
 try:
     cache = json.load(open(cache_p))
