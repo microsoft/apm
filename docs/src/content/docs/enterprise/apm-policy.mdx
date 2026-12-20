@@ -207,8 +207,8 @@ apm install --policy ./vendor/apm-policy.yml        # the file needs no network
 apm install --policy https://policies.corp.example/apm-policy.yml
 ```
 
-A local file adds no network request, but org discovery still runs, at most one attempt
-per policy repository. For no policy network contact at all, select the file with
+A local file adds no network request, but with `--policy`, org discovery is tried at most
+once per command. For no policy network contact at all, select the file with
 [`APM_POLICY_SOURCE`](#select-a-policy-source-instead-of-discovery). For air-gapped
 deployments, `PROXY_REGISTRY_ONLY=1` also skips the automatic update check; see
 [Environment variables](../../reference/environment-variables/).

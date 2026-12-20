@@ -31,6 +31,9 @@ class CountingDeadProxy:
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.bind(("127.0.0.1", 0))
         self._server.listen(64)
+        # A short timeout lets the loop see the stop event; closing the socket from
+        # another thread does not interrupt accept() on Linux.
+        self._server.settimeout(0.1)
         self.port = self._server.getsockname()[1]
         self._held: list[socket.socket] = []
         self._count = 0
@@ -52,6 +55,8 @@ class CountingDeadProxy:
         while not self._stopped.is_set():
             try:
                 conn, _ = self._server.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
             with self._lock:
@@ -74,9 +79,9 @@ class CountingDeadProxy:
 
     def close(self) -> None:
         self._stopped.set()
+        self._thread.join(timeout=5)
         self._server.close()
         with self._lock:
             for conn in self._held:
                 conn.close()
             self._held.clear()
-        self._thread.join(timeout=5)

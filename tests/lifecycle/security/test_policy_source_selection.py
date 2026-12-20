@@ -903,19 +903,21 @@ def test_a_local_policy_chain_bounds_the_policy_network_contacts(
 
 
 @pytest.mark.parametrize("mode", ["closed", "silent"])
+@pytest.mark.parametrize("op", ["install", "update"])
 def test_an_unreachable_org_host_keeps_the_local_policy_verdict(
-    lifecycle_world: World, mode: str
+    lifecycle_world: World, op: str, mode: str
 ) -> None:
-    """#7192: ``install --policy <local chain>`` with the org host refusing or never
-    answering makes one attempt, in bounded time, and keeps the same deny verdict."""
+    """#7192: ``install``/``update --policy <local chain>`` with the org host refusing
+    or never answering makes one discovery attempt, within one policy fetch timeout
+    (10 s) twice over plus slack, and keeps the same deny verdict."""
     world = lifecycle_world
-    _split_host(world)
+    _prepare(world, op)
     child = _local_chain(world)
     proxy = CountingDeadProxy(mode)
     _route_through(world, proxy)
     started = time.monotonic()
     try:
-        result = _run(world, [*_argv(world, "install"), "--policy", str(child)])
+        result = _run(world, [*_argv(world, op), "--policy", str(child)])
     finally:
         proxy.close()
     elapsed = time.monotonic() - started
@@ -924,7 +926,7 @@ def test_an_unreachable_org_host_keeps_the_local_policy_verdict(
     assert result.returncode == 1, output
     assert "denied by pattern" in output, output
     assert proxy.connections <= 1, proxy.connections
-    assert elapsed < 60, elapsed
+    assert elapsed < 2 * 10 + 5, elapsed
 
 
 def test_a_local_policy_never_relaxes_the_org_policy(lifecycle_world: World) -> None:
