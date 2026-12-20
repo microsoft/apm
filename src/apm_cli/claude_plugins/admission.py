@@ -928,12 +928,12 @@ def native_service_runtimes(
 
 
 def refuse_owned_bundle_servers(ctx: Any, package_info: Any) -> None:
-    """Refuse an explicit local bundle's MCP servers another owner holds (#7232).
+    """Refuse an explicit local bundle's MCP or LSP servers another owner holds (#7232).
 
-    The native route asks the loose route's one owner decision
-    (:func:`refuse_mcp_owner_conflicts`) before it declares anything. A bundle
-    the lock does not record yet owns no server, so its own token matches no
-    recorded owner; a recorded one owns the servers it recorded under its name.
+    The native route asks the loose route's owner decisions
+    (:func:`refuse_mcp_owner_conflicts`, :func:`refuse_bundle_lsp_owner_conflicts`)
+    before it declares anything. A bundle the lock does not record yet owns no
+    server; a recorded one owns the servers it recorded under its own token.
     """
     install_path = getattr(package_info, "install_path", None)
     package = getattr(package_info, "package", None)
@@ -945,8 +945,13 @@ def refuse_owned_bundle_servers(ctx: Any, package_info: Any) -> None:
     from apm_cli.bundle.local_bundle import detect_local_bundle
 
     names = {dependency.name for dependency in package.get_mcp_dependencies()}
-    if not names or detect_local_bundle(Path(install_path)) is None:
+    lsp = list(package.get_lsp_dependencies())
+    if not (names or lsp) or detect_local_bundle(Path(install_path)) is None:
         return
+    from apm_cli.install.lsp.integration import (
+        package_lsp_owner,
+        refuse_bundle_lsp_owner_conflicts,
+    )
     from apm_cli.install.mcp.ownership import refuse_mcp_owner_conflicts
     from apm_cli.integration.mcp_config_view import bundle_mcp_owner_token, mcp_package_owner
 
@@ -954,6 +959,12 @@ def refuse_owned_bundle_servers(ctx: Any, package_info: Any) -> None:
     recorded = lockfile.get_dependency(key) is not None
     owner = mcp_package_owner(package.name, package_dir=Path(install_path))
     refuse_mcp_owner_conflicts(lockfile, names, owner if recorded else bundle_mcp_owner_token(key))
+    own_lsp = package_lsp_owner(key)
+    refuse_bundle_lsp_owner_conflicts(
+        lockfile,
+        [dep for dep in lsp if lockfile.lsp_config_provenance.get(dep.name) != own_lsp],
+        key,
+    )
 
 
 def queue_native_claude(
