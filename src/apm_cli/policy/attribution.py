@@ -28,8 +28,10 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
+
+from .schema import UnmanagedFilesPolicy
 
 if TYPE_CHECKING:
     from .models import CheckResult
@@ -365,3 +367,87 @@ def attach_policy_attribution(
     for entry, check in zip(payload.get("checks", []), checks, strict=False):
         if getattr(check, "rule_hits", ()):
             entry["policy_attribution"] = attribution_rows(check, origins)
+
+
+# -- unmanaged_files authorship (#7091, #7210) ----------------------------------
+# The policy layer whose action an unmanaged-files rule carries, for the rule and
+# each ancestor floor (#7084), is written only here and kept through the policy cache.
+
+
+def with_floors(rule: UnmanagedFilesPolicy, floors: tuple) -> UnmanagedFilesPolicy:
+    """A copy of *rule* carrying the ancestor floor chain (#7084); the one writer."""
+    copy = replace(rule)
+    if floors:
+        object.__setattr__(copy, "floors", tuple(floors))
+    if rule.origin:
+        object.__setattr__(copy, "origin", rule.origin)
+    return copy
+
+
+def with_origin(rule: UnmanagedFilesPolicy, origin: str | None) -> UnmanagedFilesPolicy:
+    """A copy of *rule* naming the policy layer that set its action (#7091); the one writer."""
+    copy = with_floors(rule, rule.floors)
+    if origin:
+        object.__setattr__(copy, "origin", origin)
+    return copy
+
+
+def floors_to_cache(policy: ApmPolicy) -> list[dict]:
+    """The unmanaged-files floor chain (#7084) as the cache sidecar records it."""
+    return [
+        {
+            "action": f.action,
+            "directories": list(f.directories or ()),
+            "exclude": f.exclude,
+            **({"source": f.origin} if f.origin else {}),
+        }
+        for f in policy.unmanaged_files.floors
+    ]
+
+
+def with_cached_floors(policy: ApmPolicy, raw: object) -> ApmPolicy:
+    """Restore the floor chain a cached merged policy was written with (#7084)."""
+    if not isinstance(raw, list) or not raw:
+        return policy
+    floors = tuple(
+        with_origin(
+            UnmanagedFilesPolicy(
+                action=entry.get("action"),
+                directories=tuple(entry.get("directories") or ()),
+                exclude=None if entry.get("exclude") is None else tuple(entry["exclude"]),
+            ),
+            entry.get("source") if isinstance(entry.get("source"), str) else None,
+        )
+        for entry in raw
+        if isinstance(entry, dict)
+    )
+    return _with_unmanaged(policy, with_floors(policy.unmanaged_files, floors))
+
+
+def _with_unmanaged(policy: ApmPolicy, rule: UnmanagedFilesPolicy) -> ApmPolicy:
+    """A copy of *policy* with *rule*, keeping the contract the parser recorded on it."""
+    from .parser import policy_schema_pin, policy_schema_required, with_policy_contract
+
+    copy = replace(policy, unmanaged_files=rule)
+    return with_policy_contract(copy, policy_schema_pin(policy), policy_schema_required(policy))
+
+
+def unmanaged_to_cache(policy: ApmPolicy) -> dict[str, Any]:
+    """The cache sidecar fields for the unmanaged-files rule: its floors and the layer
+    that set its own action, so a cached chain names it as a fresh one does (#7210)."""
+    fields: dict[str, Any] = {}
+    if floors := floors_to_cache(policy):
+        fields["unmanaged_floors"] = floors
+    if origin := policy.unmanaged_files.origin:
+        fields["unmanaged_origin"] = origin
+    return fields
+
+
+def with_cached_unmanaged(policy: ApmPolicy, meta: Mapping[str, Any]) -> ApmPolicy:
+    """Restore what :func:`unmanaged_to_cache` recorded. An entry written before the
+    origin was kept names no policy, never a guessed one (#7210)."""
+    policy = with_cached_floors(policy, meta.get("unmanaged_floors"))
+    origin = meta.get("unmanaged_origin")
+    if not isinstance(origin, str) or not origin:
+        return policy
+    return _with_unmanaged(policy, with_origin(policy.unmanaged_files, origin))
