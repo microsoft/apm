@@ -153,9 +153,9 @@ _SENSITIVE_MCP_KEY_SUBSTRINGS: tuple[str, ...] = (
 # ``ENV=secret`` prefixes, ``Authorization: Bearer ...`` headers, and bare
 # provider tokens passed as positional args. Each surviving string is scrubbed
 # against all of these so a positional or split secret cannot slip through.
-# A value runs to the next space, except that a ``${{ ... }}`` expression, which may
-# hold spaces, is taken whole with anything joined after it.
-_VALUE = r"(\$\{\{[^}]*\}\}\S*|\S+)"
+# A value runs to the next space. A ``${{ ... }}`` expression may hold spaces, so its
+# value runs to the end of the string: kept only when it is exactly one pure reference.
+_VALUE = r"(\$\{\{[^}]*\}\}.*|\S+)"
 _INLINE_SECRET_ARG_RE = re.compile(
     r"(--?[\w.-]*(?:token|secret|password|credential|apikey|key)[\w.-]*=)" + _VALUE,
     re.IGNORECASE,
@@ -222,7 +222,7 @@ def _is_sensitive_mcp_key(key: str) -> bool:
 
 def _redact_unless_reference(match: re.Match[str]) -> str:
     """A flag's or assignment's value, redacted unless it is a pure ``${VAR}`` reference."""
-    if is_pure_reference(match.group(2)):
+    if is_pure_reference(match.group(2).rstrip()):
         return match.group(0)
     return f"{match.group(1)}{_REDACTED}"
 

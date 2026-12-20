@@ -591,15 +591,35 @@ class TestPureReferencesSurvivePack:
             ),
             pytest.param(
                 {
-                    "command": "MY_TOKEN=${{ secrets.MY_TOKEN }} npx srv",
-                    "args": ["--token=${{ secrets.MY_TOKEN }}", "--key ${{ secrets.MY_KEY }}"],
+                    "command": "node",
+                    "args": [
+                        "--token=${{ secrets.MY_TOKEN }}",
+                        "--key ${{ secrets.MY_KEY }}",
+                        "TOKEN=${{ secrets.X }}",
+                    ],
                 },
                 {
-                    "command": "MY_TOKEN=${{ secrets.MY_TOKEN }} npx srv",
-                    "args": ["--token=${{ secrets.MY_TOKEN }}", "--key ${{ secrets.MY_KEY }}"],
+                    "command": "node",
+                    "args": [
+                        "--token=${{ secrets.MY_TOKEN }}",
+                        "--key ${{ secrets.MY_KEY }}",
+                        "TOKEN=${{ secrets.X }}",
+                    ],
                 },
                 [],
                 id="expression-in-flag-and-assignment-values",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["--token=${{ secrets.X }} plainsecret"]},
+                {"command": "node", "args": [f"--token={_SENTINEL}"]},
+                ["srv.args[0]"],
+                id="expression-then-literal-word-withheld-whole",
+            ),
+            pytest.param(
+                {"command": "node", "args": ["TOKEN=${{ secrets.X }}abc"]},
+                {"command": "node", "args": [f"TOKEN={_SENTINEL}"]},
+                ["srv.args[0]"],
+                id="assignment-expression-joined-to-literal",
             ),
             pytest.param(
                 {"command": "node", "args": ["--token=${{ secrets.MY_TOKEN }}-literal42"]},
