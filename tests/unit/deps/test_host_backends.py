@@ -257,6 +257,13 @@ class TestADOBackend:
         assert parsed.port == 2222
         assert parsed.path == "/myorg/myproj/_git/myrepo"
 
+    def test_ssh_url_for_a_visualstudio_com_org_uses_the_services_endpoint(self):
+        """A <org>.visualstudio.com dependency over SSH clones from ssh.dev.azure.com, as
+        Azure documents for the same organization's dev.azure.com URL (#7288)."""
+        backend = ADOBackend(host_info=_info("contoso.visualstudio.com", "ado"))
+        url = backend.build_clone_ssh_url(self._ado_dep(host="contoso.visualstudio.com"))
+        assert url == "git@ssh.dev.azure.com:v3/myorg/myproj/myrepo"
+
     def test_http_clone_rejected(self):
         backend = ADOBackend(host_info=_info("dev.azure.com", "ado"))
         with pytest.raises(ValueError, match="Azure DevOps does not support plain HTTP"):
