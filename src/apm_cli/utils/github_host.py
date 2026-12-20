@@ -840,7 +840,9 @@ def build_ado_ssh_url(
     name = (host or "ssh.dev.azure.com").lower()
     if name in {"dev.azure.com", "ssh.dev.azure.com"} or name.endswith(".visualstudio.com"):
         return f"git@ssh.dev.azure.com:v3/{org}/{quoted_project}/{repo}"
-    netloc = f"{host}:{port}" if port else host
+    from apm_cli.core.host_providers import url_authority
+
+    netloc = url_authority(host, port)
     return f"ssh://git@{netloc}/{org}/{quoted_project}/_git/{repo}"
 
 
