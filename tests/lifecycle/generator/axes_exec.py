@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -292,6 +293,27 @@ def _without_generated_at(trees: Mapping[str, Mapping[str, bytes]]) -> dict[str,
     return out
 
 
+# Caches a converged rerun may add without changing durable state (QL G2/G3,
+# 20 Dec), exempt from the I2 rerun comparison only:
+# - the install verdict record and its key in the APM home (#4977,
+#   src/apm_cli/install/verdict_record.py RECORDS_DIR/KEY_FILE); the lifecycle
+#   oracles exempt the same store (tests/lifecycle/oracles.py _VERDICT_STORE);
+# - the deploy store's package records (src/apm_cli/cache/deploy_store.py
+#   RECORDS_DIR; docs/src/content/docs/reference/cli/cache.md, "Deploy store").
+_I2_BOOKKEEPING = re.compile(
+    r"home:\.apm/(?:verdict\.key|verdicts/[0-9a-f]+\.json)"
+    r"|cache:deploy_v1/records/[0-9a-f]{2}/[0-9a-f]{64}\.json"
+)
+
+
+def i2_drift(
+    settled: Mapping[str, Mapping[str, bytes]], again: Mapping[str, Mapping[str, bytes]]
+) -> list[str]:
+    """I2: what a converged rerun changed, outside the lock timestamp and the caches."""
+    changes = _tree_diff(_without_generated_at(settled), _without_generated_at(again))
+    return [c for c in changes if not _I2_BOOKKEEPING.fullmatch(c.rsplit(" ", 1)[0])]
+
+
 def check_d1(ctx: AxContext) -> list[str]:
     """D1: exit 0 never leaves a remote lock entry without ``resolved_commit``."""
     if not ctx.lockfile.is_file():
@@ -459,9 +481,7 @@ def execute(
         outcome.asserted.append(f"I2 rerun no-op ({' '.join(rerun)})")
         if again.returncode != 0:
             outcome.problems.append(f"I2 rerun exited {again.returncode}: {again.stderr[-400:]}")
-        drift = _tree_diff(
-            _without_generated_at(settled), _without_generated_at(_trees(ctx, roots))
-        )
+        drift = i2_drift(settled, _trees(ctx, roots))
         if drift:
             outcome.problems.append("I2 rerun changed state: " + ", ".join(drift[:20]))
     for name, _, check in worlds:

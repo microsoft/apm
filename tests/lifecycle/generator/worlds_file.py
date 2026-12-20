@@ -108,6 +108,21 @@ def user_scope_compiles_root(target: str) -> bool:
     return family in roots and family not in _native_only_families() and family != "claude"
 
 
+def _dedup_rules_dir(target: str) -> str | None:
+    """The native rules folder TGT keeps instructions in instead of the root file.
+
+    QL G4 (#1984): antigravity reads .agents/rules, so compile dedups the deployed
+    instructions out of AGENTS.md (src/apm_cli/core/target_detection.py
+    get_dedup_rules_dir). Older code refs without the helper dedup nothing.
+    """
+    try:
+        from apm_cli.core.target_detection import get_dedup_rules_dir
+    except ImportError:
+        return None
+    found = get_dedup_rules_dir(target)
+    return None if found is None else found[0]
+
+
 def _native_only_families() -> frozenset[str]:
     # Older code refs (lane heads, baselines) predate the native-only set; the
     # copilot family has never written a root context there either.
@@ -235,6 +250,11 @@ def _prov_expect(cell: Mapping[str, str]) -> Expected:
 
 
 def _link_expect(kind: str, scope: str, phase: str, base: Expected) -> Expected:
+    if kind == "compile" and scope == "user":
+        # QL G7: since aaae9777e0 (#5598) a -g write through a link the user owns at
+        # or below a harness root lands in the link's target, the link kept
+        # (docs/src/content/docs/reference/cli/install.md, "Dotfiles-managed links").
+        return Expected(None, 0, "compile-link-write-through", ruling="R104/#5598")
     if kind == "compile":
         return Expected(None, 0, "compile-retains-link-named", ruling="R106-6(i)")
     if kind == "cache":
@@ -277,8 +297,27 @@ def _cache_expect(phase: str) -> Expected:
     )
 
 
+def _unowned_cleanup_obstacle(cell: Mapping[str, str]) -> bool:
+    """QL G5: PROV=none on a write OP uninstalls first (_shape_provenance), which drops
+    the lock entry and, for a per-file hook target, the hook file; the obstacle planted
+    there is then the user's (``FileWorld.squatter``), and the cleanup ships no hook
+    to that path, so nothing is refused (P-LAW-ownership.preserve_unowned)."""
+    return (
+        cell["OP"] in WRITE_OPS
+        and cell["PHASE"] == "cleanup"
+        and cell["PROV"] == "none"
+        and cell["FTYPE"] != "regular"
+        and obstacle_kind(cell["PHASE"], cell["OP"]) == "hook"
+        and not merged_config(cell["TGT"])
+    )
+
+
 def expect(cell: Mapping[str, str]) -> Expected:
     """The ruled outcome of one AX row's file part."""
+    if _unowned_cleanup_obstacle(cell):
+        return Expected(
+            None, 0, "cleanup-keeps-unowned-obstacle", ruling="P-LAW-ownership.preserve_unowned"
+        )
     base = _prov_expect(cell)
     if base.ruling in ("R132r-a", "R132r-b", "R133", BUNDLE_KEPT_RULING):
         # The sidecar ruling decides the hook outcome; an obstacle that refuses
@@ -335,6 +374,11 @@ def not_applicable(cell: Mapping[str, str]) -> str | None:
         return f"{target} deploys instructions natively; compile writes no root context"
     if op == "compile" and cell["SCOPE"] == "user" and not user_scope_compiles_root(target):
         return f"apm compile -g writes no root context file for {target}"
+    if op == "compile" and cell["SCOPE"] != "user" and _dedup_rules_dir(target) is not None:
+        return (
+            f"{target} keeps instructions in {_dedup_rules_dir(target)} (#1984); "
+            "compile writes none to the root context file"
+        )
     if cell["SCOPE"] == "user" and not user_scope_deploys_hooks(target):
         return None
     if merged_config(target):
@@ -807,7 +851,15 @@ def _is_mine(world: FileWorld, effective: Expected | None) -> bool:
     """True when the outcome that applied is this file part's own expectation."""
     if effective is None:
         return True
-    return effective == world.expected or effective in world.expected.alt
+    if effective == world.expected or effective in world.expected.alt:
+        return True
+    # QL G8: merge() collapses an all-success row to a bare Expected(), dropping this
+    # part's ruling; a success this part also expected is still its own outcome.
+    return (
+        effective == Expected()
+        and world.expected.exit == 0
+        and world.expected.ruling == BUNDLE_KEPT_RULING
+    )
 
 
 # Failures of the network dependency that stop a command before it reaches the
@@ -817,7 +869,9 @@ _NETWORK_FAILURE = re.compile(
     r"Failed to clone|Failed to download|Invalid Git host|GITHUB_HOST is set to"
     r"|CONNECT tunnel failed|Connection reset|kex_exchange_identification"
     r"|returned error: \d{3}|HTTP \d{3}|Authentication failed|throttle"
-    r"|has no resolved commit|rev-parse",
+    r"|has no resolved commit|rev-parse"
+    # #5620 (src/apm_cli/deps/git_remote_ops.py not_git_endpoint_message)
+    r"|returned no commits for|returned no Git refs for",
     re.IGNORECASE,
 )
 
@@ -876,7 +930,11 @@ def _check_obstacle(world: FileWorld, result, effective: Expected | None) -> lis
         return problems
     if refused_here and not _names_a_cause(world, result):
         problems.append(f"refusal does not name {path.name}")
-    if world.kind == "compile" and result.returncode == 0 and ftype != "read-only":
+    if world.kind == "compile" and "write-through" in world.expected.verdict:
+        landed = _read_regular(world.link_target) if world.link_target is not None else None
+        if result.returncode == 0 and (landed is None or f"{INSTR_MARK}-v2".encode() not in landed):
+            problems.append(f"R104/#5598: compile -g did not write through {path.name}")
+    elif world.kind == "compile" and result.returncode == 0 and ftype != "read-only":
         if not _warn_lines(result, path.name):
             problems.append(f"compile retained {path.name} silently (R106-6)")
     return problems
