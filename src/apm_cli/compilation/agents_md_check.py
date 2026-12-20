@@ -108,24 +108,34 @@ def agents_md_drift(project_root: Path, targets: Iterable[object]) -> list[Drift
     return drifts
 
 
-def _single_file_compiled(project_root: Path, compile_target: object, drifts: list[Drift]) -> bool:
-    """Whether every stale AGENTS.md holds what a single-file compile writes (#7230).
+def _single_file_root(project_root: Path, compile_target: object, drifts: list[Drift]) -> bool:
+    """Whether the stale root AGENTS.md holds exactly what a single-file compile writes (#7230).
 
-    cost: one more dry-run compile, only when a drift is found.
+    Keyed on the root alone: a stale nested AGENTS.md stays its own drift line and
+    never vetoes the root. cost: one more dry-run compile, only when a drift is found.
     """
     try:
         planned = _planned_agents_md(project_root, compile_target, single_agents=True)
     except RuntimeError:
         return False
-    for drift in drifts:
-        single = planned.get(drift.path)
+    stale = {drift.path for drift in drifts}
+    for path, single in planned.items():  # a single-file plan holds the root alone
+        if path not in stale:
+            continue
         try:
-            on_disk = drift.path.read_bytes().decode("utf-8")
+            on_disk = path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return False
-        if single is None or _normalized(on_disk) != _normalized(single):
-            return False
-    return True
+        return _normalized(on_disk) == _normalized(single)
+    return False
+
+
+def _policy_allows_single_file(policy: object | None) -> bool:
+    """Whether the effective policy leaves ``compilation.strategy: single-file`` compliant."""
+    if policy is None or getattr(policy, "enforcement", "block") == "off":
+        return True
+    enforced = policy.compilation.strategy.enforce  # type: ignore[attr-defined]
+    return not enforced or enforced == "single-file"
 
 
 # #7230: 'apm compile' would replace a single-file AGENTS.md; the setting keeps it.
@@ -154,9 +164,12 @@ def drift_messages(project_root: Path, drifts: list[Drift]) -> list[str]:
     return [f"{_relative(project_root, d.path)} is out of date" for d in drifts]
 
 
-def agents_md_check(project_root: Path, targets: Iterable[object]):
+def agents_md_check(project_root: Path, targets: Iterable[object], *, policy: object | None = None):
     """``apm audit --ci``'s ``agents-md-current`` result, or ``None`` when no team
-    target reads AGENTS.md. Judges only APM-owned content (see the module docstring)."""
+    target reads AGENTS.md. Judges only APM-owned content (see the module docstring).
+
+    *policy* is the effective org policy: the single-file setting is offered only
+    when it leaves that setting compliant (#7230)."""
     from ..policy.models import CheckResult
 
     if team_compile_target(project_root, targets) is None:
@@ -175,7 +188,9 @@ def agents_md_check(project_root: Path, targets: Iterable[object]):
             name="agents-md-current", passed=True, message="APM-owned AGENTS.md content is current"
         )
     compile_target = team_compile_target(project_root, targets)
-    if _single_file_compiled(project_root, compile_target, drifts):
+    if _policy_allows_single_file(policy) and _single_file_root(
+        project_root, compile_target, drifts
+    ):
         return CheckResult(
             name="agents-md-current",
             passed=False,
@@ -191,7 +206,7 @@ def agents_md_check(project_root: Path, targets: Iterable[object]):
     )
 
 
-def append_agents_md_check(result, project_root: Path) -> None:
+def append_agents_md_check(result, project_root: Path, *, policy: object | None = None) -> None:
     """Add ``agents-md-current`` to an ``apm audit --ci`` result (project scope only).
 
     Called by ``apm audit --ci`` alone, never by install's own baseline checks, so
@@ -205,5 +220,5 @@ def append_agents_md_check(result, project_root: Path) -> None:
     except Exception:
         return  # an unreadable lock is lockfile-exists' finding
     _root, user_scope, targets = resolve_audit_scope(project_root, lock)
-    if not user_scope and (check := agents_md_check(project_root, targets)) is not None:
+    if not user_scope and (check := agents_md_check(project_root, targets, policy=policy)) is not None:
         result.checks.append(check)

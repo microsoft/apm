@@ -41,7 +41,8 @@ def manifest_missing_check(project_root: Path, *, ci_mode: bool) -> CheckResult 
         or (project_root / LOCKFILE_NAME).exists()
         or (project_root / LEGACY_LOCKFILE_NAME).exists()
     )
-    if artifacts and _is_home(project_root):
+    if (artifacts or ci_mode) and _is_home(project_root):
+        # In CI whatever HOME holds: APM_HOME may keep the user state elsewhere.
         return CheckResult(
             name="manifest-missing",
             passed=not ci_mode,

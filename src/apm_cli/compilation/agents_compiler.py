@@ -853,8 +853,13 @@ class AgentsCompiler:
         if not write_blocked and written and output_file.name == "AGENTS.md":
             self._agents_md_outputs.add(output_file)
             if config.dry_run:
+                from .injector import ConstitutionInjector  # the CLI's final bytes (#7230)
+
+                final = ConstitutionInjector(str(self.base_dir)).inject(
+                    content, with_constitution=config.with_constitution, output_path=output_file
+                )[0]
                 self.planned_agents_md[output_file] = self._prepare_output_content_with_config(
-                    output_path, content, config
+                    output_path, final, config
                 )
             if not config.dry_run and self._claude_consumes_agents_md:
                 record_compiled_instructions(
