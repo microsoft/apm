@@ -109,6 +109,8 @@ class _World:
         """The user's own config with their own server ``mine``; return it and its bytes."""
         relative, key = _USER_WIDE[target]
         path = self.home / relative
+        if target == "hermes" and self.env.get("HERMES_HOME"):
+            path = Path(self.env["HERMES_HOME"]) / "config.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(_dump(target, {key: {"mine": {"command": "mine"}}}), encoding="utf-8")
         return path, path.read_bytes()
@@ -163,6 +165,9 @@ def test_the_apm_yml_route_names_the_user_wide_config(
 ) -> None:
     """The same line, without the bundle remedy, for a server declared in apm.yml."""
     world = _World(tmp_path, apm_binary_path)
+    if target == "hermes":
+        # A relocated Hermes home: the line names the file Hermes reads, not ~/.hermes.
+        world.env["HERMES_HOME"] = str(tmp_path / "hermes-home")
     self_config, _original = world.seed_user_config(target)
     world.manifest(world.consumer, "consumer", [target], [{**_SERVER, "args": ["--stdio"]}])
 

@@ -195,7 +195,7 @@ def journal_mcp_writes(
         if not user_scope:
             from apm_cli.install.mcp.user_wide_notice import user_wide_notice
 
-            written = ((runtime, name) for runtime, name, _hash, _info in writes)
+            written = ((runtime, name, info) for runtime, name, _hash, info in writes)
             if notice := user_wide_notice(written, Path(project_root), bundle=bundle):
                 logger.warning(notice)
 

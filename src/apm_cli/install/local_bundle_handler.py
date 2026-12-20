@@ -33,7 +33,7 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
-from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
+from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
 from .transaction_journal import deploy_put_back_on_failure
 
@@ -331,7 +331,9 @@ def install_local_bundle(  # noqa: PLR0913
             logger.dry_run_notice(
                 f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
             )
-            _list_dry_run(
+            from .local_bundle_paths import list_dry_run
+
+            list_dry_run(
                 logger,
                 (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
                 home=project_root,
@@ -806,16 +808,6 @@ def _bootstrap_project_manifest(logger) -> None:
     project_name = resolve_bootstrap_project_name(manifest_path.parent.name)
     write_minimal_manifest(bootstrap_config(project_name), target_path=manifest_path)
     logger.success(f"Created {APM_YML_FILENAME}")
-
-
-def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp=()) -> None:
-    """IM5 file list, in default mode too; -g legacy skills (#6254); user-wide MCP (#7323)."""
-    for path in dict.fromkeys(paths):
-        logger.tree_item(path)
-    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
-    from apm_cli.install.mcp.user_wide_notice import preview_user_wide_mcp
-
-    preview_user_wide_mcp(logger, *(mcp or ((), ())), home)
 
 
 def _bundle_lock_root(user_scope: bool) -> Path:

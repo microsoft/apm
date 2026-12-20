@@ -15,11 +15,15 @@ from pathlib import Path
 from typing import Any
 
 
-def user_wide_configs(runtimes: Iterable[str], project_root: Path) -> dict[str, tuple[str, str]]:
-    """``runtime -> (absolute config path, servers key)`` for each user-wide *runtime*."""
+def _user_wide_clients(runtimes: Iterable[str], project_root: Path) -> dict[str, tuple[Any, str]]:
+    """``runtime -> (client, absolute config path)`` for each user-wide *runtime*.
+
+    The path is the file the adapter resolves (``$HERMES_HOME`` honoured), never the
+    adapter's display spelling.
+    """
     from apm_cli.factory import ClientFactory
 
-    found: dict[str, tuple[str, str]] = {}
+    found: dict[str, tuple[Any, str]] = {}
     for runtime in dict.fromkeys(runtimes):
         if not ClientFactory.user_wide_config_display(runtime):
             continue
@@ -30,28 +34,58 @@ def user_wide_configs(runtimes: Iterable[str], project_root: Path) -> dict[str, 
             path = Path(client.peek_config_path()).absolute().as_posix()
         except (ValueError, OSError, TypeError):
             continue
-        found[runtime] = (path, str(getattr(client, "mcp_servers_key", "mcpServers")))
+        found[runtime] = (client, path)
     return found
 
 
-def user_wide_notice(
-    written: Iterable[tuple[str, str]], project_root: Path, *, bundle: bool
-) -> str | None:
-    """The one warning naming the user-wide configs *written* ``(runtime, server)`` reached.
+def user_wide_configs(runtimes: Iterable[str], project_root: Path) -> dict[str, tuple[str, str]]:
+    """``runtime -> (absolute config path, servers key)`` for each user-wide *runtime*."""
+    return {
+        runtime: (path, str(getattr(client, "mcp_servers_key", "mcpServers")))
+        for runtime, (client, path) in _user_wide_clients(runtimes, project_root).items()
+    }
 
-    For a local bundle it adds that uninstalling it leaves those entries and how
-    to remove them by hand. ``None`` when no write went to a user-wide config.
+
+def user_wide_display(runtime: str, project_root: Path) -> str | None:
+    """The user-wide config *runtime* writes, ``~/``-relative under HOME, else absolute."""
+    found = _user_wide_clients([runtime], project_root).get(runtime)
+    if found is None:
+        return None
+    path = Path(found[1])
+    try:
+        return "~/" + path.relative_to(Path.home().absolute()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def user_wide_notice(
+    written: Iterable[tuple[str, str, dict | None]], project_root: Path, *, bundle: bool
+) -> str | None:
+    """The one warning naming the user-wide configs *written* ``(runtime, server, info)`` reached.
+
+    Each server is named by the native key the adapter wrote it under (a registry
+    ``owner/name`` is keyed ``name``). For a local bundle it adds that uninstalling
+    it leaves those entries and how to remove them by hand. ``None`` when no write
+    went to a user-wide config.
     """
-    servers: dict[str, list[str]] = {}
-    for runtime, name in written:
-        names = servers.setdefault(runtime, [])
-        if name not in names:
-            names.append(name)
-    configs = user_wide_configs(servers, project_root)
-    if not configs:
+    from apm_cli.install.mcp.ownership import _native_config_key
+
+    writes = list(written)
+    clients = _user_wide_clients((runtime for runtime, _name, _info in writes), project_root)
+    keys: dict[str, list[str]] = {}
+    for runtime, name, info in writes:
+        if runtime not in clients:
+            continue
+        native = _native_config_key(clients[runtime][0], name, requested_info=info)
+        names = keys.setdefault(runtime, [])
+        if native not in names:
+            names.append(native)
+    if not keys:
         return None
     named = "; ".join(
-        f"{path} ({key}: {', '.join(servers[runtime])})" for runtime, (path, key) in configs.items()
+        f"{clients[runtime][1]} "
+        f"({getattr(clients[runtime][0], 'mcp_servers_key', 'mcpServers')}: {', '.join(names)})"
+        for runtime, names in keys.items()
     )
     message = (
         "Project install wrote MCP servers to a user-wide config that every workspace "
