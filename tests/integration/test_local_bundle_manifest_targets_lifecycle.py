@@ -289,6 +289,7 @@ def test_a_declared_bundle_not_yet_approved_installs_as_on_1_0_0_then_converges(
         else True
     )
     assert (project / "apm.yml").read_bytes() == manifest
+    world.apm("audit", "--ci")
 
     world.apm("approve", "--all")
     world.apm("install")

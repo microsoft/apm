@@ -32,7 +32,7 @@ def route_bundle(
     if bundle_info is None or alias:
         return bundle_info, False
     targets = declared_route_targets(bundle_info, path, target=target, global_=global_)
-    if targets is None:
+    if targets is None or not _admitted_or_declared(bundle_info, path, global_, params):
         return bundle_info, False
     clean_up_on_exit(ctx, bundle_info)
     _refuse_unloadable(bundle_info, path, targets, global_)
@@ -184,6 +184,51 @@ def _refuse_owned_servers(
         bundle_info.package_id,
         declared=declared,
     )
+
+
+def _admitted_or_declared(bundle_info: Any, path: Path, global_: bool, params: Any) -> bool:
+    """Whether ``apm install <bundle>`` takes the declared route: the scope already
+    declares this path, or the bundle's native plugin would run now.
+
+    A plugin the executables gate would hold installs as on 1.0.0 instead, by the
+    local-bundle route, which declares nothing; once its exact content is approved
+    (the key that route prints), installing it again declares it natively. The
+    verdict is the native plugin's own (:func:`admit_native_plugin`), read-only.
+    """
+    from ..core.scope import InstallScope, get_apm_dir, get_deploy_root, get_manifest_path
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..security.trust import admit_native_plugin
+    from .exec_gate import discovered_exec_policy, trust_context_for_policy
+    from .local_bundle_handler import bundle_content_key
+
+    scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    lock_dir = get_apm_dir(scope)
+    lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    here = path.resolve()
+    if lockfile is not None and any(
+        dep.source == "local" and dep.local_path and _resolved(dep.local_path, lock_dir) == here
+        for dep in lockfile.dependencies.values()
+    ):
+        return True
+    try:
+        policy = None if params.get("no_policy") else discovered_exec_policy(get_deploy_root(scope))
+        trust = trust_context_for_policy(get_manifest_path(scope), policy)
+    except Exception:
+        return True  # the declared route's own preflight reports an unreadable policy
+    keys = (bundle_content_key(bundle_info), *_path_keys(path))
+    return admit_native_plugin(trust, keys, Path(bundle_info.source_dir)).allowed
+
+
+def _path_keys(path: Path) -> tuple[str, ...]:
+    """The approval key the declared route gives this path's dependency, if it parses."""
+    from ..models.apm_package import DependencyReference
+    from ..security.executables import dependency_approval_key
+
+    (spelled,) = declared_package((str(path),), True)
+    try:
+        return (dependency_approval_key(DependencyReference.parse(spelled)),)
+    except (ValueError, TypeError):
+        return ()
 
 
 def _resolved(spelled: str, lock_dir: Path) -> Path:

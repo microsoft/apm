@@ -70,11 +70,9 @@ def check_executable_approval(
     # identity. Package manifest metadata is display-only and must not become
     # an alternate security principal.
     pkg_key = resolve_package_key(package_info, package_name)
-    candidate_keys = [pkg_key]
-
-    name_blind = pkg_key.split("#", 1)[0]
-    if name_blind not in candidate_keys:
-        candidate_keys.append(name_blind)
+    candidate_keys = list(
+        package_trust_keys(package_info, package_name, getattr(ctx, "project_root", None))
+    )
 
     from apm_cli.security.trust import hooks_package_admissible
 
@@ -730,6 +728,32 @@ def lock_exec_decisions_stale(
         first_only=True,
     )
     return indeterminate or bool(stale)
+
+
+def package_trust_keys(
+    package_info: Any, package_name: str, project_root: Path | None
+) -> tuple[str, ...]:
+    """Every key an approval of *package_info* may sit under, most specific first.
+
+    The dependency's own key and its version-blind form; for a declared local
+    ``apm pack`` bundle also the exact-content key the local-bundle route records
+    and ``apm approve --pending`` prints, so one approval holds whichever route
+    installs the same bytes. Each type still needs its own grant.
+    """
+    pkg_key = resolve_package_key(package_info, package_name)
+    keys = (pkg_key, pkg_key.split("#", 1)[0], *_local_bundle_keys(package_info, project_root))
+    return tuple(dict.fromkeys(keys))
+
+
+def _local_bundle_keys(package_info: Any, project_root: Path | None) -> tuple[str, ...]:
+    """The exact-content key of a declared local packed bundle, else ``()``."""
+    from apm_cli.claude_plugins.admission import is_local_source
+    from apm_cli.install.local_bundle_handler import declared_bundle_content_keys
+
+    reference = getattr(package_info, "dependency_ref", None)
+    if reference is None or not is_local_source(package_info):
+        return ()
+    return declared_bundle_content_keys(reference.local_path, project_root)
 
 
 def resolve_package_key(package_info: Any, package_name: str) -> str:

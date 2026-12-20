@@ -700,10 +700,36 @@ def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool) -
 
 def _bundle_approval_key(bundle_info, allow_executables) -> str | None:
     """The exact-content approval key, or None when the gate admits everything."""
-    from ..security.executables import exec_map_authorizes_all, local_bundle_approval_key
+    from ..security.executables import exec_map_authorizes_all
 
     if exec_map_authorizes_all(allow_executables):
         return None
+    return bundle_content_key(bundle_info)
+
+
+def declared_bundle_content_keys(local_path: str | None, project_root: Any) -> tuple[str, ...]:
+    """The exact-content key of the local ``apm pack`` bundle a declared *local_path*
+    names (relative to *project_root*), else ``()``: the key the local-bundle route
+    records and ``apm approve --pending`` prints for the same bytes."""
+    if not local_path or project_root is None:
+        return ()
+    from ..agent_plugins.errors import AgentPluginError
+    from ..bundle.local_bundle import detect_local_bundle
+    from .local_archive_source import local_source_root
+
+    try:
+        source = local_source_root((Path(project_root) / local_path).resolve())
+        info = detect_local_bundle(source) if source.is_dir() else None
+        return (bundle_content_key(info),) if info is not None else ()
+    except (OSError, ValueError, RuntimeError, AgentPluginError):
+        return ()
+
+
+def bundle_content_key(bundle_info) -> str:
+    """The key ``apm approve`` grants a local bundle by: its package, version and a
+    digest of every deployable byte, so the grant holds for these exact bytes only."""
+    from ..security.executables import local_bundle_approval_key
+
     return local_bundle_approval_key(
         bundle_info.package_id,
         str(bundle_info.plugin_json.get("version") or ""),
@@ -735,6 +761,7 @@ def _stage_bundle_executables(
     from .local_bundle_paths import declared_bundle_exec_types
 
     declared = declared_bundle_exec_types(bundle_info, *service_deps, create_config=create_config)
+    declared = (*declared, *(t for t in _native_exec_types(bundle_info) if t not in declared))
     return BundleRecordStage(
         scope_dir,
         slug,
@@ -742,6 +769,17 @@ def _stage_bundle_executables(
         tuple(declared) if approval_key else (),
         policy_subjects if approval_key else None,
     )
+
+
+def _native_exec_types(bundle_info) -> tuple[str, ...]:
+    """Every executable class the Claude plugin a bundle carries makes live, a server
+    this route skips included: the record lists them, so the key ``apm approve
+    --pending`` prints covers what the native plugin of the same bytes runs."""
+    if bundle_info.source_dir is None or bundle_info.format != BundleFormat.CLAUDE_PLUGIN.value:
+        return ()
+    from ..security.trust import native_plugin_exec_types
+
+    return native_plugin_exec_types(Path(bundle_info.source_dir))
 
 
 def _bundle_owner_key(bundle_info) -> str:

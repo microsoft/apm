@@ -413,6 +413,15 @@ class LSPIntegrator:
 
                         owner = locked_dependency.get_unique_key()
                         approval_keys = locked_dependency_approval_keys(locked_dependency)
+                        if locked_dependency.source == "local" and locked_dependency.depth == 1:
+                            from apm_cli.install.local_bundle_handler import (
+                                declared_bundle_content_keys,
+                            )
+
+                            approval_keys += declared_bundle_content_keys(
+                                locked_dependency.local_path,
+                                None if lock_path is None else Path(lock_path).parent,
+                            )
                         native_runtimes = native_service_runtimes(
                             owner, locked_dependency, claude_native_keys
                         )
