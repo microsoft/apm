@@ -1,0 +1,23 @@
+{
+  "issue": 7322,
+  "pr": 7327,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile -g stopped with exit 1 when a user-scope root context file such as ~/.cursor/AGENTS.md was a link that loops: the containment check refused it as an error, and on Python 3.12 naming it re-followed the loop and raised a raw 'Symlink loop from ...'. A dangling link was written through (its missing target created) or refused as outside the root. The user-root owner (compilation/user_root_context._contained_root) now keeps a root link that resolves nowhere as skipped-symlink, so compile -g names it in the existing kept-link warning, compiles every other root and exits 0; the CLI names such a link as itself instead of following it.",
+  "failure_modes": [
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_global_unresolved_root_link_lifecycle.py::test_compile_g_keeps_a_root_link_that_resolves_nowhere",
+    "tests/integration/test_compile_global_unresolved_root_link_lifecycle.py::test_compile_g_keeps_a_regular_hand_authored_root",
+    "tests/integration/test_compile_global_unresolved_root_link_lifecycle.py::test_compile_g_writes_a_missing_root",
+    "tests/integration/test_compile_global_unresolved_root_link_lifecycle.py::test_project_compile_keeps_a_looping_agents_md",
+    "tests/integration/test_compile_global_unresolved_root_link_lifecycle.py::test_compile_g_names_a_root_link_into_a_folder_it_cannot_search"
+  ],
+  "why_missed": "The compile -g link cells covered a Claude or Copilot root that is a resolving link (kept unread) and a link that escapes the root (refused); no cell made an agents-family user root (Cursor, Codex) a link that resolves nowhere, so the containment refusal and the display path's re-resolution were never reached with a loop or a missing target (law: APM preserves what it does not own).",
+  "negative_control": "On main da8fda53 the loop cells exit 1 (the error line names the loop) and the dangling cell writes ~/.cursor/missing.md through the link; the regular, missing-root and project-scope controls pass on main and on the fix. Reverting only _contained_root's resolves-nowhere branch re-reds every link_kind cell.; mutation: user_link_policy.resolves_nowhere uses Path.exists() (re-raises EACCES on Python 3.11/3.12) -> test_compile_g_names_a_root_link_into_a_folder_it_cannot_search red (PermissionError traceback, the other roots not compiled)"
+}

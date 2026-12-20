@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -329,14 +328,9 @@ def display_hook_command(text: str) -> str:
     return printable_ascii_text(redact_secrets(redact_embedded_urls(shaped, drop_query=True)))
 
 
-# Mappings whose values APM never prints as written, and a value that is only a
-# reference to one held elsewhere (shown as written).
+# Mappings whose values APM never prints as written; a value that is only a reference
+# to one held elsewhere is shown as written (credential_rendering.PURE_REFERENCE_RE).
 _MASKED_MAPPINGS = frozenset({"env", "environment", "headers", "header"})
-_PURE_REFERENCE_RE = re.compile(
-    r"^(?:\$\{\{\s*[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*\s*\}\}"
-    r"|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
-    r"|\$[A-Za-z_][A-Za-z0-9_]*)$"
-)
 
 
 def display_hook_document(document: object) -> str:
@@ -348,7 +342,7 @@ def display_hook_document(document: object) -> str:
     """
     import json
 
-    from apm_cli.utils.credential_rendering import REDACTED
+    from apm_cli.utils.credential_rendering import REDACTED, is_pure_reference
 
     def shown(value: object, masked: bool = False) -> object:
         if isinstance(value, Mapping):
@@ -363,7 +357,7 @@ def display_hook_document(document: object) -> str:
         if not isinstance(value, str):
             return REDACTED if masked and value is not None else value
         if masked:  # a pure reference names another value; it is shown as written
-            return value.strip() if _PURE_REFERENCE_RE.match(value.strip()) else REDACTED
+            return value.strip() if is_pure_reference(value.strip()) else REDACTED
         return display_hook_command(value)
 
     def argument_words(words: list | tuple) -> list[str]:

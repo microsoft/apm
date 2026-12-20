@@ -1,0 +1,41 @@
+{
+  "issue": 7289,
+  "pr": 7303,
+  "fixed_in": "Unreleased",
+  "summary": "At user scope, with the harness folder setting (CLAUDE_CONFIG_DIR, COPILOT_HOME, CODEX_HOME) naming a link under HOME to a folder outside HOME, apm uninstall -g exited 1 and kept every hook file, script and config entry; with <harness folder>/hooks linked to a dotfiles folder it exited 0 but kept scripts/.../start.sh and its lockfile rows. The cleanup root now accepts the user's own link that still resolves to the stored root, and one resolver (script_row_slug) matches a script row at its recorded or resolved spelling for classification and removal.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "links.scope_policy",
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[symroot-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[linkhooks-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[plain-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[hooks-only-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[symroot-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[linkhooks-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[plain-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[hooks-only-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_never_says_removed_for_a_script_the_user_edited[symroot-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_never_says_removed_for_a_script_the_user_edited[linkhooks-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_never_says_removed_for_a_script_the_user_edited[symroot-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_never_says_removed_for_a_script_the_user_edited[linkhooks-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_harness_outside_the_relocatable_three_uninstalls_as_before",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_row_climbing_out_of_the_scripts_folder_never_removes_a_user_file",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_hooks_link_into_a_package_never_removes_from_the_package",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_claude_and_copilot_sharing_a_root_uninstall_both_bundles_scripts",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[symroot-codex]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[linkhooks-codex]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[plain-codex]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link[hooks-only-codex]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_never_says_removed_for_a_script_the_user_edited[symroot-codex]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_never_says_removed_for_a_script_the_user_edited[linkhooks-codex]"
+  ],
+  "why_missed": "The relocated-root cells (#7229, #7251) used a plain absolute root and the link cells (#5578, D9-7276) a default root or a hooks-only bundle; no cell combined a relocated root with a user link and a bundle shipping scripts/.",
+  "negative_control": "mutation: hook_cleanup_root ignores _users_link_to -> [symroot-*] red (uninstall exits 1, 'could not all be removed'); mutation: script_row_slug drops its resolved fallback -> [linkhooks-*] red (scripts/.../start.sh and its lock rows stay); mutation: script_row_slugs drops its '.'/'..' segment filter -> test_a_row_climbing_out_of_the_scripts_folder_never_removes_a_user_file red (the user's file is deleted); mutation: row_through_user_link drops its package_source_reached check -> test_a_hooks_link_into_a_package_never_removes_from_the_package red; mutation: script_row_slugs keeps the first matching base only -> test_claude_and_copilot_sharing_a_root_uninstall_both_bundles_scripts red (a start.sh stays)"
+}

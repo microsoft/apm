@@ -97,3 +97,22 @@ def unresolved_link_refusal(link: os.PathLike[str] | str) -> str | None:
         f"Refusing to remove through the link {shown}: it resolves nowhere ({why}). Point it "
         "at the directory it named when APM installed through it, then retry."
     )
+
+
+# A link "resolves nowhere" only for these errors: a loop or a missing target (#7322).
+_NOWHERE_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
+
+
+def resolves_nowhere(path: os.PathLike[str] | str) -> bool:
+    """Whether *path* is a link that loops or names a missing target.
+
+    Any other error following it (a target folder without search permission) is
+    not "nowhere": the caller keeps its usual handling, which names that error.
+    """
+    if not os.path.islink(path):
+        return False
+    try:
+        os.stat(path)
+    except OSError as exc:
+        return exc.errno in _NOWHERE_ERRNOS
+    return False
