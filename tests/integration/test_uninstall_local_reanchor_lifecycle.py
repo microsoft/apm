@@ -1561,8 +1561,11 @@ def _strand_the_child_row(world: ReplayWorld, trigger: str) -> None:
     manifest = load_yaml(world.project / "apm.yml")
     manifest["dependencies"]["apm"].append("./vendor/broken")
     dump_yaml(manifest, world.project / "apm.yml")
+    row = _rows(world)["_local/c"]
     world.apm("uninstall", "./vendor/p")
-    assert _rows(world)["_local/c"]["resolved_by"] == "_local/p", _rows(world)["_local/c"]
+    # The incomplete walk proves no new parent, so c's row stays exactly as it was (#7244).
+    assert _rows(world)["_local/c"] == row
+    assert row["resolved_by"] == "_local/p", row
 
 
 @pytest.mark.parametrize("trigger", ["recorded-parent-edited", "unverifiable-declaration"])
