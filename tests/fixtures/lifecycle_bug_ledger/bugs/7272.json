@@ -1,0 +1,18 @@
+{
+  "issue": 7272,
+  "pr": 7287,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --dry-run of a local bundle did not list the MCP configuration files the install writes for the bundle's servers, and its count left out the hook configuration paths it listed. The dry run now plans the server config files with the same helper the unmanaged-files check uses (install/bundle_admission.service_config_files) and lists them, with the hook configs, in a separately counted group (list_bundle_dry_run), so every printed count equals its listed paths and the listing equals the install's write set.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_bundle_dry_run_plan_lifecycle.py::test_a_bundle_dry_run_lists_the_mcp_configuration_the_install_writes",
+    "tests/integration/test_bundle_dry_run_plan_lifecycle.py::test_a_bundle_without_servers_plans_what_it_writes_as_before"
+  ],
+  "why_missed": "The bundle dry-run cells compared the deployed-file count with the real install's file count and checked the hook paths, but none compared the dry run's listed paths with the set of files the real install then wrote, and no bundle in them declared an MCP server (law: the reported outcome matches the state).",
+  "negative_control": "With main bb21d378's CLI the MCP cell fails for every target with a user-scope MCP config (11 derived from KNOWN_TARGETS): the plan lacks the MCP config file. The no-server control passes on main and on the fix. Dropping the service_config_files call from list_bundle_dry_run turns every MCP cell red again; listing the hook configs under the deploy count instead of their own group breaks the count-equals-listed assertion."
+}
