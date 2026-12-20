@@ -73,7 +73,6 @@ from .host_backends import ssh_derived_https_port as _ssh_derived
 from .transport_selection import (
     ProtocolPreference,
     TransportSelector,
-    initial_transport_scheme,
 )
 from .virtual_file import materialize_virtual_file_package
 
@@ -301,22 +300,14 @@ class GitHubPackageDownloader:
         return GitAuthEnvBuilder.subprocess_env_dict(self.git_env)
 
     def _persistent_cache_remote(self, dep_ref: DependencyReference, repository_url: str) -> str:
-        """Return the remote the persistent Git cache contacts for ``dep_ref``.
+        """Return the remote the persistent Git cache keys and contacts for ``dep_ref``.
 
-        An SSH-declared dependency on a non-GitHub, non-ADO host keeps its
-        declared SSH transport so a cold cache never tries HTTPS first (#3513).
-        Every other dependency keeps the canonical ``repository_url``.
+        One owner for every cache reader and writer (``deps/cache_remote.py``).
         """
-        from .host_backends import backend_for
+        from .cache_remote import cache_remote
 
-        if dep_ref.artifactory_prefix or initial_transport_scheme(dep_ref) != "ssh":
-            return repository_url
-        backend = backend_for(dep_ref, self.auth_resolver)
-        # An ssh:// port is never contacted over HTTPS (#7253): such a dep's cache
-        # remote is its SSH URL on every host.
-        if (backend.is_github_family or backend.kind == "ado") and not _ssh_derived(dep_ref):
-            return repository_url
-        return self._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
+        remote = cache_remote(dep_ref, self.auth_resolver)
+        return repository_url if remote == dep_ref.to_github_url() else remote
 
     def _cache_git_env(
         self, dep_ref: DependencyReference, remote_url: str | None = None
@@ -440,7 +431,7 @@ class GitHubPackageDownloader:
             and dep_ref.reference
             and resolver.remotely_resolved(dep_ref, locked_sha) is True
         ):
-            cache.remember_resolved_ref(repository_url, dep_ref.reference, locked_sha)
+            cache.remember_resolved_ref(cache_remote, dep_ref.reference, locked_sha)
         return checkout
 
     def _setup_git_environment(self) -> dict[str, Any]:
