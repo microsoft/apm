@@ -25,7 +25,7 @@ pytestmark = pytest.mark.component
 class _Recorder(ThreadingHTTPServer):
     daemon_threads = True
     location: str | None = None
-    seen: list[dict[str, str]]
+    records: list[dict[str, str]]
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -35,7 +35,7 @@ class _Handler(BaseHTTPRequestHandler):
         """Keep test output silent."""
 
     def do_GET(self) -> None:
-        self.server.seen.append({k.lower(): v for k, v in self.headers.items()})
+        self.server.records.append({k.lower(): v for k, v in self.headers.items()})
         if self.server.location and self.path == "/start":
             self.send_response(302)
             self.send_header("Location", self.server.location)
@@ -49,7 +49,7 @@ class _Handler(BaseHTTPRequestHandler):
 def _server(location: str | None = None) -> Iterator[_Recorder]:
     server = _Recorder(("127.0.0.1", 0), _Handler)
     server.location = location
-    server.seen = []
+    server.records = []
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -72,9 +72,9 @@ def test_credential_headers_are_dropped_on_cross_origin_redirect() -> None:
                     headers={"PRIVATE-TOKEN": "tok-1", "Authorization": "Bearer tok-2"},
                     timeout=10,
                 )
-        assert origin.seen[0]["private-token"] == "tok-1"
-        assert "private-token" not in target.seen[0]
-        assert "authorization" not in target.seen[0]
+        assert origin.records[0]["private-token"] == "tok-1"
+        assert "private-token" not in target.records[0]
+        assert "authorization" not in target.records[0]
 
 
 def test_credential_headers_are_kept_on_same_origin_redirect() -> None:
@@ -88,7 +88,7 @@ def test_credential_headers_are_kept_on_same_origin_redirect() -> None:
                 headers={"PRIVATE-TOKEN": "tok-1"},
                 timeout=10,
             )
-        assert [seen.get("private-token") for seen in origin.seen] == ["tok-1", "tok-1"]
+        assert [seen.get("private-token") for seen in origin.records] == ["tok-1", "tok-1"]
 
 
 # ---------------------------------------------------------------------------
@@ -291,8 +291,8 @@ def test_credentialed_request_ignores_ambient_netrc(tmp_path, monkeypatch) -> No
             )
             session.get(url, headers={"Authorization": "Bearer chosen"}, timeout=10)
         # The owner keeps the chosen credential; a plain session lets netrc win.
-        assert origin.seen[0]["authorization"] == "Bearer chosen"
-        assert origin.seen[1]["authorization"].startswith("Basic ")
+        assert origin.records[0]["authorization"] == "Bearer chosen"
+        assert origin.records[1]["authorization"].startswith("Basic ")
 
 
 def test_session_without_ambient_credentials_never_sends_netrc(tmp_path, monkeypatch) -> None:
@@ -310,8 +310,8 @@ def test_session_without_ambient_credentials_never_sends_netrc(tmp_path, monkeyp
             origin_url = f"http://127.0.0.1:{origin.server_address[1]}/start"
             with CredentialScopedSession(ambient_credentials=False) as session:
                 session.get(origin_url, timeout=10)
-    assert "authorization" not in origin.seen[0]
-    assert "authorization" not in target.seen[0]
+    assert "authorization" not in origin.records[0]
+    assert "authorization" not in target.records[0]
 
 
 def test_anonymous_request_can_exclude_ambient_netrc(tmp_path, monkeypatch) -> None:
@@ -326,8 +326,8 @@ def test_anonymous_request_can_exclude_ambient_netrc(tmp_path, monkeypatch) -> N
             origin_bounded_request(session, "GET", url, base_url=url, ambient_credentials=False)
             origin_bounded_request(session, "GET", url, base_url=url)
         # An auth-chain step opts out of netrc even without a credential header.
-        assert "authorization" not in origin.seen[0]
-        assert origin.seen[1]["authorization"].startswith("Basic ")
+        assert "authorization" not in origin.records[0]
+        assert origin.records[1]["authorization"].startswith("Basic ")
 
 
 @pytest.mark.parametrize(
@@ -395,15 +395,18 @@ def test_unfollowed_redirect_request_never_follows_a_same_path_redirect(suffix: 
         )
 
     assert response.status_code == 302
-    assert len(origin.seen) == 1
+    assert len(origin.records) == 1
 
 
 @pytest.fixture
-def _fresh_ssh_origins(monkeypatch):
+def _fresh_ssh_origins():
     from apm_cli.core import ssh_origins
 
-    monkeypatch.setattr(ssh_origins, "_ORIGINS", set())
-    return ssh_origins
+    saved = set(ssh_origins._ORIGINS)
+    ssh_origins._ORIGINS.clear()
+    yield ssh_origins
+    ssh_origins._ORIGINS.clear()
+    ssh_origins._ORIGINS.update(saved)
 
 
 @pytest.mark.parametrize("scoped", [True, False], ids=["scoped-session", "plain-session"])
@@ -427,11 +430,11 @@ def test_a_port_an_ssh_source_declared_is_sent_anonymously(
             origin_bounded_request(session, "GET", url, base_url=url, headers=chosen)
             if scoped:
                 session.get(url, headers=chosen, timeout=10)
-        assert origin.seen[0]["authorization"] == "Bearer chosen"
-        for seen in origin.seen[1:]:
+        assert origin.records[0]["authorization"] == "Bearer chosen"
+        for seen in origin.records[1:]:
             assert "authorization" not in seen and "private-token" not in seen, seen
             assert seen["x-kept"] == "1"
-        assert len(origin.seen) == (3 if scoped else 2)
+        assert len(origin.records) == (3 if scoped else 2)
 
 
 @pytest.mark.parametrize(
@@ -492,3 +495,36 @@ def test_an_isolated_child_keeps_the_users_tls_paths(_fresh_ssh_origins, tmp_pat
     assert env["GIT_CONFIG_VALUE_0"] == os.path.join(real, "certs/corp.pem")
     assert env["GIT_CONFIG_VALUE_1"] == real
     assert env["GIT_CONFIG_VALUE_2"] == "~/not-a-path-key"
+
+
+@pytest.mark.parametrize("allow_netrc", [True, False], ids=["netrc-branch", "no-netrc-branch"])
+@pytest.mark.parametrize("noted", [True, False], ids=["target-noted", "target-not-noted"])
+def test_the_download_retry_never_follows_a_redirect_into_a_declared_port(
+    _fresh_ssh_origins, tmp_path, monkeypatch, allow_netrc: bool, noted: bool
+) -> None:
+    """#7269: requests re-applies .netrc on a redirect it follows, so a hop into a port
+    an ssh:// source declared is refused and never sent; any other hop is followed."""
+    from apm_cli.deps.download_strategies import DownloadDelegate
+
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login ambient password ambient-secret\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    with _server() as target:
+        target_port = target.server_address[1]
+        with _server(f"http://127.0.0.1:{target_port}/landing") as origin:
+            if noted:
+                _fresh_ssh_origins.note_ssh_origin("127.0.0.1", target_port)
+            url = f"http://127.0.0.1:{origin.server_address[1]}/start"
+            delegate = DownloadDelegate(host=None)
+            if noted:
+                with pytest.raises(RedirectRefusedError):
+                    delegate.resilient_get(url, {}, timeout=10, allow_netrc=allow_netrc)
+            else:
+                response = delegate.resilient_get(url, {}, timeout=10, allow_netrc=allow_netrc)
+                assert response.status_code == 200
+        assert len(origin.records) == 1
+        assert len(target.records) == (0 if noted else 1)
+        if not noted:
+            # The control: the hop is followed, and requests applies .netrc on the netrc branch.
+            assert ("authorization" in target.records[0]) is allow_netrc

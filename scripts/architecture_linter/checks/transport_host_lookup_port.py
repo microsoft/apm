@@ -183,6 +183,11 @@ _FENCE_EDGES: tuple[tuple[str, str, str], ...] = (
         "DownloadDelegate.resilient_get",
         "_anonymous_for_ssh_origin",
     ),
+    (
+        "src/apm_cli/deps/download_strategies.py",
+        "DownloadDelegate.resilient_get",
+        "ssh_origin_redirect_hooks",
+    ),
 )
 # (replay_transport) apply fails closed when no manifest declares a ported row.
 _REPLAY_APPLY = (

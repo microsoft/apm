@@ -7489,6 +7489,14 @@ SSH_ORIGIN_SEND_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            redirect_hooks = ssh_origin_redirect_hooks()\n",
+        new="            redirect_hooks = {}\n",
+        intent="The shared download retry follows a redirect into an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
         path="src/apm_cli/core/ssh_origins.py",
         old='    _expand_inherited_paths(env, env.get("HOME") or os.path.expanduser("~"))\n',
         new="",

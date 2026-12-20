@@ -249,6 +249,9 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
 
     modules = project_root / APM_MODULES_DIR
     cache = GitCache(get_cache_root(), read_only=True)
+    from apm_cli.deps.cache_remote import CacheRemotes
+
+    cache_remote = CacheRemotes()
     plan: list[tuple[Path, Path, str]] = []
     for key, dep in lock.dependencies.items():
         if key == "." or getattr(dep, "source", None) is not None:
@@ -283,8 +286,6 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             # The full run materializes the selected subdirectory: only a proven copy replays.
             raise Decline("virtual package copy missing")
         try:
-            from ..deps.cache_remote import cache_remote
-
             checkout = cache.get_checkout(cache_remote(ref), dep.resolved_ref, locked_sha=sha)
         except Exception:
             raise Decline("package not in the git cache") from None
