@@ -10,7 +10,9 @@ def main() -> None:
     except KeyboardInterrupt:
         # Before click takes over (imports, the record replay) nothing prints
         # "Aborted!"; end exactly as click does: a newline, "Aborted!", exit 1.
-        sys.stderr.write("\nAborted!\n")
+        from apm_cli.utils.console import write_aborted
+
+        write_aborted()
         sys.exit(1)
 
 
@@ -21,6 +23,11 @@ def _main() -> None:
     # PROCESS-WIDE: a short-lived CLI that allocates many small acyclic objects
     # pays hundreds of young-generation collections; raise the gen-0 threshold.
     gc.set_threshold(100_000, 50, 50)
+    from apm_cli.version import get_version
+
+    # Startup work, as when the package computed it at import, but now under the
+    # interrupt handler above (#7235).
+    get_version()
     if sys.argv[1:] == ["--version"]:
         import click
 

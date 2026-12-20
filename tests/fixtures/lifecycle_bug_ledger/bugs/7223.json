@@ -2,7 +2,7 @@
   "issue": 7223,
   "pr": 7248,
   "fixed_in": "Unreleased",
-  "summary": "An interrupt landing right after an atomic write created its apm-atomic-* staging file, before the write's cleanup was armed, left the file at the project root and no later install removed it. replay_abandoned_deploys (install/transaction.py), the recovery owner every install entry runs under the lifecycle lock, now ends with atomic_io.discard_staging_leftovers beside the manifest: regular files whose whole name is a staging name and that nothing changed for STAGING_ABANDONED_AFTER seconds go (a writer without the lock, such as apm compile, may still own a newer one); links, directories and every other name stay.",
+  "summary": "An interrupt landing right after an atomic write created its apm-atomic-* staging file, before the write's cleanup was armed, left the file at the project root and no later install removed it. atomic_io.discard_staging_leftovers now removes only the exact shape an atomic write creates (a staging name, a regular file with one link, owner-only permissions, unchanged for STAGING_ABANDONED_AFTER seconds by stat_token.written_at) at the project root, under the lifecycle lock: from replay_abandoned_deploys (install/transaction.py), and on the no-op paths (verdict_record and local_repass_record hits, fast_entry). APM home (-g) is never listed; Windows and foreign-clock filesystems remove nothing.",
   "failure_modes": [
     "cleanup",
     "transaction"
@@ -13,8 +13,10 @@
   ],
   "regression_tests": [
     "tests/integration/test_install_interrupt_lifecycle.py::test_the_next_install_removes_a_staging_file_an_interrupted_write_left",
-    "tests/integration/test_install_interrupt_lifecycle.py::test_an_install_interrupted_after_staging_a_write_leaves_nothing_after_the_next"
+    "tests/integration/test_install_interrupt_lifecycle.py::test_an_install_interrupted_after_staging_a_write_leaves_nothing_after_the_next",
+    "tests/integration/test_install_interrupt_lifecycle.py::test_a_no_op_install_also_removes_a_staging_file_an_interrupted_write_left",
+    "tests/integration/test_install_interrupt_lifecycle.py::test_a_user_scope_install_leaves_staging_shaped_files_where_main_does"
   ],
   "why_missed": "Long-standing, not introduced by the 1.0.1 candidate (#7186): main edcf0b0b has both the staging window and no cleanup. The kill-point cells SIGKILL at journal phases and deploy-journal replay forgives staging files only beside a pending journaled write, so no cell interrupted between a staging file's creation and its write's cleanup outside a journal, or checked the project root for apm-atomic-* after the next install.",
-  "negative_control": "On main edcf0b0b both cells fail: the seeded apm-atomic-r4prfgdz stays after the next apm install <bundle>, and the interrupt cell leaves apm-atomic-lv_833xo. Removing the discard_staging_leftovers call from replay_abandoned_deploys turns both red again; setting STAGING_ABANDONED_AFTER to 0 removes the in-flight apm-atomic-inflight and turns the first cell red. The lookalikes (apm-atomic-notes.md, apm-atomic-USERFILE, apm-atomic-r4prfgdz1, my-apm-atomic-r4prfgdz, a folder apm-atomic-dirabcde, a link apm-atomic-linkabcd to the user's notes.txt) stay byte-equal before and after."
+  "negative_control": "On main edcf0b0b the first two cells fail: the seeded apm-atomic-r4prfgdz stays after the next apm install <bundle>, and the interrupt cell leaves apm-atomic-lv_833xo. Removing the discard_staging_leftovers call from replay_abandoned_deploys turns both red; removing the no-op-path calls turns the no-op cell red; STAGING_ABANDONED_AFTER = 0 removes the in-flight apm-atomic-inflight. The lookalikes stay byte-equal: apm-atomic-settings (the user's permissions), apm-atomic-notes.md, apm-atomic-USERFILE, apm-atomic-r4prfgdz1, my-apm-atomic-r4prfgdz, the folder apm-atomic-dirabcde, the link apm-atomic-linkabcd to notes.txt and the hard link apm-atomic-hardlnk1. Listing APM home on -g made the verified-state record refuse (test_local_repass_record, test_repass_record_bound_tempfile), so -g is out of the sweep and pinned unchanged."
 }

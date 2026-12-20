@@ -22,6 +22,7 @@ import pytest
 from apm_cli.utils.atomic_io import STAGING_ABANDONED_AFTER
 from tests.integration._install_audit_replay_kit import ReplayWorld, apm_package, tree_digest, write
 from tests.integration.test_local_bundle_manifest_targets_lifecycle import _packed_bundle
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
 pytestmark = [
     pytest.mark.integration,
@@ -159,8 +160,16 @@ def _user_state(world: ReplayWorld, base: Path) -> dict[str, bytes]:
     return state
 
 
-def _user_world(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, str]:
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
+def _engine_world(tmp_path: Path, engine: tuple[str, ...]) -> ReplayWorld:
+    """A replay world that runs the installed Python ``apm``: the interrupt seam is a
+    ``sitecustomize``, which a frozen binary never loads."""
+    world = ReplayWorld.create(tmp_path, Path(engine[0]))
+    world.runner = ApmLifecycleRunner(engine, timeout_seconds=240, scenario_timeout_seconds=1800)
+    return world
+
+
+def _user_world(tmp_path: Path, engine: tuple[str, ...]) -> tuple[ReplayWorld, str]:
+    world = _engine_world(tmp_path, engine)
     package = world.sources / "p-user"
     apm_package(package, "p-user")
     return world, str(package)
@@ -168,14 +177,14 @@ def _user_world(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, str
 
 @pytest.mark.parametrize("point", sorted(_INTERRUPT_POINTS))
 def test_an_interrupted_user_install_says_aborted_and_a_rerun_converges(
-    tmp_path: Path, apm_binary_path: Path, point: str
+    tmp_path: Path, apm_engine_command: tuple[str, ...], point: str
 ) -> None:
     spec = _INTERRUPT_POINTS[point]
-    control, package = _user_world(tmp_path / "control", apm_binary_path)
+    control, package = _user_world(tmp_path / "control", apm_engine_command)
     control.apm("install", "-g", package)
     converged = _user_state(control, tmp_path / "control")
 
-    world, package = _user_world(tmp_path / "interrupted", apm_binary_path)
+    world, package = _user_world(tmp_path / "interrupted", apm_engine_command)
     log = _interrupting(world, tmp_path, spec)
     interrupted = world.apm("install", "-g", package, expect=None)
     _assert_aborted(interrupted, log, spec)
@@ -185,15 +194,15 @@ def test_an_interrupted_user_install_says_aborted_and_a_rerun_converges(
     assert _user_state(world, tmp_path / "interrupted") == converged
 
 
-def _bundle_world(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path]:
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
+def _bundle_world(tmp_path: Path, engine: tuple[str, ...]) -> tuple[ReplayWorld, Path]:
+    world = _engine_world(tmp_path, engine)
     artifact = _packed_bundle(world, tmp_path, archive=False)
     write(world.project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
     return world, artifact
 
 
-def _bundle_project(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path]:
-    world, artifact = _bundle_world(tmp_path, apm_binary_path)
+def _bundle_project(tmp_path: Path, engine: tuple[str, ...]) -> tuple[ReplayWorld, Path]:
+    world, artifact = _bundle_world(tmp_path, engine)
     world.apm("install", str(artifact))
     return world, artifact
 
@@ -220,14 +229,16 @@ def _outlive_in_flight_writes() -> None:
 
 
 def test_the_next_install_removes_a_staging_file_an_interrupted_write_left(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
-    world, artifact = _bundle_project(tmp_path, apm_binary_path)
+    world, artifact = _bundle_project(tmp_path, apm_engine_command)
     project = world.project
     write(project / "notes.txt", "the user's notes\n")
+    write(project / "shared.txt", "shared\n")
     converged = tree_digest(project)
-    # What an atomic write killed between creating and publishing its staging file leaves.
-    write(project / "apm-atomic-r4prfgdz", "name: proj\n")
+    # What an atomic write killed between creating and publishing its staging file
+    # leaves: an owner-only file (mkstemp creates it 0600).
+    write(project / "apm-atomic-r4prfgdz", "name: proj\n").chmod(0o600)
     # The user's own entries with similar names: not staging names, or not regular files.
     users = {
         "apm-atomic-notes.md": "notes\n",
@@ -235,10 +246,15 @@ def test_the_next_install_removes_a_staging_file_an_interrupted_write_left(
         "apm-atomic-r4prfgdz1": "nine characters\n",
         "my-apm-atomic-r4prfgdz": "prefixed\n",
         "apm-atomic-dirabcde/keep.txt": "a folder with a staging name\n",
+        # A staging-shaped name, but the user's permissions (the umask's, not 0600).
+        "apm-atomic-settings": "the user's settings\n",
     }
     for name, text in users.items():
         write(project / name, text)
     (project / "apm-atomic-linkabcd").symlink_to("notes.txt")
+    # A staging-shaped, owner-only name with a second link: never APM's staging file.
+    write(project / "shared.txt", "shared\n").chmod(0o600)
+    os.link(project / "shared.txt", project / "apm-atomic-hardlnk1")
     _outlive_in_flight_writes()
     # A write still in flight (a concurrent `apm compile` holds no install lock).
     write(project / "apm-atomic-inflight", "being written\n")
@@ -248,22 +264,24 @@ def test_the_next_install_removes_a_staging_file_an_interrupted_write_left(
     assert not (project / "apm-atomic-r4prfgdz").exists()
     assert (project / "apm-atomic-inflight").read_text(encoding="utf-8") == "being written\n"
     assert os.readlink(project / "apm-atomic-linkabcd") == "notes.txt"
+    assert (project / "apm-atomic-hardlnk1").read_text(encoding="utf-8") == "shared\n"
+    assert (project / "shared.txt").stat().st_nlink == 2
     for name, text in users.items():
         assert (project / name).read_text(encoding="utf-8") == text, name
     after = tree_digest(project)
-    for name in (*users, "apm-atomic-linkabcd", "apm-atomic-inflight"):
+    for name in (*users, "apm-atomic-linkabcd", "apm-atomic-inflight", "apm-atomic-hardlnk1"):
         after.pop(name, None)
     assert after == converged
     world.audit_clean()
 
 
 def test_an_install_interrupted_after_staging_a_write_leaves_nothing_after_the_next(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
-    control, artifact = _bundle_project(tmp_path / "control", apm_binary_path)
+    control, artifact = _bundle_project(tmp_path / "control", apm_engine_command)
     converged = _project_state(control.project, tmp_path / "control")
 
-    world, artifact = _bundle_world(tmp_path / "interrupted", apm_binary_path)
+    world, artifact = _bundle_world(tmp_path / "interrupted", apm_engine_command)
     project = world.project
     spec = f"staging:{project}"
     log = _interrupting(world, tmp_path, spec)
@@ -276,3 +294,50 @@ def test_an_install_interrupted_after_staging_a_write_leaves_nothing_after_the_n
     assert _staging_files(project) == []
     assert _project_state(project, tmp_path / "interrupted") == converged
     world.audit_clean()
+
+
+def test_a_no_op_install_also_removes_a_staging_file_an_interrupted_write_left(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
+    """A converged project's next install takes the no-op path (the verified-state
+    record or the fast path), which clears a leftover too."""
+    world = _engine_world(tmp_path, apm_engine_command)
+    project = world.project
+    package = world.publish("pkg", apm_package)
+    write(
+        project / "apm.yml",
+        f"name: proj\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n    - {package}\n",
+    )
+    world.apm("install")
+    world.apm("install")
+    converged = tree_digest(project)
+    write(project / "apm-atomic-k2j9x0aa", "pending\n").chmod(0o600)
+    _outlive_in_flight_writes()
+    world.env = {**world.env, "APM_INSTALL_FAST_PATH": "trace"}
+
+    noop = world.apm("install")
+
+    assert "install fast path: no-op" in noop.stderr, noop.stderr
+    assert not (project / "apm-atomic-k2j9x0aa").exists()
+    assert tree_digest(project) == converged
+
+
+def test_a_user_scope_install_leaves_staging_shaped_files_where_main_does(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
+    """The cleanup is the project root's only: -g touches neither APM home nor the
+    directory it runs from, as on main (a recorded -g no-op never lists APM home)."""
+    world, package = _user_world(tmp_path, apm_engine_command)
+    home_apm = Path(world.env["HOME"]) / ".apm"
+    cwd = world.sources / "elsewhere"
+    left = [
+        write(home_apm / "apm-atomic-h0me0001", "pending\n"),
+        write(cwd / "apm-atomic-cwd00001", "pending\n"),
+    ]
+    for path in left:
+        path.chmod(0o600)
+    _outlive_in_flight_writes()
+
+    world.apm("install", "-g", package, cwd=cwd)
+
+    assert [path.read_text(encoding="ascii") for path in left] == ["pending\n"] * 2

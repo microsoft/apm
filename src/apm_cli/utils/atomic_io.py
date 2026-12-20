@@ -573,28 +573,42 @@ STAGING_ABANDONED_AFTER = 10.0
 def discard_staging_leftovers(folder: Path) -> list[str]:
     """Remove the staging files an interrupted atomic write left in *folder* (#7223).
 
-    Only regular files whose whole name is a staging name (:data:`STAGING_NAME`)
-    go; links, directories and every other name stay. Some writers (``apm
-    compile``) hold no lifecycle lock, so a file changed in the last
-    :data:`STAGING_ABANDONED_AFTER` seconds stays too: its write may still
-    rename it. The age counts the newest of its data and metadata changes, since
-    a staged copy carries its source's older modification time.
+    Only the exact shape an atomic write creates goes: a staging name
+    (:data:`STAGING_NAME`), a regular file with one link, owner-only
+    permissions, unchanged for :data:`STAGING_ABANDONED_AFTER` seconds. Some
+    writers (``apm compile``) hold no lifecycle lock, so a younger file may
+    still be renamed by its write; its age counts the newest of its data and
+    metadata changes (``stat_token.written_at``), since a staged copy carries its
+    source's older modification time. Links, folders, other names and other
+    permissions stay. Nothing is removed on Windows (no owner-only permission
+    bits) or where the filesystem does not stamp with this host's clock.
     """
     removed: list[str] = []
+    if os.name == "nt":
+        return removed
     try:
-        entries = list(os.scandir(folder))
+        names = [name for name in os.listdir(folder) if STAGING_NAME.fullmatch(name)]
     except OSError:
         return removed
-    now = time.time()
-    for entry in entries:
-        if not STAGING_NAME.fullmatch(entry.name):
-            continue
+    if not names:
+        return removed
+    from apm_cli.utils.stat_token import clock_is_host, stamp_of, written_at
+
+    if not clock_is_host(folder):  # a server's clock could make a fresh write look old
+        return removed
+    oldest = time.time_ns() - int(STAGING_ABANDONED_AFTER * 1_000_000_000)
+    for name in names:
+        path = os.path.join(folder, name)
         with contextlib.suppress(OSError):
-            info = entry.stat(follow_symlinks=False)
-            touched = max(info.st_mtime, info.st_ctime)
-            if stat.S_ISREG(info.st_mode) and now - touched >= STAGING_ABANDONED_AFTER:
-                _discard_staging(entry.path)
-                removed.append(entry.name)
+            info = os.lstat(path)
+            if (
+                stat.S_ISREG(info.st_mode)
+                and info.st_nlink == 1
+                and not info.st_mode & 0o077
+                and written_at(stamp_of(info)) <= oldest
+            ):
+                os.unlink(path)
+                removed.append(name)
     return removed
 
 

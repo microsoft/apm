@@ -48,6 +48,7 @@ RECORD_VERSION = 1
 _PREFIX = "repass-"
 _SUFFIX = ".rec"
 _GLOBAL = ("-g", "--global")
+_GLOBAL_SCOPE = frozenset(_GLOBAL)
 _TARGET = ("-t", "--target")
 # Shell bookkeeping that never reaches an install verdict; the binding keys the cwd itself.
 _VOLATILE_ENV = frozenset({*vr.SHELL_BOOKKEEPING_ENV, "PWD"})
@@ -227,6 +228,10 @@ def replay(argv: list[str]) -> bool:
         stdout_text, stderr_text = str(record["stdout"]), str(record["stderr"])
         for stream, text in ((sys.stdout, stdout_text), (sys.stderr, stderr_text)):
             text.encode(getattr(stream, "encoding", None) or "utf-8")
+        if not _GLOBAL_SCOPE.intersection(argv):  # the project root, never -g's cwd (#7223)
+            from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+            discard_staging_leftovers(Path.cwd())
     except Exception as exc:
         if lock is not None:
             lock.release()
