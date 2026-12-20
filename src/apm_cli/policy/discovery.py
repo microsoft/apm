@@ -55,6 +55,8 @@ from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     github_policy_origin,
     github_policy_refs,
     github_policy_repo,
+    project_https_port,
+    remote_https_port,
 )
 from .discovery_support import (
     PolicyFetchResult,
@@ -139,9 +141,7 @@ def _derive_leaf_identity(source: str, project_root: Path) -> tuple[str | None, 
     if org_and_host is None:
         return None, None
     _, host = org_and_host
-    identity = _extract_org_host_port_from_git_remote(project_root)
-    port = identity[2] if identity is not None and identity[1].lower() == host.lower() else None
-    return host.lower(), port
+    return host.lower(), project_https_port(project_root, host)
 
 
 def _derive_leaf_host(source: str, project_root: Path) -> str | None:
@@ -1090,6 +1090,7 @@ def _auto_discover(
         )
 
     org, host, port = identity
+    port = remote_https_port(remote_url, port)  # never an SSH port, for any host (#7253)
     try:
         candidates = _policy_repo_candidates(host)
     except ValueError as exc:

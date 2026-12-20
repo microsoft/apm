@@ -272,22 +272,42 @@ def github_policy_origin(host: str, port: int | None) -> str:
     return url_authority(host, port)
 
 
-def github_policy_host(remote_url: str | None, host: str, port: int | None) -> str:
-    """The policy origin for a remote on *host*: its port counts only for an https remote.
+def remote_https_port(remote_url: str | None, port: int | None) -> int | None:
+    """*port* when *remote_url* is an https:// remote, else ``None``.
 
-    Any other scheme's port (an SSH remote's) never names the HTTPS API port.
+    Any other scheme's port (an SSH remote's) never names the HTTPS port policy
+    is read on, for every host family (#7253).
     """
     if port is None or not remote_url:
-        return host
+        return None
     try:
         scheme = urlparse(remote_url).scheme.lower()
     except ValueError:
-        return host
-    return github_policy_origin(host, port) if scheme == "https" else host
+        return None
+    return port if scheme == "https" else None
+
+
+def github_policy_host(remote_url: str | None, host: str, port: int | None) -> str:
+    """The policy origin for a remote on *host*: its port counts only for an https remote."""
+    return github_policy_origin(host, remote_https_port(remote_url, port))
+
+
+def project_https_port(project_root: Path, host: str) -> int | None:
+    """:func:`remote_https_port` of the project's remote when it is on *host*."""
+    try:
+        remote_url = _git_remote_origin_url(project_root)
+    except (AmbiguousGitRemoteError, GitRemoteUnreadableError):
+        return None
+    identity = _extract_org_host_port_from_git_remote(project_root, remote_url=remote_url)
+    if identity is None or identity[1].lower() != host.lower():
+        return None
+    return remote_https_port(remote_url, identity[2])
 
 
 def remote_policy_origin(project_root: Path, host: str, port: int | None) -> str:
     """:func:`github_policy_host` for the project's own remote (unreadable: *host*)."""
+    if port is None:
+        return host  # no port to keep: skip the remote read
     try:
         remote_url = _git_remote_origin_url(project_root)
     except (AmbiguousGitRemoteError, GitRemoteUnreadableError):

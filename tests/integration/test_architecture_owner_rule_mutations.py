@@ -5881,7 +5881,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-github-api-base-owner",
         rule_id="transport-platform-github-api-base-owner",
         path="src/apm_cli/policy/discovery.py",
-        old='api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"',
+        old='api_url = f"{github_api_base(host, port)}/repos/{owner}/{repo}/contents/{file_path}"',
         new='api_url = f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}"',
         intent="A call site regrows an inline GitHub-family API base outside host_providers.",
     ),
