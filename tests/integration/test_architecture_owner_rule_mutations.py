@@ -7497,6 +7497,14 @@ SSH_ORIGIN_SEND_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/utils/archive.py",
+        old="                session = CredentialScopedSession()\n",
+        new="                session = __import__('requests').Session()\n",
+        intent="The archive download sends credentials to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
         path="src/apm_cli/core/ssh_origins.py",
         old='    _expand_inherited_paths(env, env.get("HOME") or os.path.expanduser("~"))\n',
         new="",

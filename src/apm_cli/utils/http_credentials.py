@@ -120,6 +120,7 @@ def _refuse_redirect_into_ssh_origin(response: requests.Response, *_args: Any, *
 
     location = response.headers.get("Location") if response.is_redirect else None
     if location and is_ssh_origin(urllib.parse.urljoin(response.url, location)):
+        response.close()
         raise RedirectRefusedError(
             reason=REFUSED_OUTSIDE_ORIGIN, origin=origin_label(response.url), response=response
         )

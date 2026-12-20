@@ -528,3 +528,40 @@ def test_the_download_retry_never_follows_a_redirect_into_a_declared_port(
         if not noted:
             # The control: the hop is followed, and requests applies .netrc on the netrc branch.
             assert ("authorization" in target.records[0]) is allow_netrc
+
+
+@pytest.mark.parametrize("route", ["direct", "redirect"])
+@pytest.mark.parametrize("noted", [True, False], ids=["target-noted", "target-not-noted"])
+def test_the_archive_download_sends_nothing_configured_to_a_declared_port(
+    _fresh_ssh_origins, tmp_path, monkeypatch, route: str, noted: bool
+) -> None:
+    """#7269: the archive download reaches a port an ssh:// source declared, directly or
+    through a redirect, with neither the caller's headers nor .netrc."""
+    from apm_cli.utils.archive import _archive_get
+
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login ambient password ambient-secret\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    chosen = {"Authorization": "Bearer chosen", "PRIVATE-TOKEN": "chosen", "X-Kept": "1"}
+    with _server() as target:
+        target_url = f"http://127.0.0.1:{target.server_address[1]}/landing"
+        with _server(target_url) as origin:
+            if noted:
+                _fresh_ssh_origins.note_ssh_origin("127.0.0.1", target.server_address[1])
+            start = (
+                target_url
+                if route == "direct"
+                else f"http://127.0.0.1:{origin.server_address[1]}/start"
+            )
+            response = _archive_get(start, headers=dict(chosen), timeout=10)
+            response.close()
+        assert response.status_code == 200
+        assert len(target.records) == 1
+        received = target.records[0]
+        assert received["x-kept"] == "1"
+        if noted:
+            assert "authorization" not in received and "private-token" not in received, received
+        else:
+            # The control: an origin no ssh:// source declared still gets a credential.
+            assert "authorization" in received, received

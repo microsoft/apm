@@ -128,10 +128,6 @@ _EGRESS_EXEMPTIONS: Mapping[tuple[str, str], tuple[int, str]] = MappingProxyType
             3,
             "anonymous MCP registry metadata fetch",
         ),
-        ("src/apm_cli/utils/archive.py", "_archive_session"): (
-            1,
-            "anonymous archive download session, built on first download",
-        ),
         ("src/apm_cli/utils/archive.py", "_archive_get"): (1, "anonymous archive download"),
         ("src/apm_cli/utils/version_checker.py", "get_latest_version_from_github.fetch"): (
             1,
