@@ -189,6 +189,35 @@ def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
     assert changed == [], (changed, again.stdout)  # ~/.apm included (#7273)
 
 
+def test_an_ungated_user_bundle_install_converges_in_one_run(lifecycle_world: World) -> None:
+    """With no executables gate, the first install -g loads the plugin and is converged.
+
+    The rerun changes no byte under HOME, ~/.apm included, and neither run names a
+    file kept for another local bundle: only remaining targets use the skill (#7273).
+    """
+    world = lifecycle_world
+    use_policy(world, "allow")
+    manifest = world.apm_home / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.pop("executables", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    bundle = world.packages["p-pack:bundle"].spec
+    targets = ("--target", "claude,cursor,opencode")
+
+    first = _install(world, bundle, *targets)
+
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    assert (world.home / _PACK_SHARED).is_file(), first.stdout
+    assert not (world.home / ".claude" / "skills" / "p-pack").exists(), first.stdout
+    before = _home(world)
+    again = _install(world, bundle, *targets)
+    assert again.returncode == 0, (again.stdout, again.stderr)
+    rerun = before.snapshot("home").diff(_home(world).snapshot("home"))
+    changed = sorted(rerun.added | rerun.removed | rerun.changed)
+    assert changed == [], (changed, again.stdout)
+    assert "another local bundle" not in first.stdout + again.stdout
+
+
 def test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy(
     lifecycle_world: World,
 ) -> None:

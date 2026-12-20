@@ -51,24 +51,24 @@ class _Roots:
         self.env = scope.world.env
 
 
-def _install_args(scope: _Scope, bundle: Path) -> list[str]:
-    return ["install", *scope.flags, "--no-policy", "--target", "claude", str(bundle)]
+def _install_args(scope: _Scope, bundle: Path, targets: str = "claude") -> list[str]:
+    return ["install", *scope.flags, "--no-policy", "--target", targets, str(bundle)]
 
 
-def _candidate(scope: _Scope, bundle: Path):
+def _candidate(scope: _Scope, bundle: Path, targets: str = "claude"):
     """The candidate's ``apm install <bundle>``, judged by the driver's laws."""
     return driver.run(
         _Roots(scope),
-        _install_args(scope, bundle),
+        _install_args(scope, bundle, targets),
         scope="user" if scope.user else "project",
         entry_point=candidate_engine().command,
     )
 
 
-def _release(scope: _Scope, bundle: Path) -> subprocess.CompletedProcess:
+def _release(scope: _Scope, bundle: Path, targets: str = "claude") -> subprocess.CompletedProcess:
     """The previous release's install: the state the candidate starts from."""
     return subprocess.run(
-        [*producer_engine(PREVIOUS).command, *_install_args(scope, bundle)],
+        [*producer_engine(PREVIOUS).command, *_install_args(scope, bundle, targets)],
         cwd=scope.cwd,
         env=scope.world.env,
         capture_output=True,
@@ -135,6 +135,35 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     assert again.returncode == 0, _evidence(again)
     assert law_c.capture(roots) == before, _evidence(again)
     assert not [ln for ln in _lines(again) if "loose install" in ln], _evidence(again)
+
+
+def test_a_user_loose_install_for_claude_and_copilot_converges_in_one_run(
+    tmp_path: Path,
+) -> None:
+    """1.0.0 installed the bundle loose at user scope for Claude Code and Copilot. The
+    candidate's first install converges: its second run changes no byte, ~/.apm
+    included, and no run keeps files for another local bundle, since only the remaining
+    Copilot target uses them (#7273)."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "user")
+    bundle, _key = scope.world.pack()
+    previous = _release(scope, bundle, "claude,copilot")
+    assert previous.returncode == 0, _evidence(previous)
+
+    upgraded = _candidate(scope, bundle, "claude,copilot")
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    roots = law_c.world_roots(_Roots(scope))
+    before = law_c.capture(roots)
+    again = _candidate(scope, bundle, "claude,copilot")
+    assert again.returncode == 0, _evidence(again)
+    assert law_c.capture(roots) == before, _evidence(again)
+    kept = [
+        ln
+        for ln in _lines(upgraded) + _lines(again)
+        if ln.strip().startswith("[!]") and "another local bundle" in ln
+    ]
+    assert kept == [], _evidence(upgraded)
 
 
 _RETIRED = (
