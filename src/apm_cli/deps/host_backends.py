@@ -480,6 +480,25 @@ def https_port_of(dep_ref: object) -> int | None:
     return getattr(dep_ref, "port", None)
 
 
+def ssh_port_reference(dep_ref, *, prefer_ssh: bool):
+    """The reference whose port an SSH clone URL carries (#7304).
+
+    Under an SSH preference (``--ssh``), the port of a shorthand ``host:PORT/owner/repo``
+    is an HTTPS port, so the SSH clone uses the host's default SSH port. A declared
+    ``ssh://host:PORT`` keeps its port; an explicit URL and an install without the
+    preference keep the documented same-port fallback.
+    """
+    if (
+        prefer_ssh
+        and getattr(dep_ref, "explicit_scheme", None) is None
+        and getattr(dep_ref, "port", None) is not None
+    ):
+        from dataclasses import replace
+
+        return replace(dep_ref, port=None)
+    return dep_ref
+
+
 def anonymous_https_transport(dep_ref: object) -> bool:
     """Whether HTTPS requests of *dep_ref* carry nothing configured for the host (#7253).
 
