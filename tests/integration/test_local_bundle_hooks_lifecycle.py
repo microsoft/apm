@@ -961,14 +961,15 @@ def test_uninstall_bundle_leaves_an_unrelated_sidecar_byte_identical(
     """#3700 review: a hook sidecar with no record for the bundle is never rewritten."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
-    consumer = _approved_consumer(world, "unrelated-sidecar-consumer", key)
-    (consumer / ".github").mkdir()
-    sidecar = write(consumer / ".github" / "apm-hooks.json", '{"local-bundle-hooks":[]}')
-    world.apm(consumer, "install", str(bundle), "--target", "claude")
+    consumer = _copilot_consumer(world, "unrelated-sidecar-consumer", key)
+    (consumer / ".claude").mkdir()
+    sidecar = write(consumer / ".claude" / "apm-hooks.json", '{"PreToolUse":[]}')
+    world.apm(consumer, "install", str(bundle), "--target", "copilot")
+    assert _copilot_hook_files(consumer) == ["hookpkg-hooks.json"]
 
     world.apm(consumer, "uninstall", str(bundle))
-    assert _hook_entries(consumer) == {}
-    assert sidecar.read_bytes() == b'{"local-bundle-hooks":[]}'
+    assert _copilot_hook_files(consumer) == []
+    assert sidecar.read_bytes() == b'{"PreToolUse":[]}'
 
 
 def test_uninstall_bundle_refuses_a_linked_pending_record(
@@ -2280,10 +2281,12 @@ def _set_bundle_hash(project: Path, path: str, digest: object) -> None:
     lock_path = project / "apm.lock.yaml"
     lock = load_yaml(lock_path)
     value = None if digest == _NULL_HASH else digest
-    for holder in (lock.get("local_deployed_file_hashes") or {},):
-        holder.pop(path, None)
-        if digest is not None:
-            holder[path] = value
+    hashes = lock.get("local_deployed_file_hashes")
+    # Never a silent no-op: the record this edits must exist (#7186 W).
+    assert isinstance(hashes, dict) and path in hashes, (path, hashes)
+    hashes.pop(path)
+    if digest is not None:
+        hashes[path] = value
     for row in lock.get("deployments") or []:
         if row.get("value") == path:
             row.pop("content_hash", None)
@@ -2437,8 +2440,9 @@ def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
-    consumer = _approved_consumer(world, "plain-reader-consumer", key)
+    consumer = _copilot_consumer(world, "plain-reader-consumer", key)
     world.apm(consumer, "install", str(bundle))
+    assert _SKILL in world.lock(consumer)["local_deployed_file_hashes"]
     # One locked dependency beside the bundle: the readers print lock-derived rows,
     # so a lock refusal or a silent fallback would change their output.
     dep = world.isolated.work_root / "plainpkg"
