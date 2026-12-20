@@ -2611,16 +2611,21 @@ def test_overwrite_evidence_guard_is_closed_world(path: str, old: str, new: str)
     ("old", "new"),
     [
         (
-            "logger=logger, bundles=bundles)\n"
+            "    if bundles:\n"
             "        _approve_bundles(manifest, user_scope, allow, deny, bundles, logger=logger)\n",
-            "logger=logger, bundles=bundles)\n        pass\n",
+            "    if bundles:\n        pass\n",
         ),
         (
             "    pending, bundles, effective, ctx = _pending_set(manifest, logger=logger)\n",
             "    pending, bundles, effective, ctx = [], [], None, None\n",
         ),
+        (
+            "        bundles = _without_denied_bundles(manifest, user_scope, deny, bundles, "
+            "logger=logger)\n",
+            "        pass\n",
+        ),
     ],
-    ids=["all-skips-bundles", "pending-lists-its-own-set"],
+    ids=["all-skips-bundles", "pending-lists-its-own-set", "all-lifts-a-deny"],
 )
 def test_approve_pending_and_all_share_one_pending_set(old: str, new: str) -> None:
     """#7371: --all approves exactly what --pending lists, through one owner."""

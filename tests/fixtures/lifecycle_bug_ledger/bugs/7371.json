@@ -10,9 +10,10 @@
     "outcome.status_matches_state"
   ],
   "why_missed": "the --all cells covered only lifecycle packages and the bundle cells approved the printed key one at a time; no cell ran --all with a parked local bundle and then asked --pending again",
-  "negative_control": "Mutation: _approve_all_pending skips _approve_bundles -> test_approve_all_approves_exactly_what_pending_lists fails at the one '[+] Approved local bundle' line ('All packages with executables are already approved.'), as on main 13d9b108",
+  "negative_control": "Mutation: _approve_all_pending skips _approve_bundles -> test_approve_all_approves_exactly_what_pending_lists fails at the one '[+] Approved local bundle' line ('All packages with executables are already approved.'), as on main 13d9b108; Mutation: _approve_all_pending skips _without_denied_bundles -> test_approve_all_keeps_a_denied_bundle_denied[project] fails at 'Skipped local bundle' ('Cleared deny for hookpkg...' in apm.yml), as at 20a17b95",
   "regression_tests": [
     "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_approves_exactly_what_pending_lists",
+    "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_keeps_a_denied_bundle_denied",
     "tests/integration/test_architecture_owner_rule_mutations.py::test_approve_pending_and_all_share_one_pending_set"
   ]
 }
