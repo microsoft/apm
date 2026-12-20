@@ -1,0 +1,62 @@
+{
+  "issue": 6823,
+  "pr": [
+    7186
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "apm install [-g] <bundle> for a bundle made by apm pack --format claude-plugin, folder or archive, wrote the plugin's MCP server, and a hook command it could not rewrite, with ${CLAUDE_PLUGIN_ROOT} unresolved, so they never started, and reported success. Such a bundle now installs exactly as declaring its path in apm.yml does: whole, as a native Claude plugin in the scope's .agents/plugins catalog, where Claude can load it, and loose with resolved paths where it cannot; a declared .zip or .tar.gz resolves to its root extracted through the archive guard; apm uninstall <bundle> retires it; a bundle whose plugin the declared route could not load fails the command before any write. A bundle without a root plugin.json keeps the undeclared local-bundle route.",
+  "failure_modes": [
+    "routing",
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "routing.authorized_targets_only"
+  ],
+  "why_missed": "real-harness and lifecycle cells covered only the declared dependency route for claude-plugin bundles, not the printed apm install <bundle>, and no cell checked a local-bundle install for an unresolved plugin-root reference; the promise missed is outcome.status_matches_state: install reported success while Claude could not start the server. No cell ran a declared local archive, so the declared route's directory-only local source went unseen, and no upgrade cell started from a real 1.0.0 loose install of such a bundle.",
+  "regression_tests": [
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_packed_plugin_installs_whole_through_the_scope_catalog",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_hookless_packed_plugin_starts_its_server_from_the_printed_install",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_uninstalling_a_whole_native_bundle_retires_its_plugin_and_catalog_entry",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_bundle_that_cannot_be_admitted_exits_non_zero",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_bundle_that_needs_no_plugin_root_also_installs_natively",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_declared_archive_reinstalls_as_a_no_op_and_re_extracts_when_it_changes",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_an_archive_with_an_escaping_member_is_refused_before_any_write",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_declared_archive_is_locked_by_its_path_like_a_folder",
+    "tests/lifecycle/upgrade/test_packed_bundle_native_convergence.py::test_a_previous_loose_install_converges_to_the_whole_native_plugin",
+    "tests/lifecycle/upgrade/test_packed_bundle_native_convergence.py::test_an_edited_loose_file_is_kept_and_named_when_the_plugin_replaces_it",
+    "tests/lifecycle/upgrade/test_packed_bundle_native_convergence.py::test_a_parked_plugin_retires_nothing_of_the_loose_install",
+    "tests/lifecycle/upgrade/test_packed_bundle_native_convergence.py::test_a_failed_registration_retires_nothing_of_the_loose_install",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_target_that_registers_no_plugin_refuses_the_plugin_root_server",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_the_declared_route_writes_or_names_a_root_mcp_json_server",
+    "tests/integration/test_claude_plugin_bundle_lsp_root_guard.py::test_an_approved_plugin_root_lsp_server_is_skipped_and_named",
+    "tests/integration/test_claude_plugin_bundle_lsp_root_guard.py::test_a_type_less_command_server_in_a_bundle_installs_as_stdio",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_the_missing_script_warning_never_prints_a_credential_in_its_path",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_the_missing_script_warning_never_prints_a_literal_credential_the_command_hid",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_credential_in_a_label_never_prints_on_the_skip_line",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_the_same_handler_in_two_hook_files_is_named_for_each_file",
+    "tests/unit/install/test_bundle_route_remedy.py::test_the_user_scope_remedy_names_the_resolved_manifest_and_apm_install_g",
+    "tests/unit/install/test_bundle_route_remedy.py::test_the_project_remedy_names_apm_yml_and_apm_install",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_nested_script_with_the_same_tail_never_hides_a_real_skip",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_script_the_hook_stage_rebased_is_not_reported_skipped",
+    "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_a_user_scope_plugin_root_frontmatter_hook_installs_the_bundle_declared",
+    "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at_project",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_credential_in_a_hook_file_name_never_prints_on_the_skip_line",
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_the_markdown_skip_line_masks_its_file_name_and_remedy",
+    "tests/integration/test_claude_plugin_bundle_declared_admission_lifecycle.py::test_a_bundle_recording_a_denied_package_is_refused_before_it_is_declared",
+    "tests/integration/test_claude_plugin_bundle_declared_admission_lifecycle.py::test_a_bundle_edited_after_packing_is_refused_before_it_is_declared",
+    "tests/integration/test_claude_plugin_bundle_declared_admission_lifecycle.py::test_a_bundle_named_without_a_leading_dot_installs_declared",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_pack_prints_the_relative_share_line_of_1_0_0",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_an_archive_install_leaves_no_unresolved_plugin_root_and_deploys_the_skill",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_target_without_a_plugin_root_skips_the_server_with_one_warning",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_denying_an_approved_bundle_leaves_nothing_of_it_active",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_a_target_that_runs_neither_skips_the_server_and_the_hook_once_each",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_an_empty_hooks_object_installs_like_the_same_hookless_bundle",
+    "tests/integration/test_claude_plugin_bundle_whole_native_lifecycle.py::test_lsp_servers_named_by_a_file_path_install_like_the_inline_object"
+  ],
+  "negative_control": "main 46038ad6 src (red tree, head tests): 20 of the 23 cells in test_claude_plugin_bundle_whole_native_lifecycle.py fail on their intended assertion (no enabledPlugins entry or a literal ${CLAUDE_PLUGIN_ROOT} in the loose .mcp.json; exit 0 for an unadmittable bundle; a declared .zip refused as an unsupported single-file dependency); the 3 controls pass on main by design (a bundle that needs no plugin root keeps the undeclared route; an escaping archive member is refused by the archive guard). The 1.0.0 upgrade cell is red on main at both scopes (the loose pack-mcp entry stays). Mutant: dropping the _refuse_unloadable call in install/bundle_route.py turns test_a_bundle_that_cannot_be_admitted_exits_non_zero red (MutationCase install-deployment-native-bundle-admission). On 42769cfe the declared-admission cells fail at both scopes: a bundle recording a denied package and a bundle edited after packing install with exit 0, and a bundle named without a leading ./ (build/x, x.zip) is refused; all pass at a50c7322. At e5f9dca8 src the -g plugin-root cell fails on its declared assertion, and with only the approval-path change reverted the printed command fails with 'not found in installed packages'. At 7dc969a9 src the convergence cells at project and user scope and the edited-file cell fail (the loose copy is still present; no Kept line). At eeb924b3 src the project-scope cell fails: no single [!] line, and a bundle file deploys with an unresolved ${CLAUDE_PLUGIN_ROOT} reference."
+}

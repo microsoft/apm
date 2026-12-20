@@ -340,8 +340,12 @@ def test_bundle_install_refuses_a_hook_config_linked_to_a_fifo(
     cwd = world.isolated.work_root if scope == "user" else base
     config = base / ".claude" / "settings.json"
     if provenance == "created":
+        # With a Claude target the bundle registers as a native plugin once approved.
         world.apm(cwd, "install", *flags, str(bundle), "--no-policy")
-        assert "x.sh" in config.read_text(encoding="utf-8"), "the bundle hook did not deploy"
+        world.apm(cwd, "approve", *flags, str(bundle))
+        world.apm(cwd, "install", *flags, str(bundle), "--no-policy")
+        enabled = json.loads(config.read_text(encoding="utf-8")).get("enabledPlugins") or {}
+        assert [k for k in enabled if k.startswith("hookpkg@")], "the plugin did not register"
         config.unlink()
     os.mkfifo(tmp_path / "pipe")
     os.symlink(tmp_path / "pipe", config)

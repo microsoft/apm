@@ -3,13 +3,16 @@
 PROMISE: P-OWN-local-bundle-hook-trust, P-LAW-ownership.preserve_unowned -- when a
 local bundle's hook approval is withdrawn, install, update and prune (project and
 user scope) move a merged entry the user edited (its matcher changed in
-``.claude/settings.json``) that resolves to a bundle script out of the active
+``.codex/hooks.json``) that resolves to a bundle script out of the active
 config. It is kept, byte-identical as JSON, under APM's own ``disabled-hooks``
 state and named once with how to restore it; an unedited entry is retired as
 before (source: #5667 apm-scope:v1 record v3).
 CELL: OP=install <bundle>|install <hookless rebuild>|install|update|prune
-SRC=local-bundle PRIM=hooks(merged) TGT=claude SCOPE=project|user CHANGE=edited|unedited
+SRC=local-bundle PRIM=hooks(merged) TGT=codex SCOPE=project|user CHANGE=edited|unedited
 GATE=revoked
+
+D6 = B (#7186): Claude targets take the native route; the merged-entry contract of the
+loose route is proven on Codex, whose hooks.json merges entries as Claude's settings did.
 """
 
 from __future__ import annotations
@@ -100,7 +103,7 @@ class _Cell:
 
     @property
     def settings(self) -> Path:
-        return self.base / ".claude" / "settings.json"
+        return self.base / ".codex" / "hooks.json"
 
     @property
     def state(self) -> Path:
@@ -158,12 +161,12 @@ def _approved(tmp_path: Path, apm_binary_path: Path, scope: str) -> tuple[_Cell,
     producer = world.isolated.work_root / "zprod"
     _producer(producer)
     user = scope == "user"
-    project = world.consumer("consumer", targets=("claude",))
+    project = world.consumer("consumer", targets=("codex",))
     cell = _Cell(world, user, project, producer, tmp_path / "out")
     if user:
         cell.manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        dump_yaml({"name": "user", "version": "0.1.0", "targets": ["claude"]}, cell.manifest_path)
-        (world.isolated.home / ".claude").mkdir(exist_ok=True)
+        dump_yaml({"name": "user", "version": "0.1.0", "targets": ["codex"]}, cell.manifest_path)
+        (world.isolated.home / ".codex").mkdir(exist_ok=True)
     bundle, key = cell.pack("1.0.0")
     cell.allow(key)
     installed = cell.apm("install", "--no-policy", str(bundle))
@@ -240,10 +243,10 @@ def test_only_entries_resolving_to_the_bundle_script_move(
     doc = json.loads(cell.settings.read_text(encoding="utf-8"))
     bundle_entry = doc["hooks"]["PreToolUse"][0]
     command = bundle_entry["hooks"][0]["command"]
-    (script,) = (project / ".claude" / "hooks").rglob("x.sh")
+    (script,) = (project / ".codex" / "hooks").rglob("x.sh")
     (project / "linked").symlink_to(script.parent, target_is_directory=True)
     harmless = "#!/bin/sh\necho lookalike\n"
-    twin = project / ".claude" / "hooks" / "zprod-twin" / "scripts" / "x.sh"
+    twin = project / ".codex" / "hooks" / "zprod-twin" / "scripts" / "x.sh"
     for path in (twin, project.parent / "x.sh", cell.world.isolated.home / "x.sh"):
         write(path, harmless).chmod(0o755)
 
@@ -252,7 +255,7 @@ def test_only_entries_resolving_to_the_bundle_script_move(
 
     parent = entry("Read", "bash ../x.sh")
     home = entry("Edit", "bash ~/x.sh")
-    sibling = entry("Glob", 'bash "${CLAUDE_PROJECT_DIR}/.claude/hooks/zprod-twin/scripts/x.sh"')
+    sibling = entry("Glob", 'bash "${CLAUDE_PROJECT_DIR}/.codex/hooks/zprod-twin/scripts/x.sh"')
     linked = entry("Grep", "bash ./linked/x.sh")
     multi = entry("Task", "echo multi", command)
     later = entry("Stop", "echo done")
@@ -335,7 +338,7 @@ def test_a_user_link_replacing_the_hook_script_is_named_once(
     its target, keeps the claim, and fails once naming the link (R186a: exit 1 at
     both scopes, as shipped)."""
     cell, bundle, _key = _approved(tmp_path, apm_binary_path, scope)
-    (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
+    (script,) = (cell.base / ".codex" / "hooks").rglob("x.sh")
     rel = script.relative_to(cell.base).as_posix()
     outside = write(tmp_path / "outside" / "mine.sh", "#!/bin/sh\necho mine\n")
     kept = outside.read_bytes()
@@ -386,11 +389,11 @@ def test_an_edited_bundle_script_moves_aside_when_the_approval_is_withdrawn(
     """An edited bundle script is still the bundle's file: a withdrawal moves it aside,
     named once, so no remaining entry runs it in any form; the user's own files stay."""
     cell, _bundle, _key = _approved(tmp_path, apm_binary_path, "project")
-    (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
+    (script,) = (cell.base / ".codex" / "hooks").rglob("x.sh")
     rel = script.relative_to(cell.base).as_posix()
     script.write_bytes(script.read_bytes() + b"# tuned\n")
     edited = script.read_bytes()
-    notes = write(cell.base / ".claude" / "notes.txt", "mine\n")
+    notes = write(cell.base / ".codex" / "notes.txt", "mine\n")
     sentinel = tmp_path / "sentinel"
     if _SCRIPT_FORMS[form] is not None:
         doc = json.loads(cell.settings.read_text(encoding="utf-8"))
@@ -424,7 +427,7 @@ def test_a_hook_script_reached_through_a_linked_directory_is_never_moved(
     """A bundle script whose directory a user linked outside the project is neither moved
     nor deleted through the link: named once, exit 1 (R186a), the outside tree unchanged."""
     cell, _bundle, _key = _approved(tmp_path, apm_binary_path, "project")
-    (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
+    (script,) = (cell.base / ".codex" / "hooks").rglob("x.sh")
     rel = script.relative_to(cell.base).as_posix()
     outside = tmp_path / "outside-scripts"
     outside.mkdir()
@@ -481,7 +484,7 @@ def test_an_unusable_aside_directory_disables_the_hook_script_in_place(
     nothing is written through the link, and the edited bundle script is renamed in place
     to ``.disabled`` so no command form runs it; following the remedy runs it again."""
     cell, bundle, key = _approved(tmp_path, apm_binary_path, "project")
-    (script,) = (cell.base / ".claude" / "hooks").rglob("x.sh")
+    (script,) = (cell.base / ".codex" / "hooks").rglob("x.sh")
     rel = script.relative_to(cell.base).as_posix()
     script.write_bytes(script.read_bytes() + b"# tuned\n")
     edited = script.read_bytes()

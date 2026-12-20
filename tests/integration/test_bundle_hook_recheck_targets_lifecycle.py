@@ -1,8 +1,9 @@
 """Bundle hook re-check after deny or revoke covers every hook target of the scope.
 
 A local bundle installed with an explicit ``--target`` outside the manifest's
-targets (or at user scope, or under a redirected ``CLAUDE_CONFIG_DIR``)
-registers hooks in a target the manifest does not name. When its approval is
+targets (or at user scope, or under a redirected ``COPILOT_HOME``) registers
+hooks in a target the manifest does not name (Copilot here, a loose-route
+target for the bundle). When its approval is
 denied or revoked, the next ``apm install`` retires those hooks and
 ``apm audit --ci`` reports them first, as for a manifest target.
 """
@@ -56,17 +57,20 @@ def _packed_bundle(world: MarketplacePackWorld, tmp_path: Path) -> tuple[Path, s
     return bundle, key
 
 
-def _matchers(claude_root: Path) -> list[str]:
-    settings = claude_root / "settings.json"
-    if not settings.exists():
+def _matchers(hooks_root: Path) -> list[str]:
+    config = hooks_root / "hookpkg-hooks.json"
+    if not config.exists():
         return []
-    hooks = json.loads(settings.read_text(encoding="utf-8")).get("hooks", {})
-    return [entry["matcher"] for entry in hooks.get("PreToolUse", [])]
+    hooks = json.loads(config.read_text(encoding="utf-8")).get("hooks", {})
+    return [entry["matcher"] for entry in hooks.get("preToolUse", [])]
 
 
-def _assert_no_bundle_hook(claude_root: Path) -> None:
-    """The bundle's PreToolUse entry is gone from the target's settings.json."""
-    assert _matchers(claude_root) == []
+def _assert_no_bundle_hook(hooks_root: Path) -> None:
+    """The bundle's preToolUse entry is gone from the target's hook config."""
+    assert _matchers(hooks_root) == []
+
+
+_MATCHER = "bash|powershell"
 
 
 def _set_executables(manifest_path: Path, executables: dict) -> None:
@@ -76,7 +80,7 @@ def _set_executables(manifest_path: Path, executables: dict) -> None:
 
 
 @pytest.mark.parametrize("withdrawal", ["deny", "revoke"])
-@pytest.mark.parametrize("scope", ["project-target-flag", "user", "user-claude-config-dir"])
+@pytest.mark.parametrize("scope", ["project-target-flag", "user", "user-copilot-home"])
 def test_hook_recheck_after_withdrawal_covers_targets_outside_the_manifest(
     tmp_path: Path, apm_binary_path: Path, scope: str, withdrawal: str
 ) -> None:
@@ -84,22 +88,21 @@ def test_hook_recheck_after_withdrawal_covers_targets_outside_the_manifest(
     bundle, key = _packed_bundle(world, tmp_path)
     home = world.isolated.home
     if scope == "project-target-flag":
-        cwd = world.consumer("consumer", targets=("copilot",))
-        manifest_path, flags, claude_root = cwd / "apm.yml", (), cwd / ".claude"
-        claude_root.mkdir()
+        cwd = world.consumer("consumer", targets=("codex",))
+        manifest_path, flags, hooks_root = cwd / "apm.yml", (), cwd / ".github" / "hooks"
     else:
         cwd = world.isolated.work_root
         manifest_path, flags = home / ".apm" / "apm.yml", ("-g",)
-        write(manifest_path, "name: user\nversion: 0.1.0\ntargets: [copilot]\n")
-        (home / ".copilot").mkdir(exist_ok=True)
-        claude_root = home / ".claude"
-        if scope == "user-claude-config-dir":
-            claude_root = home / "profiles" / "work"
-            world.env["CLAUDE_CONFIG_DIR"] = str(claude_root)
-        claude_root.mkdir(parents=True, exist_ok=True)
+        write(manifest_path, "name: user\nversion: 0.1.0\ntargets: [codex]\n")
+        copilot_home = home / ".copilot"
+        if scope == "user-copilot-home":
+            copilot_home = home / "profiles" / "work"
+            world.env["COPILOT_HOME"] = str(copilot_home)
+        copilot_home.mkdir(parents=True, exist_ok=True)
+        hooks_root = copilot_home / "hooks"
     _set_executables(manifest_path, {"allow": {key: {"hooks": True}}})
-    world.apm(cwd, "install", *flags, "--target", "claude", str(bundle), "--no-policy")
-    assert _matchers(claude_root) == ["Bash"]
+    world.apm(cwd, "install", *flags, "--target", "copilot", str(bundle), "--no-policy")
+    assert _matchers(hooks_root) == [_MATCHER]
 
     if withdrawal == "deny":
         world.apm(cwd, "deny", *flags, key)
@@ -116,14 +119,12 @@ def test_hook_recheck_after_withdrawal_covers_targets_outside_the_manifest(
 
     assert installed.returncode == 0, output(installed)
     assert "Retired hooks from local bundle 'hookpkg'" in installed.stdout + installed.stderr
-    _assert_no_bundle_hook(claude_root)
+    _assert_no_bundle_hook(hooks_root)
     audit = world.apm(
         manifest_path.parent, "audit", "--ci", "--no-policy", "--no-fail-fast", expect=None
     )
     assert "Local bundle hooks are approved" in output(audit), output(audit)
-    if scope != "user-claude-config-dir":
-        # Under a redirected CLAUDE_CONFIG_DIR, deployed-files-present fails on its own.
-        assert audit.returncode == 0, output(audit)
+    assert audit.returncode == 0, output(audit)
 
 
 def test_hook_recheck_leaves_a_linked_outside_target_untouched(
@@ -134,13 +135,14 @@ def test_hook_recheck_leaves_a_linked_outside_target_untouched(
 
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _packed_bundle(world, tmp_path)
-    other = world.consumer("other-project", targets=("claude",))
+    other = world.consumer("other-project", targets=("copilot",))
     _set_executables(other / "apm.yml", {"allow": {key: {"hooks": True}}})
     world.apm(other, "install", str(bundle), "--no-policy")
-    assert _matchers(other / ".claude") == ["Bash"]
-    consumer = world.consumer("consumer", targets=("copilot",))
-    os.symlink(other / ".claude", consumer / ".claude", target_is_directory=True)
-    before = {p.name: p.read_bytes() for p in (other / ".claude").iterdir() if p.is_file()}
+    hooks = other / ".github" / "hooks"
+    assert _matchers(hooks) == [_MATCHER]
+    consumer = world.consumer("consumer", targets=("codex",))
+    os.symlink(other / ".github", consumer / ".github", target_is_directory=True)
+    before = {p.name: p.read_bytes() for p in hooks.iterdir() if p.is_file()}
 
     installed = world.apm(consumer, "install", "--no-policy")
     audit = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
@@ -148,5 +150,5 @@ def test_hook_recheck_leaves_a_linked_outside_target_untouched(
     assert installed.returncode == 0, output(installed)
     assert "Retired hooks" not in installed.stdout + installed.stderr
     assert "hookpkg" not in audit.stdout + audit.stderr, output(audit)
-    after = {p.name: p.read_bytes() for p in (other / ".claude").iterdir() if p.is_file()}
+    after = {p.name: p.read_bytes() for p in hooks.iterdir() if p.is_file()}
     assert after == before

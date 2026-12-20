@@ -435,10 +435,19 @@ class GateMatrix(StepRunner):
         """Drop every decision on *packages* from the scope's approval store."""
 
         def drop(block: dict) -> None:
+            dropped = []
             for store in ("allow", "deny"):
                 entries = block.get(store) or {}
                 for key in [k for k in entries if any(self.spec(p) in k for p in packages)]:
                     del entries[key]
+                    dropped.append(key)
+            # Each package the model holds a decision on must lose one, never a silent no-op.
+            missed = [
+                p
+                for p in packages
+                if p in self.state.decisions and not any(self.spec(p) in k for k in dropped)
+            ]
+            assert not missed, f"no decision to revoke for {missed} in {block}"
 
         def change() -> None:
             if self.scope == "project":

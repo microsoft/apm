@@ -1581,7 +1581,8 @@ def test_pi_is_listed_by_targets_with_its_deploy_dir(lifecycle_world: World) -> 
 
 def test_pi_pack_bundle_installs_back_for_pi(lifecycle_world: World) -> None:
     """HC-PACK-01: a packed bundle carries the skill and command, and installing it,
-    as the printed hint says, deploys both to Pi's dirs (skill Step 9)."""
+    as the printed hint says, deploys both to Pi's dirs (skill Step 9). The bundle ships
+    no .claude-plugin/plugin.json, so the hint is the imperative install (#6823 FfeAw)."""
     world = lifecycle_world
     use_policy(world, "allow")
     producer_root = _author(world.root / "producer")

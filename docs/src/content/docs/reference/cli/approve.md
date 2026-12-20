@@ -324,7 +324,10 @@ prior grant.
 ### Local bundles
 
 `apm install <bundle>` parks a local bundle's hooks, MCP, and LSP servers until
-its exact content key is approved, and prints that key. Approve it with:
+its exact content key is approved, and prints that key. For a Claude target, a
+bundle made by `apm pack --format claude-plugin` installs as a native plugin
+instead, approved as one plugin ([Native plugins](../../../consumer/install-plugins/#native-plugins)).
+Approve a local bundle's key with:
 
 ```bash
 apm approve "hookpkg#1.0.0@sha256:<digest>"   # the key the install printed
