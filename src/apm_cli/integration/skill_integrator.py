@@ -997,7 +997,7 @@ class SkillIntegrator(BaseIntegrator):
             is_self_overwrite = False
             is_managed = False
             if target_existed:
-                is_managed = claimed_skill_dir(target, rel_path, managed_files) or (
+                is_managed = claimed_skill_dir(rewriter, target, rel_path, managed_files) or (
                     rewriter._ownership_snapshots is not None
                     and resolve_path(target) in rewriter._native_skill_session_owners
                 )

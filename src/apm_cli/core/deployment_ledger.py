@@ -615,15 +615,14 @@ class DeploymentMaterializationSession:
         locator = self._locator(path, targets)
         key = self._physical_keys.get(resolve_path(path).as_posix())
         record = self._records.get(key)
-        return (
+        moved = (
             locator is not None
             and record is not None
-            and (
-                (record.active_owner == owner and record.locator.target != locator.target)
-                or self.hands_over_loose_receipt(path, owner)
-            )
-            and self.baseline(path, targets) is not None
+            and record.active_owner == owner
+            and record.locator.target != locator.target
         )
+        moved = moved or (locator is not None and self.hands_over_loose_receipt(path, owner))
+        return moved and self.baseline(path, targets) is not None
 
     def hands_over_loose_receipt(self, path: Path, owner: str) -> bool:
         """Whether *owner* now deploys a file only the loose bundle route receipted (#7273).

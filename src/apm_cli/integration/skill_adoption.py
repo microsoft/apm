@@ -721,14 +721,17 @@ def _holds_edits(project_root: Path, values: list[str], recorded: Mapping[str, s
     return False
 
 
-def claimed_skill_dir(target: Path, rel_path: str, managed_files: Any) -> bool:
-    """Whether the lock claims the skill folder *target*: its own entry, or every file in
-    it (a loose bundle install records files, not folders, #7186)."""
+def claimed_skill_dir(integrator: Any, target: Path, rel_path: str, managed_files: Any) -> bool:
+    """Whether the lock claims the skill folder *target*: its own entry, or, for a
+    dependency taking over a loose bundle install (which records files, not folders),
+    every file in it (#7273). The project's own skills never take over bundle output."""
     if managed_files is None:
         return False
     entry = rel_path.replace("\\", "/")
     if entry in managed_files:
         return True
+    if getattr(integrator, "_skill_current_owner", ".") in (None, "."):
+        return False
     files = [path for path in target.rglob("*") if path.is_file() or path.is_symlink()]
     claims = (f"{entry}/{path.relative_to(target).as_posix()}" for path in files)
     return bool(files) and all(claim in managed_files for claim in claims)

@@ -1,6 +1,6 @@
 {
   "issue": 7273,
-  "pr": null,
+  "pr": 7329,
   "fixed_in": "Unreleased",
   "summary": "After a user-scope install of a local bundle converged on its native plugin, the next apm install -g still rewrote ~/.apm: the deployment receipts and their previous copy. The converging run's package integrate met the files the loose local-bundle route had written (shared .agents/skills skill, Claude and Cursor rules) with the same bytes and read that receipt as unchanged, so only the next run recorded them under the package. A receipt only the loose bundle route wrote is now handed to the package that deploys the same bytes in that run (core/deployment_ledger.DeploymentMaterializationSession.hands_over_loose_receipt, used by integration/base_integrator._check_adopt_or_skip and requires_target_write for skills). The lockfile relabel of the shared row is fixed in #7186's lock build (install/phases/lockfile.LockfileBuilder._preserve_existing_local_state). No new lockfile field. A loose skill folder whose every file the lock claims now counts as managed (integration/skill_adoption.claimed_skill_dir), so the converge integrates the remaining target's copy in the same run.",
   "failure_modes": [

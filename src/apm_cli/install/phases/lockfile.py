@@ -877,11 +877,12 @@ class LockfileBuilder:
         if self.ctx.existing_lockfile:
             from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
-            # A loose claim a dependency deploys this run is that dependency's (#7273).
+            # A loose claim a native-plugin bundle deploys this run is that bundle's: it
+            # supersedes its loose install (#7273). Any other dependency shares the path.
             owned = {
                 path
                 for key, dependency in lockfile.dependencies.items()
-                if key != "."
+                if key != "." and dependency.native_plugin is not None
                 for path in dependency.deployed_files
             }
             existing = self.ctx.existing_lockfile
