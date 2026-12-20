@@ -2,7 +2,7 @@
   "issue": 7373,
   "pr": 7387,
   "fixed_in": "Unreleased",
-  "summary": "On a hook root Claude and Copilot share (CLAUDE_CONFIG_DIR == COPILOT_HOME), Claude bundle 'scripts' shipping bin/start.sh writes hooks/scripts/bin/start.sh, a path that also reads as Copilot bundle 'bin''s script folder. script_row_owner gave a row to the most specific reading, so 'apm uninstall -g scripts' exited 0 with 'Removed hooks' and left its script and lock row, and the reverse order cleaned the wrong rows. The owner now also takes each base's target and the target the lock ledger records for the row (the targets of the command that last wrote it; an older row is 'legacy', so it belongs to a target that command did not tag), and prefers that reading when it names a deployed bundle; otherwise it keeps the old reading, so one install writing both targets on one root is unchanged.",
+  "summary": "On a hook root Claude and Copilot share (CLAUDE_CONFIG_DIR == COPILOT_HOME), Claude bundle 'scripts' shipping bin/start.sh writes hooks/scripts/bin/start.sh, a path that also reads as Copilot bundle 'bin''s script folder. script_row_owner gave a row to the most specific reading, so 'apm uninstall -g scripts' exited 0 with 'Removed hooks' and left its script and lock row, and uninstalling 'bin' took the Claude bundle's script. When a row reads as two installed bundles, the owner is now the one whose own recorded hook entries run that script (its marked merged entries, or its per-file hook config); the lock ledger's target tag was rejected as evidence because the last command's targets rewrite it. #7372's review folds: the resolved-folder fallback sorts the resolved folders longest-first, so a Copilot script behind hooks links two roots share is not read as the Claude bundle's.",
   "failure_modes": [
     "cleanup",
     "outcome"
@@ -12,11 +12,18 @@
     "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
-    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[claude-first-scripts]",
-    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[claude-first-bin]",
-    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[copilot-first-scripts]",
-    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[copilot-first-bin]"
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[bin-True-False-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[bin-True-False-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[bin-False-False-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[bin-False-False-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[nested-True-False-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[nested-True-False-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[nested-False-False-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[nested-False-False-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[bin-True-True-claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[bin-False-True-copilot]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_copilot_script_behind_hooks_links_two_roots_share_stays_its_bundles"
   ],
-  "why_missed": "The #7334 cells installed two bundles whose slugs differ from every script folder name, so no row read as a second installed bundle under the other target's base; no cell named a Copilot bundle after a Claude bundle's script folder, and none uninstalled in both install orders.",
-  "negative_control": "On #7372 cf9e0b74 all four cells fail: claude-first and copilot-first uninstall of 'scripts' exit 0 and leave hooks/scripts/bin/start.sh and its row ('the uninstalled bundle's script stayed'); the 'bin' legs fail too. Skipping the ledger preference in script_row_owner turns the same four red; #7334's six cells stay green."
+  "why_missed": "The #7334 cells installed two bundles whose slugs differ from every script folder name, so no row read as a second installed bundle under the other target's base; no cell named a Copilot bundle after a Claude bundle's script folder, ran both install orders, rewrote the lock with a later install, or linked two roots of different length to one hooks folder.",
+  "negative_control": "On #7372's train ref fb73dd8b all 11 cells fail (the uninstalled bundle's script stays, or the other bundle's changes). Ignoring the entry evidence in script_row_owner turns the 10 shared-root cells red; sorting resolved folders by spelling turns the linked-roots cell red. #7334's six cells and #7342's both-targets cell stay green."
 }

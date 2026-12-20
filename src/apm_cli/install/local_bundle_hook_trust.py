@@ -578,13 +578,14 @@ class BundleHookRetirement:
 def _bundle_script_rows(lock_paths, targets: Any, slug: str, project_root: Path, known) -> set[str]:
     """Return the lock rows of hook scripts the hook integrator copied for *slug*."""
     from apm_cli.install.local_bundle_hook_configs import script_bases, script_row_owner
+    from apm_cli.install.local_bundle_hook_entries import bundle_script_runner as runner
 
     bases, key, known = script_bases(targets), os.path.normcase(slug), {*known, slug}
-    rows = getattr(lock_paths, "row_targets", None)
+    runs = runner(project_root, targets, lock_paths)
     return {
         value
         for value in lock_paths
-        if os.path.normcase(script_row_owner(project_root, value, bases, known, rows) or "") == key
+        if os.path.normcase(script_row_owner(project_root, value, bases, known, runs) or "") == key
     }
 
 
@@ -601,10 +602,11 @@ def bundle_hook_leftovers(
     for slug, _key in _sidecar_identities(project_root, targets):
         found.setdefault(slug, set())
     from apm_cli.install.local_bundle_hook_configs import script_bases, script_row_owner
+    from apm_cli.install.local_bundle_hook_entries import bundle_script_runner as runner
 
-    bases, rows, known = script_bases(targets), getattr(lock_paths, "row_targets", None), {*found}
+    bases, known, runs = script_bases(targets), {*found}, runner(project_root, targets, lock_paths)
     for value in lock_paths:
-        if owner := script_row_owner(Path(project_root), value, bases, known, rows):
+        if owner := script_row_owner(Path(project_root), value, bases, known, runs):
             found.setdefault(owner, set()).add(value)
     return found
 
@@ -899,9 +901,7 @@ def local_bundle_paths(lock_dir: Path | None) -> frozenset[str]:
     lockfile = LockFile.read(get_lockfile_path(lock_dir))
     if lockfile is None:
         return frozenset()
-    from apm_cli.install.local_bundle_hook_configs import recorded_bundle_paths
-
-    return recorded_bundle_paths(DeploymentLedgerCodec.from_lockfile(lockfile))
+    return DeploymentLedgerCodec.local_bundle_values(DeploymentLedgerCodec.from_lockfile(lockfile))
 
 
 def reconcile_scope_bundle_hooks(
