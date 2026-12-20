@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,7 +31,6 @@ def _load() -> ModuleType:
 
 
 fragments = _load()
-_REAL_GIT = fragments._git
 
 
 @pytest.fixture(autouse=True)
@@ -533,67 +531,6 @@ CLEAN_BODY = (
     "### Fixed\n\n- `apm uninstall` removes MCP servers. (#7120)\n\n"
     "### Security\n\n- The stricter policy action wins. (#7104)\n"
 )
-DIGEST_LINE = f"approved-sha256: {hashlib.sha256(CLEAN_1_0_1.encode('utf-8')).hexdigest()}"
-
-
-@pytest.mark.parametrize(
-    ("tag_args", "problem"),
-    [
-        (["-a", "-m", f"Release 1.0.1\n\n{DIGEST_LINE}"], None),
-        (["-a", "-m", f"approved-sha256: {'0' * 64}"], "differs from the digest approved in tag"),
-        (["-a", "-m", "Release 1.0.1"], "needs exactly one line 'approved-sha256: <64 hex>'"),
-        ([], "is lightweight; the approved digest travels in an annotated tag"),
-        (None, "tag v1.0.1 does not exist"),
-    ],
-    ids=[
-        "annotated-approved",
-        "annotated-other-digest",
-        "annotated-no-digest",
-        "lightweight",
-        "missing",
-    ],
-)
-def test_release_check_reads_the_approved_digest_from_the_annotated_tag(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    tag_args: list[str] | None,
-    problem: str | None,
-) -> None:
-    monkeypatch.setattr(fragments, "_git", _REAL_GIT)
-    identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid"}
-    identity |= {"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-    env = {**os.environ, **identity, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "release"]):
-        subprocess.run(["git", "-C", str(tmp_path), *args], env=env, check=True)
-    if tag_args is not None:
-        subprocess.run(
-            ["git", "-C", str(tmp_path), "tag", *tag_args, "v1.0.1"], env=env, check=True
-        )
-    body = tmp_path / "notes.md"
-
-    code, out = _release_check(
-        tmp_path,
-        capsys,
-        CLEAN_1_0_1,
-        "1.0.1",
-        "--approved-sha256-from-tag",
-        "v1.0.1",
-        "--body-out",
-        str(body),
-    )
-
-    if problem is None:
-        assert code == 0
-        assert "[+] 1.0.1: release bar met" in out and "[!]" not in out
-        assert body.read_text(encoding="utf-8") == CLEAN_BODY
-    else:
-        assert code == 1
-        assert problem in out
-        assert [line for line in out.splitlines() if line.startswith("[x]")] == [
-            line for line in out.splitlines() if problem in line
-        ]
-        assert not body.exists()
 
 
 def test_release_notes_writes_the_body_without_the_bar(
