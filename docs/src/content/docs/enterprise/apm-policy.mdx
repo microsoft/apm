@@ -54,8 +54,9 @@ Priya, on the Contoso platform team, starts in `warn` so nothing breaks on day o
    same-named repository on another host would also match. `deny` always wins over
    `allow`, and both apply to transitive dependencies too. For a local bundle
    (`apm install <bundle>`), both judge the packages its embedded `apm.lock.yaml`
-   records. `deny` also matches the bundle's own name (`_local/<name>`); `allow` never
-   does, because the bundle author picks that name. Under an allow list, a bundle that
+   records. `deny` also matches the bundle's own name (`_local/<name>`), whether the
+   bundle is installed by path or declared in `apm.yml`, at project and user scope
+   alike; `allow` never does, because the bundle author picks that name. Under an allow list, a bundle that
    records no packages is a violation: `warn` reports it, `block` refuses the install
    before any file is written.
 

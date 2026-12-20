@@ -598,7 +598,8 @@ the extensions the new bundle content no longer ships. Retiring one bundle's
 extensions never removes another bundle's or anything outside the target's
 extensions directory, and an extension you edited is kept.
 Org policy `dependencies.deny` applies to the bundle's package
-name (as `_local/<name>`) and to every package its `apm.lock.yaml` records: a
+name (as `_local/<name>`, also when the bundle path is declared in `apm.yml`)
+and to every package its `apm.lock.yaml` records: a
 denied bundle is refused before any file is written. `dependencies.allow`
 judges the bundle only by the packages its `apm.lock.yaml` records, never by its
 name; under an allow list, a bundle that records no packages is a violation.
