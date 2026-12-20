@@ -116,6 +116,8 @@ PLUGIN_JOURNEYS = (
     "install-g-23-plugins-replay",
     "install-g-23-plugins-replay-claude-churn",
     "install-g-23-plugins-replay-home-churn",
+    "install-g-14-plugins-claude",
+    "install-g-23-plugins-repass-claude",
     "copy-14-plugins",
 )
 ALL_JOURNEYS = BOOT_JOURNEYS + NETWORK_JOURNEYS + LOCAL_JOURNEYS + PLUGIN_JOURNEYS
@@ -1147,8 +1149,32 @@ def _reset_home_dacl(ctx: Context) -> None:
     ctx.home_dacl = ()
 
 
-def _plugin_install(ctx: Context, paths) -> Step:
-    return (["install", "-g", "--target", "opencode", *map(str, paths)], _home(ctx))
+def _plugin_install(ctx: Context, paths, target: str = "opencode") -> Step:
+    return (["install", "-g", "--target", target, *map(str, paths)], _home(ctx))
+
+
+def _setup_claude_plugins(ctx: Context, *, repass: bool = False) -> None:
+    """The plugin world installed for Claude Code: the native route's count check."""
+    ctx.fresh_user_state()
+    _profile_like_home(ctx)
+    plugins = _fresh_plugin_world(ctx)
+    (_home(ctx) / ".claude").mkdir(parents=True, exist_ok=True)
+    ctx.checked(*_plugin_install(ctx, plugins.pre, "claude"))
+    if repass:
+        ctx.checked(*_plugin_install(ctx, plugins.new, "claude"))
+
+
+def _claude_plugin_oracle(ctx: Context) -> dict:
+    """Both sides' Claude deploy and lockfile, compared; no OpenCode skill count."""
+    home = _home(ctx)
+    roots = [home / ".claude", home / ".agents"]
+    digests = [tree_digest(root) if root.is_dir() else ("missing", 0) for root in roots]
+    return {
+        "deployed": "|".join(d for d, _ in digests),
+        "lockfile": lockfile_digest(ctx.world.apm_home / "apm.lock.yaml", ctx.work / "plugins"),
+        "skills": 0,
+        "files": sum(n for _, n in digests),
+    }
 
 
 def _setup_plugins(ctx: Context, *, repass: bool = False) -> None:
@@ -1319,6 +1345,20 @@ def _plugin_journeys() -> tuple[Journey, ...]:
             lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
             (*_PLUGIN_ENV, *_REPLAY_TRACE),
             _plugin_oracle,
+        ),
+        Journey(
+            "install-g-14-plugins-claude",
+            _setup_claude_plugins,
+            lambda c: [_plugin_install(c, c.plugins.new, "claude")],
+            _PLUGIN_ENV,
+            _claude_plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-repass-claude",
+            lambda c: _setup_claude_plugins(c, repass=True),
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new), "claude")],
+            _PLUGIN_ENV,
+            _claude_plugin_oracle,
         ),
         Journey("copy-14-plugins", _setup_copy, _copy_steps, oracle=_copy_oracle),
     )
