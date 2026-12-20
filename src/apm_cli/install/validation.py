@@ -31,7 +31,7 @@ from pathlib import Path
 
 from ..core.auth import AuthResolver
 from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog, attempt_git_env
-from ..core.auth_outcome import AuthAttemptFailed, classify_auth_outcome
+from ..core.auth_outcome import AuthAttemptFailed
 from ..core.tls_trust import tls_failure_guidance
 from ..deps.github_rate_limit import GitHubThrottleError, raise_for_github_throttle
 from ..models.dependency.host_virtual import (
@@ -271,6 +271,9 @@ def _validate_virtual_package(
     verbose_log,
     package: str,
     logger,
+    *,
+    protocol_pref=None,
+    allow_protocol_fallback: bool | None = None,
 ) -> bool:
     """Validate a virtual package using ``GitHubPackageDownloader``.
 
@@ -313,7 +316,11 @@ def _validate_virtual_package(
             verbose_log(
                 f"Auth resolved: host={host}, org={org}, source={ctx.source}, type={ctx.token_type}"
             )
-    virtual_downloader = GitHubPackageDownloader(auth_resolver=auth_resolver)
+    virtual_downloader = GitHubPackageDownloader(
+        auth_resolver=auth_resolver,
+        protocol_pref=protocol_pref,
+        allow_fallback=allow_protocol_fallback,
+    )
 
     def _warn(msg: str) -> None:
         # Round-4 panel fix (cli-logging + devx-ux converge):
@@ -641,29 +648,17 @@ def _validate_ado_git_package(
     # exception with actionable diagnostics; non-auth failures keep
     # the legacy False return so the caller can word its own message.
     if result.returncode != 0 and not is_generic:
-        outcome = classify_auth_outcome(
-            host_info=auth_resolver.classify_host(
-                dep_ref.host or "dev.azure.com",
-                port=dep_ref.port,
-                host_type=dep_ref.host_type,
-            ),
-            error=result.stderr or "",
-            credential_presented=bool(dep_ctx and getattr(dep_ctx, "token", None)),
+        from .repository_access import raise_if_managed_auth_failure
+
+        raise_if_managed_auth_failure(
+            dep_ref,
+            auth_resolver,
+            dep_ctx,
+            _failed_attempt,
+            result,
+            chain_attempts,
+            is_ado=is_ado,
         )
-        if outcome.is_auth_failure:
-            _host = dep_ref.host or "dev.azure.com"
-            _org = dependency_repository_owner(dep_ref)
-            _diag = auth_resolver.build_error_context(
-                _host,
-                "validate",
-                org=_org,
-                dep_url=dep_ref.repo_url,
-                attempts=chain_attempts if is_ado else None,
-            )
-            raise AuthenticationError(
-                f"Authentication failed for {_host}",
-                diagnostic_context=_diag,
-            )
 
     return result.returncode == 0
 
@@ -884,26 +879,24 @@ def _validate_parse_failure_fallback(
         return False
 
 
-def _uses_clone_root_probe(dep_ref) -> bool:
+def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     """Return True when a virtual subdirectory is validated with ``git ls-remote``.
 
     A virtual subdirectory on a non-GitHub, non-ADO host validates its clone
     root with git rather than the virtual downloader, so SSH/credential-helper
-    flows are preserved. The same applies on a GitHub host when the initial
-    transport is SSH (e.g. an SSH-registered marketplace, #3164): the
-    downloader probes are HTTPS-only, while the download step uses SSH.
+    flows are preserved. The same applies on GitHub or Azure DevOps hosts when
+    the initial transport is SSH (#3164, #7307): the downloader probes are
+    HTTPS-only, while the download step uses SSH.
     """
     from apm_cli.deps.transport_selection import initial_transport_scheme
     from apm_cli.utils.github_host import is_github_hostname
 
+    host = dep_ref.host or default_host()
+    is_ssh = initial_transport_scheme(dep_ref, protocol_pref) == "ssh"
     return bool(
         dep_ref.is_virtual
         and dep_ref.is_virtual_subdirectory()
-        and (
-            not is_github_hostname(dep_ref.host or default_host())
-            or initial_transport_scheme(dep_ref) == "ssh"
-        )
-        and not dep_ref.is_azure_devops()
+        and (is_ssh or (not is_github_hostname(host) and not dep_ref.is_azure_devops()))
     )
 
 
@@ -951,7 +944,7 @@ def _validate_package_exists(
         if dep_ref.is_local and dep_ref.local_path:
             return _validate_local_package(dep_ref, logger)
 
-        virtual_subdir_repo_probe = _uses_clone_root_probe(dep_ref)
+        virtual_subdir_repo_probe = _uses_clone_root_probe(dep_ref, protocol_pref=protocol_pref)
 
         # For virtual packages, use the downloader's validation method unless
         # the virtual path is a subdirectory on a non-GitHub host or is pinned
@@ -959,7 +952,14 @@ def _validate_package_exists(
         # SSH/credential-helper flows.
         if dep_ref.is_virtual and not virtual_subdir_repo_probe:
             return _validate_virtual_package(
-                dep_ref, auth_resolver, verbose, verbose_log, package, logger
+                dep_ref,
+                auth_resolver,
+                verbose,
+                verbose_log,
+                package,
+                logger,
+                protocol_pref=protocol_pref,
+                allow_protocol_fallback=allow_protocol_fallback,
             )
 
         # For Azure DevOps or GitHub Enterprise (non-github.com hosts),

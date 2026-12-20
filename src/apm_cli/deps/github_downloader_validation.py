@@ -451,31 +451,15 @@ def _build_validation_attempts(
         dep_auth_scheme = dep_auth_ctx.auth_scheme if dep_auth_ctx else "basic"
 
     if is_ado and not anonymous_https:
-        ado_url = downloader._build_repo_url(
-            dep_ref.repo_url,
-            use_ssh=False,
-            dep_ref=dep_ref,
+        return _build_ado_validation_attempts(
+            downloader,
+            dep_ref,
+            dep_auth_ctx=dep_auth_ctx,
+            dep_auth_scheme=dep_auth_scheme,
+            dep_token=dep_token,
+            is_insecure=is_insecure,
+            log=log,
         )
-        ado_env = (
-            downloader.auth_resolver.git_env_for_remote(dep_auth_ctx, ado_url)
-            if dep_auth_ctx is not None
-            else downloader.auth_resolver.build_noninteractive_git_env(
-                base_env=downloader.git_env,
-                host_kind="ado",
-                preserve_config_isolation=True,
-                suppress_credential_helpers=True,
-            )
-        )
-        auth_label = (
-            "ADO authenticated HTTPS (bearer header)"
-            if dep_auth_scheme == "bearer"
-            else (
-                "ADO authenticated HTTPS (basic header)"
-                if dep_token
-                else "ADO HTTPS without resolved credential"
-            )
-        )
-        return [AttemptSpec(auth_label, ado_url, ado_env)]
 
     attempts: list[AttemptSpec] = []
 
@@ -701,66 +685,27 @@ def _ref_exists_via_ls_remote(
     if not attempts:
         return False, None
 
-    # An SSH-port HTTPS probe runs anonymously below, never through the ADO chain.
-    if dep_ref.is_azure_devops() and not ssh_derived_https_port(dep_ref):
-        primary_attempt = attempts[0]
-        winning: list[AttemptSpec] = []
-
-        def _probe_ado(_token: str | None, git_env: dict[str, str]) -> str:
-            # auth-delegated: try_with_fallback selects PAT, az bearer, or the
-            # path-scoped helper credential carried in git_env.
-            output = (
-                _run_remote(primary_attempt.url, git_env)
-                if is_sha
-                else _run_remote(
-                    primary_attempt.url,
-                    git_env,
-                    options=("--heads", "--tags"),
-                    patterns=(ref,),
-                )
-            )
-            # The follow-up tree probe must reuse the credential that worked.
-            winning[:] = [AttemptSpec(primary_attempt.label, primary_attempt.url, dict(git_env))]
-            return output
-
-        try:
-            output = downloader.auth_resolver.try_with_fallback(
-                dep_ref.host or "dev.azure.com",
-                _probe_ado,
-                org=dependency_repository_owner(dep_ref),
-                port=dep_ref.https_port,
-                path=dep_ref.repo_url,
-                host_type=dep_ref.host_type,
-                remote_url=primary_attempt.url,
-                base_env=downloader.git_env,
-            )
-        except (GitCommandError, OSError, RuntimeError) as error:
-            log(
-                f"  [x] ls-remote failed via {primary_attempt.label}: "
-                f"{git_subprocess_error_text(error)}"
-            )
-            return False, None
-        winning_attempt = winning[0] if winning else primary_attempt
-        matched = bool(
-            output
-            and (
-                any(
-                    line.split("\t", 1)[0].lower().startswith(ref_lc)
-                    for line in output.splitlines()
-                    if line
-                )
-                if is_sha
-                else output.strip()
-            )
-        )
-        if matched:
-            log(f"  [+] ls-remote ok via {winning_attempt.label}")
-            return True, winning_attempt
-        log(f"  [!] ls-remote returned no matching refs via {winning_attempt.label}")
-        return False, None
-
     for attempt in attempts:
         label, url, env = attempt
+        if (
+            dep_ref.is_azure_devops()
+            and not ssh_derived_https_port(dep_ref)
+            and "://" in url
+            and url.split("://", 1)[0].lower() == "https"
+        ):
+            matched, winning_attempt = _probe_ado_https_ref(
+                downloader,
+                dep_ref,
+                attempt=attempt,
+                ref=ref,
+                ref_lc=ref_lc,
+                is_sha=is_sha,
+                run_remote=_run_remote,
+                log=log,
+            )
+            if matched:
+                return True, winning_attempt
+            continue
         try:
             if is_sha:
                 # SHA pins: scan the full advertised-refs list.  The
@@ -789,6 +734,135 @@ def _ref_exists_via_ls_remote(
         except (GitCommandError, OSError) as exc:
             log(f"  [x] ls-remote failed via {label}: {git_subprocess_error_text(exc)}")
 
+    return False, None
+
+
+def _build_ado_validation_attempts(
+    downloader: GitHubPackageDownloader,
+    dep_ref: DependencyReference,
+    *,
+    dep_auth_ctx,
+    dep_auth_scheme: str,
+    dep_token: str | None,
+    is_insecure: bool,
+    log: Callable[[str], None],
+) -> list[AttemptSpec]:
+    """Build ordered AttemptSpec entries for Azure DevOps Services or Server."""
+    from .transport_selection import initial_transport_scheme, is_fallback_allowed
+
+    attempts: list[AttemptSpec] = []
+    use_ssh_first = (
+        not is_insecure and initial_transport_scheme(dep_ref, downloader._protocol_pref) == "ssh"
+    )
+    allow_fallback = (
+        is_fallback_allowed() if downloader._allow_fallback is None else downloader._allow_fallback
+    )
+    if use_ssh_first:
+        try:
+            ssh_url = downloader._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
+            ssh_ctx = dep_auth_ctx or downloader.auth_resolver.resolve_for_remote(
+                dep_ref.host or "dev.azure.com",
+                ssh_url,
+                dependency_repository_owner(dep_ref),
+                port=dep_ref.port,
+                host_type=dep_ref.host_type,
+            )
+            ssh_env = downloader.auth_resolver.git_env_for_remote(ssh_ctx, ssh_url)
+            attempts.append(AttemptSpec("SSH", ssh_url, ssh_env))
+        except Exception as exc:
+            log(f"  [!] SSH URL build skipped: {exc}")
+        if not allow_fallback:
+            return attempts
+
+    ado_url = downloader._build_repo_url(
+        dep_ref.repo_url,
+        use_ssh=False,
+        dep_ref=dep_ref,
+    )
+    ado_env = (
+        downloader.auth_resolver.git_env_for_remote(dep_auth_ctx, ado_url)
+        if dep_auth_ctx is not None
+        else downloader.auth_resolver.build_noninteractive_git_env(
+            base_env=downloader.git_env,
+            host_kind="ado",
+            preserve_config_isolation=True,
+            suppress_credential_helpers=True,
+        )
+    )
+    auth_label = (
+        "ADO authenticated HTTPS (bearer header)"
+        if dep_auth_scheme == "bearer"
+        else (
+            "ADO authenticated HTTPS (basic header)"
+            if dep_token
+            else "ADO HTTPS without resolved credential"
+        )
+    )
+    attempts.append(AttemptSpec(auth_label, ado_url, ado_env))
+    return attempts
+
+
+def _probe_ado_https_ref(
+    downloader: GitHubPackageDownloader,
+    dep_ref: DependencyReference,
+    *,
+    attempt: AttemptSpec,
+    ref: str,
+    ref_lc: str,
+    is_sha: bool,
+    run_remote: Callable[..., str],
+    log: Callable[[str], None],
+) -> tuple[bool, AttemptSpec | None]:
+    """Run one ADO HTTPS ls-remote probe under AuthResolver.try_with_fallback."""
+    winning: list[AttemptSpec] = []
+
+    def _probe_ado(_token: str | None, git_env: dict[str, str]) -> str:
+        # auth-delegated: try_with_fallback selects PAT, az bearer, or the
+        # path-scoped helper credential carried in git_env.
+        output = (
+            run_remote(attempt.url, git_env)
+            if is_sha
+            else run_remote(
+                attempt.url,
+                git_env,
+                options=("--heads", "--tags"),
+                patterns=(ref,),
+            )
+        )
+        winning[:] = [AttemptSpec(attempt.label, attempt.url, dict(git_env))]
+        return output
+
+    try:
+        output = downloader.auth_resolver.try_with_fallback(
+            dep_ref.host or "dev.azure.com",
+            _probe_ado,
+            org=dependency_repository_owner(dep_ref),
+            port=dep_ref.port,
+            path=dep_ref.repo_url,
+            host_type=dep_ref.host_type,
+            remote_url=attempt.url,
+            base_env=downloader.git_env,
+        )
+    except (GitCommandError, OSError, RuntimeError) as error:
+        log(f"  [x] ls-remote failed via {attempt.label}: {git_subprocess_error_text(error)}")
+        return False, None
+    winning_attempt = winning[0] if winning else attempt
+    matched = bool(
+        output
+        and (
+            any(
+                line.split("\t", 1)[0].lower().startswith(ref_lc)
+                for line in output.splitlines()
+                if line
+            )
+            if is_sha
+            else output.strip()
+        )
+    )
+    if matched:
+        log(f"  [+] ls-remote ok via {winning_attempt.label}")
+        return True, winning_attempt
+    log(f"  [!] ls-remote returned no matching refs via {winning_attempt.label}")
     return False, None
 
 

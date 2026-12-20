@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import shlex
 
-from apm_cli.core.auth_outcome import reports_repository_not_found
+from apm_cli.core.auth_outcome import classify_auth_outcome, reports_repository_not_found
 from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
+from apm_cli.install.errors import AuthenticationError
 from apm_cli.install.validation import _uses_clone_root_probe
 from apm_cli.models.dependency.host_virtual import dependency_repository_owner
-from apm_cli.utils.github_host import default_host
+from apm_cli.utils.git_env import redact_git_diagnostic
+from apm_cli.utils.github_host import default_host, is_ssh_auth_failure_signal
 
 
 def inaccessible_package_reason(
@@ -45,11 +47,20 @@ def inaccessible_package_reason(
     return f"{reason}. Run '{retry}' to see each probe and credential."
 
 
-def probe_failure_reason(dep_ref, package: str, auth_resolver, verbose: bool, *, scope=None) -> str:
+def probe_failure_reason(
+    dep_ref,
+    package: str,
+    auth_resolver,
+    verbose: bool,
+    *,
+    scope=None,
+    protocol_pref=None,
+) -> str:
     """Explain why the install probe could not reach ``package``, keeping its scope."""
     from apm_cli.core.scope import is_user_scope
 
-    clone_root_probe = _uses_clone_root_probe(dep_ref)
+    clone_root_probe = _uses_clone_root_probe(dep_ref, protocol_pref=protocol_pref)
+    initial_scheme = _initial_scheme(dep_ref, protocol_pref)
     # A virtual subdirectory with an explicit ref exhausts the four-step probe
     # chain; name it instead of the generic "not accessible". A clone-root
     # ``git ls-remote`` probe never ran that chain.
@@ -65,7 +76,7 @@ def probe_failure_reason(dep_ref, package: str, auth_resolver, verbose: bool, *,
             "credentials have read access"
         )
         return reason if verbose else reason + " (run with --verbose for the full probe log)"
-    if clone_root_probe and _initial_scheme(dep_ref) == "ssh":
+    if (clone_root_probe or not dep_ref.is_virtual) and initial_scheme == "ssh":
         reason = "git ls-remote over SSH failed -- verify that your SSH key has read access to the repository"
         return reason if verbose else reason + " (run with --verbose for the git output)"
     return inaccessible_package_reason(
@@ -85,3 +96,60 @@ def not_found_next_step(error: BaseException, dep_ref, *, is_direct: bool, scope
     if is_user_scope(scope):
         step = step.with_command(step.command.replace("apm uninstall ", "apm uninstall -g ", 1))
     return f" {step.sentence()}"
+
+
+def raise_if_managed_auth_failure(
+    dep_ref,
+    auth_resolver,
+    dep_ctx,
+    failed_attempt,
+    result,
+    chain_attempts,
+    *,
+    is_ado: bool,
+) -> None:
+    """Raise ``AuthenticationError`` with transport-appropriate context on auth failures."""
+    host = dep_ref.host or "dev.azure.com"
+    stderr_text = result.stderr or ""
+    if getattr(failed_attempt, "scheme", None) == "ssh":
+        outcome = classify_auth_outcome(
+            host_info=auth_resolver.classify_host(
+                host,
+                port=dep_ref.port,
+                host_type=dep_ref.host_type,
+            ),
+            error=stderr_text,
+            credential_presented=False,
+        )
+        if outcome.is_auth_failure or is_ssh_auth_failure_signal(stderr_text):
+            raise AuthenticationError(
+                f"SSH authentication failed for {host}",
+                diagnostic_context=(
+                    f"    SSH authentication was rejected by {host}.\n"
+                    "    Ensure your SSH key is loaded in ssh-agent (ssh-add -l) and authorised.\n"
+                    f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
+                ),
+            )
+        return
+    outcome = classify_auth_outcome(
+        host_info=auth_resolver.classify_host(
+            host,
+            port=dep_ref.port,
+            host_type=dep_ref.host_type,
+        ),
+        error=stderr_text,
+        credential_presented=bool(dep_ctx and getattr(dep_ctx, "token", None)),
+    )
+    if outcome.is_auth_failure:
+        org = dependency_repository_owner(dep_ref)
+        diag = auth_resolver.build_error_context(
+            host,
+            "validate",
+            org=org,
+            dep_url=dep_ref.repo_url,
+            attempts=chain_attempts if is_ado else None,
+        )
+        raise AuthenticationError(
+            f"Authentication failed for {host}",
+            diagnostic_context=diag,
+        )

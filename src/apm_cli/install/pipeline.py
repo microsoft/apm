@@ -227,25 +227,21 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
         dep_ctx = auth_resolver.resolve_for_dep(dep)
 
         from ..deps.github_downloader import GitHubPackageDownloader
+        from ..deps.transport_selection import initial_transport_scheme, is_fallback_allowed
 
+        _pref = getattr(ctx, "protocol_pref", None)
         _dl = GitHubPackageDownloader(
             auth_resolver=auth_resolver,
             allow_fallback=getattr(ctx, "allow_protocol_fallback", None),
+            protocol_pref=_pref,
         )
         _dl.github_host = host
 
-        # Mirror TransportSelector.select() when picking
-        # the probe transport: SSH only when the dep carries an explicit
-        # ssh:// scheme. Shorthand deps (no explicit scheme) default to
-        # HTTPS regardless of token presence -- TransportSelector's default
-        # is plain HTTPS without a token and authenticated HTTPS with one.
-        # Forcing SSH on tokenless generic hosts would break anonymous
-        # access to public Gitea/Forgejo deps that have neither an HTTPS
-        # token nor a configured SSH key.
-        _explicit_scheme = (getattr(dep, "explicit_scheme", None) or "").lower()
-        # An explicit ssh:// dependency is probed over SSH on every host: its port
-        # is an SSH port and never names an HTTPS probe (#7253).
-        _use_ssh = _explicit_scheme == "ssh"
+        # Mirror TransportSelector's initial scheme so CLI --ssh, APM_GIT_PROTOCOL=ssh,
+        # prefer-ssh config, and explicit ssh:// URLs probe over SSH across all
+        # non-github.com hosts (including Azure DevOps), while shorthand deps
+        # without an SSH preference default to HTTPS.
+        _use_ssh = initial_transport_scheme(dep, _pref) == "ssh"
 
         probe_url = _dl._build_repo_url(
             dep.repo_url,
@@ -330,7 +326,9 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
         if result.returncode != 0:
             stderr_text = result.stderr or ""
             if _use_ssh:
-                # Generic SSH transport: check SSH-specific failure signals.
+                if getattr(ctx, "allow_protocol_fallback", None) or is_fallback_allowed():
+                    continue  # allow download/validation fallback to try HTTPS
+                # SSH transport: check SSH-specific failure signals.
                 if not is_ssh_auth_failure_signal(stderr_text):
                     continue  # non-auth SSH failure (network, unknown host key) -- defer
                 if _dl._allow_fallback:

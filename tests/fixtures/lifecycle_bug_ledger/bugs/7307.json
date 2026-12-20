@@ -1,0 +1,19 @@
+{
+  "issue": 7307,
+  "pr": 7307,
+  "fixed_in": "Unreleased",
+  "summary": "Azure DevOps Services dependencies declared with --ssh, APM_GIT_PROTOCOL=ssh, or prefer-ssh previously still routed through HTTPS in persistent cache selection, update preflight, virtual subdir probe selection, ADO ls-remote validation attempts, commit reachability recording, and SSH probe failure diagnostics. All six entry points now consult initial_transport_scheme(dep_ref, protocol_pref) and use SSH (git@ssh.dev.azure.com:v3/<org>/<project>/_git?...) without HTTPS attempts unless fallback is enabled.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.transport_parity",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_ado_shorthand_ssh_modes_clone_and_never_hit_https",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_ado_ssh_failure_names_ssh_and_fallback_and_controls"
+  ],
+  "why_missed": "Existing ADO tests only checked PAT/Bearer/az CLI HTTPS auth and mocked non-ADO SSH remotes; persistent cache, preflight, and virtual subdir helpers explicitly skipped ADO SSH.",
+  "negative_control": "On main da8fda5, all 6 tests in test_ado_ssh_transport_lifecycle.py fail (HTTPS proxy intercepts dev.azure.com/*.visualstudio.com requests and SSH failures report missing ADO_APM_PAT); reverting any of the transport-scheme checks turns those lifecycle cells red again while ADO HTTPS controls stay green."
+}
