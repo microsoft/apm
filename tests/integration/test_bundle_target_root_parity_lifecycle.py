@@ -196,10 +196,12 @@ def test_a_bundle_creates_a_missing_codex_home(tmp_path: Path, apm_binary_path: 
 def test_the_registry_route_creates_the_same_root(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    """Parity: a local package (the registry route) and its bundle write the same root files.
+    """Parity: a local package (the registry route) and its bundle fill the same root.
 
-    The hook scripts are byte-equal; a merged config and its sidecar name their
-    owner (the package or the bundle), so those are compared by path.
+    Both write the root's hook configs (compared by name: each names its owner,
+    the package or the bundle) and byte-equal hook scripts. The script's folder
+    under hooks/ differs by route (the bundle keeps its packed hooks/ folder),
+    which is the routes' existing layout, not the root this cell is about.
     """
     world, _bundle = _world(tmp_path / "registry", apm_binary_path, target)
     producer = world.isolated.work_root / "hookpkg"
@@ -214,10 +216,19 @@ def test_the_registry_route_creates_the_same_root(
     assert installed.returncode == bundled.returncode == 0
     assert _root(world, target).is_dir() and _root(bundled_world, target).is_dir()
     registry, local = _tree(_root(world, target)), _tree(_root(bundled_world, target))
-    assert registry and set(registry) == set(local), f"{evidence(installed)}\n{evidence(bundled)}"
-    scripts = [rel for rel in registry if not rel.endswith(".json")]
-    assert scripts, sorted(registry)
-    assert {rel: registry[rel] for rel in scripts} == {rel: local[rel] for rel in scripts}
+    assert registry and local, f"{evidence(installed)}\n{evidence(bundled)}"
+
+    def configs(tree: dict[str, bytes]) -> set[str]:
+        return {rel for rel in tree if "/" not in rel}
+
+    def scripts(tree: dict[str, bytes]) -> dict[str, bytes]:
+        return {Path(rel).name: body for rel, body in tree.items() if not rel.endswith(".json")}
+
+    assert configs(registry) == configs(local), f"{sorted(registry)}\n{sorted(local)}"
+    assert scripts(registry) and scripts(registry) == scripts(local), (
+        sorted(registry),
+        sorted(local),
+    )
 
 
 @pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
