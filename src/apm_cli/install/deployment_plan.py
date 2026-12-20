@@ -374,7 +374,7 @@ def _withheld_skills(package_info, native_plugin, scope, diagnostics, package_na
 
     # A native plugin withholds nothing; nor does an audit replay of the loose install
     # the lock records (Regent A): it judges that deployment as it is.
-    if native_plugin is not None or package_info.replay_route_switch:
+    if native_plugin is not None or getattr(package_info, "replay_route_switch", False):
         return frozenset()
     return withheld_plugin_root_skills(
         package_info,

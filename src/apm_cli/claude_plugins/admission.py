@@ -295,7 +295,7 @@ def native_policy_violation(root: Path, policy: Any, *, transitive: bool = False
 _CLAUDE_MANIFEST = ".claude-plugin/plugin.json"
 
 
-def claude_manifest_path(root: Path) -> Path | None:
+def claude_manifest_path(root: Path, *, sealed_root: bool = True) -> Path | None:
     """The Claude plugin manifest under *root*, or ``None`` when it has none.
 
     ``.claude-plugin/plugin.json`` is the manifest. ``apm pack --format
@@ -309,6 +309,8 @@ def claude_manifest_path(root: Path) -> Path | None:
     canonical = root / _CLAUDE_MANIFEST
     if canonical.is_file():
         return canonical
+    if not sealed_root:
+        return None  # a remote dependency keeps 1.0.0's manifest (QL 03:07)
     packed = root / "plugin.json"
     if not packed.is_file() or packed.is_symlink():
         return None
@@ -508,13 +510,14 @@ def _intact_source(
     *,
     portable: bool = False,
     route: str = "declared",
+    sealed_root: bool = True,
 ) -> _Ineligible | tuple[dict[str, Any], str, str]:
     """Return ``(manifest, name, fingerprint)``, or why the plugin cannot load intact.
 
     *route* picks the remedy's exclusion step, as in :func:`_unsupported_capability`.
     """
     exclude = _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
-    manifest_path = claude_manifest_path(root)
+    manifest_path = claude_manifest_path(root, sealed_root=sealed_root)
     if manifest_path is None:
         return _Ineligible(
             "it has no .claude-plugin/plugin.json, so Claude cannot load it intact",
@@ -653,15 +656,29 @@ def native_claude_harnesses(
     # At project scope a Claude plugin with a manifest goes native (an `apm pack`
     # bundle's sealed root plugin.json counts, D6 = B); a skills: selection,
     # which a whole-plugin load cannot honor, deploys loose.
-    manifest = claude_manifest_path(root)
+    manifest = claude_manifest_path(root, sealed_root=is_local_source(package_info))
     if manifest is None or has_skill_selection(skill_subset):
         return set()
-    if manifest == root / "plugin.json" and package_info.replay_recorded_loose:
+    if manifest == root / "plugin.json" and getattr(package_info, "replay_recorded_loose", False):
         # Audit judges the deployment the lock records (Regent A): a bundle 1.0.0
         # installed loose replays loose until the next install switches it.
         package_info.replay_route_switch = True
         return set()
     return harnesses
+
+
+def is_local_source(package_info: PackageInfo) -> bool:
+    """Whether *package_info* comes from a local path (``apm install <bundle>`` or a
+    declared ``path:``): only there does an ``apm pack`` bundle's sealed root
+    ``plugin.json`` count as its manifest (D6 = B, QL 03:07). A git or marketplace
+    dependency keeps 1.0.0's route."""
+    reference = getattr(package_info, "dependency_ref", None)
+    if reference is None or not getattr(reference, "is_local", False):
+        return False
+    # A marketplace entry resolved to a local folder is still marketplace-declared.
+    return not (
+        getattr(reference, "is_marketplace", False) or getattr(reference, "marketplace_name", None)
+    )
 
 
 def loads_whole_at_project(root: Path) -> bool:
@@ -781,7 +798,9 @@ def plan_native_claude_plugin(
             parked_status=status,
         )
 
-    intact = _intact_source(root, skill_subset, portable=not user_scope)
+    intact = _intact_source(
+        root, skill_subset, portable=not user_scope, sealed_root=is_local_source(package_info)
+    )
     if isinstance(intact, _Ineligible):
         return park(intact.why, intact.step, intact.name or root.name)
     manifest, name, fingerprint = intact
