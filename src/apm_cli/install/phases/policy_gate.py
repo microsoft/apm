@@ -157,8 +157,9 @@ def run(ctx: InstallContext) -> None:
 
     require_deps = pipeline_require_deps(ctx) if judges_require(policy) else None
 
+    gated_deps = _with_prefetch_denials(ctx)
     audit_result = run_dependency_policy_checks(
-        _with_prefetch_denials(ctx),
+        gated_deps,
         lockfile=ctx.existing_lockfile,
         policy=policy,
         mcp_deps=mcp_deps,
@@ -189,6 +190,8 @@ def run(ctx: InstallContext) -> None:
                 provenance=getattr(ctx, "marketplace_provenance", None),
             ),
         ),
+        # A declared local bundle also meets deny by its package name (#7341).
+        bundled_deps=declared_bundle_names(ctx, gated_deps),
         **extra_kwargs,
     )
 
@@ -346,6 +349,32 @@ def _discover_with_chain(ctx: InstallContext):
     return discover_policy_with_chain(_policy_root(ctx))
 
 
+def declared_bundle_names(ctx: InstallContext, deps) -> list:
+    """The ``_local/<name>`` subjects of each local bundle *deps* declare (#7341)."""
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.bundle_admission import declared_bundle_name_subjects
+
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    root = getattr(ctx, "project_root", None)
+    return [
+        name
+        for dep in deps
+        for name in declared_bundle_name_subjects(dep, source_root=root, user_scope=user_scope)
+    ]
+
+
+def _bundle_name_denied(ctx: InstallContext, dep_ref, policy) -> bool:
+    """A blocking policy's ``deny`` names the local bundle *dep_ref* declares (#7341)."""
+    if policy is None:
+        return False
+    from apm_cli.policy.matcher import dependency_policy_verdict
+
+    return any(
+        dependency_policy_verdict(name, policy.dependencies)[2] is not None
+        for name in declared_bundle_names(ctx, [dep_ref])
+    )
+
+
 def _prefetch_policy_refusal(ctx: InstallContext):
     """Return ``refuse(dep_ref) -> bool``: a blocking org policy refuses by identity.
 
@@ -363,6 +392,8 @@ def _prefetch_policy_refusal(ctx: InstallContext):
         if "policy" not in state:
             state["policy"] = prefetch_identity_policy(_policy_root(ctx), no_policy=ctx.no_policy)
         if identity_policy_denial(dep_ref, state["policy"]) is not None:
+            return True
+        if _bundle_name_denied(ctx, dep_ref, state["policy"]):
             return True
         # A locked marketplace dependency whose catalog marketplace.allow refuses is
         # never cloned either (the gate names the rule).

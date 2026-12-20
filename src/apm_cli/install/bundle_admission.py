@@ -178,18 +178,9 @@ def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
     one presents its names only; one it cannot read is refused with
     ``ValueError``, never judged as recording nothing.
     """
-    from ..models.dependency.reference import DependencyReference
     from ..policy.models import LocalBundleSubjects
 
-    names = {
-        str(value).strip()
-        for value in (bundle_info.package_id, bundle_info.plugin_json.get("name"))
-        if value and str(value).strip()
-    }
-    subjects = [
-        DependencyReference(repo_url=f"_local/{name}", is_local=True, source="local")
-        for name in sorted(names)
-    ]
+    subjects = bundle_name_subjects(bundle_info)
     root = bundle_info.source_dir
     try:
         locked = locked_package_refs(root / "apm.lock.yaml" if root is not None else None)
@@ -200,6 +191,63 @@ def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
             "and retry."
         ) from exc
     return LocalBundleSubjects(tuple(subjects), tuple(locked))
+
+
+def bundle_name_subjects(bundle_info: Any) -> list[DependencyReference]:
+    """The bundle itself as a local package, ``_local/<name>``, for its id and name.
+
+    The one builder of a local bundle's name subjects: an install of a bundle
+    path and a bundle declared in ``apm.yml`` present the same names (#7341).
+    """
+    from ..models.dependency.reference import DependencyReference
+
+    names = {
+        str(value).strip()
+        for value in (bundle_info.package_id, bundle_info.plugin_json.get("name"))
+        if value and str(value).strip()
+    }
+    return [
+        DependencyReference(repo_url=f"_local/{name}", is_local=True, source="local")
+        for name in sorted(names)
+    ]
+
+
+def declared_bundle_name_subjects(
+    dep: Any, *, source_root: Path | None, user_scope: bool
+) -> list[DependencyReference]:
+    """The name subjects of the local bundle a root manifest entry points at (#7341).
+
+    Empty when *dep* is not a root-declared local path or the path holds no
+    bundle. These subjects meet ``dependencies.deny`` only, as the bundle's
+    names do on the path install.
+    """
+    import shutil
+
+    from ..agent_plugins.errors import AgentPluginError
+    from ..bundle.local_bundle import detect_local_bundle
+    from ..deps.path_anchoring import local_dep_base_dir
+
+    local_path = getattr(dep, "local_path", None)
+    if not getattr(dep, "is_local", False) or not local_path:
+        return []
+    if getattr(dep, "declaring_parent", None):
+        return []
+    base = local_dep_base_dir(
+        local_path, declaring_dir=None, source_root=source_root, user_scope=user_scope
+    )
+    if base is None:
+        return []
+    try:
+        info = detect_local_bundle(base / Path(local_path).expanduser())
+    except (AgentPluginError, OSError, ValueError):
+        return []  # the install of that path reports it
+    if info is None:
+        return []
+    try:
+        return bundle_name_subjects(info)
+    finally:
+        if info.temp_dir is not None:
+            shutil.rmtree(info.temp_dir, ignore_errors=True)
 
 
 def locked_package_refs(path: Path | None) -> list[DependencyReference]:
