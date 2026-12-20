@@ -183,6 +183,89 @@ def moved_aside_notice(
     )
 
 
+def script_row_slugs(project_root: Path, value: str, bases: Collection[str]) -> tuple[str, ...]:
+    """The bundle slugs a lock row may name under the hook script *bases*, most specific
+    base first (Claude's ``hooks/`` and Copilot's ``hooks/scripts/`` can share a root).
+
+    The one resolver of "is this row a bundle's script" (#7289): the row as recorded,
+    else both sides as :func:`config_key` reads them, so a row install recorded at the
+    resolved spelling of a folder the user linked (``<root>/hooks`` into dotfiles) is
+    still the bundle's. A row with an empty, ``.`` or ``..`` segment names nothing.
+    """
+    from apm_cli.install.local_bundle_hook_trust import _relative_value
+
+    rel = _relative_value(value, project_root).replace("\\", "/")
+    if any(part in ("", ".", "..") for part in rel.split("/")[rel.startswith("/") :]):
+        return ()
+    ordered = sorted(bases, key=len, reverse=True)
+    found = [_slug_after(rel, base, "/") for base in ordered if rel.startswith(base)]
+    if not found:
+        key = config_key(project_root, value)
+        for base in ordered:
+            path = Path(base) if Path(base).is_absolute() else Path(project_root) / base
+            stem = os.path.normcase(os.path.realpath(path)) + os.sep
+            if key.startswith(stem):
+                found.append(_slug_after(key, stem, os.sep))
+    return tuple(slug for slug in found if slug)
+
+
+def _slug_after(text: str, base: str, sep: str) -> str | None:
+    slug, found, _rest = text[len(base) :].partition(sep)
+    return slug if slug and found else None
+
+
+def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path, Path] | None:
+    """``(file, root)`` for a row install recorded through the user's ``<root>/hooks`` link
+    at its resolved spelling (#7289), or ``None``. Only at ``-g``, only through a hooks
+    folder that is a link the ``-g`` link policy follows (the user's, never into a
+    package), only below its target, never a row with a ``.``/``..`` segment, and never
+    through a folder below the hooks root that is a link the same policy refuses."""
+    from apm_cli.utils.path_security import package_source_reached, user_owned_link
+    from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
+
+    rel = value.replace("\\", "/")
+    if not USER_LINK_ROOTS.get() or any(p in (".", "..") for p in rel.split("/")):
+        return None
+    key = config_key(project_root, value)
+    for target in targets or ():
+        if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
+            continue
+        hooks = Path(project_root) / target.root_dir / "hooks"
+        if not hooks.is_symlink() or not user_owned_link(hooks):
+            continue
+        if package_source_reached(str(hooks)) is not None:
+            continue
+        real = os.path.realpath(hooks)
+        if key.startswith(os.path.normcase(real) + os.sep):
+            spelled = Path(value) if Path(value).is_absolute() else Path(project_root) / value
+            if not _links_admitted(spelled.parent, (Path(real), hooks)):
+                return None
+            return Path(os.path.realpath(spelled.parent)) / spelled.name, Path(real)
+    return None
+
+
+def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
+    """Whether every link between a hooks root in *bases* and *folder* is one the ``-g``
+    link policy follows: the user's own and never into a package. Resolving *folder*
+    whole would hide such a link from the removal guard."""
+    from apm_cli.utils.path_security import package_source_reached, user_owned_link
+
+    for base in bases:
+        try:
+            parts = folder.relative_to(base).parts
+        except ValueError:
+            continue
+        current = base
+        for part in parts:
+            current = current / part
+            if current.is_symlink() and (
+                not user_owned_link(current) or package_source_reached(str(current)) is not None
+            ):
+                return False
+        return True
+    return False
+
+
 def config_key(project_root: Path, value: str) -> str:
     """The canonical key of a recorded config, so each file is acted on once.
 
