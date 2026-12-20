@@ -32,7 +32,7 @@ mkdir -p /tmp/h1c-d9 /tmp/h1c-d9q; cp -r $F/d9/. /tmp/h1c-d9/; cp -r $F/d9q/. /t
 # outputs go to /tmp first: the session-files fs rejects writes from the vscode-owned children (EPERM), which broke repo setup
 for b in "$CTL/.venv/bin/apm:main-$M" "/tmp/h1c-rel/apm-linux-x86_64/apm:v1.0.0"; do : > $OD/ctl-${b#*:}.out; chmod 666 $OD/ctl-${b#*:}.out
   for s in d9 d7253 d7264 dssh dssh2 dextra dql2; do su vscode -s /bin/bash -c "umask 022; SKIP_P1=1 APM=${b%%:*} TAG=${b#*:} timeout 900 /tmp/h1c-d9/$s.sh >> $OD/ctl-${b#*:}.out 2>&1"; done
-  for s in dql3 dql4 dg3; do su vscode -s /bin/bash -c "umask 022; APM=${b%%:*} TAG=${b#*:} timeout 1200 /tmp/h1c-d9q/$s.sh >> $OD/ctl-${b#*:}.out 2>&1"; done
+  for s in dql3 dql4 dg3 dprobe; do su vscode -s /bin/bash -c "umask 022; APM=${b%%:*} TAG=${b#*:} timeout 1200 /tmp/h1c-d9q/$s.sh >> $OD/ctl-${b#*:}.out 2>&1"; done
   cp $OD/ctl-${b#*:}.out $O/ctl_${b#*:}.txt; done
 # summary
 v() { grep -oE "VERDICT [^:]+: (PASS|FAIL|INFO[a-z-]*)" $1 | sed 's/VERDICT //' | awk -F': ' '{c[$1]++; print $1"#"c[$1]"|"$2}' | sort; }
