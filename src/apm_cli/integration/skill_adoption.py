@@ -719,3 +719,16 @@ def _holds_edits(project_root: Path, values: list[str], recorded: Mapping[str, s
         except OSError:
             return True
     return False
+
+
+def claimed_skill_dir(target: Path, rel_path: str, managed_files: Any) -> bool:
+    """Whether the lock claims the skill folder *target*: its own entry, or every file in
+    it (a loose bundle install records files, not folders, #7186)."""
+    if managed_files is None:
+        return False
+    entry = rel_path.replace("\\", "/")
+    if entry in managed_files:
+        return True
+    files = [path for path in target.rglob("*") if path.is_file() or path.is_symlink()]
+    claims = (f"{entry}/{path.relative_to(target).as_posix()}" for path in files)
+    return bool(files) and all(claim in managed_files for claim in claims)
