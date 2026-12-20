@@ -30,3 +30,5 @@ UPDATE (B2 hint-rule commit 401d16ce, 745cba1b..401d16ce nb_cells.py diff applie
 UPDATE (B2 fb0115b3: 401d16ce..fb0115b3 nb_cells.py diff; final-expected.tsv stale rows dropped (= public c7e5ab69); N3GG added to PORTABLE in my run-portable.sh):
 efb7c860ffccfa7f7851b265e650bcc0d3dad1aa981ae3aa267cb4d6d179726d  b2h/nb_cells.py (installed; CONF cells unchanged)
 c7e5ab69020952fc0a724a539661bae3a1a47271059fd4dc9b9eaaf7bc4f15b5  b2h/final-expected.tsv (now identical to public; no CONF row left)
+UPDATE (B2 6b1a9e5f: fb0115b3..6b1a9e5f nb_cells.py diff; SIG_DFL at driver start + LAND ledger):
+fe2157b1c96947f420158c7859b984049af01a70153090b5dfb25843a6b66e54  b2h/nb_cells.py (installed; CONF cells unchanged)
