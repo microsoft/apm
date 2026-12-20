@@ -1313,7 +1313,7 @@ def _record_and_save(
     )
     abbreviated: list[str] = []
     for decl in declarations:
-        denied = _same_store_denies(deny, decl)
+        denied = _same_store_denies(manifest, deny, decl)
         if bulk and not denied and id(decl) in layer_denied:
             layer = layer_denied[id(decl)]
             _rich_info(
@@ -1371,11 +1371,12 @@ def _user_flag(user_scope: bool) -> str:
     return "--user " if user_scope else ""
 
 
-def _same_store_denies(deny: dict, decl: ExecutableDeclaration) -> list[str]:
-    """Deny keys in the store being written that name *decl*'s package."""
+def _same_store_denies(manifest: Path, deny: dict, decl: ExecutableDeclaration) -> list[str]:
+    """Deny keys in the store being written that name *decl*'s package (for a local
+    bundle also its exact-content key, which ``apm deny`` writes beside the path)."""
     from ..security.executables import _is_content_bound_key, canonical_exec_identity
 
-    keys = {decl.package_key, _identity(decl)}
+    keys = {decl.package_key, _identity(decl), *_bundle_content_keys(manifest, decl.package_key)}
     # Same spellings the deny ladder matches (URL, host, case, version), so a
     # deny that blocks the package is the deny approve clears.
     identities = {canonical_exec_identity(key) for key in keys if not _is_content_bound_key(key)}
@@ -1401,7 +1402,7 @@ def _refuse_still_denied(
     remaining deny keys count. An org deny or a deny in the other store still
     blocks it, and a failed approve must leave every store unchanged (#4923).
     """
-    lifted = {key for decl in declarations for key in _same_store_denies(deny, decl)}
+    lifted = {key for decl in declarations for key in _same_store_denies(manifest, deny, decl)}
     remaining = {key: value for key, value in deny.items() if key not in lifted}
     blocked = _still_denied(
         manifest, declarations, logger=logger, user_scope=user_scope, deny=remaining

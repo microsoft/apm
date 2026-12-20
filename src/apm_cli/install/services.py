@@ -18,6 +18,7 @@ from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundar
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
 from . import deployed_paths as _paths
+from . import exec_gate as _gate
 from .deployed_paths import bundle_entry_within, log_package_tail, team_paths
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
 from .deployed_paths import destination_tree_lines as _destination_tree_lines
@@ -25,7 +26,7 @@ from .deployed_paths import format_target_collapse as _format_target_collapse
 from .deployed_paths import log_hook_display_payloads as _log_hook_display_payloads
 from .deployed_paths import skill_summary_paths as _skill_summary_paths
 from .deployment_plan import PackageDeploymentPlan, prepare_package_deployment
-from .exec_gate import log_bin_status, log_hooks_skip, plugin_bin_deployable, resolve_bin_skip
+from .exec_gate import plugin_bin_deployable, resolve_bin_skip
 from .local_bundle_agents import deploy_bundle_codex_agent as _deploy_bundle_codex_agent
 from .local_bundle_markdown_hooks import record_bundle_markdown_hooks as _record_md_hooks
 from .local_bundle_paths import bundle_deploy_relative_path as _bundle_rel
@@ -453,7 +454,7 @@ def integrate_package_primitives(  # noqa: PLR0913
         # Executable approval gate: skip hooks if not approved, and retire
         # the hooks this package deployed before it was gated (#3924).
         if _prim_name == "hooks" and not _hooks_approved:
-            log_hooks_skip(package_name, package_info, logger, ctx)
+            _gate.log_hooks_skip(package_name, package_info, logger, ctx)
             if callable(reconcile_package_targets):
                 _warn_target_reconcile_failure(
                     diagnostics,
@@ -694,7 +695,7 @@ def integrate_package_primitives(  # noqa: PLR0913
         else:
             _log_integration(f"  |-- {_skill_label} -> {_skill_suffix}")
     if skill_result.bin_deployed > 0 or skill_result.bin_skipped_reason:
-        log_bin_status(
+        _gate.log_bin_status(
             skill_result, _skill_suffix, package_name, package_info, _log_integration, ctx=ctx
         )
     for tp in skill_result.target_paths:

@@ -257,9 +257,7 @@ def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> bool:
             auto_detect=False,
             create_config=False,
         )
-        deploys = resolve_targets(
-            root, global_, decision.value, create_config=False, validate_project_roots=False
-        )
+        deploys = resolve_targets(root, global_, decision.value, create_config=False)
         writes = team_service_decision(SimpleNamespace(project_root=root), decision, apm_package)
     except Exception:
         return False  # the pipeline names an unreadable manifest

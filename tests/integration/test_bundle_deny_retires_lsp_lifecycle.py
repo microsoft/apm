@@ -218,3 +218,49 @@ def test_a_deny_on_the_bundle_path_wins_over_an_allow_on_its_content_key(
     assert again.returncode == 0, _evidence(again)
     assert _deployed_with(world, marker), _evidence(again)
     assert _apm(world, "audit", "--ci").returncode == 0
+
+
+@pytest.mark.parametrize("kind", ["lsp", "hooks"])
+def test_approving_a_denied_bundle_by_path_lifts_every_deny_its_deny_wrote(
+    lifecycle_world: World,  # noqa: F811
+    kind: str,
+) -> None:
+    """``apm deny <path>`` denies the path and the exact-content key of the same
+    bytes; ``apm approve <path>`` lifts both in that store, so the next install
+    deploys again and audit --ci passes (approve never reports success without
+    effect)."""
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["targets"] = ["claude"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    if kind == "lsp":
+        bundle, marker = _lsp_bundle(world), _SERVER
+    else:
+        bundle, marker = world.packages["p-exec:bundle"].spec, "echo p-exec"
+    first = _apm(world, "install", bundle)
+    keys = set(re.findall(r"apm approve '([^']+)'", first.stdout + first.stderr))
+    assert len(keys) == 1, _evidence(first)
+    content_key = keys.pop()
+    assert _apm(world, "approve", content_key).returncode == 0
+    assert _apm(world, "install", bundle).returncode == 0
+    assert _deployed_with(world, marker), "the approved bundle must deploy natively"
+
+    denied = _apm(world, "deny", bundle)
+    assert denied.returncode == 0, _evidence(denied)
+    stored = yaml.safe_load(manifest.read_text(encoding="utf-8"))["executables"]
+    assert content_key in stored["deny"], stored
+    retired = _apm(world, "install")
+    assert retired.returncode == 0, _evidence(retired)
+    assert _deployed_with(world, marker) == [], _evidence(retired)
+
+    lifted = _apm(world, "approve", bundle)
+    assert lifted.returncode == 0, _evidence(lifted)
+    assert f"Cleared deny for {content_key}" in lifted.stdout, _evidence(lifted)
+    stored = yaml.safe_load(manifest.read_text(encoding="utf-8"))["executables"]
+    assert not stored.get("deny"), stored
+    again = _apm(world, "install")
+    assert again.returncode == 0, _evidence(again)
+    assert _deployed_with(world, marker), _evidence(again)
+    audit = _apm(world, "audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)

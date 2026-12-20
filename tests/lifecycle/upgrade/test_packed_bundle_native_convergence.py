@@ -244,6 +244,64 @@ def test_a_parked_plugin_retires_nothing_of_the_loose_install(
     assert not [ln for ln in _lines(parked) if "loose install" in ln], _evidence(parked)
 
 
+# The user-scope frontmatter-hook case converges through #7273's skill-folder claim.
+@pytest.mark.parametrize(
+    ("scope_name", "shape"),
+    [("project", "hooked"), ("project", "frontmatter-hook"), ("user", "hooked")],
+)
+def test_an_approved_loose_install_registers_and_frozen_agrees(
+    tmp_path: Path, scope_name: str, shape: str
+) -> None:
+    """N3GG (#7186): a Claude and Copilot scope with the executables gate on. 1.0.0
+    installs the bundle loose and parks its hooks; after approving the exact-content
+    key it prints, the candidate install registers the plugin and ``install --frozen``
+    agrees with it (I3), writing nothing: it judges by the same keys, the content key
+    included. (The converged rerun's byte identity is #7273's cell.)"""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+    from tests.integration.test_claude_plugin_bundle_whole_native_lifecycle import (
+        _frontmatter_hooked_beside_plain,
+    )
+
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
+    hooked = shape == "hooked"
+    bundle = scope.world.pack()[0] if hooked else _frontmatter_hooked_beside_plain(scope.world)
+    manifest = load_yaml(scope.manifest) if scope.manifest.is_file() else {}
+    manifest.update(targets=["claude", "copilot"], executables={"allow": {}})
+    dump_yaml(manifest, scope.manifest)
+    install = ["install", *scope.flags, "--no-policy", str(bundle)]
+    previous = subprocess.run(
+        [*producer_engine(PREVIOUS).command, *install],
+        cwd=scope.cwd,
+        env=scope.world.env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+    assert previous.returncode == 0, _evidence(previous)
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    keys = set(re.findall(r"apm approve (?:-g )?'([^']+)'", pending.stdout))
+    assert len(keys) == 1, _evidence(pending)
+    approved = scope.apm("approve", *scope.flags, keys.pop())
+    assert approved.returncode == 0, _evidence(approved)
+
+    converged = scope.apm(*install)
+
+    assert converged.returncode == 0, _evidence(converged)
+    assert _registered(scope.settings) is not None, _evidence(converged)
+    roots = law_c.world_roots(_Roots(scope))
+    before = law_c.capture(roots)
+    frozen = scope.apm("install", *scope.flags, "--no-policy", "--frozen")
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert "no longer makes" not in frozen.stdout + frozen.stderr, _evidence(frozen)
+    after = law_c.capture(roots)
+    for root_id, snapshot in before.items():
+        diff = snapshot.diff(after[root_id])
+        assert not (diff.added | diff.removed | diff.changed), (root_id, diff, _evidence(frozen))
+
+
 def test_a_failed_registration_retires_nothing_of_the_loose_install(tmp_path: Path) -> None:
     """QL (3)(c): when the plugin cannot be registered (settings.json unreadable as
     JSON), nothing of the loose install retires: the worst case is the status quo."""
