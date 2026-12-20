@@ -472,3 +472,52 @@ def test_an_unapproved_bundle_leaves_an_earlier_hook_file_alone(
     assert (profile / _HOOK_FILE).read_bytes() == left
     changed = _changed(before, _state(world))
     assert not [c for c in changed if _under(c, (_rel(world, profile) + "/",))], sorted(changed)
+
+
+@_needs_links
+def test_a_left_hook_file_with_another_link_to_it_stays_the_users(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world, bundle = _user_world(tmp_path, apm_binary_path)
+    profile = world.isolated.root / "copilot-profile"
+    world.env["COPILOT_HOME"] = str(profile)
+    left = _leftover(world, profile)
+    other = world.isolated.root / "elsewhere.json"
+    os.link(profile / _HOOK_FILE, other)
+
+    installed = _apm(world, "install", "-g", str(bundle), "--verbose", expect=0)
+
+    text = output(installed)
+    assert "Adopted" not in text, text
+    assert f"Skipping {profile / _HOOK_FILE} -- local file exists (not managed by APM)" in text, (
+        text
+    )
+    assert (profile / _HOOK_FILE).read_bytes() == left == other.read_bytes()
+    assert (profile / _HOOK_FILE).stat().st_nlink == 2
+
+
+def test_a_project_hook_file_matching_a_dependency_stays_a_collision(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Outside a relocated user root, an untracked matching hook file is handled as on main."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer, _bundle, _key = _packed_bundle(world, tmp_path)
+    reference = world.consumer("reference", targets=("copilot",))
+    for args in (("install", str(producer)), ("approve", str(producer)), ("install",)):
+        world.apm(reference, *args)
+    rendered = (reference / ".github" / "hooks" / "hookpkg-hooks.json").read_bytes()
+
+    project = world.consumer("project", targets=("copilot",))
+    hook_file = project / ".github" / "hooks" / "hookpkg-hooks.json"
+    write(hook_file, rendered.decode())
+    world.apm(project, "install", str(producer))
+    world.apm(project, "approve", str(producer))
+    installed = world.apm(project, "install", "--verbose")
+
+    text = output(installed)
+    assert "Adopted" not in text, text
+    assert "1 file skipped -- local files exist, not managed by APM" in text, text
+    assert hook_file.read_bytes() == rendered
+    assert ".github/hooks/hookpkg-hooks.json" not in (project / "apm.lock.yaml").read_text()
+    world.apm(project, "uninstall", str(producer))
+    assert hook_file.read_bytes() == rendered

@@ -323,11 +323,11 @@ def decide_relocated_hook_folders(target, project_root: Path, package_name: str)
     """
     if target is None or not Path(target.root_dir).is_absolute():
         return
-    containment = hook_containment_root(target, project_root)
+    root = hook_containment_root(target, project_root)
     hooks_dir = project_root / target.root_dir / "hooks"
     for folder in (hooks_dir, hooks_dir / "scripts" / package_name):
         refuse_foreign_user_link(folder)  # a link the user policy refuses is named first
-        ensure_path_within(folder, containment)
+        ensure_path_within(folder, root)
 
 
 def _admitted_relocated_root(root: Path) -> bool:

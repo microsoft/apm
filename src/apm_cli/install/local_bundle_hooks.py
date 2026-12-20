@@ -186,6 +186,12 @@ def integrate_local_bundle_hooks(
         package_info = _bundle_hook_package(bundle_info, verified_files, Path(tmp) / slug, slug)
         package_info.local_bundle_approval = approval_key
         integrator = HookIntegrator()
+        # Only here may a hook file a refused earlier install left be adopted (#7229).
+        integrator.relocated_hook_roots = tuple(
+            Path(target.root_dir)
+            for target in hook_targets
+            if user_scope and target.name == "copilot" and Path(target.root_dir).is_absolute()
+        )
         # Refuse hooks no target can render before retiring the installed ones (#5551).
         integrator.select_deployable_hook_sources(
             package_info.install_path, tuple(target.name for target in hook_targets)
