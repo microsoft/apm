@@ -44,7 +44,12 @@ _POLICY = (
 
 
 def _hooked_bundle(
-    world: ReplayWorld, tmp_path: Path, *, script: bool = True, name: str = _NAME
+    world: ReplayWorld,
+    tmp_path: Path,
+    *,
+    script: bool = True,
+    name: str = _NAME,
+    script_dir: str = "scripts",
 ) -> Path:
     """A packed claude-plugin bundle with one SessionStart hook running scripts/start.sh
     (or, hooks-only, an inline command)."""
@@ -71,10 +76,10 @@ def _hooked_bundle(
         source / ".apm/hooks/start.json",
         (
             '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", '
-            '"command": "${CLAUDE_PLUGIN_ROOT}/scripts/start.sh"}]}]}}'
+            f'"command": "${{CLAUDE_PLUGIN_ROOT}}/{script_dir}/start.sh"}}]}}]}}}}'
         ),
     )
-    write(source / "scripts/start.sh", "#!/bin/sh\necho hi\n").chmod(0o755)
+    write(source / script_dir / "start.sh", "#!/bin/sh\necho hi\n").chmod(0o755)
     write(
         source / "apm.yml",
         f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
@@ -552,3 +557,53 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
     after = world.apm("uninstall", "-g", _NAME, expect=1)
     assert f"{_NAME} is not installed" in after.stdout + after.stderr
     assert (home / ".apm/apm.lock.yaml").read_bytes() == lock
+
+
+@pytest.mark.parametrize("uninstalled", ["scripts", "bin"])
+@pytest.mark.parametrize("claude_first", [True, False], ids=["claude-first", "copilot-first"])
+def test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles(
+    tmp_path: Path, apm_binary_path: Path, claude_first: bool, uninstalled: str
+) -> None:
+    """#7373: on a root Claude and Copilot share, Claude bundle 'scripts' shipping
+    bin/start.sh writes hooks/scripts/bin/start.sh, where Copilot bundle 'bin' keeps its
+    own scripts. In either install order, uninstalling one bundle removes its script and
+    lock row and keeps every byte and row of the other."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    root = tmp_path / "elsewhere/shared-root"
+    root.mkdir(parents=True)
+    world.env["CLAUDE_CONFIG_DIR"] = world.env["COPILOT_HOME"] = str(root)
+    installs = [
+        ("claude", _hooked_bundle(world, tmp_path, name="scripts", script_dir="bin")),
+        ("copilot", _hooked_bundle(world, tmp_path, name="bin")),
+    ]
+    for target, bundle in installs if claude_first else installs[::-1]:
+        installed = world.apm("install", "-g", "--target", target, str(bundle))
+        assert "enforcement=block" in installed.stdout + installed.stderr
+    scripts = {"scripts": root / "hooks/scripts/bin/start.sh"}
+    scripts["bin"] = root / "hooks/scripts/bin/scripts/start.sh"
+    assert all(p.is_file() for p in scripts.values())
+    gone = scripts[uninstalled]
+    kept = {p for p in scripts.values() if p != gone}
+    if uninstalled == "scripts":
+        kept.add(root / "hooks/bin-hooks.json")
+    kept_files = {p: p.read_bytes() for p in kept}
+    kept_rows = {p: h for p, h in _recorded(home).items() if p in kept_files}
+    assert set(kept_rows) == kept, sorted(_recorded(home))
+
+    result = world.apm("uninstall", "-g", uninstalled, expect=None)
+
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert f"Removed hooks from local bundle '{uninstalled}'" in said, said
+    assert not gone.exists(), "the uninstalled bundle's script stayed"
+    assert gone not in _recorded(home), "its lockfile row stayed"
+    assert {p: p.read_bytes() for p in kept_files} == kept_files
+    assert {p: h for p, h in _recorded(home).items() if p in kept_files} == kept_rows
+    again = world.apm("uninstall", "-g", uninstalled, expect=None)
+    assert again.returncode == 1 and f"{uninstalled} is not installed" in (
+        again.stdout + again.stderr
+    ), again.stdout + again.stderr
+    assert {p: p.read_bytes() for p in kept_files} == kept_files

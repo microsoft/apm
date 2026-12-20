@@ -15,7 +15,7 @@ from __future__ import annotations
 import contextlib
 import os
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 
 DISABLED_HOOKS_DIR = "disabled-hooks"
@@ -210,18 +210,84 @@ def script_row_slugs(project_root: Path, value: str, bases: Collection[str]) -> 
 
 
 def script_row_owner(
-    project_root: Path, value: str, bases: Collection[str], known: Collection[str] = ()
+    project_root: Path,
+    value: str,
+    bases: Collection[str],
+    known: Collection[str] = (),
+    row_targets: Mapping[str, str] | None = None,
 ) -> str | None:
     """The one bundle a hook script row belongs to (#7334).
 
     Where Claude's ``hooks/`` and Copilot's ``hooks/scripts/`` share a root, a row
-    reads as a slug under each base. The most specific base names its owner, unless
-    only a less specific reading names a bundle in *known*: a Claude bundle named
-    ``scripts`` never claims another bundle's Copilot script, whatever it is named.
+    reads as a slug under each base. With *bases* mapped to their targets, the
+    reading of the target the lock's *row_targets* records for the row (a ``legacy``
+    row: a target recording none of its own rows) wins when it names a bundle in
+    *known* (#7373). Otherwise the most specific base names its owner, unless only a
+    less specific reading names a bundle in *known*.
     """
-    slugs = script_row_slugs(project_root, value, bases)
     folded = {os.path.normcase(slug) for slug in known}
+    preferred = _row_bases(bases, value, row_targets)
+    if preferred is not bases:
+        for slug in script_row_slugs(project_root, value, preferred):
+            if os.path.normcase(slug) in folded:
+                return slug
+    slugs = script_row_slugs(project_root, value, bases)
     return next((s for s in slugs if os.path.normcase(s) in folded), slugs[0] if slugs else None)
+
+
+def _row_bases(bases: Collection[str], value: str, row_targets: Mapping[str, str] | None):
+    """The *bases* whose reading the ledger prefers for *value*; *bases* when unknown.
+
+    The ledger tags a row with the target of the command that last wrote it: a row
+    from an earlier command is ``legacy``, so it belongs to a target that command
+    did not tag. One command writing two targets on one root tags both as the first,
+    which is why the preference needs a known bundle to hold.
+    """
+    recorded = (row_targets or {}).get(value)
+    if not isinstance(bases, Mapping) or recorded is None:
+        return bases
+    targeted = set(row_targets.values()) - {"legacy"}
+    return [base for base, target in bases.items() if target == recorded] or [
+        base for base, target in bases.items() if recorded == "legacy" and target not in targeted
+    ]
+
+
+def script_bases(targets) -> dict[str, str]:
+    """Each hook target's script directory parent, as the hook integrator lays it out,
+    with the target it belongs to.
+
+    Only the layout a target actually uses is matched, so a slug named
+    ``scripts`` never covers another bundle's Copilot scripts.
+    """
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    return {
+        Path(hook_scripts_parent(target.name, target.root_dir)).as_posix() + "/": target.name
+        for target in targets or ()
+        if callable(getattr(target, "supports", None)) and target.supports("hooks")
+    }
+
+
+class RecordedBundlePaths(frozenset):
+    """A lock's local-bundle values; ``row_targets`` names the target each one's ledger
+    row records, where that is a single target (#7373)."""
+
+    row_targets: dict[str, str]
+
+
+def recorded_bundle_paths(ledger) -> RecordedBundlePaths:
+    """The local-bundle values of *ledger*, each with the target its row records."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.file_provenance import LOCAL_BUNDLE_OWNER
+
+    found: dict[str, set[str]] = {}
+    for record in ledger.records.values():
+        if record.active_owner == LOCAL_BUNDLE_OWNER:
+            value = DeploymentLedgerCodec.legacy_value(record.locator)
+            found.setdefault(value, set()).add(record.locator.target)
+    paths = RecordedBundlePaths(DeploymentLedgerCodec.local_bundle_values(ledger))
+    paths.row_targets = {value: next(iter(t)) for value, t in found.items() if len(t) == 1}
+    return paths
 
 
 def _slug_after(text: str, base: str, sep: str) -> str | None:

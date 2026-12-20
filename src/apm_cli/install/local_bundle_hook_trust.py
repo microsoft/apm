@@ -577,29 +577,15 @@ class BundleHookRetirement:
 
 def _bundle_script_rows(lock_paths, targets: Any, slug: str, project_root: Path, known) -> set[str]:
     """Return the lock rows of hook scripts the hook integrator copied for *slug*."""
-    from apm_cli.install.local_bundle_hook_configs import script_row_owner
+    from apm_cli.install.local_bundle_hook_configs import script_bases, script_row_owner
 
-    bases, key, known = _script_bases(targets), os.path.normcase(slug), {*known, slug}
+    bases, key, known = script_bases(targets), os.path.normcase(slug), {*known, slug}
+    rows = getattr(lock_paths, "row_targets", None)
     return {
         value
         for value in lock_paths
-        if os.path.normcase(script_row_owner(project_root, value, bases, known) or "") == key
+        if os.path.normcase(script_row_owner(project_root, value, bases, known, rows) or "") == key
     }
-
-
-def _script_bases(targets: Any) -> tuple[str, ...]:
-    """Each hook target's script directory parent, as the hook integrator lays it out.
-
-    Only the layout a target actually uses is matched, so a slug named
-    ``scripts`` never covers another bundle's Copilot scripts.
-    """
-    from apm_cli.integration.hook_command_paths import hook_scripts_parent
-
-    return tuple(
-        Path(hook_scripts_parent(target.name, target.root_dir)).as_posix() + "/"
-        for target in targets or ()
-        if callable(getattr(target, "supports", None)) and target.supports("hooks")
-    )
 
 
 def bundle_hook_leftovers(
@@ -614,11 +600,11 @@ def bundle_hook_leftovers(
     found: dict[str, set[str]] = {}
     for slug, _key in _sidecar_identities(project_root, targets):
         found.setdefault(slug, set())
-    from apm_cli.install.local_bundle_hook_configs import script_row_owner
+    from apm_cli.install.local_bundle_hook_configs import script_bases, script_row_owner
 
-    bases = _script_bases(targets)
+    bases, rows, known = script_bases(targets), getattr(lock_paths, "row_targets", None), {*found}
     for value in lock_paths:
-        if owner := script_row_owner(Path(project_root), value, bases):
+        if owner := script_row_owner(Path(project_root), value, bases, known, rows):
             found.setdefault(owner, set()).add(value)
     return found
 
@@ -913,7 +899,9 @@ def local_bundle_paths(lock_dir: Path | None) -> frozenset[str]:
     lockfile = LockFile.read(get_lockfile_path(lock_dir))
     if lockfile is None:
         return frozenset()
-    return DeploymentLedgerCodec.local_bundle_values(DeploymentLedgerCodec.from_lockfile(lockfile))
+    from apm_cli.install.local_bundle_hook_configs import recorded_bundle_paths
+
+    return recorded_bundle_paths(DeploymentLedgerCodec.from_lockfile(lockfile))
 
 
 def reconcile_scope_bundle_hooks(

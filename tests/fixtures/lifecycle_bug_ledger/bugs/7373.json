@@ -1,0 +1,22 @@
+{
+  "issue": 7373,
+  "pr": 7373,
+  "fixed_in": "Unreleased",
+  "summary": "On a hook root Claude and Copilot share (CLAUDE_CONFIG_DIR == COPILOT_HOME), Claude bundle 'scripts' shipping bin/start.sh writes hooks/scripts/bin/start.sh, a path that also reads as Copilot bundle 'bin''s script folder. script_row_owner gave a row to the most specific reading, so 'apm uninstall -g scripts' exited 0 with 'Removed hooks' and left its script and lock row, and the reverse order cleaned the wrong rows. The owner now also takes each base's target and the target the lock ledger records for the row (the targets of the command that last wrote it; an older row is 'legacy', so it belongs to a target that command did not tag), and prefers that reading when it names a deployed bundle; otherwise it keeps the old reading, so one install writing both targets on one root is unchanged.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[claude-first-scripts]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[claude-first-bin]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[copilot-first-scripts]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles[copilot-first-bin]"
+  ],
+  "why_missed": "The #7334 cells installed two bundles whose slugs differ from every script folder name, so no row read as a second installed bundle under the other target's base; no cell named a Copilot bundle after a Claude bundle's script folder, and none uninstalled in both install orders.",
+  "negative_control": "On #7372 cf9e0b74 all four cells fail: claude-first and copilot-first uninstall of 'scripts' exit 0 and leave hooks/scripts/bin/start.sh and its row ('the uninstalled bundle's script stayed'); the 'bin' legs fail too. Skipping the ledger preference in script_row_owner turns the same four red; #7334's six cells stay green."
+}
