@@ -697,6 +697,8 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     package_info.deployment_frame = deployment_frame
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
                     package_info.replay_recorded_loose = lock_dep.native_plugin is None
+                    # The approval keys a declared bundle's content resolve from here.
+                    package_info.replay_manifest_root = self_source_root
                     # Replay deploys the locked selection, as uninstall does (#3760, #5990).
                     selection = effective_dependency_selection(package_info.dependency_ref)
                     prepared.append((lock_dep, install_path, package_info, selection))

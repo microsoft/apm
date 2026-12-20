@@ -1288,9 +1288,41 @@ def _hooked_with_server(world: _World) -> Path:
     return bundle
 
 
-@pytest.mark.parametrize(
-    "case", ["approved", "approved-plugin-root-server", "bytes-changed", "class-missing"]
-)
+def _frontmatter_hooked(world: _World) -> Path:
+    """A packed bundle whose skill ``s`` runs a frontmatter hook from the plugin root
+    beside a plain skill ``t``: its sealed root plugin.json is its only manifest."""
+    source = world.work / "frontmatter-hooked"
+    skills = source / ".apm" / "skills"
+    hooks = (
+        "hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n"
+        "        - type: command\n          command: ${CLAUDE_PLUGIN_ROOT}/skills/s/fm.sh\n"
+    )
+    (skills / "s").mkdir(parents=True)
+    (skills / "s" / "SKILL.md").write_text(
+        f"---\nname: s\ndescription: marker\n{hooks}---\nReply.\n", encoding="utf-8"
+    )
+    (skills / "s" / "fm.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    (skills / "s" / "fm.sh").chmod(0o755)
+    (skills / "t").mkdir(parents=True)
+    (skills / "t" / "SKILL.md").write_text(
+        "---\nname: t\ndescription: second\n---\nSecond.\n", encoding="utf-8"
+    )
+    (source / "apm.yml").write_text(
+        f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+        "targets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
+        result = world.apm(source, *args)
+        assert result.returncode == 0, _evidence(result)
+    (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
+    return bundle
+
+
+_APPROVED = ("approved", "approved-plugin-root-server", "approved-frontmatter-hook")
+
+
+@pytest.mark.parametrize("case", [*_APPROVED, "bytes-changed", "class-missing"])
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_bundle_held_at_its_first_install_converges_on_its_exact_content_key(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, case: str
@@ -1305,7 +1337,13 @@ def test_a_bundle_held_at_its_first_install_converges_on_its_exact_content_key(
     # A server run from the plugin root is skipped by that route, yet its class is in
     # the key it prints: approving that key converges the plugin that runs it.
     plugin_root = case == "approved-plugin-root-server"
-    bundle = scope.world.pack()[0] if plugin_root else _hooked_with_server(scope.world)
+    bundle = (
+        scope.world.pack()[0]
+        if plugin_root
+        else _frontmatter_hooked(scope.world)
+        if case == "approved-frontmatter-hook"
+        else _hooked_with_server(scope.world)
+    )
     _gated(scope)
     manifest = scope.manifest.read_bytes()
 
@@ -1332,7 +1370,7 @@ def test_a_bundle_held_at_its_first_install_converges_on_its_exact_content_key(
     again = scope.install(bundle)
 
     assert again.returncode == 0, _evidence(again)
-    if case not in ("approved", "approved-plugin-root-server"):
+    if case not in _APPROVED:
         assert _registered(scope.settings) is None, _evidence(again)
         assert scope.manifest.read_bytes() == granted, _evidence(again)
         return
@@ -1351,3 +1389,7 @@ def test_a_bundle_held_at_its_first_install_converges_on_its_exact_content_key(
     assert frozen.returncode == 0, _evidence(frozen)
     assert (scope.manifest.parent / "apm.lock.yaml").read_bytes() == lock
     assert _registered(scope.settings) is not None, _evidence(frozen)
+    if not scope.user:  # I3: the audit replays the native plugin the lock records
+        audit = scope.apm("audit", "--ci")
+        assert audit.returncode == 0, _evidence(audit)
+        assert "Run 'apm install'" not in audit.stdout + audit.stderr, _evidence(audit)
