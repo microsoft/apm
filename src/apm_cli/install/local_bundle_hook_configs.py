@@ -235,7 +235,7 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
     folder that is a link the ``-g`` link policy follows (the user's, never into a
     package), only below its target, never a row with a ``.``/``..`` segment, and never
     through a folder below the hooks root that is a link the same policy refuses."""
-    from apm_cli.utils.path_security import package_source_reached, user_owned_link
+    from apm_cli.utils.path_security import owned_link_target
     from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
 
     rel = value.replace("\\", "/")
@@ -246,9 +246,7 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
         if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
             continue
         hooks = Path(project_root) / target.root_dir / "hooks"
-        if not hooks.is_symlink() or not user_owned_link(hooks):
-            continue
-        if package_source_reached(str(hooks)) is not None:
+        if not hooks.is_symlink() or owned_link_target(hooks) is None:
             continue
         real = os.path.realpath(hooks)
         if key.startswith(os.path.normcase(real) + os.sep):
@@ -262,8 +260,9 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
 def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
     """Whether every link between a hooks root in *bases* and *folder* is one the ``-g``
     link policy follows: the user's own and never into a package. Resolving *folder*
-    whole would hide such a link from the removal guard."""
-    from apm_cli.utils.path_security import package_source_reached, user_owned_link
+    whole would hide such a link from the removal guard (#7355: one owner,
+    path_security.owned_link_target)."""
+    from apm_cli.utils.path_security import owned_link_target
 
     for base in bases:
         try:
@@ -273,9 +272,7 @@ def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
         current = base
         for part in parts:
             current = current / part
-            if current.is_symlink() and (
-                not user_owned_link(current) or package_source_reached(str(current)) is not None
-            ):
+            if current.is_symlink() and owned_link_target(current) is None:
                 return False
         return True
     return False
