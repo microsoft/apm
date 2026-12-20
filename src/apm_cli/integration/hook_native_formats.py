@@ -598,7 +598,9 @@ def _copilot_keys_to_gemini(hook: dict) -> None:
 
 _GEMINI_TOOL_EVENTS: frozenset[str] = frozenset({"BeforeTool", "AfterTool"})
 
-# Claude tool names mapped to Gemini CLI tools, as Gemini CLI's own hook migration maps them.
+# Claude tool names mapped to Gemini CLI tools, as Gemini CLI's own hook migration maps them
+# (TOOL_NAME_MAPPING and transformMatcher):
+#   https://github.com/google-gemini/gemini-cli/blob/v0.70.0/packages/cli/src/commands/hooks/migrate.ts
 _GEMINI_CLAUDE_TOOLS: dict[str, str] = {
     "Bash": "run_shell_command",
     "Edit": "replace",
