@@ -203,9 +203,10 @@ def select_local_bundles(
             logger.error(f"Local bundle hooks could not be located: {bundle_scope}")
             sys.exit(1)
         return [], None
-    # A hook root -g cannot search is left out of the lookup only: the cleanup scope keeps
-    # it, and a bundle that may have hooks there refuses, naming that root (#7279, #7326).
-    blocked = _unsearchable_hook_roots(bundle_scope, scope)
+    # A target whose root -g cannot search has unreadable hook records: it is left out of
+    # the lookup only, and a bundle refuses, naming it. Files behind a hooks folder that
+    # cannot be searched, under a readable root, are the link preflight's (#7279, #7326).
+    blocked = _unreadable_hook_records(bundle_scope, _unsearchable_hook_roots(bundle_scope, scope))
     discovery = bundle_scope
     if blocked:
         discovery = replace(
@@ -218,8 +219,8 @@ def select_local_bundles(
     ]
     slugs = [name for name in names if name in installed] + path_slugs
     if blocked:
-        # Nothing behind an unsearchable root can be read, so its hooks cannot be ruled
-        # out: refuse rather than remove the rest and leave those behind (I7).
+        # The target's hook records cannot be read, so its hooks cannot be ruled out:
+        # refuse rather than remove the rest and leave those behind (I7).
         selected = list(bundle_paths) + [
             name
             for name in names
@@ -369,6 +370,22 @@ def _unsearchable_hook_roots(bundle_scope: _BundleScope, scope: Any) -> dict[str
             if exc.errno not in _NOWHERE_ERRNOS:
                 blocked[target.name] = unresolved_link_refusal(hooks) or str(exc)
     return blocked
+
+
+def _unreadable_hook_records(bundle_scope: _BundleScope, blocked: dict[str, str]) -> dict:
+    """The *blocked* targets whose root -g cannot search, so their hook records are unread.
+
+    A target whose root is searchable keeps its hook config and sidecar readable: a
+    bundle is judged there by the link preflight, on the paths it recorded (#7326).
+    """
+    unreadable = {}
+    for target in bundle_scope.targets or ():
+        if target.name in blocked:
+            try:
+                os.lstat(_hook_root(target, bundle_scope.root) / "hooks")
+            except OSError:
+                unreadable[target.name] = blocked[target.name]
+    return unreadable
 
 
 def _refuse_unreachable_user_links(

@@ -438,11 +438,15 @@ def test_uninstall_g_of_a_bundle_named_twice_removes_it_once(
     assert "nb-hooked" not in lock, lock
 
 
+@pytest.mark.parametrize("kind", ["dangling", "unsearchable"])
 def test_uninstall_g_of_a_command_only_bundle_ignores_a_broken_hooks_link(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, kind: str
 ) -> None:
     """A Claude bundle whose hooks only run commands never writes through ~/.claude/hooks:
-    a dangling link there does not stop its uninstall, and the link is left alone."""
+    a dangling or unsearchable link there does not stop its uninstall, its settings
+    entry is removed, and the link is left alone."""
+    if kind == "unsearchable" and (os.name != "posix" or os.geteuid() == 0):
+        pytest.skip("chmod 000 binds non-root")
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = world.isolated.home
     dump_yaml(
@@ -455,9 +459,16 @@ def test_uninstall_g_of_a_command_only_bundle_ignores_a_broken_hooks_link(
     settings = home / ".claude" / "settings.json"
     assert "echo guard" in settings.read_text(encoding="utf-8")
     link = home / ".claude" / "hooks"
+    locked = home / "dotfiles"
+    if kind == "unsearchable":
+        (locked / "gone").mkdir(parents=True)
+        locked.chmod(0)
     os.symlink(home / "dotfiles" / "gone", link)
-
-    removed = world.apm("uninstall", "-g", "nb-cmd", cwd=home, expect=None)
+    try:
+        removed = world.apm("uninstall", "-g", "nb-cmd", cwd=home, expect=None)
+    finally:
+        if kind == "unsearchable":
+            locked.chmod(0o755)
 
     said = " ".join((removed.stdout + removed.stderr).split())
     assert removed.returncode == 0, said
@@ -500,3 +511,89 @@ def test_uninstall_g_never_reports_success_with_hooks_left_behind_an_unsearchabl
     assert str(claude) in said and "No APM writes were made." in said, said
     assert _state(home) == before
     assert "nb-two" in lock.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="chmod 000 binds non-root")
+def test_uninstall_g_of_a_bundle_with_nothing_behind_an_unsearchable_hooks_folder_cleans_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for the refusal above: ~/.claude/hooks links into a folder -g cannot
+    search, and the bundle was installed for Copilot only. Nothing it recorded sits
+    behind that folder, so the uninstall removes its hooks, drops its record and adds
+    no line about the folder (I7, I9); the link is left alone."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude", "copilot"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    claude = home / ".claude"
+    claude.mkdir()
+    locked = home / "locked"
+    (locked / "hooks").mkdir(parents=True)
+    os.symlink(locked / "hooks", claude / "hooks", target_is_directory=True)
+    copilot = home / ".copilot"
+    copilot.mkdir()
+    bundle = _claude_plugin_bundle(world, "nb-copilot")
+    world.apm("install", "-g", "--target", "copilot", str(bundle), cwd=home)
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    assert "start.sh" in lock.read_text(encoding="utf-8")
+    assert any(p.name == "start.sh" for p in copilot.rglob("*"))
+    locked.chmod(0)
+    try:
+        removed = world.apm("uninstall", "-g", "nb-copilot", cwd=home, expect=None)
+    finally:
+        locked.chmod(0o755)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert "Removed hooks from local bundle 'nb-copilot'" in said, said
+    assert "cannot search" not in said and str(claude) not in said, said
+    assert not any(p.name == "start.sh" for p in copilot.rglob("*"))
+    assert "start.sh" not in lock.read_text(encoding="utf-8")
+    assert os.readlink(claude / "hooks") == str(locked / "hooks")
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="chmod 000 binds non-root")
+def test_uninstall_g_refuses_a_command_only_bundle_whose_root_cannot_be_searched(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """~/.claude itself unsearchable: the hook records of a command-only bundle sit in
+    it, so the uninstall cannot rule its entries out and refuses before any change,
+    naming the root, never a raw errno or a half-done success (I7, I1)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    claude = home / ".claude"
+    claude.mkdir()
+    bundle = _command_only_claude_bundle(world, "nb-cmd")
+    world.apm("install", "-g", "--target", "claude", str(bundle), cwd=home)
+    assert "echo guard" in (claude / "settings.json").read_text(encoding="utf-8")
+    assert "nb-cmd" in (claude / "apm-hooks.json").read_text(encoding="utf-8")
+    before = _state(home)
+    claude.chmod(0)
+    try:
+        refused = world.apm("uninstall", "-g", "nb-cmd", cwd=home, expect=None)
+    finally:
+        claude.chmod(0o755)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, said
+    assert str(claude) in said and "No APM writes were made." in said, said
+    assert "Make its target reachable, then retry." in said, said
+    assert "[Errno" not in said and "Removed hooks" not in said, said
+    assert _state(home) == before
+    assert "echo guard" in (claude / "settings.json").read_text(encoding="utf-8")
+
+    # The printed fix, run as written: the root is reachable again, then the same uninstall.
+    retried = world.apm("uninstall", "-g", "nb-cmd", cwd=home, expect=None)
+    said = " ".join((retried.stdout + retried.stderr).split())
+    assert retried.returncode == 0, said
+    assert "Removed hooks from local bundle 'nb-cmd'" in said, said
+    settings = claude / "settings.json"
+    assert not settings.exists() or "echo guard" not in settings.read_text(encoding="utf-8")
+    sidecar = claude / "apm-hooks.json"
+    assert not sidecar.exists() or "nb-cmd" not in sidecar.read_text(encoding="utf-8")
