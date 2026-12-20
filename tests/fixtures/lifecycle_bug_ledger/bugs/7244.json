@@ -2,7 +2,7 @@
   "issue": 7244,
   "pr": 7260,
   "fixed_in": "Unreleased",
-  "summary": "When apm uninstall rescued a dependency another surviving package still declares, its lock row's resolved_by moved to the survivor but declaring_parent kept naming the removed parent, so the lock pointed at a row it no longer held and the next apm install rewrote it. Uninstall now calls the one repoint prune already used for #7048, moved to local_reanchor.repoint_stale_declaring_parents: after the removed rows leave the lock, a row whose declaring_parent names no row records the surviving lock row its resolved_by names, spelled so its anchor (and installed copy) stays put. It never names a parent the lock does not hold and never touches replacement requests.",
+  "summary": "When apm uninstall rescued a dependency another surviving package still declares, its lock row's resolved_by moved to the survivor but declaring_parent kept naming the removed parent, so the lock pointed at a row it no longer held and the next apm install rewrote it. Uninstall now calls the one repoint prune already used for #7048, moved to deps/path_anchoring.repoint_stale_declaring_parents: after the removed rows leave the lock, a row whose declaring_parent names no row records the surviving lock row its resolved_by names, spelled so its anchor (and installed copy) stays put. It never names a parent the lock does not hold and never touches replacement requests.",
   "failure_modes": [
     "idempotency",
     "ownership"
@@ -18,5 +18,5 @@
     "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_a_reanchor_through_an_alias_edge_keeps_the_installed_copy"
   ],
   "why_missed": "The re-anchor cells checked resolved_by, deps tree, audit --ci and the next uninstall, all of which read resolved_by; none compared the state uninstall wrote with what a writable apm install --no-frozen writes (a converged command changes no bytes), and uninstall did not run the declaring-parent repoint prune applies.",
-  "negative_control": "On main edcf0b0b the reanchored-child cell fails: c's (resolved_by, declaring_parent) is ('_local/p2', './vendor/p'). Removing the repoint_stale_declaring_parents call from uninstall turns it red again. The unlocked-parent and other-rows cells pass on main and here (controls for the owner never naming an unlocked parent nor touching replacement requests); the alias cell fails with a link-spelled local_path (cleanup of p2 leaves c's copy) and passes here."
+  "negative_control": "On main edcf0b0b the reanchored-child, other-rows and alias cells fail: c's declaring_parent stays './vendor/p'; the unlocked-parent cell passes there (main never repoints). On the first fix 8eb0e814 (apply_local_reanchor from the walk) the unlocked-parent cell fails (c names './vendor/q', which holds no lock row) and the alias cell fails (the uninstall of p2 leaves c's installed copy behind); all four pass here. Removing the repoint_stale_declaring_parents call from uninstall turns the reanchored-child cell red again, and prune's #7048 cell (test_prune_generated_local_graphs) is unchanged."
 }
