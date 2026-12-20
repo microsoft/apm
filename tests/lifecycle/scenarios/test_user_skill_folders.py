@@ -135,8 +135,9 @@ def test_a_reinstall_keeps_and_names_an_edited_earlier_opencode_copy(
 
 
 # #6254: a user-scope local bundle (p-pack carries one skill) is a side door past
-# the install finalize phase and the regular stale cleanup.
-_BUNDLE_TARGETS = ("--target", "claude,cursor,opencode")
+# the install finalize phase and the regular stale cleanup. Claude loads a packed
+# bundle natively (#7186), so the side door runs for the other harnesses.
+_BUNDLE_TARGETS = ("--target", "copilot,cursor,opencode")
 _PACK_OPENCODE = ".config/opencode/skills/p-pack/SKILL.md"
 _PACK_SHARED = ".agents/skills/p-pack/SKILL.md"
 
@@ -147,19 +148,25 @@ def _install_bundle(world: World, *args: str):
     return _install(world, bundle, *_BUNDLE_TARGETS, *args)
 
 
-def test_a_user_bundle_install_names_a_harness_reading_a_skill_twice(
+def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
     lifecycle_world: World,
 ) -> None:
-    world = lifecycle_world
+    """Claude reads the packed bundle as a plugin, so no harness reads the skill twice.
 
-    result = _install_bundle(world)
+    A loose copy in ~/.claude/skills beside ~/.agents/skills was read twice by
+    cursor and opencode (#6254); with Claude loading the bundle natively (#7186)
+    the skill is written once and no overlap is named.
+    """
+    world = lifecycle_world
+    use_policy(world, "allow")
+    bundle = world.packages["p-pack:bundle"].spec
+
+    result = _install(world, bundle, "--target", "claude,cursor,opencode")
 
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert (world.home / _PACK_SHARED).is_file(), result.stdout
-    lines = _overlap_lines(result.stdout)
-    assert len(lines) == 1, result.stdout
-    assert "cursor (~/.agents/skills, ~/.claude/skills)" in lines[0], lines
-    assert "opencode (~/.agents/skills, ~/.claude/skills)" in lines[0], lines
+    assert not (world.home / ".claude" / "skills" / "p-pack").exists(), result.stdout
+    assert _overlap_lines(result.stdout) == [], result.stdout
 
 
 def test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy(
