@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
 
 import pytest
 import yaml
@@ -82,7 +83,7 @@ _FILE = ".agents/skills/a/SKILL.md"
 _UNRECORDED = "apm.lock.yaml does not record everything this install deploys"
 _I3_DISAGREES = KnownFailure(
     "#7381",
-    "install --frozen (no-op and full path) and audit --ci disagree on a dropped lock row",
+    "install --frozen (no-op and full path) and audit --ci disagree on one lockfile (#7255)",
     r"frozen and audit disagree",
 )
 
@@ -153,49 +154,116 @@ def test_a_clean_frozen_reinstall_stays_the_fast_no_op(lifecycle_world) -> None:
     assert law_c.capture(roots) == before, said
 
 
-@pytest.mark.parametrize("full", [False, True], ids=["fast-path", "full-path"])
-def test_frozen_refuses_a_lockfile_missing_a_file_row_on_either_path(
-    lifecycle_world, full: bool
-) -> None:
+_TRACE = re.compile(r"^\[i\] install fast path: .*\n?", re.MULTILINE)
+_ELAPSED = re.compile(r"\d+\.\d+s\b")
+
+
+def _refusal(result) -> str:
+    """The command's output without the fast path's trace line and timings."""
+    return _ELAPSED.sub("Ns", _TRACE.sub("", result.stdout + result.stderr))
+
+
+def test_frozen_refuses_a_lockfile_missing_a_file_row_on_either_path(lifecycle_world) -> None:
     """#7388: a deployed file the lock does not record fails ``install --frozen`` the
-    same way whether the fast path or the full pipeline runs: one message, nothing
-    changed, and the printed remedy records it so the next frozen install passes."""
+    same way whether the fast path or the full pipeline runs: the fast path declines on
+    it, both print one refusal with one remedy and change nothing, and the remedy run
+    verbatim records the file so the next frozen install passes on both paths."""
     world = lifecycle_world
     _installed_with_a_row_dropped(world, _FILE)
     roots = law_c.world_roots(world)
     before = law_c.capture(roots)
 
-    frozen = _frozen(world, full=full)
+    fast = _frozen(world, full=False)
+    fast_said = " ".join((fast.stdout + fast.stderr).split())
+    assert fast.returncode == 1, fast_said
+    assert "install fast path: full run (deployed file not recorded)" in fast_said, fast_said
+    assert law_c.capture(roots) == before, fast_said
+    full = _frozen(world, full=True)
+    full_said = " ".join((full.stdout + full.stderr).split())
+    assert full.returncode == 1, full_said
+    assert law_c.capture(roots) == before, full_said
 
-    said = " ".join((frozen.stdout + frozen.stderr).split())
-    assert frozen.returncode == 1, said
-    assert _UNRECORDED in said, said
-    assert f"- {_FILE} is deployed by this install but not recorded" in said, said
-    assert law_c.capture(roots) == before, said
-    (remedy,) = set(re.findall(r"Run '(apm [^']+)'", said))
-    repaired = _frozen(world, full=full, argv=tuple(shlex.split(remedy)[1:]))
+    assert _refusal(fast) == _refusal(full), (fast_said, full_said)
+    assert _UNRECORDED in full_said, full_said
+    assert f"- {_FILE} is deployed by this install but not recorded" in full_said, full_said
+    remedies = {
+        name: re.findall(r"Run '(apm [^']+)'", said)
+        for name, said in (("fast", fast_said), ("full", full_said))
+    }
+    assert remedies["fast"] == remedies["full"] and len(remedies["full"]) == 1, remedies
+    (remedy,) = remedies["full"]
+    repaired = _frozen(world, full=False, argv=tuple(shlex.split(remedy)[1:]))
     assert repaired.returncode == 0, repaired.stdout + repaired.stderr
     lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
     assert _FILE in lock["dependencies"][0]["deployed_files"], lock
-    again = _frozen(world, full=full)
-    assert again.returncode == 0, again.stdout + again.stderr
+    for full_path in (False, True):
+        again = _frozen(world, full=full_path)
+        assert again.returncode == 0, again.stdout + again.stderr
+
+
+def _orphaned_local_package(world) -> bytes:
+    """#7255's state: a local package installed, then dropped from ``apm.yml`` and
+    its ``apm_modules/_local`` copy deleted, its lock row kept. Returns the lock bytes."""
+    use_policy(world, "allow")
+    package = world.project / "pkgs" / "loc"
+    skill = package / ".apm" / "skills" / "loc" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: loc\ndescription: loc\n---\nUse loc.\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: loc\nversion: 1.0.0\n", encoding="ascii")
+    installed = driver.run(world, ("install", "./pkgs/loc"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    (copy,) = (world.project / "apm_modules" / "_local").iterdir()
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    declared = manifest["dependencies"]["apm"]
+    assert len(declared) == 1, manifest
+    manifest["dependencies"]["apm"] = []
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    shutil.rmtree(copy)
+    return (world.project / "apm.lock.yaml").read_bytes()
+
+
+# Each case: its setup, and the subject every refusal of that state must name.
+_I3_CASES = {
+    "folder-row": (lambda world: _installed_with_a_row_dropped(world, _FOLDER), _FOLDER),
+    "file-row": (lambda world: _installed_with_a_row_dropped(world, _FILE), _FILE),
+    "orphan-local": (_orphaned_local_package, "./pkgs/loc"),  # #7255
+}
+
+
+def _verdict(result, subject: str) -> bool:
+    """One leg's verdict: a refusal exits 1 naming *subject*; a pass exits 0 with no
+    error line. Anything else (an unrelated failure) fails the cell outright."""
+    said = result.stdout + result.stderr
+    if result.returncode == 0:
+        assert "[x]" not in said, said
+        return False
+    assert result.returncode == 1, said
+    assert re.search(rf"- {re.escape(subject)}(\s|$)", said, re.MULTILINE), said
+    return True
 
 
 @_I3_DISAGREES.mark()
-@pytest.mark.parametrize("row", [_FOLDER, _FILE], ids=["folder-row", "file-row"])
-def test_frozen_and_audit_agree_on_a_dropped_lock_row(lifecycle_world, row: str) -> None:
-    """I3 (#7381): both ``--frozen`` paths and ``audit --ci`` give one verdict on the
-    same lockfile. No direction is pinned: refusing it everywhere or accepting it
-    everywhere both satisfy the promise."""
+@pytest.mark.parametrize("case", sorted(_I3_CASES))
+def test_frozen_and_audit_agree_on_one_lockfile(lifecycle_world, case: str) -> None:
+    """I3 (#7381, #7255): both ``--frozen`` paths and ``audit --ci`` give one verdict
+    on the same project state. No direction is pinned: refusing it everywhere or
+    accepting it everywhere both satisfy the promise."""
     world = lifecycle_world
-    edited = _installed_with_a_row_dropped(world, row)
+    setup, subject = _I3_CASES[case]
+    edited = setup(world)
     lock_path = world.project / "apm.lock.yaml"
-    verdicts = {}
+    verdicts, remedies = {}, set()
     for name, full in (("frozen-noop", False), ("frozen-full", True)):
-        verdicts[name] = _frozen(world, full=full).returncode != 0
+        frozen = _frozen(world, full=full)
         lock_path.write_bytes(edited)
+        verdicts[name] = _verdict(frozen, subject)
+        if verdicts[name]:
+            remedies.add(_refusal(frozen))
+    assert len(remedies) <= 1, remedies
 
     audited = driver.run(world, ("audit", "--ci"))
 
-    verdicts["audit-ci"] = audited.returncode != 0
+    assert lock_path.read_bytes() == edited, "audit --ci rewrote apm.lock.yaml"
+    verdicts["audit-ci"] = _verdict(audited, subject)
     assert len(set(verdicts.values())) == 1, f"frozen and audit disagree (refused?): {verdicts}"
