@@ -154,6 +154,29 @@ def _loose_rows(scope: _Scope) -> list[str]:
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_another_bundle_naming_a_loose_install_s_server_changes_nothing(
+    tmp_path: Path, scope_name: str
+) -> None:
+    """Over a 1.0.0 loose install, a different bundle whose MCP server has the same name
+    is refused with main's message before anything is written, at both scopes."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
+    bundle, _key = scope.world.pack()
+    assert _release(scope, bundle).returncode == 0
+    other, _other_key = scope.world.pack(plugin="rh-other")
+    roots = law_c.world_roots(_Roots(scope))
+    before = law_c.capture(roots)
+
+    refused = _candidate(scope, other)
+
+    assert refused.returncode == 1, _evidence(refused)
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert f"Bundle MCP server name conflicts with another owner: {_SERVER}" in said, said
+    assert law_c.capture(roots) == before, _evidence(refused)
+    assert _loose_servers(scope)[_SERVER]["args"] == [f"{_VARIABLE}/skills/s/server.js"]
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_an_edited_loose_file_is_kept_and_named_when_the_plugin_replaces_it(
     tmp_path: Path, scope_name: str
 ) -> None:

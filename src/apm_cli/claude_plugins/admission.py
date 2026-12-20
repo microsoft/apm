@@ -946,7 +946,8 @@ def refuse_owned_bundle_servers(ctx: Any, package_info: Any) -> None:
 
     names = {dependency.name for dependency in package.get_mcp_dependencies()}
     lsp = list(package.get_lsp_dependencies())
-    if not (names or lsp) or detect_local_bundle(Path(install_path)) is None:
+    bundle = detect_local_bundle(Path(install_path)) if (names or lsp) else None
+    if bundle is None:
         return
     from apm_cli.install.lsp.integration import (
         package_lsp_owner,
@@ -958,12 +959,17 @@ def refuse_owned_bundle_servers(ctx: Any, package_info: Any) -> None:
     key = package_info.dependency_ref.get_unique_key()
     recorded = lockfile.get_dependency(key) is not None
     owner = mcp_package_owner(package.name, package_dir=Path(install_path))
-    refuse_mcp_owner_conflicts(lockfile, names, owner if recorded else bundle_mcp_owner_token(key))
+    # Not yet declared, the bundle is the one an earlier loose install recorded under
+    # the loose route's identity (its package id), so its own servers never conflict.
+    loose = bundle.package_id
+    refuse_mcp_owner_conflicts(
+        lockfile, names, owner if recorded else bundle_mcp_owner_token(loose)
+    )
     own_lsp = package_lsp_owner(key)
     refuse_bundle_lsp_owner_conflicts(
         lockfile,
         [dep for dep in lsp if lockfile.lsp_config_provenance.get(dep.name) != own_lsp],
-        key,
+        loose,
     )
 
 
