@@ -1,0 +1,20 @@
+{
+  "issue": 7290,
+  "pr": 7294,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <local bundle> (project or -g) that failed after its deploy but before its lockfile was staged (the MCP stage could not write a target's config, a target accepted no MCP) exited 1 yet kept the bundle's skills, a live hook, its script, the per-file hook record and config-file receipts claiming them created, with no lockfile row. The local-bundle deploy journal now puts every write back when the failing command staged no lockfile, as the package install pipeline does.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_bundle_install_whose_mcp_config_is_a_folder_leaves_home_as_it_was",
+    "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_failed_bundle_install_under_a_relocated_codex_home_leaves_both_roots",
+    "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_bundle_install_stopped_after_its_hook_and_skill_writes_leaves_the_scope",
+    "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_clean_bundle_install_and_its_dry_run_are_unchanged"
+  ],
+  "why_missed": "The bundle journal cells (#7229, #7262) failed the deploy itself or stopped it by an interrupt or a check refusal; none let an ordinary failure happen after the deploy and before the lockfile was staged, where the journal settled as if the command had recorded its writes.",
+  "negative_control": "On main bb21d378 (and with #7283 and #7287 merged, e084b76e) the codex folder cell fails: rc 1 without the restore line and HOME keeps .agents/skills/{s,t}, .codex/hooks.json, .codex/apm-hooks.json, the hook script and two created receipts; VER's 9-leg gate fails on v1.0.0 and main the same way. The clean-install control passes before and after."
+}
