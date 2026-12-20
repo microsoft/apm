@@ -11,6 +11,8 @@ sidebar:
 file APM deployed into the workspace. It is the source of truth for
 reproducible installs and for drift detection. Commit it.
 
+The filename is part of the APM contract. Although `.yml` and `.yaml` are both valid YAML extensions, `apm.lock.yml` is not an alternative lockfile name. APM looks for `apm.lock.yaml` at the project root; use that exact filename so install, frozen install, and audit commands can find the lockfile.
+
 The pin covers the full dependency graph as it existed when APM resolved it,
 including transitive package manifests. A later upstream edit to a transitive
 package's `apm.yml` does not change installs that replay an existing lockfile;
