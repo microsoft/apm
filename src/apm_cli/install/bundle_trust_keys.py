@@ -48,6 +48,7 @@ def declared_bundle_content_keys(local_path: str | None, project_root: Any) -> t
     from ..agent_plugins.errors import AgentPluginError
     from ..bundle.local_bundle import detect_local_bundle
     from .local_archive_source import local_source_root
+    from .local_bundle_handler import bundle_content_key
 
     try:
         source = local_source_root((Path(project_root) / local_path).resolve())
@@ -55,19 +56,6 @@ def declared_bundle_content_keys(local_path: str | None, project_root: Any) -> t
         return (bundle_content_key(info),) if info is not None else ()
     except (OSError, ValueError, RuntimeError, AgentPluginError):
         return ()
-
-
-def bundle_content_key(bundle_info: Any) -> str:
-    """The key ``apm approve`` grants a local bundle by: its package, version and a
-    digest of every deployable byte, so the grant holds for these exact bytes only."""
-    from ..security.executables import local_bundle_approval_key
-
-    return local_bundle_approval_key(
-        bundle_info.package_id,
-        str(bundle_info.plugin_json.get("version") or ""),
-        bundle_info.source_dir,
-        bundle_info.lockfile,
-    )
 
 
 def native_exec_types(bundle_info: Any) -> tuple[str, ...]:

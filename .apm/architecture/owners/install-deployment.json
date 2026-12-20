@@ -463,6 +463,7 @@
         "src/apm_cli/install/withheld_hooks.py",
         "src/apm_cli/install/withheld_merged_hooks.py",
         "src/apm_cli/install/plan_admission.py",
+        "src/apm_cli/install/bundle_trust_keys.py",
         "src/apm_cli/commands/uninstall/mcp_plan.py"
       ],
       "guards": [

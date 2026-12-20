@@ -704,9 +704,20 @@ def _bundle_approval_key(bundle_info, allow_executables) -> str | None:
 
     if exec_map_authorizes_all(allow_executables):
         return None
-    from .bundle_trust_keys import bundle_content_key
-
     return bundle_content_key(bundle_info)
+
+
+def bundle_content_key(bundle_info: Any) -> str:
+    """The key ``apm approve`` grants a local bundle by: its package, version and a
+    digest of every deployable byte, so the grant holds for these exact bytes only."""
+    from ..security.executables import local_bundle_approval_key
+
+    return local_bundle_approval_key(
+        bundle_info.package_id,
+        str(bundle_info.plugin_json.get("version") or ""),
+        bundle_info.source_dir,
+        bundle_info.lockfile,
+    )
 
 
 def _stage_bundle_executables(

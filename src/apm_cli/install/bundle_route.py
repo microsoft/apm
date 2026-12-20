@@ -264,8 +264,8 @@ def _admitted_or_declared(bundle_info: Any, path: Path, global_: bool, params: A
     from ..core.scope import InstallScope, get_apm_dir, get_deploy_root, get_manifest_path
     from ..deps.lockfile import LockFile, get_lockfile_path
     from ..security.trust import admit_native_plugin
-    from .bundle_trust_keys import bundle_content_key
     from .exec_gate import discovered_exec_policy, trust_context_for_policy
+    from .local_bundle_handler import bundle_content_key
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
     lock_dir = get_apm_dir(scope)
