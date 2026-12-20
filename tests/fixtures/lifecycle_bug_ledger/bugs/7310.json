@@ -1,0 +1,17 @@
+{
+  "issue": 7310,
+  "pr": 7312,
+  "fixed_in": "Unreleased",
+  "summary": "apm install refuses a package whose hook Cursor would run twice, once from .cursor/hooks.json and once through its import of a Claude settings file (hook_cursor_preflight.preflight_cursor_hooks), and exits 1, but no docs page said so: the Cursor section of reference/targets-matrix.md listed only .cursor/hooks.json. That section now states the rule, the exit code and the printed message with its remedy; behaviour is unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "docs.output_matches_cli"
+  ],
+  "regression_tests": [
+    "tests/integration/test_cursor_hook_lifecycle.py::test_cursor_installed_cli_contract"
+  ],
+  "why_missed": "The import-conflict cell asserted only a non-zero exit and the phrase 'Claude import', and no cell compared a docs page with the refusal, so the rule could ship with no documentation and an exit code no page named.",
+  "negative_control": "Mutation: change one word of the quoted message in targets-matrix.md, or document exit 2 -> test_cursor_installed_cli_contract[import-conflict] fails on the documented-message or returncode == 1 assertion; [native-lifecycle] stays green."
+}

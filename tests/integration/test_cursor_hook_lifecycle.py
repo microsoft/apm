@@ -17,6 +17,8 @@ from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [pytest.mark.e2e, pytest.mark.lifecycle_smoke, pytest.mark.requires_apm_binary]
 
+_DOCS = Path(__file__).resolve().parents[2] / "docs/src/content/docs/reference/targets-matrix.md"
+
 
 @pytest.mark.parametrize("shared", [False, True], ids=["native-lifecycle", "import-conflict"])
 def test_cursor_installed_cli_contract(tmp_path: Path, apm_binary_path: Path, shared: bool) -> None:
@@ -63,7 +65,8 @@ def test_cursor_installed_cli_contract(tmp_path: Path, apm_binary_path: Path, sh
     args = ("install", "--no-policy", "--parallel-downloads", "0")
     first = runner.run(args, scenario_id="cursor-install", cwd=consumer.root, env=environment)
     if shared:
-        assert first.returncode != 0, first.stdout + first.stderr
+        # The documented exit code (reference/targets-matrix.md, Cursor section).
+        assert first.returncode == 1, first.stdout + first.stderr
         # Rich wraps CLI error output to the CI runner's (often narrower,
         # non-TTY) detected console width, which can split the literal
         # "Claude import" substring across a line break. Collapse all
@@ -73,6 +76,10 @@ def test_cursor_installed_cli_contract(tmp_path: Path, apm_binary_path: Path, sh
         # specific terminal width.
         normalized_output = " ".join((first.stdout + first.stderr).split())
         assert "Claude import" in normalized_output
+        # The message the Cursor targets reference quotes is what install prints (#7310).
+        quoted = _DOCS.read_text(encoding="utf-8").split("The message reads: `", 1)[1]
+        documented = quoted.split("`", 1)[0].replace("<package>", "cursor-native")
+        assert " ".join(documented.split()) in normalized_output, (documented, normalized_output)
         assert config.read_bytes() == before
         assert not (consumer.root / ".claude/settings.json").exists()
         assert not config.with_name("apm-hooks.json").exists()
