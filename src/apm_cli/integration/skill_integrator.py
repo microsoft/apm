@@ -21,6 +21,7 @@ from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills, sour
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.skill_adoption import (
+    claimed_skill_dir,
     dircmp_equal,
     installing_commit,
     is_skill_dir_identical_to_source,
@@ -996,9 +997,7 @@ class SkillIntegrator(BaseIntegrator):
             is_self_overwrite = False
             is_managed = False
             if target_existed:
-                is_managed = (
-                    managed_files is not None and rel_path.replace("\\", "/") in managed_files
-                ) or (
+                is_managed = claimed_skill_dir(rewriter, target, rel_path, managed_files) or (
                     rewriter._ownership_snapshots is not None
                     and resolve_path(target) in rewriter._native_skill_session_owners
                 )

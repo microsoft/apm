@@ -166,6 +166,13 @@ def test_each_kept_reason_is_named_with_a_next_step(
     )
 
 
+def test_a_user_scope_refusal_tip_names_the_global_install_it_runs() -> None:
+    """Run verbatim at user scope, the printed command must reach the user lock (#7273)."""
+    tip = refusal_tip({}, user_scope=True)
+
+    assert "Run 'apm install -g --no-frozen' to record what this install deployed" in tip, tip
+
+
 @pytest.fixture(autouse=True)
 def _path_operation_deletes(monkeypatch):
     """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
