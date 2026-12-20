@@ -1,0 +1,23 @@
+{
+  "issue": 7270,
+  "pr": 7275,
+  "fixed_in": "Unreleased",
+  "summary": "apm install wrote a Gemini BeforeTool or AfterTool hook with the matcher copied unchanged, so a guard on Bash, Edit, Read, Write, Glob, Grep or LS never matched Gemini CLI's tools (its shell tool is run_shell_command) and never ran. Gemini matchers are now translated name by name, as Gemini CLI's own hook migration translates them.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.translatable_guard_kept"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_a_tool_guard_is_written_with_gemini_tool_names[bash]",
+    "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_a_tool_guard_is_written_with_gemini_tool_names[alternation]",
+    "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_a_translated_guard_converges_and_uninstall_removes_it",
+    "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_an_unattributed_translated_entry_of_a_denied_package_is_named",
+    "tests/unit/integration/test_hook_integrator.py::TestGeminiHookIntegration::test_tool_matchers_use_gemini_tool_names",
+    "tests/lifecycle/scenarios/test_file_routing.py::test_gemini_translates_claude_tool_matchers",
+    "tests/unit/install/test_withheld_merged_hooks.py::test_a_gemini_tool_entry_is_named_as_install_wrote_it"
+  ],
+  "why_missed": "the Gemini cells checked event names and the nested schema only; no cell read the matcher Gemini received, and the tool-name translation was pinned for Antigravity alone",
+  "negative_control": "tests/lifecycle/scenarios/test_gemini_hook_tool_matchers.py::test_a_tool_guard_is_written_with_gemini_tool_names[unknown]"
+}
