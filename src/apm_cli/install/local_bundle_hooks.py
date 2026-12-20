@@ -21,6 +21,7 @@ from typing import Any
 
 from ..utils.path_security import ensure_path_within, validate_path_segments
 from .local_bundle_paths import is_plugin_hook_path
+from .local_bundle_relocated_preview import relocated_record, relocated_stand_ins, seed_stand_ins
 
 
 @dataclass
@@ -380,8 +381,12 @@ def _preview_hook_claims(
     user = scope == InstallScope.USER
     planned = _planned_user_hook_configs(project_root, hook_targets, materialized) if user else None
     reached = None if planned is None else _scratch_roots(planned)
+    # A relocated root outside HOME is planned through a stand-in (#7267).
+    stand_ins = relocated_stand_ins(project_root, hook_targets) if user else {}
     if reached is not None:
         hook_targets = [t for t in hook_targets if _target_root(t) in reached]
+        hook_targets += [target for _root, target in stand_ins.values()]
+        reached |= set(stand_ins)
         if not hook_targets:
             result.configs = planned
             return
@@ -397,6 +402,7 @@ def _preview_hook_claims(
         spec_files = _seed_preview_destinations(
             project_root, scratch, hook_targets, materialized, through_links=user
         )
+        seed_stand_ins(scratch, stand_ins, _is_seedable)
         seeded = _file_hashes(scratch)
         try:
             package_info = _bundle_hook_package(
@@ -431,15 +437,17 @@ def _preview_hook_claims(
             for target_path in preview.target_paths:
                 record = portable_relpath(Path(target_path), scratch)
                 scripts.add(record)
+                real = relocated_record(record, stand_ins)
                 if reached is not None and (
                     not _under_roots(record, reached)
                     # A link is never seeded; the install refuses to write through it.
                     or HookIntegrator.collision_verdict(
-                        project_root / record, record, managed_files, force
+                        project_root / real, real, managed_files, force
                     )
                     == "refuse"
                 ):
                     continue  # unreached under HOME, or the real install refuses it
+                record = real
                 if record not in result.script_hashes:
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))

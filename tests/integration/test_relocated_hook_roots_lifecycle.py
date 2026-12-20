@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 
 from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.integration.hook_bundle import relocatable_hook_targets
+from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
 from apm_cli.security.executables import local_bundle_approval_key
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, output, write
 from tests.integration.test_copilot_home_bundle_hooks_lifecycle import (
@@ -186,3 +188,49 @@ def test_a_relocated_root_without_user_hooks_installs_as_before(
     nothing = _apm(world, "uninstall", "-g", "hookpkg", expect=1)
     assert "no changes were made" in output(nothing), evidence(nothing)
     assert _state(world) == before
+
+
+def _listed(stdout: str) -> set[Path]:
+    """The paths a dry run lists under its "Would deploy" line."""
+    lines = stdout.splitlines()
+    start = next(i for i, line in enumerate(lines) if "[dry-run] Would deploy" in line)
+    return {Path(line.strip()) for line in lines[start + 1 :] if line.strip()}
+
+
+def _errors(result) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    return [line.strip() for line in lines if "[x] Error" in line]
+
+
+@pytest.mark.parametrize("target", sorted(relocatable_hook_targets()))
+def test_a_dry_run_and_the_install_agree_on_a_relocated_root(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """--dry-run reaches the same decision as the install, refusal and success alike."""
+    world, bundle = _world(tmp_path, apm_binary_path, target)
+    variable = USER_ROOT_VARIABLES[target].env_var
+    world.env[variable] = str(world.isolated.root)  # a root that holds HOME
+    before = _state(world)
+
+    preview = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=None)
+    refused = _apm(world, "install", "-g", str(bundle), expect=None)
+
+    assert (preview.returncode, refused.returncode) == (1, 1), evidence(preview)
+    assert _errors(preview) == _errors(refused) != [], evidence(preview)
+    assert _state(world) == before
+
+    profile = world.isolated.root / f"{target}-profile"
+    profile.mkdir()
+    world.env[variable] = str(profile)
+    planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=0)
+    assert _state(world) == {**before, _rel(world, profile): "dir"}, evidence(planned)
+    _apm(world, "install", "-g", str(bundle), expect=0)
+    # The dry run lists every file the install then writes, the hook scripts included.
+    home, apm_state = world.isolated.home, _apm_state(world)
+    written = {
+        world.isolated.root / c
+        for c in _changed(before, _state(world))
+        if not _under(c, apm_state) and (world.isolated.root / c).is_file()
+    }
+    listed = _listed(planned.stdout)
+    assert {p if p.is_absolute() else home / p for p in listed} == written, evidence(planned)
