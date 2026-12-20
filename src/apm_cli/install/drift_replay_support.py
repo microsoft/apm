@@ -423,3 +423,39 @@ def without_personal(project_root: Path, files: dict) -> dict:
 
     personal = excluded_personal_files(project_root) if files else frozenset()
     return {rel: path for rel, path in files.items() if rel not in personal} if personal else files
+
+
+def _bin_tails(paths) -> set[str]:
+    """``bin/<rest>`` for each path with a ``bin`` folder, from its last one."""
+    tails = set()
+    for path in paths:
+        parts = str(path).replace("\\", "/").split("/")
+        if "bin" in parts[:-1]:
+            last = len(parts) - 1 - parts[::-1].index("bin")
+            tails.add("/".join(parts[last:]))
+    return tails
+
+
+def recorded_bin_posture(lock_dep, install_path: Path) -> bool | None:
+    """The bin/ posture the lock records for *lock_dep*: ``True`` when it records them.
+
+    An install deploys a package's ``bin/`` files only when its run trusts
+    them (``--trust-bin``), and the lock then records them as deployed. The
+    replay takes that posture from the lock, so those files are replayed, and
+    still compared with the package source, rather than reported as orphaned
+    (#7286). ``None`` leaves the run's default posture, as before.
+    """
+    if getattr(lock_dep, "local_path", None) == ".":
+        return None  # the project's own content is always trusted
+    recorded = _bin_tails([*lock_dep.deployed_files, *(lock_dep.deployed_file_hashes or {})])
+    if not recorded or not Path(install_path).is_dir():
+        return None
+    root = Path(install_path)
+    source = _bin_tails(
+        path.relative_to(root).as_posix()
+        for folder in root.rglob("bin")
+        if folder.is_dir() and not folder.is_symlink()
+        for path in folder.rglob("*")
+        if path.is_file()
+    )
+    return True if recorded & source else None

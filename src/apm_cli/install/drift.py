@@ -86,6 +86,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     _only_retired_sources_differ,
     _owned_entries_by_source,
     _walk_managed,
+    recorded_bin_posture,
     replay_skill_winners,
 )
 from apm_cli.install.errors import DirectDependencyError
@@ -743,6 +744,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                             # replay does not write to targets excluded by the consumer (#1923).
                             dep_target_subset=selection.target_subset,
                             allow_executables=replay_allow,
+                            trust_bin=recorded_bin_posture(lock_dep, install_path),  # #7286
                         )
                     except AgentPluginTargetExcludedError:
                         continue
