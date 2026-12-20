@@ -1437,6 +1437,11 @@ class SourceMachine(MachineBase):
                 and model.decisions.get((cell[0], cell[1])) != "allowed"
             )
         }
+        # Rule (e), D6 = B: the explicit p-exec bundle install declares it, and it loads
+        # natively for Claude and Copilot; its plugin owns the p-exec MCP server name,
+        # so the p-exec package's server gets no loose entry while the bundle is declared.
+        if "p-exec-bundle" in self.slots:
+            wanted -= {f"p-exec/mcp/{target}" for target in ("claude", "copilot")}
         deployed = set(step.after.deployed)
         assert deployed == wanted, f"deployed {sorted(deployed)}, model {sorted(wanted)}"
 
