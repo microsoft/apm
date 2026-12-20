@@ -190,10 +190,11 @@ def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
 
 
 def test_an_ungated_user_bundle_install_converges_in_one_run(lifecycle_world: World) -> None:
-    """With no executables gate, the first install -g loads the plugin and is converged.
+    """Control (gate off, also green before #7273): the first install -g loads the plugin.
 
-    The rerun changes no byte under HOME, ~/.apm included, and neither run names a
-    file kept for another local bundle: only remaining targets use the skill (#7273).
+    No loose route runs first, so there is no handover: the rerun changes no byte
+    under HOME, ~/.apm included, and no run names a file kept for another local
+    bundle. It guards the plain path against the converge fix.
     """
     world = lifecycle_world
     use_policy(world, "allow")
