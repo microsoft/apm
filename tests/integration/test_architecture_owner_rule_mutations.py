@@ -1889,10 +1889,10 @@ def test_gated_hooks_retire_and_replay_through_trust_owner(path: str, old: str, 
         ),
         (
             "src/apm_cli/install/local_bundle_handler.py",
-            "def _filter_bundle_executables(",
+            "def bundle_type_denied(",
             "def _bypass_trust(root):\n"
             "    return exec_trust_context_for_project(root, policy=None)\n\n\n"
-            "def _filter_bundle_executables(",
+            "def bundle_type_denied(",
         ),
     ],
 )
@@ -9930,10 +9930,10 @@ def test_bundle_baseline_guard_rejects_unjudged_or_unreceipted_servers(
         ),
         pytest.param(
             "src/apm_cli/install/local_bundle_handler.py",
-            "def _filter_bundle_executables(",
+            "def bundle_type_denied(",
             "def _cwd_allow_map(root):\n"
             "    return effective_exec_map_for_project(root, policy=None)\n\n\n"
-            "def _filter_bundle_executables(",
+            "def bundle_type_denied(",
             id="root-wrapper-called-with-a-raw-root",
         ),
     ],

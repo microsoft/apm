@@ -193,6 +193,102 @@ def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
     return LocalBundleSubjects(tuple(subjects), tuple(locked))
 
 
+def filter_bundle_services(
+    mcp_deps: list[Any],
+    lsp_deps: list[Any],
+    *,
+    bundle_info,
+    allow_executables: dict[str, dict[str, bool]] | None,
+    approval_key: str | None,
+    user_scope: bool,
+) -> tuple[list[Any], list[Any], list[str]]:
+    """The bundle's MCP and LSP servers trust admits, and the skip notices.
+
+    The notices are returned, not printed: a bundle the policy refuses is never
+    offered for approval (#7341).
+    """
+    notices: list[str] = []
+    kept = [
+        _filter_bundle_executables(
+            deps,
+            bundle_info=bundle_info,
+            allow_executables=allow_executables,
+            approval_key=approval_key,
+            exec_type=exec_type,
+            notices=notices,
+            user_scope=user_scope,
+        )
+        for deps, exec_type in ((mcp_deps, "mcp"), (lsp_deps, "lsp"))
+    ]
+    return kept[0], kept[1], notices
+
+
+def warn_all(logger, notices: list[str]) -> None:
+    for notice in notices:
+        logger.warning(notice)
+
+
+def _filter_bundle_executables(
+    dependencies: list[Any],
+    *,
+    bundle_info,
+    allow_executables: dict[str, dict[str, bool]] | None,
+    approval_key: str | None,
+    exec_type: str,
+    notices: list[str],
+    user_scope: bool,
+) -> list[Any]:
+    """Apply executable trust to the exact bundle artifact, never its claimed name.
+
+    The skip notice goes to *notices*; the caller prints it once policy admits
+    the bundle.
+    """
+    from ..security.executables import (
+        exec_map_authorizes_all,
+        local_bundle_approval_hint,
+        package_type_approved,
+    )
+
+    if not dependencies or exec_map_authorizes_all(allow_executables):
+        return dependencies
+    if approval_key is None:
+        raise ValueError("Local bundle executable approval requires an artifact digest")
+    if package_type_approved(allow_executables, (approval_key,), exec_type):
+        return dependencies
+    from .local_bundle_handler import bundle_denied_hint, bundle_type_denied
+
+    noun = "executable" if len(dependencies) == 1 else "executables"
+    lead = f"Skipped {len(dependencies)} bundle {exec_type.upper()} {noun} from {bundle_info.package_id}"
+    if bundle_type_denied(allow_executables, approval_key, exec_type):
+        notices.append(
+            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope)}"
+        )
+    else:
+        notices.append(
+            f"{lead}. " + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
+        )
+    return []
+
+
+def with_path_subject(subjects: LocalBundleSubjects, path: str) -> LocalBundleSubjects:
+    """*subjects* plus the bundle path as given, a deny-only name (#7341).
+
+    A bundle path declared in ``apm.yml`` is matched by that path; the same
+    path given to ``apm install [-g] <path>`` meets the same ``deny`` entry.
+    The stored approval record keeps :func:`bundle_policy_subjects` as built.
+    """
+    from ..models.dependency.reference import DependencyReference
+    from ..policy.models import LocalBundleSubjects
+
+    try:
+        reference = DependencyReference.parse(path)
+    except ValueError:
+        return subjects
+    if not reference.is_local:
+        return subjects
+    return LocalBundleSubjects((*subjects.names, reference), subjects.packages)
+
+
 def bundle_name_subjects(bundle_info: Any) -> list[DependencyReference]:
     """The bundle itself as a local package, ``_local/<name>``, for its id and name.
 

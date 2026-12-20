@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import shutil
 from pathlib import Path
 
@@ -97,22 +99,28 @@ def _output(result) -> str:
     return " ".join((result.stdout + result.stderr).split())
 
 
+def _subject(pattern_kind: str, name: str, pattern: str) -> str:
+    """The identity the policy line names: ``_local/<name>``, or the path as given."""
+    return pattern if pattern_kind == "path" else f"_local/{name}"
+
+
 @pytest.mark.parametrize("pattern_kind", ["name", "local", "path"])
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing(
     lifecycle_world: World, scope: str, pattern_kind: str
 ) -> None:
-    """Under ``enforcement: block`` the install exits 1, names the match, and changes no
-    file. Red on main e029bc00 for the two project-scope name patterns (exit 0, the
-    bundle deployed)."""
+    """Under ``enforcement: block`` the install exits 1, names the match, changes no file
+    and offers no approval for the refused bundle. Red on main e029bc00: the two
+    project-scope name patterns and the -g path pattern exit 0 with the bundle deployed,
+    and a -g name refusal first prints an ``apm approve -g`` hint that cannot succeed."""
     world = lifecycle_world
     result, pattern, name, before, root = _install(world, scope, "block", pattern_kind)
 
     output = _output(result)
+    subject = _subject(pattern_kind, name, pattern)
     assert result.returncode == 1, output
-    assert f"denied by pattern: {pattern}" in output, output
-    if pattern_kind != "path":
-        assert f"_local/{name} -- denied by pattern: {pattern}" in output, output
+    assert output.count(f"{subject} -- denied by pattern: {pattern}") == 1, output
+    assert "apm approve" not in output, output
     assert _files(root) == before, output
     assert output.isascii(), output
 
@@ -122,15 +130,37 @@ def test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing(
 def test_a_warning_deny_reports_a_local_bundle_and_installs(
     lifecycle_world: World, scope: str, pattern_kind: str
 ) -> None:
-    """Under ``enforcement: warn`` the same match is reported, with the same wording at
-    both scopes, and the bundle installs."""
+    """Under ``enforcement: warn`` the same match is reported once, with the same wording
+    at both scopes, and the bundle installs. Red on main e029bc00 for the project-scope
+    name patterns and the -g path pattern (no line)."""
     world = lifecycle_world
     result, pattern, name, before, root = _install(world, scope, "warn", pattern_kind)
 
     output = _output(result)
+    subject = _subject(pattern_kind, name, pattern)
     assert result.returncode == 0, output
-    assert f"denied by pattern: {pattern}" in output, output
-    if pattern_kind != "path":
-        assert f"_local/{name} -- denied by pattern: {pattern}" in output, output
+    assert output.count(f"[{subject}] denied by pattern: {pattern}") == 1, output
     assert _files(root) != before, output
     assert output.isascii(), output
+
+
+def test_an_admitted_bundle_approval_hint_runs_as_printed(lifecycle_world: World) -> None:
+    """Control for the refusal cells: when policy admits the bundle, the approval hint
+    the -g install prints runs verbatim, and the rerun it names no longer skips."""
+    world = lifecycle_world
+    result, _pattern, _name, _before, _root = _install(world, "user", "warn", "name")
+    output = _output(result)
+    assert result.returncode == 0, output
+    approvals = sorted(set(re.findall(r"apm approve -g '[^']+'", output)))
+    assert approvals, output
+
+    for command in approvals:
+        approved = driver.run(world, shlex.split(command)[1:])
+        assert approved.returncode == 0, _output(approved)
+
+    bundle = world.root / "bdl"
+    rerun = driver.run(world, ["install", "-g", str(bundle)])
+    rerun_output = _output(rerun)
+    assert rerun.returncode == 0, rerun_output
+    assert "apm approve -g" not in rerun_output, rerun_output
+    assert rerun_output.isascii(), rerun_output

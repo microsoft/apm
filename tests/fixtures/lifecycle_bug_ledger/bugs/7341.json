@@ -2,7 +2,7 @@
   "issue": 7341,
   "pr": 7346,
   "fixed_in": "Unreleased",
-  "summary": "A dependencies.deny pattern naming a local bundle by its package name (**/<name>, _local/<name>) did not apply to a bundle path declared in the project's apm.yml: at project scope the bundle was matched by its path only and installed with no message, even under enforcement: block, while apm install -g <bundle> refused it. Both scopes now take the bundle's name subjects from one builder (install/bundle_admission.bundle_name_subjects) and meet the same deny-only check; a blocking deny refuses the declared bundle before anything is copied.",
+  "summary": "A dependencies.deny pattern did not apply alike to a local bundle at both scopes. At project scope a bundle path declared in apm.yml was matched by its path only, so a name pattern (**/<name>, _local/<name>) let it install with no message even under enforcement: block; at user scope apm install -g <path> was matched by its names only, so a path pattern let it install. A -g refusal also printed an 'apm approve -g' hint first, which could not succeed for the refused bundle. Both routes now take the bundle's name subjects from one builder (install/bundle_admission.bundle_name_subjects), the path as given joins the deny-only subjects (with_path_subject), one matcher judges them, and the bundle approval notices print only after policy admits the bundle.",
   "failure_modes": [
     "outcome"
   ],
@@ -21,8 +21,9 @@
     "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[project-path]",
     "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-name]",
     "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-local]",
-    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-path]"
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-path]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_an_admitted_bundle_approval_hint_runs_as_printed"
   ],
-  "why_missed": "The local-bundle deny cells drove only the path install (apm install <bundle>, apm install -g <bundle>); no cell declared the bundle path in apm.yml and ran apm install under the same policy, so the two install routes were never compared for one pattern (law: a policy refusal is the same on every route to the same package).",
-  "negative_control": "On main e029bc00 (B2 reproduction) the project-scope name cells fail: under block apm install exits 0 and deploys the bundle, under warn no deny line is printed. The path-pattern cells pass on main and on the fix (path matching was already shared), and the -g cells pass on both."
+  "why_missed": "The local-bundle deny cells drove one route per pattern kind (names through apm install <bundle>, paths through a declared apm.yml entry); no cell crossed every pattern kind with both scopes under the same policy, and no refusal cell asserted that a refused install offers no approval (law: a policy refusal is the same on every route to the same package).",
+  "negative_control": "On main e029bc00 (B2, macOS host_guard seat) 8 of 12 scope cells fail: the project-scope name cells (block exits 0 and deploys; warn prints nothing) and the -g path cells (same), and the -g name refusals print an 'apm approve -g' hint that exits 1 when run verbatim. The project path cells and the -g name block cells pass on main and on the fix, and the admitted-bundle control's hint converges on both."
 }
