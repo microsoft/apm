@@ -2360,6 +2360,80 @@
         "reason": "#7128: the repeat no-op replays the verified-state record (the attested replay, no full install); measured on the tree it lands on, T2 a8fe1e7e + #7128 87d838b2: CI Lifecycle Smoke Shard 4 job 155694177580 (run 50459060123), Linux; 0.42.0 has no comparable replay (its counted third install runs the full no-op: 792 modules on the Linux release PyPI lane, run 50363613551), so no excess; re-adding the eager discovery_support import in policy/admin_source.py raises it by 30 (290 -> 320, macOS harness), past this budget",
         "pr": "#7128"
       }
+    },
+    "install-noop-nested-package": {
+      "fs.files_written": {
+        "budget": 11,
+        "measured": 10,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.hash_objects": {
+        "budget": 566,
+        "measured": 539,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.hashed_bytes": {
+        "budget": 99409,
+        "measured": 94675,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.lockfile_reads": {
+        "budget": 18,
+        "measured": 17,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.lstat_calls": {
+        "budget": 839,
+        "measured": 799,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.open_reads": {
+        "budget": 198,
+        "measured": 188,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.realpath_calls": {
+        "budget": 105,
+        "measured": 100,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.scandir_calls": {
+        "budget": 114,
+        "measured": 108,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.stat_calls": {
+        "budget": 332,
+        "measured": 316,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      }
     }
   },
   "imports": {
