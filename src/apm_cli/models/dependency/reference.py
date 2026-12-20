@@ -1967,7 +1967,9 @@ class DependencyReference(ProviderCoordinateMixin):
             return self.local_path
 
         host = self.host or default_host()
-        netloc = f"{host}:{self.port}" if self.port else host
+        from ...core.host_providers import url_authority
+
+        netloc = url_authority(host, self.port)
         scheme = "http" if self.is_insecure else "https"
         if self.is_azure_devops():
             self.validate_provider_coordinates()

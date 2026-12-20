@@ -6219,6 +6219,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The JSON document writes fd 1 directly, around the output sink owner.",
     ),
     MutationCase(
+        guard_id="transport-platform-url-authority-owner",
+        rule_id="transport-platform-url-authority-owner",
+        path="src/apm_cli/utils/github_host.py",
+        old="    netloc = url_authority(host, port)\n    # Keep the .git suffix",
+        new='    netloc = f"{host}:{port}" if port else host\n    # Keep the .git suffix',
+        intent="The HTTPS clone URL formats host:port itself and drops IPv6 brackets.",
+    ),
+    MutationCase(
         guard_id="transport-platform-url-builder-credential-free",
         rule_id="transport-platform-url-builder-credential-free",
         path="src/apm_cli/utils/github_host.py",

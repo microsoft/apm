@@ -99,12 +99,11 @@ def _origin(url: str) -> tuple[str, str, int | None]:
 
 def _effective_repository_url(host_info, path: str, env) -> tuple[str, str | None]:
     """``(logical URL, the URL git contacts after url.insteadOf or None)``."""
-    from apm_cli.core.host_providers import bare_host
+    from apm_cli.core.host_providers import url_authority
     from apm_cli.utils.git_env import effective_git_url
 
-    port = f":{host_info.port}" if host_info.port else ""
     repo = path.strip("/").removesuffix(".git")
-    logical = f"https://{bare_host(host_info.host)}{port}/{repo}.git"
+    logical = f"https://{url_authority(host_info.host, host_info.port)}/{repo}.git"
     try:
         return logical, effective_git_url(logical, dict(env) if env is not None else None)
     except Exception:  # an unreadable config never unlocks a credential

@@ -858,3 +858,35 @@ class TestIsAzureDevOpsHostnameEnvVars:
             "https://ado.corp.example.com/myorg/myproject/_git/myrepo"
         )
         assert result == ("myorg", "myproject", "myrepo")
+
+
+@pytest.mark.parametrize(
+    ("built", "expected"),
+    [
+        (
+            lambda: github_host.build_https_clone_url("::1", "acme/kit", 8443),
+            "https://[::1]:8443/acme/kit.git",
+        ),
+        (
+            lambda: github_host.build_ssh_url("::1", "acme/kit", 2222),
+            "ssh://git@[::1]:2222/acme/kit.git",
+        ),
+        (
+            lambda: github_host.build_ado_https_clone_url("org", "proj", "repo", "::1", 8443),
+            "https://[::1]:8443/org/proj/_git/repo",
+        ),
+        (
+            lambda: github_host.build_ado_api_url(
+                "org", "proj", "repo", "a.md", "main", "::1", 8443
+            ),
+            "https://[::1]:8443/org/proj/_apis/git/repositories/repo/items",
+        ),
+    ],
+    ids=["https-clone", "ssh-clone", "ado-clone", "ado-api"],
+)
+def test_an_ipv6_host_with_a_port_builds_a_bracketed_url(built, expected: str) -> None:
+    """Every outbound URL builder keeps an IPv6 host's brackets and its port (#7236)."""
+    url = built()
+    assert url.split("?", 1)[0] == expected
+    parsed = urlparse(url)
+    assert (parsed.hostname, parsed.port) == ("::1", 8443 if "ssh" not in url else 2222)

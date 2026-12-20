@@ -95,7 +95,8 @@
         "transport-platform-host-lookup-port",
         "transport-platform-https-api-port",
         "transport-platform-private-not-found-owner",
-        "transport-platform-ssh-port-anonymous"
+        "transport-platform-ssh-port-anonymous",
+        "transport-platform-url-authority-owner"
       ]
     },
     {

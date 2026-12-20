@@ -112,8 +112,19 @@ def normalize_github_url(value: str | None) -> str:
 
 
 def url_authority(hostname: str, port: int | None = None) -> str:
-    """``host[:port]`` for a URL, the host via :func:`bare_host`; IPv6 stays bracketed."""
+    """``host[:port]`` for an outbound URL: the one authority formatter (#7236).
+
+    The host goes through :func:`bare_host`; a ``host:port`` or ``[v6]`` input is
+    split first, and an IPv6 host is bracketed. An explicit *port* wins.
+    """
     host = bare_host(hostname)
+    if host.startswith("[") and "]" in host:
+        host, _, rest = host[1:].partition("]")
+        if not port and rest[:1] == ":" and rest[1:].isdigit():
+            port = int(rest[1:])
+    elif host.count(":") == 1 and host.partition(":")[2].isdigit():
+        host, _, digits = host.partition(":")
+        port = port or int(digits)
     if ":" in host:
         host = f"[{host}]"
     return f"{host}:{port}" if port else host
@@ -180,7 +191,11 @@ def _ghe_cloud_api(host: str) -> str:
 
 
 def _gitlab_api(host: str) -> str:
-    return "https://gitlab.com/api/v4" if host == "gitlab.com" else f"https://{host}/api/v4"
+    return (
+        "https://gitlab.com/api/v4"
+        if host == "gitlab.com"
+        else f"https://{url_authority(host)}/api/v4"
+    )
 
 
 def _matches_github(host: str) -> bool:

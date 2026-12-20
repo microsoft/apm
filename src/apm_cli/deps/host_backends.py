@@ -41,6 +41,7 @@ from ..core.host_providers import (
     classify_host_provider,
     host_backend_factory,
     register_host_backend,
+    url_authority,
 )
 from ..models.dependency.host_virtual import repository_path_segments
 from ..utils.github_host import (
@@ -180,7 +181,7 @@ class _GitHubFamilyBase:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = self._url_host(dep_ref)
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def _url_host(self, dep_ref: DependencyReference) -> str:
@@ -356,7 +357,7 @@ class GitLabBackend:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = getattr(dep_ref, "host", None) or self.host_info.host
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def build_commits_api_url(self, dep_ref: DependencyReference, ref: str) -> str | None:
@@ -429,7 +430,7 @@ class GenericGitBackend:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = getattr(dep_ref, "host", None) or self.host_info.host
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def build_commits_api_url(self, dep_ref: DependencyReference, ref: str) -> str | None:
@@ -446,8 +447,6 @@ class GenericGitBackend:
     ) -> list[str]:
         # Gitea/Gogs Contents API: /api/v1/repos/{owner}/{repo}/contents/{file_path}?ref={ref}
         # Some legacy deployments only expose v3 (mirroring GitHub) -- try both.
-        from ..core.host_providers import url_authority
-
         host = url_authority(self.host_info.host, self.host_info.port)
         return [
             f"https://{host}/api/v1/repos/{owner}/{repo}/contents/{file_path}?ref={ref}",
