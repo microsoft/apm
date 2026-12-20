@@ -217,6 +217,9 @@ def test_a_harness_outside_the_relocatable_three_uninstalls_as_before(
     world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, "cursor", "plain")
     world.apm("install", "-g", "--target", "cursor", str(bundle))
 
-    world.apm("uninstall", "-g", _NAME)
+    removed = world.apm("uninstall", "-g", _NAME)
 
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    lock = home / ".apm/apm.lock.yaml"
+    assert not lock.exists() or _NAME not in lock.read_text()
     assert _bundle_traces(home, root) == []
