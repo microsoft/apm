@@ -18,6 +18,7 @@
       {"id": "fire-08", "query": "bump version and open PR", "expected": "fire", "split": "val"},
       {"id": "fire-09", "query": "let's ship the release", "expected": "fire", "split": "val"},
       {"id": "fire-10", "query": "sanitize unreleased and cut", "expected": "fire", "split": "val"},
+      {"id": "fire-11", "query": "cut 1.0.2 and list the open bugs as known issues", "expected": "fire", "split": "train", "notes": "Fires; the skill then refuses to list known issues (release bar) and asks for the fixes first."},
 
       {"id": "no-fire-01", "query": "tag v0.16.0", "expected": "no-fire", "split": "train", "notes": "Tagging is the post-merge step; cut-release explicitly stops at PR open."},
       {"id": "no-fire-02", "query": "publish a blog post about the v0.16.0 release", "expected": "no-fire", "split": "train", "notes": "Announcement work; out of scope."},

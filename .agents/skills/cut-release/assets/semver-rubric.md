@@ -31,6 +31,13 @@ semver, see `.github/instructions/changelog.instructions.md`):
   `**BREAKING:**` so users can grep for it, but do NOT bump to
   1.0 just because the cycle has a breaking change.
 - POST-1.0 (>= 1.0): BREAKING requires MAJOR. Period.
+- POST-1.0 PATCH is fixes only: Row 7 holds only when every
+  user-visible entry is a fix (Fixed or Security). A behaviour
+  change (a `changed` or `deprecated` fragment) waits for the next
+  MINOR.
+- ANY RELEASE: an open known issue in what ships is not a bump
+  signal, it is a stop. Fix it first, then cut; the notes never
+  list known issues.
 
 ## Major bump (escalate)
 
