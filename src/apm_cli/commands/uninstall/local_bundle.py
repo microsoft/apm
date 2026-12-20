@@ -384,6 +384,19 @@ def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any
     return failed
 
 
+def _held(bundle_scope: _BundleScope, slug: str) -> dict[str, str]:
+    """The scripts of *slug* an uninstall keeps (edited, unprovable or unreadable), read-only."""
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...install.local_bundle_hook_scripts import held_scripts
+    from ...install.local_bundle_hook_trust import _bundle_hook_inputs, local_bundle_paths
+
+    root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
+    lock = LockFile.read(get_lockfile_path(lock_dir))
+    recorded = dict(lock.local_deployed_file_hashes) if lock is not None else {}
+    _state, _files, scripts = _bundle_hook_inputs(root, targets, slug, local_bundle_paths(lock_dir))
+    return held_scripts(root, scripts, recorded, targets)
+
+
 def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
     logger.error(
         f"Hooks from local bundle '{slug}' could not all be removed ({files}); "
@@ -489,8 +502,14 @@ def uninstall_local_bundles(
     if in_use:
         sys.exit(1)
     if dry_run:
-        for slug in slugs:
+        # A user-edited script keeps the bundle's hooks (R94b): said as the real run says it.
+        held = [slug for slug in slugs if slug in deployed and _held(bundle_scope, slug)]
+        for slug in held:
+            _report_kept_hooks(logger, slug, ", ".join(deployed[slug]))
+        for slug in (s for s in slugs if s not in held):
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
+        if held:
+            sys.exit(1)
         return
     try:
         for slug in slugs:

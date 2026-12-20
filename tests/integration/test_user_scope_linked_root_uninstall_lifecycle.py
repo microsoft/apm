@@ -148,7 +148,8 @@ def test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link(
     user_files = {p: p.read_bytes() for p in home.rglob("user-own*.txt")}
     user_files |= {p: p.read_bytes() for p in Path(os.path.realpath(root)).glob("user-own*.txt")}
 
-    world.apm("install", "-g", "--target", target, str(bundle))
+    installed = world.apm("install", "-g", "--target", target, str(bundle))
+    assert "enforcement=block" in installed.stdout + installed.stderr  # policy ON, applied
     assert _bundle_traces(home, root), "the install wrote nothing to remove"
     real = Path(os.path.realpath(root))
     before_dry = _snapshot(home, real)
@@ -168,8 +169,8 @@ def test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link(
         assert path.read_bytes() == data
 
     state = _snapshot(home, real)
-    again = world.apm("uninstall", "-g", _NAME, expect=1)  # (d): refused, names it, no change
-    assert _NAME in again.stdout + again.stderr
+    again = world.apm("uninstall", "-g", _NAME, expect=1)  # (d)
+    assert f"{_NAME} is not installed" in again.stdout + again.stderr
     assert _snapshot(home, real) == state
 
 
@@ -186,10 +187,14 @@ def test_uninstall_g_never_says_removed_for_a_script_the_user_edited(
         p for top in (real, home / "dotfiles") if top.is_dir() for p in top.rglob("start.sh")
     ]
     script.write_text("#!/bin/sh\necho mine\n")
+    dry = world.apm("uninstall", "-g", "--dry-run", _NAME, expect=None)
 
     result = world.apm("uninstall", "-g", _NAME, expect=None)
 
     said = " ".join((result.stdout + result.stderr).split())
+    # The dry run says what the real run does: no removal claimed for what it keeps.
+    assert "Would remove hooks from local bundle" not in dry.stdout + dry.stderr, said
+    assert dry.returncode == result.returncode, (dry.stdout + dry.stderr, said)
     assert script.read_text() == "#!/bin/sh\necho mine\n", said
     assert f"Removed hooks from local bundle '{_NAME}'" not in said, said
 
