@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import zipfile
 from pathlib import Path
@@ -447,8 +448,9 @@ def test_a_bundle_canvas_extension_is_withheld_without_the_canvas_grant(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#6826 :665: with the executables gate on, nothing executable in a native bundle ships
-    unapproved: Claude loads a plugin whole, so the declared route parks it, canvas
-    extension included, names it, and prints the approval that installs it."""
+    unapproved, canvas extension included. Held at its first install, the bundle takes
+    1.0.0's local-bundle route (#7186) and prints its exact-content key; that key, once
+    approved, loads the plugin whole on the next bundle install."""
     world = _World(tmp_path / "world", apm_binary_path)
     bundle = world.pack(hooked=True)
     _ship(bundle, "extensions/panel/extension.mjs", "export default {}\n")
@@ -462,9 +464,23 @@ def test_a_bundle_canvas_extension_is_withheld_without_the_canvas_grant(
 
     said = result.stdout + result.stderr
     assert result.returncode == 0, _evidence(result)
-    assert "Parked native plugin" in said, _evidence(result)
-    assert f"apm approve {bundle}" in " ".join(said.split()), _evidence(result)
+    # Held at its first install (#7186 rule (e)): 1.0.0's local-bundle route, which
+    # prints the exact-content key; nothing native is parked or registered.
+    (key,) = re.findall(r"apm approve '([^']+)'", said)
+    assert key.startswith(f"{_PLUGIN}#1.0.0@sha256:"), _evidence(result)
     assert not (project / ".agents" / "plugins" / _PLUGIN).exists(), _evidence(result)
     # Only the package image under apm_modules holds it; nothing is deployed from it.
     deployed = [p for p in project.rglob("extension.mjs") if "apm_modules" not in p.parts]
     assert deployed == [], _evidence(result)
+
+    # The printed key names the canvas extension with the bundle's other executables;
+    # approved, the next bundle install loads the plugin whole, extension included.
+    pending = world.apm(project, "approve", "--pending")
+    assert "canvas" in " ".join(pending.stdout.split()), _evidence(pending)
+    assert world.apm(project, "approve", key).returncode == 0
+    loaded = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
+    assert loaded.returncode == 0, _evidence(loaded)
+    deployed = [p for p in project.rglob("extension.mjs") if "apm_modules" not in p.parts]
+    assert deployed == [
+        project / ".agents" / "plugins" / _PLUGIN / "extensions/panel/extension.mjs"
+    ]

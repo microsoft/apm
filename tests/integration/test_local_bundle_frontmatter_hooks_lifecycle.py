@@ -868,7 +868,7 @@ def test_a_declared_bundle_skill_whose_hook_needs_the_plugin_root_is_withheld_at
     assert literal == [], literal
 
 
-_REAPPROVE = re.compile(r"Re-approve: (apm approve -g \S+)")
+_PENDING_KEY = re.compile(r"^\s*apm approve (?:-g )?'([^']+)'\s*$", re.M)
 
 
 @pytest.mark.parametrize("hooked", ["command", "skill"])
@@ -877,10 +877,10 @@ def test_a_user_scope_plugin_root_frontmatter_hook_installs_the_bundle_declared(
 ) -> None:
     """Copilot #7186 local_bundle_inventory.py:73: no route rewrites Markdown, so at -g
     a packed command or skill whose frontmatter hook runs from ${CLAUDE_PLUGIN_ROOT}
-    routes the bundle to the declared route, which loads the plugin whole: parked
-    until approved, never skipped, and the printed approval works (the packed
-    bundle's manifest is its root plugin.json, which approve now finds)."""
-    import shlex
+    routes an approved bundle to the declared route, which loads the plugin whole.
+    Held at its first install, it takes 1.0.0's local-bundle route (#7186): the
+    hooked file is skipped, never loose, and the pending exact-content key, once
+    approved, loads it natively on the next ``apm install -g <bundle>``."""
 
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, _ = _bundle(world, tmp_path, hooked)
@@ -898,17 +898,21 @@ def test_a_user_scope_plugin_root_frontmatter_hook_installs_the_bundle_declared(
 
     first = world.apm(cwd, "install", "-g", str(bundle), "--no-policy")
 
+    # Held at its first install (#7186 rule (e)): 1.0.0's local-bundle route, nothing
+    # declared; the hooked file is skipped and the exact-content key is pending.
     text = output(first)
-    assert "Skipped packed bundle file" not in text, text
-    assert str(bundle) in user_manifest.read_text(encoding="utf-8"), text  # declared
+    assert f"Skipped packed bundle hooks file '{_PACKED[hooked]}'" in text, text
+    assert str(bundle) not in user_manifest.read_text(encoding="utf-8"), text
     assert not (home / _DEPLOYED[hooked]).exists(), text  # parked: nothing loose
-    hints = _REAPPROVE.findall(first.stdout + first.stderr)
-    assert len(hints) == 1, text
-    approved = world.apm(cwd, *shlex.split(hints[0])[1:])  # the hint as printed
+    pending = world.apm(cwd, "approve", "-g", "--pending")
+    (key,) = _PENDING_KEY.findall(pending.stdout)
+    assert key.startswith("fmpkg#1.0.0@sha256:"), output(pending)
+    approved = world.apm(cwd, "approve", "-g", key)  # the key as printed
     assert "Approved" in output(approved), output(approved)
 
-    world.apm(cwd, "install", "-g", "--no-policy")
+    world.apm(cwd, "install", "-g", str(bundle), "--no-policy")
 
+    assert str(bundle) in user_manifest.read_text(encoding="utf-8")  # declared natively
     settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
     enabled = [k for k, v in (settings.get("enabledPlugins") or {}).items() if v is True]
     assert [k.split("@", 1)[0] for k in enabled] == ["fmpkg"], settings
