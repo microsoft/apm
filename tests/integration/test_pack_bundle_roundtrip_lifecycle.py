@@ -128,10 +128,15 @@ def test_packed_lsp_servers_deploy_from_the_bundle_like_the_source(
     bundle = tmp_path / "out" / "lsp-bundler-1.0.0"
     assert set(json.loads((bundle / ".lsp.json").read_text())) == {"pyright", "rust-analyzer"}
 
+    # The bundle installs as a native plugin for Claude: its own .lsp.json is what loads.
     consumer = world.consumer("lsp-consumer", targets=("claude",))
-    world.apm(consumer, "install", str(bundle), "--no-policy")
-    deployed = json.loads((consumer / _CLAUDE_LSP).read_text())["lspServers"]
-    assert deployed == {**source, "rust-analyzer": authored}
+    installed = world.apm(consumer, "install", str(bundle), "--no-policy")
+    plugin = consumer / ".agents" / "plugins" / "lsp-bundler" / ".lsp.json"
+    assert plugin.is_file(), output(installed)
+    deployed = json.loads(plugin.read_text())
+    assert deployed == json.loads((bundle / ".lsp.json").read_text()), output(installed)
+    assert deployed["pyright"]["command"] == source["pyright"]["command"]
+    assert deployed["rust-analyzer"] == authored
 
 
 def test_source_package_with_plugin_json_installs_as_local_dependency(
@@ -311,11 +316,11 @@ def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     assert share, packed
 
     consumer = world.isolated.work_root / "bare-consumer"
-    (consumer / ".claude").mkdir(parents=True)
+    (consumer / ".github").mkdir(parents=True)  # Copilot: a loose-route target for the bundle
     bundle = str(producer / share.group(1))
     installed = world.apm(consumer, "install", bundle, "--no-policy")
     assert "Created apm.yml" in output(installed), output(installed)
-    assert (consumer / ".claude" / "skills" / "bs" / "SKILL.md").is_file()
+    assert (consumer / ".agents" / "skills" / "bs" / "SKILL.md").is_file(), output(installed)
     assert (consumer / "apm.lock.yaml").is_file()
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
