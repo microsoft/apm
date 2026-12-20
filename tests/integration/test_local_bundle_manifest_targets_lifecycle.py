@@ -11,6 +11,7 @@ re-install, ``install --frozen`` and a cold clone.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -198,3 +199,46 @@ def test_a_native_bundle_still_lands_its_instructions_in_claude_rules(
     world.audit_clean()
     world.apm("uninstall", str(artifact))
     assert _rules(project) == {}
+
+
+def _installed(project: Path) -> dict:
+    """The installed project: every file's bytes, the lock and apm.yml read apart."""
+    files = {
+        p.relative_to(project).as_posix(): p.read_bytes()
+        for p in sorted(project.rglob("*"))
+        if p.is_file()
+        and p.name not in ("apm.lock.yaml", "apm.yml")
+        and p.parent.name != ".apm-local"  # this machine's installation id
+    }
+    lock = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    lock.pop("generated_at", None)
+    return {
+        "files": files,
+        "lock": lock,
+        "manifest": yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8")),
+    }
+
+
+@pytest.mark.parametrize("targets", ["claude", "claude, copilot"], ids=["claude", "both"])
+def test_a_named_bundle_installs_as_its_declared_path_does(
+    tmp_path: Path, apm_binary_path: Path, targets: str
+) -> None:
+    """In a project that targets Claude, `apm install <bundle>` and a declared bundle
+    path install the same native plugin (D6 = B)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    artifact = _packed_bundle(world, tmp_path, archive=False)
+    project = world.project
+    write(project / "apm.yml", f"name: proj\nversion: 1.0.0\ntargets: [{targets}]\n")
+    world.apm("install", str(artifact), NO_POLICY)
+    named = _installed(project)
+    shutil.rmtree(project)
+    write(
+        project / "apm.yml",
+        f"name: proj\nversion: 1.0.0\ntargets: [{targets}]\n"
+        f"dependencies:\n  apm:\n    - {artifact}\n",
+    )
+
+    world.apm("install", NO_POLICY)
+
+    assert _installed(project) == named
+    assert (project / ".agents" / "plugins" / "bundler" / "plugin.json").is_file()

@@ -10,6 +10,7 @@ registers the plugin whole, and a second run changes nothing (QL oracle c).
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -702,11 +703,12 @@ def _pack_without_plugin_json(world: _World) -> Path:
 
 
 def _project_state(root: Path) -> dict[str, bytes | None]:
-    """Every path under a project, its bytes (None for a folder); the lock read apart."""
+    """Every path under a project, its bytes (None for a folder); the lock read apart,
+    and this machine's installation id left out."""
     return {
         path.relative_to(root).as_posix(): None if path.is_dir() else path.read_bytes()
         for path in sorted(root.rglob("*"))
-        if path.name != "apm.lock.yaml"
+        if path.name != "apm.lock.yaml" and ".apm-local" not in path.relative_to(root).parts
     }
 
 
@@ -740,3 +742,61 @@ def test_a_bundle_without_a_root_plugin_json_gets_the_previous_release_outcome(
     assert _project_state(current.root) == _project_state(previous.root), _evidence(installed)
     if (previous.root / "apm.lock.yaml").is_file():
         assert _loose_lock(current.root) == _loose_lock(previous.root), _evidence(installed)
+
+
+def _run(engine: tuple[str, ...], scope: _Scope, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [*engine, *args],
+        cwd=scope.cwd,
+        env=scope.world.env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("route", ["named", "declared"])
+@pytest.mark.parametrize("shape", ["plain", "plugin-root"])
+def test_a_project_without_claude_installs_a_packed_bundle_as_the_previous_release_did(
+    tmp_path: Path, shape: str, route: str
+) -> None:
+    """With no Claude target (and no Claude anywhere), each install route of a packed
+    bundle leaves the project as the previous release does: the record's 1.0.0 parity."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    shutil.rmtree(scope.root / ".claude")
+    bundle = _pack_skills(scope.world, "plain-skill") if shape == "plain" else scope.world.pack()[0]
+    manifest = "name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
+    if route == "declared":
+        manifest += f"dependencies:\n  apm:\n    - {bundle}\n"
+    args = ("install", "--no-policy", *((str(bundle),) if route == "named" else ()))
+    scope.manifest.write_text(manifest, encoding="utf-8")
+    released = _run(producer_engine(PREVIOUS).command, scope, *args)
+    previous = (_project_state(scope.root), _lines(released))
+    for child in scope.root.iterdir():
+        if child.name != ".git":
+            shutil.rmtree(child) if child.is_dir() else child.unlink()
+    scope.manifest.write_text(manifest, encoding="utf-8")
+
+    installed = _run(candidate_engine().command, scope, *args)
+
+    assert (released.returncode, installed.returncode) == (0, 0), _evidence(installed)
+    state = _project_state(scope.root)
+    if shape == "plugin-root" and route == "named":
+        # The record's one sanctioned delta (#6823): the previous release wrote this
+        # server with ${CLAUDE_PLUGIN_ROOT} unresolved; the route skips it, named once.
+        assert _VARIABLE.encode() in previous[0].pop(".mcp.json"), previous[0]
+        assert _SERVER not in _loose_servers(scope), _evidence(installed)
+        state.pop(".mcp.json", None)
+        skipped = [ln for ln in _lines(installed) if f"Skipped MCP server '{_SERVER}'" in ln]
+        assert len(skipped) == 1, _evidence(installed)
+    assert state == previous[0], _evidence(installed)
+    if route == "named":
+        # Nothing the named route deployed keeps a literal ${CLAUDE_PLUGIN_ROOT}.
+        assert not [
+            p
+            for p, data in state.items()
+            if data and _VARIABLE.encode() in data and not p.startswith("apm_modules/")
+        ], sorted(state)

@@ -656,7 +656,10 @@ def native_claude_harnesses(
     # At project scope a Claude plugin with a manifest goes native (an `apm pack`
     # bundle's sealed root plugin.json counts, D6 = B); a skills: selection,
     # which a whole-plugin load cannot honor, deploys loose.
-    manifest = claude_manifest_path(root, sealed_root=is_local_source(package_info))
+    # A packed bundle's sealed root manifest counts for a Claude target (D6 = B); with
+    # no Claude target every bundle keeps 1.0.0's route (QL 07:18).
+    sealed_root = is_local_source(package_info) and CLAUDE in harnesses
+    manifest = claude_manifest_path(root, sealed_root=sealed_root)
     if manifest is None or has_skill_selection(skill_subset):
         return set()
     if manifest == root / "plugin.json" and getattr(package_info, "replay_recorded_loose", False):
