@@ -178,7 +178,8 @@ def integrate_local_bundle_hooks(
             approval_key,
             scope,
             force=force,
-            materialized=created_roots(run.deployed, project_root),
+            materialized=created_roots(run.deployed, project_root)
+            | _selected_roots(targets, project_root),
         )
         return result
 
@@ -494,6 +495,19 @@ def root_key(path: str) -> str:
     """
     key = PurePath(path).as_posix().rstrip("/")
     return os.path.normcase(key).replace("\\", "/") if os.name == "nt" else key
+
+
+def _selected_roots(targets: Any, project_root: Path) -> frozenset[str]:
+    """The missing target roots the install creates before deploying (#7295).
+
+    Auto-detection selects only targets whose root exists, so a selected target
+    missing its root was selected explicitly, and the install creates it through
+    the registry route's owner (``target_roots_to_create``).
+    """
+    from .phases.targets import target_roots_to_create
+
+    missing = target_roots_to_create(targets, project_root, explicit=True)
+    return frozenset(Path(str(target.root_dir)).as_posix() for target, _root in missing)
 
 
 def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozenset[str]:

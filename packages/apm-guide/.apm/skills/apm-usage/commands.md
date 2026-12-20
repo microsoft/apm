@@ -291,6 +291,9 @@ a newer APM wrote, so move CI and bot bundles to 0.39.2 or later first. Update
 bots run `apm install --no-frozen` (not `apm lock`). A local bundle whose
 embedded lockfile a newer APM wrote installs with a warning naming both
 versions.
+A local bundle creates a selected target's missing root folder as a package
+install does (with `-g`: `~/.codex` or `$CODEX_HOME`, `~/.cursor`, `~/.gemini`,
+`~/.kiro`) and writes its approved hooks there; `--dry-run` lists them.
 `apm update`, `apm install --refresh`, and the deprecated `apm install --update` revalidate
 each marketplace catalog they resolve once per run and fail without changes if
 it cannot be verified; plain `apm install` keeps the cached catalog.
