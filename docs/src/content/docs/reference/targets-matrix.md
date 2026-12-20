@@ -239,6 +239,7 @@ Cursor.
 - **Global compile.** `apm compile -g` can also render global instructions to
   `~/.cursor/AGENTS.md` for root-context readers that honor `AGENTS.md`.
 - **Caveat.** Command files use the shared `claude_command` transformer today; Cursor-specific frontmatter keys (`author`, `mcp`, `parameters`, ...) are dropped at install time and surfaced via diagnostics.
+- **Hooks Cursor would run twice.** Cursor also runs the Claude hooks it imports from `.claude/settings.json`, `.claude/settings.local.json` and `~/.claude/settings.json`. If a package's hook would run from both `.cursor/hooks.json` (or `~/.cursor/hooks.json`) and one of those files for the same Cursor event, `apm install` refuses that package's hooks, reports the error under the package's name and exits 1. This happens, for example, when the package deploys hooks to both the `cursor` and `claude` targets. The message reads: `Cannot install hooks for <package>: Cursor native hooks overlap Claude import and may run twice. Select one hook target per dependency; existing Claude hooks can use Cursor's third-party import instead. No import setting was changed. Use supported Cursor-native hooks or a single Claude-import route, then reinstall.`
 
 ## codex
 
