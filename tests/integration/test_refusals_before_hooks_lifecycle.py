@@ -11,7 +11,8 @@ effect.
 
 Writes are counted at the operating-system boundary (an audit hook on opens
 for writing, renames, removals, directory and mode changes) during an
-in-process ``apm install``, on paths below the project's ``.claude`` folder.
+in-process ``apm install``, on paths below the project's ``.github`` folder, where
+the local bundle route deploys Copilot hooks (Claude loads a packed bundle natively).
 """
 
 from __future__ import annotations
@@ -28,8 +29,10 @@ from click.testing import CliRunner
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, remote_url, write
 from tests.integration.test_local_bundle_hooks_lifecycle import (
+    _BASH,
+    _EVENT,
     _allow,
-    _hook_entries,
+    _copilot_entries,
     _packed_bundle,
 )
 
@@ -86,10 +89,10 @@ sys.addaudithook(_count_writes)
 
 
 def _install(project: Path, env: dict[str, str]) -> tuple[object, int]:
-    """``apm install`` in process: ``(result, writes below the project's .claude)``."""
+    """``apm install`` in process: ``(result, writes below the project's .github)``."""
     from apm_cli.cli import cli
 
-    hooks_root = os.path.abspath(project / ".claude") + os.sep
+    hooks_root = os.path.abspath(project / ".github") + os.sep
     cwd = os.getcwd()
     os.chdir(project)
     _COUNTING["active"], _COUNTING["writes"] = True, []
@@ -115,11 +118,11 @@ def test_nested_declarations_refuse_before_any_hook_is_reconciled(
     """A reconciliation would retire the hook whose approval the user revoked; it stays."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
-    project = world.consumer("nested", targets=("claude",))
+    project = world.consumer("nested", targets=("copilot",))
     _allow(project, key)
     world.apm(project, "install", str(bundle), "--no-policy")
     world.apm(project, "install", "--no-policy")
-    assert _hook_entries(project) == {"PreToolUse": ["Bash"]}
+    assert _copilot_entries(project) == {_EVENT: [_BASH]}
     lock_before = (project / "apm.lock.yaml").read_bytes()
     manifest = load_yaml(project / "apm.yml")
     manifest["executables"] = {}  # the user revokes the bundle's approval
@@ -131,7 +134,7 @@ def test_nested_declarations_refuse_before_any_hook_is_reconciled(
     assert result.exit_code == 1, _one_line(result)
     assert _NESTED in _one_line(result)
     assert writes == 0
-    assert _hook_entries(project) == {"PreToolUse": ["Bash"]}
+    assert _copilot_entries(project) == {_EVENT: [_BASH]}
     assert (project / "apm.lock.yaml").read_bytes() == lock_before
 
 
@@ -177,13 +180,13 @@ def test_shared_source_refusal_writes_no_hook(tmp_path: Path, apm_binary_path: P
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     url = _skills_source(world)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
-    projects = {"fresh": world.consumer("fresh", targets=("claude",))}
+    projects = {"fresh": world.consumer("fresh", targets=("copilot",))}
     for name in ("reconciled", "revoked"):
-        project = world.consumer(name, targets=("claude",))
+        project = world.consumer(name, targets=("copilot",))
         _allow(project, key)
         world.apm(project, "install", str(bundle), "--no-policy")
         world.apm(project, "install", "--no-policy")
-        assert _hook_entries(project) == {"PreToolUse": ["Bash"]}
+        assert _copilot_entries(project) == {_EVENT: [_BASH]}
         projects[name] = project
     _register_shared_source(world, projects["fresh"], url)
     for project in projects.values():
@@ -198,5 +201,5 @@ def test_shared_source_refusal_writes_no_hook(tmp_path: Path, apm_binary_path: P
         assert result.exit_code == 1, (name, _one_line(result))
         assert _SHARED in _one_line(result), name
         assert (writes > 0) is (name == "revoked"), (name, writes)
-    assert _hook_entries(projects["reconciled"]) == {"PreToolUse": ["Bash"]}
-    assert _hook_entries(projects["revoked"]) == {}
+    assert _copilot_entries(projects["reconciled"]) == {_EVENT: [_BASH]}
+    assert _copilot_entries(projects["revoked"]) == {}

@@ -337,11 +337,13 @@ def _build_local_dir_index(
     return index
 
 
-def _local_file_not_a_leaf(local_path: str, anchor: Path) -> str | None:
-    """``None`` when install admits *local_path* as a single-file primitive; else why not.
+def _local_file_node(local_path: str, anchor: Path) -> tuple[Path | None, str | None]:
+    """How install admits the file *local_path* names: ``(node, why_not)``.
 
-    The one leaf test both offline walks use. The name is checked first with
-    ``lstat`` (a regular file, not a link), then install's own admission
+    ``(None, None)``: a single-file primitive, a leaf. ``(root, None)``: a bundle
+    archive, whose extracted root install reads as the package. ``(None, why)``:
+    not admitted. The one file test both offline walks use. The name is checked
+    first with ``lstat`` (a regular file, not a link), then install's own admission
     reads it; the verdict needs the bytes it read, so a file swapped for a
     directory between the checks is never admitted (#4989).
     """
@@ -356,15 +358,17 @@ def _local_file_not_a_leaf(local_path: str, anchor: Path) -> str | None:
         spelled = anchor / spelled
     try:
         if not stat.S_ISREG(os.lstat(spelled).st_mode):
-            return f"{local_path} is not a regular file"
+            return None, f"{local_path} is not a regular file"
         source = read_local_package_source(
             DependencyReference.parse_from_dict({"path": local_path}), anchor
         )
     except (ValueError, OSError) as exc:
-        return str(exc)
+        return None, str(exc)
     if source.content is None:
-        return f"{local_path} is no longer a single file"
-    return None
+        if source.path.is_dir():
+            return source.path, None
+        return None, f"{local_path} is no longer a single file"
+    return None, None
 
 
 def _read_node(manifest_dir: Path, *, local: bool) -> APMPackage | None:
@@ -428,9 +432,12 @@ def local_sources_reach(
         seen.add(directory)
         try:
             if directory.is_file():
-                if _local_file_not_a_leaf(local_path, anchor) is None:
+                node, why_not = _local_file_node(local_path, anchor)
+                if why_not is not None:
+                    return True  # any other file proves nothing
+                if node is None:
                     continue  # an admitted primitive file declares no dependencies
-                return True  # any other file proves nothing
+                directory = node
             package = _read_node(directory, local=True)
         except (OSError, ValueError, RuntimeError):
             return True
@@ -695,11 +702,15 @@ def compute_forward_reachable_keys(
 
         try:
             if edge is not None and manifest_dir.is_file():
-                # An admitted primitive file declares no dependencies; any other
-                # file is not a package, so its subtree is unknown.
-                if (reason := _local_file_not_a_leaf(*edge)) is not None:
+                # An admitted primitive file declares no dependencies and a bundle
+                # archive is read at its extracted root, as install reads both; any
+                # other file is not a package, so its subtree is unknown.
+                node, reason = _local_file_node(*edge)
+                if reason is not None:
                     unverifiable.append((visit_key, reason))
-                continue
+                if node is None:
+                    continue
+                manifest_dir = node
             package = _read_node(manifest_dir, local=ref.is_local)
             if package is None:
                 continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 PLUGIN_ROOT_NAMES = (
     "CLAUDE_PLUGIN_ROOT",
@@ -26,6 +27,50 @@ _QUOTED_PLUGIN_ROOT_PATH_REFERENCES = {
 }
 _PLUGIN_ROOT_REFERENCE = re.compile(rf"{_PLUGIN_ROOT_TOKEN}[^\s\"']*")
 _RELATIVE_SCRIPT_PATH = re.compile(r"(?<![.$])(\.[\\/][^\s\"']+)")
+
+
+# Every supported name ends in the shortest one, so its bytes find any of them.
+_ROOT_SUFFIX = min(PLUGIN_ROOT_NAMES, key=len).encode()
+
+
+class PluginRootScan:
+    """Whether any hook input among a plugin's files could hold a supported
+    plugin-root reference once parsed, judged one file at a time (no bytes kept).
+
+    Every supported name ends in ``PLUGIN_ROOT``; a JSON escape needs a backslash
+    and a NUL byte marks a wide encoding, so a ``.json`` file with either may. Only a
+    plugin manifest's ``hooks`` value can make another file a hook input, so such a
+    file's escapes count only when a manifest mentions ``hooks``.
+    """
+
+    def __init__(self) -> None:
+        from ..utils.helpers import plugin_json_candidates
+
+        self._found = self._escaped = self._manifest_hooks = False
+        # Every manifest location the plugin loader reads (the owner of their names).
+        self._manifests = frozenset(
+            path.as_posix() for path in plugin_json_candidates(Path(), include_codex=True)
+        )
+
+    def add(self, rel: str, data: bytes) -> None:
+        if self._found:
+            return
+        unread = b"\\" in data or b"\x00" in data
+        self._found = _ROOT_SUFFIX in data or (unread and rel.endswith(".json"))
+        self._escaped = self._escaped or unread
+        self._manifest_hooks = self._manifest_hooks or (rel in self._manifests and b"hooks" in data)
+
+    @property
+    def may_name_root(self) -> bool:
+        return self._found or (self._escaped and self._manifest_hooks)
+
+
+def staged_hooks_may_name_plugin_root(files: dict[str, bytes]) -> bool:
+    """:class:`PluginRootScan` over *files* (path -> bytes)."""
+    scan = PluginRootScan()
+    for rel, data in files.items():
+        scan.add(rel, data)
+    return scan.may_name_root
 
 
 def normalize_quoted_plugin_root(command: str) -> str:

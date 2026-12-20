@@ -24,7 +24,9 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import (
+    NO_POLICY,
     ReplayWorld,
+    apm_package,
     lock_bytes,
     tree_digest,
 )
@@ -1710,4 +1712,137 @@ def test_a_reanchored_child_is_shown_audited_and_removed_truthfully(
     assert "_local/c" not in _rows(world)
     assert not (world.project / "apm_modules/_local/c").exists()
     assert not (world.project / ".claude/skills/c-skill").exists()
+    world.audit_clean()
+
+
+def _declared_bundle_world(
+    tmp_path: Path, apm_binary_path: Path, archive: bool, targets: tuple[str, ...] = ("copilot",)
+) -> ReplayWorld:
+    """p-parent and p-parent2 -> ../p-child, p-doc, and a packed bundle declared by path."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    producer = world.sources / "bundler"
+    apm_package(producer, "bundler")
+    write(
+        producer / "apm.yml",
+        "name: bundler\nversion: 1.0.0\ndescription: b\nlicense: MIT\ndependencies:\n  apm: []\n",
+    )
+    world.apm("install", NO_POLICY, "--target", "claude", cwd=producer)
+    out = tmp_path / "out"
+    world.apm("pack", "-o", str(out), *(("--archive",) if archive else ()), cwd=producer)
+    bundle = out / ("bundler-1.0.0.zip" if archive else "bundler-1.0.0")
+    assert bundle.exists()
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "p-child", "p-child")
+    _skill_package(vendor / "p-parent", "p-parent", ("../p-child",))
+    _skill_package(vendor / "p-parent2", "p-parent2", ("../p-child",))
+    write(vendor / "p-doc/apm.yml", "name: p-doc\nversion: 1.0.0\n")
+    write(
+        vendor / "p-doc/.apm/instructions/p-doc.instructions.md",
+        '---\napplyTo: "**"\n---\np-doc rules.\n',
+    )
+    direct = ["./vendor/p-parent", "./vendor/p-parent2", "./vendor/p-doc", str(bundle)]
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": list(targets),
+            "dependencies": {"apm": direct},
+        },
+        world.project / "apm.yml",
+    )
+    world.apm("install")
+    assert _rows(world)["_local/p-child"]["resolved_by"] == "_local/p-parent"
+    return world
+
+
+@pytest.mark.parametrize("archive", [True, False], ids=["archive", "folder"])
+def test_a_declared_bundle_leaves_the_uninstall_walk_complete(
+    tmp_path: Path, apm_binary_path: Path, archive: bool
+) -> None:
+    """A packed bundle declared in apm.yml is a node the walk reads, so an uninstall
+    re-anchors a shared child and the next uninstall removes its package whole."""
+    world = _declared_bundle_world(tmp_path, apm_binary_path, archive)
+    bundle_key = "_local/bundler-1.0.0" + (".zip" if archive else "")
+    bundle_row = _rows(world)[bundle_key]
+    assert bundle_row["deployed_files"], bundle_row
+
+    parent = world.apm("uninstall", "--verbose", "./vendor/p-parent")
+
+    output = " ".join((parent.stdout + parent.stderr).split())
+    assert "could not be verified" not in output, output
+    # An unchanged bundle is neither refreshed nor redeployed by an unrelated uninstall.
+    assert "Refreshed local package" not in output, output
+    assert _rows(world)[bundle_key] == bundle_row
+    for path in bundle_row["deployed_files"]:
+        assert (world.project / path).exists(), path
+    assert _rows(world)["_local/p-child"]["resolved_by"] == "_local/p-parent2"
+    assert (world.project / ".agents/skills/p-child-skill/SKILL.md").is_file()
+
+    doc = world.apm("uninstall", "./vendor/p-doc")
+
+    output = " ".join((doc.stdout + doc.stderr).split())
+    assert "no resolvable source folder" not in output, output
+    assert not (world.project / "apm_modules/_local/p-doc").exists()
+    assert not (world.project / ".github/instructions/p-doc.instructions.md").exists()
+    assert "_local/p-doc" not in _rows(world)
+    world.apm("install", "--frozen")
+
+
+_RULES = {"copilot": ".github/instructions/glob.instructions.md", "claude": ".claude/rules/glob.md"}
+
+
+def _said(result) -> list[str]:
+    """The command's error lines, without the elapsed-time line."""
+    lines = (result.stdout + result.stderr).splitlines()
+    return [ln.strip() for ln in lines if "[x]" in ln and "failed after" not in ln]
+
+
+def _bundle_state(world: ReplayWorld, key: str, targets: tuple[str, ...]) -> dict:
+    """The installed bundle: its source copy, plugin copy, loose rule files and lock row."""
+    copies = {
+        str(root): {
+            p.relative_to(root).as_posix(): p.read_bytes()
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        }
+        for root in (world.project / "apm_modules" / key, world.project / ".agents/plugins/bundler")
+    }
+    rules = {t: (world.project / _RULES[t]).read_bytes() for t in targets}
+    return {"copies": copies, "rules": rules, "row": _rows(world)[key]}
+
+
+@pytest.mark.parametrize("targets", [("claude",), ("claude", "copilot")], ids=["claude", "both"])
+@pytest.mark.parametrize("archive", [True, False], ids=["archive", "folder"])
+def test_an_unrelated_uninstall_leaves_a_changed_native_bundle_as_installed(
+    tmp_path: Path, apm_binary_path: Path, archive: bool, targets: tuple[str, ...]
+) -> None:
+    """A packed bundle re-packed with a changed instruction, then an unrelated uninstall:
+    the bundle stays exactly as installed until the next `apm install`, which converges."""
+    world = _declared_bundle_world(tmp_path, apm_binary_path, archive, targets)
+    producer = world.sources / "bundler"
+    rule = producer / ".apm/instructions/glob.instructions.md"
+    rule.write_text(rule.read_text(encoding="utf-8") + "changed.\n", encoding="utf-8")
+    out = tmp_path / "out"
+    shutil.rmtree(out)
+    world.apm("pack", "-o", str(out), *(("--archive",) if archive else ()), cwd=producer)
+    key = "_local/bundler-1.0.0" + (".zip" if archive else "")
+    before = _bundle_state(world, key, targets)
+    frozen = world.apm("install", "--frozen", expect=None)
+    audit = world.apm("audit", "--ci", "--no-fail-fast", expect=None)
+
+    world.apm("uninstall", "./vendor/p-parent")
+
+    assert _bundle_state(world, key, targets) == before
+    assert _rows(world)["_local/p-child"]["resolved_by"] == "_local/p-parent2"
+    again = world.apm("install", "--frozen", expect=None)
+    assert (again.returncode, _said(again)) == (frozen.returncode, _said(frozen))
+    reaudit = world.apm("audit", "--ci", "--no-fail-fast", expect=None)
+    assert (reaudit.returncode, _said(reaudit)) == (audit.returncode, _said(audit))
+
+    world.apm("install")
+
+    for target in targets:
+        assert "changed." in (world.project / _RULES[target]).read_text(encoding="utf-8")
+        assert _RULES[target] in _rows(world)[key]["deployed_files"]
+    world.apm("install", "--frozen")
     world.audit_clean()

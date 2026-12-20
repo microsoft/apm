@@ -1091,6 +1091,7 @@ def synthesize_apm_yml_from_plugin(
         apm_dir = plugin_path / ".apm"
         apm_dir.mkdir(exist_ok=True)
         _map_plugin_artifacts(plugin_path, apm_dir, manifest)
+        _map_packed_bundle_instructions(plugin_path, apm_dir)
 
     # Extract MCP servers from plugin and convert to dependency format
     mcp_servers = _extract_mcp_servers(
@@ -1760,6 +1761,38 @@ def lsp_servers_to_apm_deps(
 
 
 _lsp_servers_to_apm_deps = lsp_servers_to_apm_deps
+
+
+def _map_packed_bundle_instructions(plugin_path: Path, apm_dir: Path) -> None:
+    """Map an ``apm pack`` bundle's sealed instructions to ``.apm/instructions/``.
+
+    No plugin format carries instructions, so a bundle installed as a plugin would
+    drop the ones its lock seals under ``instructions/``; they deploy as the loose
+    bundle route deploys them (#7186). Only regular files the lock lists map.
+    """
+    from apm_cli.deps.lockfile_regular import read_lockfile_text
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    lock_path = plugin_path / "apm.lock.yaml"
+    if lock_path.is_symlink() or not lock_path.is_file():
+        return
+    lock = load_yaml_str(read_lockfile_text(lock_path))
+    pack = lock.get("pack") if isinstance(lock, dict) else None
+    sealed = pack.get("bundle_files") if isinstance(pack, dict) else None
+    if not isinstance(sealed, dict):
+        return
+    target = apm_dir / "instructions"
+    for rel in sorted(path for path in sealed if isinstance(path, str)):
+        if not (rel.startswith("instructions/") and rel.endswith(".instructions.md")):
+            continue
+        source = plugin_path / rel
+        if source.is_symlink() or not source.is_file():
+            continue
+        ensure_path_within(source, plugin_path)
+        _assert_no_symlink_descendants(target)
+        destination = target / rel.removeprefix("instructions/")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
 
 
 def _map_plugin_artifacts(
