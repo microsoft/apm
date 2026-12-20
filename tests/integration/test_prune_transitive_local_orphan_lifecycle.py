@@ -1492,13 +1492,18 @@ def test_a_nested_promotion_is_validated_as_its_own_draw(
     assert (world.project / "apm.lock.yaml").read_bytes() == before, pruned
 
 
-def _lock_keys(rows: dict[str, dict]) -> set[str]:
-    """The names a declaring_parent may hold: each local row's local_path or anchor key."""
-    keys = {row.get("local_path") for row in rows.values()}
-    return keys | {
-        f"local:{row['anchored_local_path']}"
-        for row in rows.values()
-        if row.get("anchored_local_path")
+def _dangling_parents(world: ReplayWorld) -> dict[str, str]:
+    """Rows whose declaring_parent is no row's canonical lock key (get_unique_key()).
+
+    An anchored row's only key is ``local:<anchored_local_path>``: its relative
+    local_path (e.g. ``../p2-link``) names no row, so it counts as dangling.
+    """
+    lock = LockFile.read(world.project / "apm.lock.yaml")
+    keys = {dep.get_unique_key() for dep in lock.dependencies.values()}
+    return {
+        dep.name: dep.declaring_parent
+        for dep in lock.dependencies.values()
+        if dep.declaring_parent and dep.declaring_parent not in keys
     }
 
 
@@ -1549,13 +1554,7 @@ def test_prune_records_the_surviving_declarer_of_a_shared_local_dependency(
     assert "Removed _local/p1" in pruned and pruned.count("Removed _local/") == 1, pruned
     rows = _rows(world)
     assert {row["name"] for row in rows.values()} == {"p0", "p2", "p3", "p4"}, sorted(rows)
-    keys = _lock_keys(rows)
-    dangling = {
-        row["name"]: row["declaring_parent"]
-        for row in rows.values()
-        if row.get("declaring_parent") and row["declaring_parent"] not in keys
-    }
-    assert dangling == {}, dangling
+    assert _dangling_parents(world) == {}, rows
     assert _row_named(world, "p2")[1]["declaring_parent"] == "./vendor/p0", rows
     after = tree_digest(world.project)
     changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
@@ -1570,15 +1569,12 @@ def test_prune_records_the_surviving_declarer_of_a_shared_local_dependency(
     ), sorted(changed)
     # A second prune and install --frozen keep the pruned lock; the first unfrozen
     # install re-records p2 by its own spelling (as the seed cell pins), and a repeat
-    # of it changes no byte (I2).
+    # of it changes no byte (I2). --no-frozen: under CI an unflagged install with a
+    # lock defaults to --frozen and would only replay the pruned lock.
     _assert_prune_converged(world, no_frozen=False)
     world.apm("audit", "--ci")  # policy on
-    world.apm("install")
+    world.apm("install", "--no-frozen")
     settled = tree_digest(world.project)
-    world.apm("install")
+    world.apm("install", "--no-frozen")
     assert tree_digest(world.project) == settled
-    assert not {
-        row["name"]: row["declaring_parent"]
-        for row in _rows(world).values()
-        if row.get("declaring_parent") and row["declaring_parent"] not in _lock_keys(_rows(world))
-    }
+    assert _dangling_parents(world) == {}, _rows(world)
