@@ -719,7 +719,8 @@ def nested_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
             work,
             list(apm_engine_command),
             NESTED_JOURNEYS[0],
-            ("claude",),
+            # A loose target: both packages deploy files, so the lock proves the no-op.
+            ("opencode",),
             fast_path=_NOOP_ATTESTED,
             tree=_nested_package_tree,
         )
@@ -733,6 +734,11 @@ def _nested_package_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
     kit = tree.packages["kit"]
     shutil.move(kit / ".claude-plugin", kit / "plugins" / "sub" / ".claude-plugin")
     shutil.move(kit / "skills", kit / "plugins" / "sub" / "skills")
+    (kit / ".apm" / "skills" / "kit-own").mkdir(parents=True)
+    write_lf(
+        kit / ".apm" / "skills" / "kit-own" / "SKILL.md",
+        "---\nname: kit-own\ndescription: kit-own\n---\nKit.\n",
+    )
     dump_yaml(
         {"name": "kit", "version": "1.0.0", "dependencies": {"apm": [{"path": "./plugins/sub"}]}},
         kit / "apm.yml",
