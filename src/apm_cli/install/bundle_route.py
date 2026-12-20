@@ -193,7 +193,7 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     from ..native_plugins.scopes import CLAUDE
 
     base = getattr(apm_package, "package_path", None)
-    if base is None:
+    if base is None or not _may_target_claude(cli_target):
         return
     # Only a local dependency shaped as a packed bundle needs the target resolution
     # below (an apm.yml re-read): other projects pay nothing, and see each warning once.
@@ -234,6 +234,22 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
         finally:
             if info.temp_dir is not None:
                 shutil.rmtree(info.temp_dir, ignore_errors=True)
+
+
+def _may_target_claude(cli_target: Any) -> bool:
+    """False only when an explicit ``--target`` names no Claude target: the native
+    route needs one, so no declared dependency is examined (no stat per path)."""
+    from ..core.target_detection import normalize_target_list
+    from ..native_plugins.scopes import CLAUDE
+
+    if cli_target is None:
+        return True
+    raw = cli_target.split(",") if isinstance(cli_target, str) else list(cli_target)
+    try:
+        names = normalize_target_list([str(name).strip() for name in raw if str(name).strip()])
+    except Exception:
+        return True  # the full check decides
+    return names is None or CLAUDE in names
 
 
 def _declared_path(base: Any, local_path: str) -> Path:
