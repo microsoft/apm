@@ -349,11 +349,12 @@ def _project_mcp_root_targets() -> list[str]:
     return sorted(names)
 
 
+@pytest.mark.parametrize("root_state", ["missing", "present"])
 @pytest.mark.parametrize("target", _project_mcp_root_targets())
 def test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_registry_route(
-    tmp_path: Path, apm_binary_path: Path, target: str
+    tmp_path: Path, apm_binary_path: Path, target: str, root_state: str
 ) -> None:
-    """With the root missing, both routes write the MCP config the install reports."""
+    """Missing or pre-created root, both routes write the MCP config the install reports."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world, target, mcp=True)
     world.apm(producer, "install", "--no-policy")
@@ -372,11 +373,17 @@ def test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_regis
         dump_yaml(manifest, project / "apm.yml")
         source = str(bundle if route == "bundle" else producer)
         root = project / KNOWN_TARGETS[target].root_dir
-        assert not root.exists()
+        if root_state == "present":
+            root.mkdir(parents=True)  # the control: as on main, the folder already exists
+        assert root.exists() is (root_state == "present")
         first = world.apm(project, "install", source, "--target", target, expect=None)
-        hint = re.findall(r"Run '(apm approve [^']+)'", first.stdout + first.stderr)
-        if route == "registry" and hint:
-            world.apm(project, *shlex.split(hint[0])[1:], expect=0)
+        # Every printed "Run '...'" hint is executed; the bundle route prints none.
+        hints = re.findall(r"Run '(apm [^']+)'", first.stdout + first.stderr)
+        if route == "bundle":
+            assert hints == [], evidence(first)
+        for hint in hints:
+            world.apm(project, *shlex.split(hint)[1:], expect=0)
+        if hints:
             first = world.apm(project, "install", source, "--target", target, expect=0)
         assert first.returncode == 0, evidence(first)
         from apm_cli.factory import ClientFactory
