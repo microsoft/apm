@@ -179,23 +179,28 @@ def test_retargeting_from_claude_to_copilot_retires_only_the_claude_declaration(
     assert audited.returncode == 0, _evidence(audited)
 
 
-def _relocated_user_scope(tmp_path: Path, apm_binary_path: Path) -> tuple[_Scope, Path]:
-    """A user scope whose Claude root is CLAUDE_CONFIG_DIR, outside HOME."""
+def _relocated_user_scope(
+    tmp_path: Path, apm_binary_path: Path, where: str = "outside-home"
+) -> tuple[_Scope, Path]:
+    """A user scope whose Claude root is CLAUDE_CONFIG_DIR, outside HOME or nested in it."""
     world = _World(tmp_path / "world", apm_binary_path)
-    claude_root = tmp_path / "relocated-claude"
-    claude_root.mkdir()
+    claude_root = (
+        world.home / ".config" / "claude" if where == "nested-in-home" else tmp_path / "relocated"
+    )
+    claude_root.mkdir(parents=True)
     world.env["CLAUDE_CONFIG_DIR"] = str(claude_root)
     return _Scope(world, "user"), claude_root
 
 
+@pytest.mark.parametrize("where", ["outside-home", "nested-in-home"])
 def test_denying_a_native_plugin_under_a_relocated_claude_root_leaves_nothing_active(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, where: str
 ) -> None:
     """Native leg of the frontmatter relocated-root cell: under CLAUDE_CONFIG_DIR the
     approved plugin is declared in that root's settings; `apm deny` then `apm install -g`
     turns it off there, with no hook or server entry left, and HOME's default Claude
     root is never written."""
-    scope, claude_root = _relocated_user_scope(tmp_path, apm_binary_path)
+    scope, claude_root = _relocated_user_scope(tmp_path, apm_binary_path, where)
     bundle, _key = scope.world.pack()
     scope.manifest.write_text(
         scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"

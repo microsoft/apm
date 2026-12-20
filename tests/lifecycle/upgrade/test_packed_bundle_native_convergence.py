@@ -445,9 +445,13 @@ def test_a_previous_loose_declared_bundle_converges_on_the_next_plain_install(
 
     assert audited.returncode == 0, _evidence(audited)
     assert law_c.capture(roots) == released, _evidence(audited)
-    switch = [ln for ln in _lines(audited) if "to switch" in ln and "native plugin" in ln]
-    assert len(switch) == 1, _evidence(audited)
-    assert switch[0].strip().startswith("[i] Run 'apm install' to switch "), switch
+    from apm_cli.utils.yaml_io import load_yaml
+
+    (recorded,) = load_yaml(scope.root / "apm.lock.yaml")["dependencies"]
+    switch = [ln.strip() for ln in _lines(audited) if "to switch" in ln]
+    assert switch == [
+        f"[i] Run 'apm install' to switch {recorded['local_path']} to a native plugin."
+    ], _evidence(audited)
 
     upgraded = _plain_install(scope)
 
