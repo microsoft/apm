@@ -1338,8 +1338,7 @@ class HookIntegrator(BaseIntegrator):
         json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
         disk_config = reserved_container_snapshot(config.target_key, json_config)
 
-        # Load external ownership metadata before reconciling native entries.
-        sidecar_path = target_dir / _APM_HOOKS_SIDECAR
+        sidecar_path = target_dir / _APM_HOOKS_SIDECAR  # ownership, read before reconciling
         sidecar_data: dict = {}
         if config.schema_strict and sidecar_path.exists():
             sidecar_data = read_merge_sidecar(sidecar_path)
@@ -1353,8 +1352,11 @@ class HookIntegrator(BaseIntegrator):
             json_config[container] = {}
             _log.debug("Seeded hook container '%s' in %s", container, config.config_filename)
 
-        # Safe legacy leaf aliases retire with the canonical marker (#3665).
-        owned_markers = frozenset({source_marker, *legacy_source_markers})
+        owned_markers = frozenset({source_marker, *legacy_source_markers})  # legacy leaf too, #3665
+        from apm_cli.integration.hook_merge_keeps import withhold_beside_unproven_copy as withhold
+
+        if withhold(json_config[container], owned_markers, package_name, json_path, target, config, user_scope, diagnostics):  # fmt: skip
+            return _empty  # nothing, scripts included, beside an unproven earlier copy (#7320)
         owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
@@ -1559,18 +1561,16 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
-        withheld = name_merge_kept_entries(  # adopt a twin, name the rest once (#5642)
+        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
             json_config[container], source_marker, owned_markers, package_name, config,
             target, project_root, managed_files, target_paths, user_scope, diagnostics,
         )  # fmt: skip
-        if withheld:  # beside an unproven earlier copy nothing is added or recorded (#7320)
-            hooks_integrated, pending_display = 0, []
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)  # cleaned by ownership
 
         # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
-        sidecar_changed = (config.schema_strict and not withheld) and edits.write_sidecar(
+        sidecar_changed = config.schema_strict and edits.write_sidecar(
             json_config[container], sidecar_path, project_root, user_scope
         )
         edits.warn(diagnostics, self, package_info, project_root, target, json_path)

@@ -110,21 +110,38 @@ def _package_entries(config: Path) -> list[str]:
     return found
 
 
+_CELLS = [*((name, True) for name in _user_merged_targets()), ("claude", False)]
+
+
+def _scripts(config: Path) -> dict[str, bytes]:
+    """The bundle's deployed hook script bytes under *config*'s root."""
+    return {
+        p.relative_to(config.parent).as_posix(): p.read_bytes()
+        for p in sorted(config.parent.rglob("*.sh"))
+        if "hookpkg" in p.as_posix()
+    }
+
+
+@pytest.mark.parametrize("record_state", ["unreadable", "missing"])
 @pytest.mark.parametrize(
     ("target", "user"),
-    [*((name, True) for name in _user_merged_targets()), ("claude", False)],
-    ids=[*(f"{name}-user" for name in _user_merged_targets()), "claude-project"],
+    _CELLS,
+    ids=[f"{name}-{'user' if user else 'project'}" for name, user in _CELLS],
 )
-def test_an_unreadable_record_keeps_one_copy_and_the_named_fix_converges(
-    tmp_path: Path, apm_binary_path: Path, target: str, user: bool
+def test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges(
+    tmp_path: Path, apm_binary_path: Path, target: str, user: bool, record_state: str
 ) -> None:
     world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, target, user)
     first = _install(world, root, v1, user)
     assert first.returncode == 0, evidence(first)
     assert len(_package_entries(config)) == 1, evidence(first)
-    old = _package_entries(config)
+    old, old_scripts = _package_entries(config), _scripts(config)
+    assert old_scripts and all(b"echo v1" in data for data in old_scripts.values())
     record = config.parent / "apm-hooks.json"
-    record.write_text("{ not json", encoding="utf-8")
+    if record_state == "unreadable":
+        record.write_text("{ not json", encoding="utf-8")
+    else:
+        record.unlink()
 
     upgraded = _install(world, root, v2, user)
 
@@ -132,12 +149,16 @@ def test_an_unreadable_record_keeps_one_copy_and_the_named_fix_converges(
     assert upgraded.returncode == 0, evidence(upgraded)
     named = [line for line in output.splitlines() if _WITHHELD in line]
     assert len(named) == 1, evidence(upgraded)
-    assert "apm-hooks.json is unreadable" in named[0], named
+    assert f"apm-hooks.json is {record_state}" in named[0], named
     assert config.name in named[0], named
-    assert _package_entries(config) == old, evidence(upgraded)  # one live copy, the kept one
-    assert record.read_text(encoding="utf-8") == "{ not json"  # nothing recorded for v2
     rerun = "apm install -g" if user else "apm install"
     assert f"run '{rerun}' again" in named[0], named
+    assert _package_entries(config) == old, evidence(upgraded)  # one live copy, the kept one
+    assert _scripts(config) == old_scripts, evidence(upgraded)  # no v2 script bytes either
+    if record_state == "unreadable":  # nothing recorded for v2
+        assert record.read_text(encoding="utf-8") == "{ not json"
+    else:
+        assert not record.exists()
 
     # The printed fix: remove the old entries, then install again.
     data = json.loads(config.read_text(encoding="utf-8"))
@@ -149,6 +170,7 @@ def test_an_unreadable_record_keeps_one_copy_and_the_named_fix_converges(
     assert _WITHHELD not in fixed.stdout + fixed.stderr, evidence(fixed)
     entries = _package_entries(config)
     assert len(entries) == 1 and entries != old, evidence(fixed)  # v2, exactly once
+    assert all(b"echo v2" in data for data in _scripts(config).values()), evidence(fixed)
     assert "hookpkg" in record.read_text(encoding="utf-8"), evidence(fixed)  # record rewritten
     settled = (config.read_bytes(), record.read_bytes())
     again = _install(world, root, v2, user)
@@ -172,24 +194,30 @@ def _drop_package_entries(node: object) -> None:
             _drop_package_entries(value)
 
 
-@pytest.mark.parametrize("record_state", ["readable", "missing"])
-def test_a_readable_or_missing_record_behaves_as_before(
-    tmp_path: Path, apm_binary_path: Path, record_state: str
-) -> None:
-    """Controls: a readable record retires v1 and installs v2 once; a missing record is
-    not withheld (the behaviour before #7320). Neither prints the withheld line."""
+def test_a_readable_record_upgrades_to_one_copy(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Control: a readable record retires v1 and installs v2 once, with no withheld line."""
     world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, "gemini", True)
     assert _install(world, root, v1, True).returncode == 0
     old = _package_entries(config)
-    if record_state == "missing":
-        (config.parent / "apm-hooks.json").unlink()
 
     upgraded = _install(world, root, v2, True)
 
     assert upgraded.returncode == 0, evidence(upgraded)
     assert _WITHHELD not in upgraded.stdout + upgraded.stderr, evidence(upgraded)
     entries = _package_entries(config)
-    if record_state == "readable":
-        assert len(entries) == 1 and entries != old, evidence(upgraded)
-    else:
-        assert any(entry not in old for entry in entries), evidence(upgraded)
+    assert len(entries) == 1 and entries != old, evidence(upgraded)
+
+
+def test_a_first_install_without_a_record_installs_normally(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: no apm-hooks.json and no earlier entry of the package: a plain install."""
+    world, root, config, _v1, v2 = _world(tmp_path, apm_binary_path, "gemini", True)
+    assert not (config.parent / "apm-hooks.json").exists()
+
+    installed = _install(world, root, v2, True)
+
+    assert installed.returncode == 0, evidence(installed)
+    assert _WITHHELD not in installed.stdout + installed.stderr, evidence(installed)
+    assert len(_package_entries(config)) == 1, evidence(installed)
+    assert "hookpkg" in (config.parent / "apm-hooks.json").read_text(encoding="utf-8")

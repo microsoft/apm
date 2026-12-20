@@ -2,7 +2,7 @@
   "issue": 7320,
   "pr": 7324,
   "fixed_in": "Unreleased",
-  "summary": "A local bundle reinstalled with apm install -g beside an unreadable apm-hooks.json record left the merged hook config running both the earlier and the new hook, and printed nothing: the unreadable record read as empty, so the earlier entries were not retired, and the shared owner's kept-entries line was dropped on routes without a diagnostics collector. The merge now keeps the unproven earlier entries, adds and records none of the new ones, and names the config once.",
+  "summary": "A local bundle reinstalled with apm install -g beside an unreadable or missing apm-hooks.json record left the merged hook config running both the earlier and the new hook, and printed nothing: the unreadable record read as empty, so the earlier entries were not retired, and the shared owner's kept-entries line was dropped on routes without a diagnostics collector. The merge now keeps the unproven earlier entries, adds and records none of the new ones, and names the config once.",
   "failure_modes": [
     "outcome"
   ],
@@ -10,8 +10,10 @@
     "ownership.preserve_unowned"
   ],
   "why_missed": "the unreadable-record cells ran a package install, whose route passes a diagnostics collector, and asserted the entries were kept, never that a reinstall left one live copy; no cell drove a local bundle's next version over an unreadable record",
-  "negative_control": "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_readable_or_missing_record_behaves_as_before[readable]",
+  "negative_control": "Mutation: hook_merge_keeps.withhold_beside_unproven_copy returns False before naming the config -> test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges fails at len(named) == 1 (no [!] line) and at one live copy (v1 and v2 both live), as on main da8fda53",
   "regression_tests": [
-    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_an_unreadable_record_keeps_one_copy_and_the_named_fix_converges"
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges",
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_readable_record_upgrades_to_one_copy",
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_first_install_without_a_record_installs_normally"
   ]
 }
