@@ -17,9 +17,12 @@ Commands (run from the repository root, or pass ``--root``):
   CHANGELOG.md under an empty ``## [Unreleased]`` and delete the fragments.
 - ``check-unreleased --base-ref REF``: fail when CHANGELOG.md adds a net-new
   bullet under ``## [Unreleased]`` compared with the merge base with REF.
-- ``release-check --version X.Y.Z [--approved-sha256 HEX] [--max-bullets N]``:
+- ``release-check --version X.Y.Z [--approved-sha256 HEX |
+  --approved-sha256-from-tag vX.Y.Z] [--max-bullets N] [--body-out FILE]``:
   check the final ``## [X.Y.Z] - DATE`` block against the release bar and
   print its sha256, the digest the CEO approves before the tag.
+- ``release-notes --version X.Y.Z --out FILE``: write the block body (the
+  published release notes) without checking the bar, for CI dry runs.
 
 A release reads as breaking only when it is: ``Breaking changes`` holds only
 ``**BREAKING:**`` lines, and every ``**BREAKING:**`` line goes there. Must-act
@@ -43,20 +46,34 @@ changes that break nothing go under ``Upgrade notes`` in a minor release.
 
 ``release-check`` enforces the release bar on the written block:
 
-- no release, of any kind, has a Known issues heading (level 2 to 4, text
+- no release, of any kind, has a Known issues heading (any level, text
   starting with "known issue", any case): known issues are fixed before the
   tag, never listed;
 - a patch from ``RELEASE_BAR_START`` has only Highlights, Fixed and Security
-  sections and at most ``--max-bullets`` (default 10) bullet lines, counting
-  every ``- `` line in the block, Highlights included;
-- with ``--approved-sha256``, the block digest must equal the approved one.
+  sections and at most ``--max-bullets`` (default 10) list items, Highlights
+  included;
+- with ``--approved-sha256``, the block digest must equal the approved one;
+- with ``--approved-sha256-from-tag vX.Y.Z`` (the tag run), the approved
+  digest is read from the annotated tag's message, a line
+  ``approved-sha256: <64 hex>``. A missing tag, a lightweight tag, a message
+  without exactly one such digest, or a tag that is not ``v<version>`` fails
+  closed.
 
-The block runs from its ``## [X.Y.Z]`` heading line up to, not including, the
-next ``## [`` heading. Normalization: CRLF becomes LF, trailing blank lines are
-dropped, and exactly one newline (LF) is appended; the digest is the sha256 hex of
-that text encoded UTF-8. The regent skill's guard computes the same digest.
-Without ``--approved-sha256`` a block that meets the bar passes with a
-warning: the tag gate passes the approved digest.
+Headings and list items are read as CommonMark spells them: an ATX heading
+(0-3 spaces, 1-6 ``#``, a space or tab, optional closing ``#``s), a setext
+heading (a text line underlined with ``=`` or ``-``), and a list item
+(``-``, ``*`` or ``+`` then a space or tab, any indent; a thematic break such
+as ``* * *`` is not one).
+
+The block runs from its ``## [X.Y.Z]`` heading line (0-3 spaces indent) up
+to, not including, the next ``## [`` heading (0-3 spaces indent).
+Normalization: CRLF becomes LF, trailing blank lines are dropped, and exactly
+one newline (LF) is appended; the digest is the sha256 hex of that text
+encoded UTF-8. The regent skill's guard computes the same digest. The body
+(``--body-out``, ``release-notes``) is that block without its heading line,
+leading blank lines dropped: it is the GitHub Release body, verbatim.
+Without an approved digest a block that meets the bar passes with a
+warning: the tag run reads the approved digest from the tag.
 """
 
 from __future__ import annotations
@@ -118,9 +135,13 @@ RELEASE_BAR_START = (1, 0)
 RELEASE_BAR_SECTIONS = (HIGHLIGHTS, "Fixed", "Security")
 RELEASE_BAR_FORBIDDEN = (*PATCH_FORBIDDEN, "Changed", "Deprecated")
 MAX_PATCH_BULLETS = 10
-_KNOWN_ISSUES = re.compile(r"#{2,4}[ \t]+known issue", re.IGNORECASE)
-_SECTION_HEADING = re.compile(r"### (?P<name>.+?)[ \t]*")
-_BULLET = re.compile(r"[ \t]*- ")
+_KNOWN_ISSUE = re.compile(r"known issue", re.IGNORECASE)
+_VERSION_HEADING = re.compile(r" {0,3}##[ \t]+\[")
+_ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+(?P<name>.*?))?(?:[ \t]+#+)?[ \t]*")
+_SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
+_THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*")
+_LIST_ITEM = re.compile(r"[ \t]*[-*+][ \t]")
+_APPROVED_LINE = re.compile(r"approved-sha256: (?P<digest>[0-9a-f]{64})")
 WARNING_MINORS = 2
 
 
@@ -589,14 +610,12 @@ def version_block(changelog: str, version: str) -> str | None:
     CRLF becomes LF, trailing blank lines are dropped, one ``\\n`` ends it.
     """
     lines = changelog.replace("\r\n", "\n").split("\n")
-    start = next(
-        (index for index, line in enumerate(lines) if line.startswith(f"## [{version}] ")),
-        None,
-    )
+    heading = re.compile(rf" {{0,3}}##[ \t]+\[{re.escape(version)}\][ \t]")
+    start = next((index for index, line in enumerate(lines) if heading.match(line)), None)
     if start is None:
         return None
     end = next(
-        (index for index in range(start + 1, len(lines)) if lines[index].startswith("## [")),
+        (index for index in range(start + 1, len(lines)) if _VERSION_HEADING.match(lines[index])),
         len(lines),
     )
     block = lines[start:end]
@@ -605,9 +624,50 @@ def version_block(changelog: str, version: str) -> str | None:
     return "\n".join(block) + "\n"
 
 
+def version_body(block: str) -> str:
+    """Return the block without its heading line or leading blank lines: the Release body."""
+    lines = block.splitlines()[1:]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    return "\n".join(lines) + "\n"
+
+
 def block_digest(block: str) -> str:
     """Return the sha256 hex of a normalized block, the digest the CEO approves."""
     return hashlib.sha256(block.encode("utf-8")).hexdigest()
+
+
+def _paragraph_text(line: str) -> bool:
+    """Return True when a setext underline below ``line`` makes it a heading."""
+    return bool(
+        line.strip()
+        and not line.startswith("    ")
+        and not _ATX_HEADING.fullmatch(line)
+        and not _LIST_ITEM.match(line)
+        and not _THEMATIC_BREAK.fullmatch(line)
+        and not _SETEXT_UNDERLINE.fullmatch(line)
+    )
+
+
+def block_headings(lines: Sequence[str]) -> list[str]:
+    """Return the text of every ATX or setext heading after the version heading."""
+    headings = []
+    previous = ""
+    for line in lines[1:]:
+        atx = _ATX_HEADING.fullmatch(line)
+        if atx:
+            headings.append((atx["name"] or "").strip())
+        elif _SETEXT_UNDERLINE.fullmatch(line) and _paragraph_text(previous):
+            headings.append(previous.strip())
+        previous = line
+    return headings
+
+
+def block_list_items(lines: Sequence[str]) -> int:
+    """Count ``-``, ``*`` and ``+`` list items; a thematic break is not one."""
+    return sum(
+        1 for line in lines if _LIST_ITEM.match(line) and not _THEMATIC_BREAK.fullmatch(line)
+    )
 
 
 @dataclass(frozen=True)
@@ -618,6 +678,30 @@ class ReleaseCheck:
     sections: tuple[str, ...]
     bullets: int
     problems: tuple[str, ...]
+    body: str | None = None
+
+
+def _bar_problems(
+    version: str, sections: Sequence[str], bullets: int, max_bullets: int
+) -> list[str]:
+    problems = []
+    if any(_KNOWN_ISSUE.match(section) for section in sections):
+        problems.append(
+            f"{version} lists known issues: known issues are fixed before the tag, never listed"
+        )
+    if is_release_bar_patch(version):
+        problems += [
+            f"{version} is a patch but has {section or 'an empty heading'}; a patch has only "
+            f"{', '.join(RELEASE_BAR_SECTIONS)}: a behaviour change waits for the next minor"
+            for section in sections
+            if section not in RELEASE_BAR_SECTIONS and not _KNOWN_ISSUE.match(section)
+        ]
+        if bullets > max_bullets:
+            problems.append(
+                f"{version} has {bullets} bullets; a patch has at most {max_bullets}: "
+                f"group fixes into user-visible themes"
+            )
+    return problems
 
 
 def release_check(
@@ -625,6 +709,7 @@ def release_check(
     version: str,
     approved_sha256: str | None = None,
     max_bullets: int = MAX_PATCH_BULLETS,
+    approved_source: str = "the approved",
 ) -> ReleaseCheck:
     """Check the final ``## [version]`` block against the release bar."""
     if _VERSION.fullmatch(version) is None:
@@ -633,49 +718,79 @@ def release_check(
     if block is None:
         return ReleaseCheck(None, (), 0, (f"{CHANGELOG} has no '## [{version}] - DATE' block",))
     lines = block.splitlines()
-    sections = tuple(match["name"] for line in lines if (match := _SECTION_HEADING.fullmatch(line)))
-    bullets = sum(1 for line in lines if _BULLET.match(line))
+    sections = tuple(block_headings(lines))
+    bullets = block_list_items(lines)
     digest = block_digest(block)
-    problems = []
-    if any(_KNOWN_ISSUES.match(line) for line in lines):
-        problems.append(
-            f"{version} lists known issues: known issues are fixed before the tag, never listed"
-        )
-    if is_release_bar_patch(version):
-        problems += [
-            f"{version} is a patch but has {section}; a patch has only "
-            f"{', '.join(RELEASE_BAR_SECTIONS)}: a behaviour change waits for the next minor"
-            for section in sections
-            if section not in RELEASE_BAR_SECTIONS and not _KNOWN_ISSUES.match(f"### {section}")
-        ]
-        if bullets > max_bullets:
-            problems.append(
-                f"{version} has {bullets} bullets; a patch has at most {max_bullets}: "
-                f"group fixes into user-visible themes"
-            )
+    problems = _bar_problems(version, sections, bullets, max_bullets)
     if approved_sha256 is not None and approved_sha256.strip().lower() != digest:
         problems.append(
-            f"{version} block sha256 {digest} differs from the approved {approved_sha256}: "
+            f"{version} block sha256 {digest} differs from {approved_source} {approved_sha256}: "
             f"the CEO approves the exact text"
         )
-    return ReleaseCheck(digest, sections, bullets, tuple(problems))
+    return ReleaseCheck(digest, sections, bullets, tuple(problems), version_body(block))
+
+
+def tag_approved_digest(root: Path, tag: str, version: str) -> tuple[str | None, str | None]:
+    """Return ``(digest, None)`` from an annotated tag's message, or ``(None, problem)``."""
+    if tag != f"v{version}":
+        return None, f"tag {tag} is not v{version}"
+    shown = _git(root, "for-each-ref", f"refs/tags/{tag}", "--format=%(objecttype)%00%(contents)")
+    if shown.returncode != 0:
+        return None, f"cannot read tag {tag}: {shown.stderr.strip()}"
+    kind, _, message = shown.stdout.partition("\0")
+    if not kind.strip():
+        return None, f"tag {tag} does not exist"
+    if kind.strip() != "tag":
+        return None, f"tag {tag} is lightweight; the approved digest travels in an annotated tag"
+    digests = {
+        match["digest"]
+        for line in message.splitlines()
+        if (match := _APPROVED_LINE.fullmatch(line.strip()))
+    }
+    if len(digests) != 1:
+        return None, f"tag {tag} message needs exactly one line 'approved-sha256: <64 hex>'"
+    return digests.pop(), None
+
+
+def _write_body(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8", newline="\n")
 
 
 def _release_check_command(root: Path, args: argparse.Namespace) -> int:
     changelog = (root / CHANGELOG).read_text(encoding="utf-8")
-    result = release_check(changelog, args.version, args.approved_sha256, args.max_bullets)
-    for problem in result.problems:
+    approved, source, tag_problem = args.approved_sha256, "the approved", None
+    if args.approved_sha256_from_tag is not None:
+        tag = args.approved_sha256_from_tag
+        approved, tag_problem = tag_approved_digest(root, tag, args.version)
+        source = f"the digest approved in tag {tag}"
+    result = release_check(changelog, args.version, approved, args.max_bullets, source)
+    problems = [*result.problems, *([tag_problem] if tag_problem else [])]
+    for problem in problems:
         print(f"[x] {problem}")
-    if not result.problems:
+    if not problems:
         print(
             f"[+] {args.version}: release bar met ({result.bullets} bullets, "
             f"sections: {', '.join(result.sections) or 'none'})"
         )
+        if args.body_out is not None and result.body is not None:
+            _write_body(args.body_out, result.body)
+            print(f"[+] wrote the release notes body to {args.body_out}")
     if result.digest is not None:
         print(f"[i] sha256 {result.digest}")
-    if args.approved_sha256 is None:
+    if args.approved_sha256 is None and args.approved_sha256_from_tag is None:
         print("[!] no --approved-sha256: the CEO has not approved this exact text")
-    return 1 if result.problems else 0
+    return 1 if problems else 0
+
+
+def _release_notes_command(root: Path, args: argparse.Namespace) -> int:
+    changelog = (root / CHANGELOG).read_text(encoding="utf-8")
+    block = version_block(changelog, args.version)
+    if block is None:
+        raise ChangelogError(f"{CHANGELOG} has no '## [{args.version}] - DATE' block")
+    _write_body(args.out, version_body(block))
+    print(f"[+] wrote the [{args.version}] release notes body to {args.out}")
+    print(f"[i] sha256 {block_digest(block)}")
+    return 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -695,8 +810,20 @@ def _parser() -> argparse.ArgumentParser:
     unreleased.add_argument("--base-ref", required=True)
     bar = commands.add_parser("release-check", help="check a version block against the bar")
     bar.add_argument("--version", required=True)
-    bar.add_argument("--approved-sha256", help="the block digest the CEO approved")
+    approval = bar.add_mutually_exclusive_group()
+    approval.add_argument("--approved-sha256", help="the block digest the CEO approved")
+    approval.add_argument(
+        "--approved-sha256-from-tag",
+        metavar="TAG",
+        help="read the approved digest from this annotated tag's message",
+    )
     bar.add_argument("--max-bullets", type=int, default=MAX_PATCH_BULLETS)
+    bar.add_argument(
+        "--body-out", type=Path, help="write the release notes body when the bar is met"
+    )
+    notes = commands.add_parser("release-notes", help="write a version block's body (no bar)")
+    notes.add_argument("--version", required=True)
+    notes.add_argument("--out", type=Path, required=True)
     return parser
 
 
@@ -717,6 +844,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"[+] wrote [{args.version}] to {CHANGELOG}; removed {len(removed)} fragment(s)")
         elif args.command == "release-check":
             return _release_check_command(root, args)
+        elif args.command == "release-notes":
+            return _release_notes_command(root, args)
         else:
             added = check_unreleased(root, args.base_ref)
             if added:

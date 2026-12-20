@@ -67,9 +67,11 @@ jobs:
 
       # Release bar (CEO, 19 Dec 2026): a stable tag ships only a CHANGELOG
       # block with no Known issues section and, for a 1.x patch, only
-      # Highlights, Fixed and Security in at most 10 bullets. A failure here
-      # fails the plan, so nothing builds, uploads or publishes.
-      - name: Check the release bar
+      # Highlights, Fixed and Security in at most 10 bullets, and only the
+      # exact block the CEO approved: its sha256 travels in the annotated tag
+      # message ("approved-sha256: <hex>"). A failure here fails the plan, so
+      # nothing builds, uploads or publishes.
+      - name: Check the release bar and the approved notes digest
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -78,8 +80,59 @@ jobs:
             echo "[i] $REF_NAME is not a stable tag; release bar not checked"
             exit 0
           fi
+          # checkout fetches the tagged commit, so an annotated tag arrives
+          # lightweight; fetch the tag object that carries the digest.
+          git fetch --no-tags --depth=1 origin "+refs/tags/$REF_NAME:refs/tags/$REF_NAME"
           python3 .apm/skills/cut-release/scripts/changelog_fragments.py \
-            release-check --version "${REF_NAME#v}"
+            release-check --version "${REF_NAME#v}" \
+            --approved-sha256-from-tag "$REF_NAME" --body-out release-notes.md
+
+      # The GitHub Release body is the approved CHANGELOG block without its
+      # heading line. Every run extracts it: a stable tag uses the body the
+      # release-bar step wrote; any other run (the dry run) extracts the
+      # newest released block. Either way an independent awk extraction must
+      # match it byte for byte.
+      - name: Extract the release notes body
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            version="${REF_NAME#v}"
+          elif [[ "$REF_TYPE" == tag ]]; then
+            printf 'Prerelease %s. Released changes are listed in CHANGELOG.md.\n' "$REF_NAME" > release-notes.md
+            exit 0
+          else
+            version=$(sed -nE '/^ {0,3}##[ \t]+\[[0-9]+\.[0-9]+\.[0-9]+\]/{s/^[^[]*\[([^]]*)\].*/\1/p;q;}' CHANGELOG.md)
+            python3 .apm/skills/cut-release/scripts/changelog_fragments.py \
+              release-notes --version "$version" --out release-notes.md
+          fi
+          awk -v v="$version" '
+            { sub(/\r$/, "") }
+            /^ ? ? ?##[ \t]+\[/ {
+              if (inside) exit
+              h = $0; sub(/^ */, "", h); sub(/^##[ \t]+/, "", h)
+              if (index(h, "[" v "]") == 1 && substr(h, length(v) + 3, 1) ~ /[ \t]/) { inside = 1; next }
+            }
+            inside {
+              if ($0 ~ /^[ \t]*$/) { if (started) held[++n] = $0; next }
+              for (i = 1; i <= n; i++) print held[i]
+              n = 0; started = 1; print
+            }
+          ' CHANGELOG.md > expected-notes.md
+          if ! cmp release-notes.md expected-notes.md; then
+            echo "[x] the release notes body for $version is not the CHANGELOG block byte for byte"
+            exit 1
+          fi
+          echo "[+] the release notes body for $version matches the CHANGELOG block byte for byte"
+
+      - name: Share the release notes body
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Decide validation mode
         id: plan
@@ -1365,11 +1418,17 @@ jobs:
             echo "Detected other prerelease: $TAG_NAME"
           fi
 
+      # The body is the CHANGELOG block release-plan extracted (for a stable
+      # tag, the block whose sha256 the CEO approved in the tag message).
+      - name: Require the release notes body
+        run: test -s ./dist/release-notes/release-notes.md
+
       - name: Create GitHub Release
         id: release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          generate_release_notes: true
+          body_path: ./dist/release-notes/release-notes.md
+          generate_release_notes: false
           prerelease: ${{ steps.release_type.outputs.is_prerelease == 'true' }}
           files: |
             ./dist/apm-linux-x86_64.tar.gz

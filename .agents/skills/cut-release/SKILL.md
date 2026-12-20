@@ -321,25 +321,34 @@ will claim CI is green; that claim must hold.
 5. `gh pr create --base main --head <branch> --title
    "chore: release vX.Y.Z" --body-file <tmpfile>`.
 6. Echo the PR URL.
-7. Surface the post-merge step explicitly: "Post-merge: run
-   `release-check --version X.Y.Z --approved-sha256 <approved>` on
-   the merged main, then tag `vX.Y.Z` to trigger the release
-   workflow; the GitHub Release body is the approved block
-   verbatim." Do NOT tag.
+7. Surface the post-merge step explicitly, as ONE chained command
+   run on the merged main (a failed check stops the tag and push):
+
+   ```
+   python3 .apm/skills/cut-release/scripts/changelog_fragments.py release-check --version X.Y.Z --approved-sha256 <approved> && git tag -a vX.Y.Z -m "approved-sha256: <approved>" && git push origin vX.Y.Z
+   ```
+
+   The annotated tag message carries the approved digest. The tag
+   run's Release Plan job reads it back
+   (`release-check --approved-sha256-from-tag vX.Y.Z`) and fails
+   closed on a lightweight tag, a missing digest or a different
+   block; the GitHub Release body is the approved block without its
+   heading line, never generated notes. Do NOT tag.
 
 ### Phase 7 -- update plan and exit
 
 Mark each plan.md todo as done. The session ends here. Tagging is
-the operator's decision and lives outside this skill: the tag step
-runs `release-check --version X.Y.Z --approved-sha256 <approved>`
-first and does not tag on `[x]`.
+the operator's decision and lives outside this skill: the chained
+tag command of Phase 6 step 7 runs `release-check --approved-sha256`
+first, and only then creates and pushes the annotated tag.
 
 ## Anti-patterns this skill refuses
 
 - TAGGING. Tagging is a separate, human-gated step. If asked to
   tag inside this session, decline and remind the operator that
-  the release workflow expects `git tag vX.Y.Z && git push --tags`
-  after PR merge.
+  the release workflow expects the chained command of Phase 6 step 7
+  (release-check, then `git tag -a vX.Y.Z -m "approved-sha256:
+  <approved>"`, then `git push origin vX.Y.Z`) after PR merge.
 - BUMP-TO-MAJOR-UNPROMPTED. 0.x -> 1.0.0 is a positioning
   decision. ESCALATE per `assets/semver-rubric.md`.
 - HAND-ROLLED PR TITLES. Every changelog entry must be backed by
@@ -361,7 +370,9 @@ first and does not tag on `[x]`.
   and Security. A behaviour change, doc rewrite or deprecation waits
   for the next minor; it is not relabelled as a fix.
 - UNAPPROVED TEXT. The tag and the GitHub Release body use the block
-  whose sha256 the CEO approved, byte for byte.
+  whose sha256 the CEO approved, byte for byte. A lightweight tag, or
+  an annotated tag without `approved-sha256: <hex>` in its message,
+  fails the tag run before anything builds or publishes.
 - RE-TAG FOR PERF. perf-budget red = budget gap, not a failed
   release; never re-tag for it. The `perf-budget` job (#6279) is
   non-gating and runs after `create-release`; a red check after

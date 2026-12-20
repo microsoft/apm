@@ -2084,9 +2084,16 @@ def _assert_release_plan_gates_tag_runs(release: WorkflowNode) -> None:
     step = workflow_step(plan, "Decide validation mode")
     assert step["run"] == "python3 scripts/release_plan.py"
     names = [step.get("name") for step in plan["steps"]]
-    assert names.index("Check the release bar") < names.index("Decide validation mode")
-    bar = workflow_step(plan, "Check the release bar")
+    bar_name = "Check the release bar and the approved notes digest"
+    assert names.index(bar_name) < names.index("Decide validation mode")
+    bar = workflow_step(plan, bar_name)
     assert "release-check" in bar["run"] and "continue-on-error" not in bar
+    assert '--approved-sha256-from-tag "$REF_NAME"' in bar["run"]
+    notes = workflow_step(plan, "Extract the release notes body")
+    assert "if" not in notes and "cmp release-notes.md expected-notes.md" in notes["run"]
+    publish = workflow_step(workflow_job(release, "create-release"), "Create GitHub Release")
+    assert publish["with"]["generate_release_notes"] is False
+    assert publish["with"]["body_path"] == "./dist/release-notes/release-notes.md"
     assert "if" not in step and "continue-on-error" not in step
     assert "continue-on-error" not in plan
     exempt: dict[str, tuple[str, ...]] = {}

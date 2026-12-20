@@ -1365,7 +1365,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:4149b1bf9428ee46b7c1f2b073e8b3ec42949e86394b4e604d2a6c2166037323
+  content_hash: sha256:084014d4c8c59806bfd6e3b3107649dff8fc8c0b5fcfe543f043216b03c99eda
 - kind: project-relative
   target: copilot
   value: .agents/skills/cut-release/assets/entry-sanitizer.md
@@ -1383,7 +1383,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:d27347ac9c307fc79a160f45d17fe938cfc90830db2c5b48c1f514682101e86c
+  content_hash: sha256:25efbdbc8eb581c53351a340c41b1038e3bf0f0b81bec158d95dc378105ebe4b
 - kind: project-relative
   target: copilot
   value: .agents/skills/cut-release/assets/semver-rubric.md
@@ -1419,7 +1419,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:dbfad2576de5a120c48af2e069beca678125dae0caff8d1c896c34988b5411b0
+  content_hash: sha256:da3d4b52876fb59cb63eef081f3efc9127ce2834a8e6d1069ac725314e7c2d9d
 - kind: project-relative
   target: copilot
   value: .agents/skills/cut-release/scripts/list-changes-since-tag.sh
@@ -3485,13 +3485,13 @@ local_deployed_file_hashes:
   .agents/skills/apm-strategy/SKILL.md: sha256:6c7fbc821fef930ab76764c7b33d55bd181f31cdd406cff5ce7cf14d1071c2ef
   .agents/skills/auth/SKILL.md: sha256:f4b0c8d8a8ac9e15119149f29e345c1f567012fff69d4e1accf2b8322812ca5e
   .agents/skills/cli-logging-ux/SKILL.md: sha256:b04d5282a9f21b33c75ac98c41c7eab7e562eafea8c89bbb5732d9956958fe7c
-  .agents/skills/cut-release/SKILL.md: sha256:4149b1bf9428ee46b7c1f2b073e8b3ec42949e86394b4e604d2a6c2166037323
+  .agents/skills/cut-release/SKILL.md: sha256:084014d4c8c59806bfd6e3b3107649dff8fc8c0b5fcfe543f043216b03c99eda
   .agents/skills/cut-release/assets/entry-sanitizer.md: sha256:448683e5c10d1e2e6b8e33e721517e52e35e93d25fa363142bc035048d8a6a09
-  .agents/skills/cut-release/assets/pr-body-template.md: sha256:d27347ac9c307fc79a160f45d17fe938cfc90830db2c5b48c1f514682101e86c
+  .agents/skills/cut-release/assets/pr-body-template.md: sha256:25efbdbc8eb581c53351a340c41b1038e3bf0f0b81bec158d95dc378105ebe4b
   .agents/skills/cut-release/assets/semver-rubric.md: sha256:afa26d9b3cfd261607cc80257d53fdcb13f473be07e92fd351ba1beda7f437db
   .agents/skills/cut-release/evals/evals.json: sha256:c1317c3cab50e89cc75d444f1fa6f93d748e3ac422447d9a51b1ed9c24252cb4
   .agents/skills/cut-release/scripts/bump-version.sh: sha256:bc382b5024f415998a3d66689a36596f0458e0a3c79370e96705477a5672a1d4
-  .agents/skills/cut-release/scripts/changelog_fragments.py: sha256:dbfad2576de5a120c48af2e069beca678125dae0caff8d1c896c34988b5411b0
+  .agents/skills/cut-release/scripts/changelog_fragments.py: sha256:da3d4b52876fb59cb63eef081f3efc9127ce2834a8e6d1069ac725314e7c2d9d
   .agents/skills/cut-release/scripts/list-changes-since-tag.sh: sha256:1ee84491c66dd741f452a2fb14bebfc52d38a4879c27b81da19b449c93d317a3
   .agents/skills/cut-release/scripts/verify-lint-mirror.sh: sha256:ab3f4a9ebc8f2b8c357c4cf81e0ada3be093cfc94c06703805d56c87f6fd7ecc
   .agents/skills/devx-ux/SKILL.md: sha256:e66de2f844eebbfccf641b1a6fdf0ff9bb8c476364bda87266ce47f7ebfa7e5a

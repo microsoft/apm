@@ -17,12 +17,10 @@ Lint mirror green locally (ruff check + format, pylint R0801, auth-signals). See
 
 ## Post-merge
 
-Check the release bar on merged main, then tag `{tag}` to trigger the release workflow. The GitHub Release body is the approved `[{version}]` block verbatim.
+On merged main, one chained command checks the release bar, creates the annotated tag `{tag}` carrying the approved digest, and pushes it; any failure stops the chain. The tag run re-checks the bar, refuses a tag whose message lacks the approved digest, and publishes the approved `[{version}]` block (without its heading) as the GitHub Release body.
 
 ```
-python .apm/skills/cut-release/scripts/changelog_fragments.py release-check --version {version} --approved-sha256 {approved_sha256}
-git tag {tag}
-git push origin {tag}
+python3 .apm/skills/cut-release/scripts/changelog_fragments.py release-check --version {version} --approved-sha256 {approved_sha256} && git tag -a {tag} -m "approved-sha256: {approved_sha256}" && git push origin {tag}
 ```
 
 - Security: reports routed to the Microsoft Security Response Center through `SECURITY.md` follow MSRC's own response timeline and are not counted by the scorecard's "oldest untriaged repository advisory" line.
