@@ -162,14 +162,15 @@ def test_another_bundle_naming_a_loose_install_s_server_changes_nothing(
 ) -> None:
     """Over a 1.0.0 loose install, a different bundle whose MCP server has the same name
     is refused with main's message before anything is written, at both scopes, also
-    when an executables policy would withdraw the loose install's other files."""
+    when an executables policy that admits only that bundle's exact content would
+    withdraw the loose install's other files (unadmitted, it takes 1.0.0's route)."""
     (candidate,) = candidate_engine().command
     scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
     bundle, _key = scope.world.pack()
     assert _release(scope, bundle).returncode == 0
+    other, other_key = scope.world.pack(plugin="rh-other")
     if policy:
-        scope.grant(None)
-    other, _other_key = scope.world.pack(plugin="rh-other")
+        scope.grant(other_key)
     roots = law_c.world_roots(_Roots(scope))
     before = law_c.capture(roots)
 
