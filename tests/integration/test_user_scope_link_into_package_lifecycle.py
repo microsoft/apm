@@ -96,8 +96,10 @@ def test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written(
         f"package at {bundle.resolve() / 'plugin.json'}: point {link} at a directory without "
         "a plugin.json, or install at project scope (without -g)."
     )
-    assert output.count(expected) == 1, output
+    # One line: the same "[x] Refusing ..." on every target, never framed as a dependency error.
+    assert output.count(f"[x] {expected}") == 1, output
     assert "symlinked path component" not in output, output
+    assert "Error installing dependencies" not in output, output
 
 
 @pytest.mark.parametrize("where", ["outside-home", "under-home"])

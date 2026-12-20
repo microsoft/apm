@@ -431,13 +431,14 @@ class FrozenInstallError(RuntimeError):
 
 
 def symlinked_deploy_cause(error: BaseException) -> Exception | None:
-    """The symlinked-deploy refusal behind *error*, however it was wrapped (#5287)."""
-    from apm_cli.utils.path_security import SymlinkedDeployError
+    """The symlinked-deploy or ``-g`` link refusal behind *error*, however it was wrapped
+    (#5287, #7259)."""
+    from apm_cli.utils.path_security import LinkRefusalError, SymlinkedDeployError
 
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
-        if isinstance(current, SymlinkedDeployError):
+        if isinstance(current, (SymlinkedDeployError, LinkRefusalError)):
             return current
         seen.add(id(current))
         # An implicit context counts only when not suppressed (``raise ... from None``).

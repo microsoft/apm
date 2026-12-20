@@ -398,7 +398,6 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     from ...deps.lockfile import LockFile, get_lockfile_path
     from ...install.local_bundle_hook_trust import bundle_hook_paths
     from ...utils.content_hash import compute_file_hash
-    from ...utils.path_security import package_link_reached
 
     lock = LockFile.read(get_lockfile_path(bundle_scope.lock_dir))
     hashes = (lock.local_deployed_file_hashes if lock else None) or {}
@@ -406,7 +405,7 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     for rel in bundle_hook_paths(
         bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
     ):
-        reached = package_link_reached(bundle_scope.root / rel)
+        reached = _package_link_reached(bundle_scope.root / rel)
         if reached is None:
             continue
         link, package = reached
@@ -426,6 +425,15 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
         f"{remedy.clause()}. No APM writes were made."
     )
     sys.exit(1)
+
+
+def _package_link_reached(path: Path) -> tuple[Path, Path] | None:
+    """``(link, package file)`` when a ``-g`` link on *path* resolves into a package (#7259)."""
+    from ...utils.path_security import foreign_user_link, package_source_reached
+
+    link = foreign_user_link(path)
+    found = package_source_reached(str(link)) if link is not None else None
+    return (link, found) if found is not None and found.name != "apm_modules" else None
 
 
 def _left_empty(placed: list[str], top: Path) -> list[str]:
