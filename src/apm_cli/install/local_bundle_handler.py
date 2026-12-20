@@ -328,16 +328,21 @@ def install_local_bundle(  # noqa: PLR0913
         )
 
         if dry_run:
-            logger.dry_run_notice(
-                f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
-            )
-            # IM5: list the files in default mode too, so users see WHICH would deploy.
+            # IM5: list the files in default mode too, so users see WHICH would deploy;
+            # the MCP and LSP configs the servers are written to are files too (#7272).
             _list_dry_run(
                 logger,
                 (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
+                user_scope=global_,
+                services=(
+                    bundle_mcp_deps,
+                    bundle_lsp_deps if bundle_info.source_dir is not None else (),
+                    [t.name for t in targets],
+                    bundle_mcp_present and bundle_info.source_dir is not None,
+                ),
             )
             return
 
@@ -808,10 +813,22 @@ def _bootstrap_project_manifest(logger) -> None:
     logger.success(f"Created {APM_YML_FILENAME}")
 
 
-def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool) -> None:
-    """A dry run's file list (each path once: targets can share .agents/skills) and,
-    under -g, the legacy skill copies the real run would remove (#6254)."""
-    for path in dict.fromkeys(paths):
+def _list_dry_run(
+    logger, paths, *, home: Path, rendered, user_reach: bool, user_scope: bool, services: tuple
+) -> None:
+    """A dry run's file count and list (each path once: targets can share .agents/skills),
+    the server config files included (#7272), and, under -g, the legacy skill copies the
+    real run would remove (#6254)."""
+    from .bundle_admission import service_config_files
+
+    *writes, wires_mcp = services
+    configs = service_config_files(
+        tuple(writes), home, user_scope=user_scope, files=paths, wires_mcp=wires_mcp
+    )
+    files = (*paths, *configs)
+    listed = list(dict.fromkeys(files))
+    logger.dry_run_notice(f"Would deploy {len(listed)} file(s) from local bundle")
+    for path in listed:
         logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
 

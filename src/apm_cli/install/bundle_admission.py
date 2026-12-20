@@ -106,7 +106,6 @@ def refuse_unmanaged_bundle_files(
     from ..core.scope import InstallScope
     from ..deps.lockfile import LockFile
     from .commit_gate import refuse_unmanaged_files
-    from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
     from .local_bundle_handler import _bundle_lock_root, _home_relative_claims
     from .local_bundle_hooks import created_roots
 
@@ -131,19 +130,60 @@ def refuse_unmanaged_bundle_files(
     DeploymentLedgerCodec.record_local_bundle_files(lockfile, files, hashes, scope=scope)
     # The project's own entry carries those claims, as it does once read back.
     lockfile.dependencies["."] = lockfile.project_self_entry()
-    mcp_deps, lsp_deps, runtimes = service_writes
-    projected += mcp_config_files(
-        writing_runtimes(runtimes, mcp_deps, lockfile),
-        project_root=Path(project_root),
-        user_scope=user_scope,
-        materialized_roots=roots,
-    )
-    projected += lsp_config_files(
-        runtimes, list(lsp_deps), project_root=Path(project_root), user_scope=user_scope
-    )
+    projected += _server_config_files(service_writes, project_root, user_scope, roots, lockfile)
     refuse_unmanaged_files(
         logger, policy, project_root, lockfile, dry_run=dry_run, projected_writes=projected
     )
+
+
+def service_config_files(
+    service_writes: tuple,
+    project_root: Any,
+    *,
+    user_scope: bool,
+    files: Sequence[str],
+    wires_mcp: bool,
+) -> list[str]:
+    """The MCP and LSP config files a bundle install writes its servers to (#4956, #7272).
+
+    *service_writes* is ``(MCP dependencies, LSP dependencies, target names)``;
+    *files* are the bundle files the deploy writes first, which may create a
+    project target root; *wires_mcp* is whether the install runs its MCP stage.
+    A dry run lists these, as the install writes them.
+    """
+    from ..deps.lockfile import LockFile
+    from .local_bundle_handler import _bundle_lock_root
+    from .local_bundle_hooks import created_roots
+
+    roots = () if user_scope else created_roots(list(files))
+    lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
+    return _server_config_files(
+        service_writes, project_root, user_scope, roots, lockfile, wires_mcp=wires_mcp
+    )
+
+
+def _server_config_files(
+    service_writes: tuple,
+    project_root: Any,
+    user_scope: bool,
+    roots: Any,
+    lockfile: Any,
+    *,
+    wires_mcp: bool = True,
+) -> list[str]:
+    from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
+
+    mcp_deps, lsp_deps, runtimes = service_writes
+    root = Path(project_root)
+    return [
+        *mcp_config_files(
+            writing_runtimes(runtimes, mcp_deps, lockfile) if wires_mcp else [],
+            project_root=root,
+            user_scope=user_scope,
+            materialized_roots=roots,
+        ),
+        *lsp_config_files(runtimes, list(lsp_deps), project_root=root, user_scope=user_scope),
+    ]
 
 
 def _hook_config_claims(
