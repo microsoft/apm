@@ -784,4 +784,5 @@ def test_only_a_local_packed_bundle_loads_natively_at_project_scope(
         skill_subset=None,
     )
 
+    assert json.loads((root / "plugin.json").read_text(encoding="utf-8"))["name"] == "hl-pack"
     assert bool(harnesses) is native, harnesses
