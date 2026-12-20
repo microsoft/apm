@@ -254,8 +254,9 @@ def select_local_bundles(
     return list(dict.fromkeys(slugs)), bundle_scope
 
 
-def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: bool) -> None:
-    """Refuse before any write when hook configs or the lockfile cannot be safely rewritten."""
+def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: bool) -> Any:
+    """Refuse before any write when hook configs or the lockfile cannot be safely rewritten;
+    return the lockfile it read (``None`` when there is none)."""
     from ...deps.lockfile import LockFile, get_lockfile_path, refuse_lockfile_before_mutation
     from ...install.local_bundle_hook_trust import bundle_hook_cleanup_blockers, local_bundle_paths
     from ...install.local_bundle_pending import pending_record_blocker
@@ -271,14 +272,16 @@ def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: 
         )
         sys.exit(1)
     lock_path = get_lockfile_path(bundle_scope.lock_dir)
-    _refuse_corrupt_bundle_hash(LockFile.read(lock_path), lock_path, logger)
+    lock = LockFile.read(lock_path)
+    _refuse_corrupt_bundle_hash(lock, lock_path, logger)
     if dry_run:
-        return
+        return lock
     refuse_lockfile_before_mutation(
-        LockFile.read(lock_path),
+        lock,
         lock_path,
         would_mutate=bool(local_bundle_paths(bundle_scope.lock_dir)),
     )
+    return lock
 
 
 def _refuse_corrupt_bundle_hash(lockfile: Any, lock_path: Path, logger: Any) -> None:
@@ -555,12 +558,10 @@ def _left_empty(placed: list[str], top: Path, slug: str) -> list[str]:
     return [str(folder) for folder in emptied]
 
 
-def _bundle_mcp_servers(lock_dir: Path, owners: set[str]) -> list[str]:
-    """The MCP servers the scope's lockfile records for the bundles *owners* (#7391)."""
-    from ...deps.lockfile import LockFile, get_lockfile_path
+def _bundle_mcp_servers(lockfile: Any, owners: set[str]) -> list[str]:
+    """The MCP servers *lockfile* records for the local bundles *owners* (#7391)."""
     from ...integration.mcp_config_view import bundle_mcp_owner_token
 
-    lockfile = LockFile.read(get_lockfile_path(lock_dir))
     if lockfile is None:
         return []
     tokens = {bundle_mcp_owner_token(owner) for owner in owners}
@@ -582,7 +583,6 @@ def uninstall_local_bundles(
     )
     from ...install.local_bundle_pending import (
         mark_bundle_retiring,
-        retiring_bundle_keys,
         retiring_bundle_slugs,
     )
 
@@ -603,7 +603,7 @@ def uninstall_local_bundles(
                 f"{_by_name_remedy(scope).sentence()}"
             )
         sys.exit(1)
-    _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
+    lock = _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
     _refuse_unreachable_user_links(bundle_scope, [s for s in slugs if s in deployed], scope, logger)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
     from ...core.scope import is_user_scope
@@ -628,21 +628,18 @@ def uninstall_local_bundles(
         for slug in slugs:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
         return
+    # The MCP owner of each bundle is its package id, the part of its key before '#'.
+    owners = set(slugs)
     try:
         for slug in slugs:
-            mark_bundle_retiring(lock_dir, slug, "hooks")
+            if key := mark_bundle_retiring(lock_dir, slug, "hooks"):
+                owners.add(key.split("#", 1)[0])
     except (OSError, ValueError) as exc:
         logger.error(
             f"Local bundle hooks were not removed: {_PENDING_RECORD} could not be updated "
             f"({exc}); no hooks were removed. Fix access to that file, then retry."
         )
         sys.exit(1)
-    # The MCP owner of each bundle is its package id, the part of its key before '#'.
-    keys = retiring_bundle_keys(lock_dir, "hooks")
-    owners = {
-        *slugs,
-        *(key.split("#", 1)[0] for slug, key in keys.items() if slug in slugs and key),
-    }
     unconfirmed: dict[str, tuple[str, ...]] = {}
     for slug in slugs:
         if slug not in deployed:
@@ -668,7 +665,8 @@ def uninstall_local_bundles(
     for slug in slugs:
         logger.success(f"Removed hooks from local bundle '{slug}'", symbol="check")
     _names, kept = installed_local_bundles(scope, bundle_scope.apm_package)
-    servers = _bundle_mcp_servers(lock_dir, owners)
+    # Hook retirement leaves MCP provenance as it was: the lock read before it serves.
+    servers = _bundle_mcp_servers(lock, owners)
     if kept or servers:
         # Out of uninstall's reach by design (#3700, R132a, #7390): context, not a kept item.
         stays = [f"MCP server(s) {', '.join(servers)}"] if servers else []
