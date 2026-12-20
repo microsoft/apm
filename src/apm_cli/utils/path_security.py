@@ -2016,15 +2016,19 @@ def safe_rmtree(path: Path, base_dir: Path) -> None:
 
 
 def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
-    """The -g link preflight (:mod:`.link_preflight`), imported on call: install's
-    import graph never loads it (import budget)."""
+    """The -g link preflight (:mod:`.link_preflight`), loaded only by a -g command that
+    pins links: a project install never imports it (import budget, #7285)."""
+    if not _USER_LINK_ROOTS.get():
+        return None
     from .link_preflight import pin_user_links_before_changes as pin
 
     return pin(paths)
 
 
 def close_preflight_link_pins() -> None:
-    """Close the preflight's held descriptors (:mod:`.link_preflight`, imported on call)."""
-    from .link_preflight import close_preflight_link_pins as close
+    """Close the preflight's held descriptors; nothing to close when it never loaded."""
+    import sys
 
-    close()
+    preflight = sys.modules.get(f"{__package__}.link_preflight")
+    if preflight is not None:
+        preflight.close_preflight_link_pins()
