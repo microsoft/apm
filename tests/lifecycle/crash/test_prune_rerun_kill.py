@@ -161,3 +161,75 @@ def test_a_prune_killed_at_any_step_converges_on_one_rerun(
     assert "enforcement=block" in frozen.stdout + frozen.stderr, frozen.stdout
     audit = own.apm("audit", "--ci", "--policy", str(own.policy))
     assert audit.returncode == 0, audit.stdout + audit.stderr
+
+
+def _deployed(state: dict[str, bytes]) -> dict[str, bytes]:
+    """Everything but the apm_modules cache: the lock, apm.yml and every deployed file."""
+    return {key: value for key, value in state.items() if "/apm_modules" not in key}
+
+
+@pytest.mark.parametrize("layout", list(_LAYOUTS))
+def test_a_prune_whose_lock_commit_fails_keeps_every_deployed_file(
+    tmp_path: Path, layout: str
+) -> None:
+    """The lockfile commit fails (an injected OSError at the commit point, as an immutable
+    apm.lock.yaml or a full disk does): prune exits 1 and the lock and every deployed
+    file are byte-identical to before (main: a's deployed rules were already deleted).
+    Only the apm_modules cache may be partly pruned. The plain rerun then converges to an
+    uninterrupted prune, with I1/I3 (frozen and audit rc 0) and I2 (a second prune)."""
+    command = seam.candidate_command()
+    control = _World(tmp_path / "control", command, layout)
+    assert control.apm("prune").returncode == 0
+    own = _World(tmp_path / "own", command, layout)
+    before = own.state()
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(seam._PREAMBLE, encoding="utf-8")
+    log = tmp_path / "fault.log"
+
+    failed = own.apm(
+        "prune",
+        env={
+            **own.env,
+            "PYTHONPATH": os.pathsep.join([str(hook), own.env.get("PYTHONPATH", "")]),
+            "APM_TEST_FAIL_PHASE": "apm_cli.deps.lockfile_write_authority:_commit",
+            "APM_TEST_KILL_LOG": str(log),
+        },
+    )
+
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1, output
+    assert "fail apm_cli.deps.lockfile_write_authority:_commit" in log.read_text("ascii")
+    assert "Failed to update apm.lock.yaml" in output, output
+    root = str(own.project)
+    assert not seam.differences(_deployed(before), root, _deployed(own.state()), root), output
+    rerun = own.apm("prune")
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    assert not seam.differences(
+        own.state(), str(own.project), control.state(), str(control.project)
+    ), rerun.stdout
+    again = own.apm("prune")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert not seam.differences(
+        own.state(), str(own.project), control.state(), str(control.project)
+    ), again.stdout
+    frozen = own.apm("install", "--frozen", "--policy", str(own.policy))
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    audit = own.apm("audit", "--ci", "--policy", str(own.policy))
+    assert audit.returncode == 0, audit.stdout + audit.stderr
+
+
+def test_a_second_prune_changes_no_byte_across_repeats(tmp_path: Path) -> None:
+    """Pin (QL 10:22): in the alias world, prune then prune again leaves the lockfile and
+    every apm_modules path byte-identical, ten times over, and audit --ci exits 0."""
+    command = seam.candidate_command()
+    for repeat in range(10):
+        world = _World(tmp_path / f"r{repeat}", command, "alias-via-a")
+        assert world.apm("prune").returncode == 0
+        first = world.state()
+        again = world.apm("prune")
+        assert again.returncode == 0, again.stdout + again.stderr
+        root = str(world.project)
+        assert not seam.differences(first, root, world.state(), root), (repeat, again.stdout)
+        audit = world.apm("audit", "--ci", "--policy", str(world.policy))
+        assert audit.returncode == 0, (repeat, audit.stdout + audit.stderr)
