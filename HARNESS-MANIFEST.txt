@@ -32,3 +32,5 @@ efb7c860ffccfa7f7851b265e650bcc0d3dad1aa981ae3aa267cb4d6d179726d  b2h/nb_cells.p
 c7e5ab69020952fc0a724a539661bae3a1a47271059fd4dc9b9eaaf7bc4f15b5  b2h/final-expected.tsv (now identical to public; no CONF row left)
 UPDATE (B2 6b1a9e5f: fb0115b3..6b1a9e5f nb_cells.py diff; SIG_DFL at driver start + LAND ledger):
 fe2157b1c96947f420158c7859b984049af01a70153090b5dfb25843a6b66e54  b2h/nb_cells.py (installed; CONF cells unchanged)
+UPDATE (B2 f7c39dcc: sigint_series drops .apm-local/installation):
+7aa504bb56a98755da690253c305e0faee2a07606539afec2293807d6bb8c5a3  b2h/nb_cells.py (installed; CONF cells unchanged)
