@@ -201,6 +201,7 @@ def install_local_bundle(  # noqa: PLR0913
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
                 bundle_format=bundle_info.format,
+                lockfile=bundle_info.lockfile,
             )
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
             else []
@@ -315,15 +316,11 @@ def install_local_bundle(  # noqa: PLR0913
             )
         skipped = result.get("skipped", 0)
 
-        # Issue #1207 D2.b: instructions staged into ``apm_modules/<slug>/.apm/instructions/``
-        # for targets without native instructions (opencode, codex, gemini) are compile
-        # input, never deployment claims (#3705); a compile hint says why AGENTS.md /
-        # GEMINI.md do not show them.
+        # #1207 D2.b: instructions staged under apm_modules/<slug>/.apm/instructions/ for
+        # targets without native instructions are compile input, never claims (#3705).
         staged_instructions = result.get("staged_files", [])
-        # Issue #1207 D2.c: legacy Claude bundle MCP metadata goes through
-        # MCPIntegrator.install; native Agent Plugins fail at the deployment boundary.
-        # A Claude bundle always reconciles its owner, so a reinstall shipping no
-        # approved MCP retires the servers it wired earlier (#3956).
+        # #1207 D2.c: Claude bundle MCP goes through MCPIntegrator.install and always
+        # reconciles its owner, so a reinstall shipping none retires earlier servers (#3956).
         bundle_mcp_present = (
             bool(bundle_mcp_deps) or bundle_info.format == BundleFormat.CLAUDE_PLUGIN.value
         )
@@ -338,7 +335,7 @@ def install_local_bundle(  # noqa: PLR0913
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
-                mcp=() if global_ else (bundle_mcp_deps, targets),
+                mcp=(bundle_mcp_deps, targets, bundle_policy, global_),
             )
             return
 
@@ -514,10 +511,8 @@ def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
 
 
 def _refuse_unproven_legacy(kept: list[str], logger, *, user_scope: bool) -> None:
-    """Fail on legacy skill files no evidence proves APM deployed (#4360).
-
-    The lockfile keeps their rows; the files stay on disk for the user.
-    """
+    """Fail on legacy skill files no evidence proves APM deployed (#4360): the lockfile
+    keeps their rows and the files stay on disk for the user."""
     from ..integration.base_integrator import kept_edit_message
     from .errors import InstallFailureAlreadyRendered
 
@@ -530,6 +525,7 @@ def _parse_legacy_bundle_mcp_servers(
     bundle_dir: Path,
     *,
     bundle_format: str,
+    lockfile: dict[str, Any] | None = None,
 ) -> list[MCPDependency]:
     """Parse legacy bundle MCP metadata into self-defined dependencies.
 
@@ -541,6 +537,7 @@ def _parse_legacy_bundle_mcp_servers(
     _require_legacy_bundle_mcp_format(bundle_format)
     from urllib.parse import urlparse
 
+    from apm_cli.bundle.local_bundle import packed_mcp_targets
     from apm_cli.models.dependency.mcp import MCPDependency
 
     # Case-insensitive lookup, like the rest of bundle metadata filtering (HFS+/NTFS folding).
@@ -568,11 +565,12 @@ def _parse_legacy_bundle_mcp_servers(
     if not isinstance(servers, dict):
         return []
 
+    limits = packed_mcp_targets(lockfile)  # the author's targets: limits (#7332)
     out: list[MCPDependency] = []
     for name, cfg in servers.items():
         if not isinstance(name, str) or not isinstance(cfg, dict):
             continue
-        spec = dict(cfg)
+        spec = {**cfg, **limits.get(name, {})}
         transport = str(spec.get("type") or spec.get("transport") or "").strip().lower()
         if transport in {"http", "sse", "streamable-http"}:
             url = spec.get("url")
@@ -937,11 +935,9 @@ def _wire_bundle_lsp_servers(
     owner: str,
     force: bool = False,
 ):
-    """Wire bundle LSP servers through the canonical owned lifecycle.
-
-    Returns the ``LSPUserEntryConflictError`` the caller raises once the
-    bundle's other writes are recorded, or ``None``.
-    """
+    """Wire bundle LSP servers through the canonical owned lifecycle; return the
+    ``LSPUserEntryConflictError`` the caller raises once the bundle's other writes are
+    recorded, or ``None``."""
     from apm_cli.deps.lockfile import get_lockfile_path
     from apm_cli.install.errors import LSPUserEntryConflictError
     from apm_cli.install.lsp.integration import run_owned_lsp_integration
