@@ -1490,3 +1490,95 @@ def test_a_nested_promotion_is_validated_as_its_own_draw(
 
     assert "Retained _local/p: _local/h still resolves through it" in pruned, pruned
     assert (world.project / "apm.lock.yaml").read_bytes() == before, pruned
+
+
+def _lock_keys(rows: dict[str, dict]) -> set[str]:
+    """The names a declaring_parent may hold: each local row's local_path or anchor key."""
+    keys = {row.get("local_path") for row in rows.values()}
+    return keys | {
+        f"local:{row['anchored_local_path']}"
+        for row in rows.values()
+        if row.get("anchored_local_path")
+    }
+
+
+def _shared_manifest(world: ReplayWorld, prod: list[str]) -> None:
+    """apm.yml with *prod* as dependencies and ./vendor/p0 as the dev dependency."""
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": prod},
+            "devDependencies": {"apm": ["./vendor/p0"]},
+        },
+        world.project / "apm.yml",
+    )
+
+
+def test_prune_records_the_surviving_declarer_of_a_shared_local_dependency(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7048 (#7151, req-mf-016 (h) writer): dev p0 and p1 both declare p2, and p1 reaches
+    it through an alias, so install records p2 under p1. When ``apm prune`` removes p1,
+    the written lock names the surviving declarer ./vendor/p0: every declaring_parent
+    names a row of the lock, only p1's row and files change, install --frozen and
+    audit --ci accept the pruned lock, and a repeated install changes no byte (I2). Graph of the generated-graph seed 1423614487, on the installed CLI."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("p3", ()),
+        ("p4", ()),
+        ("p2", ("../../vendor/p3", "../p4-link")),
+        ("p0", ("../../vendor/p4", "../p2")),
+        ("p1", ("../../vendor/p3", "../p2-link")),
+    ):
+        _skill_package(vendor / name, name, deps)
+    for name in ("p2", "p4"):
+        _link_dir(vendor / f"{name}-link", vendor / name)
+    _shared_manifest(world, ["./vendor/p1"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert _row_named(world, "p2")[1]["declaring_parent"] == "./vendor/p1", _rows(world)
+    _shared_manifest(world, [])
+    _skill_package(vendor / "p1", "p1", ("../p2-link",))
+    before = tree_digest(world.project)
+
+    pruned = _output(world.apm("prune"))
+
+    assert "Removed _local/p1" in pruned and pruned.count("Removed _local/") == 1, pruned
+    rows = _rows(world)
+    assert {row["name"] for row in rows.values()} == {"p0", "p2", "p3", "p4"}, sorted(rows)
+    keys = _lock_keys(rows)
+    dangling = {
+        row["name"]: row["declaring_parent"]
+        for row in rows.values()
+        if row.get("declaring_parent") and row["declaring_parent"] not in keys
+    }
+    assert dangling == {}, dangling
+    assert _row_named(world, "p2")[1]["declaring_parent"] == "./vendor/p0", rows
+    after = tree_digest(world.project)
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    assert (
+        changed
+        <= {
+            "apm.lock.yaml",
+            ".claude/skills/p1-skill/SKILL.md",
+            ".gitattributes",
+        }
+        and {"apm.lock.yaml", ".claude/skills/p1-skill/SKILL.md"} <= changed
+    ), sorted(changed)
+    # A second prune and install --frozen keep the pruned lock; the first unfrozen
+    # install re-records p2 by its own spelling (as the seed cell pins), and a repeat
+    # of it changes no byte (I2).
+    _assert_prune_converged(world, no_frozen=False)
+    world.apm("audit", "--ci")  # policy on
+    world.apm("install")
+    settled = tree_digest(world.project)
+    world.apm("install")
+    assert tree_digest(world.project) == settled
+    assert not {
+        row["name"]: row["declaring_parent"]
+        for row in _rows(world).values()
+        if row.get("declaring_parent") and row["declaring_parent"] not in _lock_keys(_rows(world))
+    }
