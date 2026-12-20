@@ -321,7 +321,8 @@ def _directory_exists_at_ref(
     from ..core.host_providers import github_api_base
 
     api_url = (
-        f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{encoded_path}?ref={encoded_ref}"
+        f"{github_api_base(host, dep_ref.port)}/repos/{owner}/{repo}/contents/{encoded_path}"
+        f"?ref={encoded_ref}"
     )
 
     def _request(token: str | None, _git_env: dict[str, str]) -> bool:

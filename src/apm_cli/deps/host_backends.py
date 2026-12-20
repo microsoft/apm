@@ -446,7 +446,9 @@ class GenericGitBackend:
     ) -> list[str]:
         # Gitea/Gogs Contents API: /api/v1/repos/{owner}/{repo}/contents/{file_path}?ref={ref}
         # Some legacy deployments only expose v3 (mirroring GitHub) -- try both.
-        host = self.host_info.host
+        from ..core.host_providers import url_authority
+
+        host = url_authority(self.host_info.host, self.host_info.port)
         return [
             f"https://{host}/api/v1/repos/{owner}/{repo}/contents/{file_path}?ref={ref}",
             f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}?ref={ref}",

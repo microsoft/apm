@@ -27,7 +27,7 @@ from ..cache.url_normalize import normalize_repo_url
 from ..core.auth import AuthResolver, HostInfo
 from ..core.auth_chain import AdoAuthChainExhaustedError
 from ..core.auth_outcome import AuthAttemptFailed
-from ..core.host_providers import github_api_base
+from ..core.host_providers import github_api_base, url_authority
 from ..models.apm_package import DependencyReference
 from ..models.dependency.host_virtual import dependency_repository_owner, repository_owner_and_repo
 from ..utils.archive import (
@@ -1347,6 +1347,7 @@ class DownloadDelegate:
                     file_path,
                     candidate_ref,
                     is_github_host=True,
+                    port=dep_ref.port,
                 )[0]
                 response = self._host._resilient_get(
                     api_url,
@@ -1413,6 +1414,7 @@ class DownloadDelegate:
                             file_path,
                             ref,
                             is_github_host=True,
+                            port=dep_ref.port,
                         ),
                         is_github_host=True,
                         fallback_ref=refs[-1] if len(refs) > 1 else None,
@@ -1546,7 +1548,7 @@ class DownloadDelegate:
         # --- Contents API path (authenticated, enterprise, or raw fallback) ---
         # Build API URL candidates - format differs by host type
         api_url_candidates = self._build_contents_api_urls(
-            host, owner, repo, file_path, ref, is_github_host=is_github_host
+            host, owner, repo, file_path, ref, is_github_host=is_github_host, port=dep_ref.port
         )
         api_url = api_url_candidates[0]
 
@@ -1632,6 +1634,7 @@ class DownloadDelegate:
                     file_path,
                     fallback_ref,
                     is_github_host=is_github_host,
+                    port=dep_ref.port,
                 )
 
                 for fallback_url in fallback_url_candidates:
@@ -1779,8 +1782,9 @@ class DownloadDelegate:
         ref: str,
         *,
         is_github_host: bool | None = None,
+        port: int | None = None,
     ) -> list[str]:
-        """Return the ordered list of Contents-API URL candidates for *host*.
+        """Return the ordered list of Contents-API URL candidates for *host* (on *port*).
 
         Thin wrapper around the per-host backends -- the actual URL shape
         lives on the backend. Kept as a static method on
@@ -1799,7 +1803,8 @@ class DownloadDelegate:
                     host=host,
                     kind="generic",
                     has_public_repos=False,
-                    api_base=f"https://{host}",
+                    api_base=f"https://{url_authority(host, port)}",
+                    port=port,
                 )
             )
         elif host_lower == "github.com":
@@ -1829,7 +1834,8 @@ class DownloadDelegate:
                     host=host,
                     kind="ghes",
                     has_public_repos=False,
-                    api_base=github_api_base(host),
+                    api_base=github_api_base(host, port),
+                    port=port,
                 )
             )
         return backend.build_contents_api_urls(owner, repo, file_path, ref)

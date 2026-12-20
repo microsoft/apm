@@ -91,6 +91,7 @@
         "transport-platform-github-host-env-owner",
         "transport-platform-hidden-forbidden-routing",
         "transport-platform-host-credential-resolution",
+        "transport-platform-host-lookup-port",
         "transport-platform-private-not-found-owner"
       ]
     },

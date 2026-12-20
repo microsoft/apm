@@ -827,7 +827,7 @@ def _validate_parse_failure_fallback(
     def _check_repo_fallback(token, git_env) -> bool:
         import requests
 
-        host_info = auth_resolver.classify_host(host)
+        host_info = auth_resolver.classify_host(host, port=None)  # default_host() is bare
         api_url = f"{host_info.api_base}/repos/{repo_path}"
         headers = {
             "Accept": "application/vnd.github+json",
@@ -856,6 +856,7 @@ def _validate_parse_failure_fallback(
             host,
             _check_repo_fallback,
             org=org,
+            port=None,
             path=repo_path,
             unauth_first=True,
             verbose_callback=verbose_log,

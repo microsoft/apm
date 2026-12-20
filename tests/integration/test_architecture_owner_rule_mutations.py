@@ -5974,6 +5974,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A downloader reads an ADO token off the host instead of via AuthResolver.",
     ),
     MutationCase(
+        guard_id="transport-platform-host-lookup-port",
+        rule_id="transport-platform-host-lookup-port",
+        path="src/apm_cli/marketplace/client.py",
+        old="AuthResolver.classify_host(source.host, port=source.port)",
+        new="AuthResolver.classify_host(source.host)",
+        intent="A marketplace on a non-default port is looked up on the host's default port.",
+    ),
+    MutationCase(
         guard_id="transport-platform-host-reference-coordinates",
         rule_id="transport-platform-host-reference-coordinates",
         path="src/apm_cli/models/dependency/host_virtual.py",

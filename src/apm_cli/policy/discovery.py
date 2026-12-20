@@ -677,22 +677,13 @@ def _fetch_chain_parent(
                 outcome="cache_miss_fetch_fail",
             )
         org, project, repo, host = resolved
+        # A parent on the leaf's host is read on the leaf's port (#7236).
+        port = leaf_port if host == leaf_host else None
+        ado = {"org": org, "host": host, "port": port, "project_root": project_root}
         if parent_ref == "org":
-            return _fetch_ado_org_policy(
-                org=org,
-                host=host,
-                project_root=project_root,
-                no_cache=no_cache,
-                cache_only=cache_only,
-            )
+            return _fetch_ado_org_policy(**ado, no_cache=no_cache, cache_only=cache_only)
         return _fetch_from_ado_repo(
-            org=org,
-            project=project,
-            repo=repo,
-            host=host,
-            project_root=project_root,
-            no_cache=no_cache,
-            **cache_kwargs,
+            **ado, project=project, repo=repo, no_cache=no_cache, **cache_kwargs
         )
     if leaf_host and is_gitlab_hostname(leaf_host):
         return _gitlab._fetch_gitlab_chain_parent(
