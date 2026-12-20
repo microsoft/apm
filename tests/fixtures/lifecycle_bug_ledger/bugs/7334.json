@@ -1,6 +1,6 @@
 {
   "issue": 7334,
-  "pr": 7303,
+  "pr": 7342,
   "fixed_in": "Unreleased",
   "summary": "With Claude Code and GitHub Copilot sharing one user root (CLAUDE_CONFIG_DIR and COPILOT_HOME on one folder), a Copilot script at hooks/scripts/<slug>/... also read as the Claude bundle 'scripts', so apm uninstall -g scripts claimed another bundle's Copilot script and refused (exit 1) because that bundle's hook still ran it. One owner (script_row_owner) now attributes each script row to one bundle: the most specific base names it, unless only a less specific reading names an installed bundle.",
   "failure_modes": [
