@@ -24,3 +24,4 @@ absent: they reproduce embargoed credential findings and are held privately.
 - Needs: `uv`, `git`, Python 3.12, a `vscode` user, `/tmp/h1c-rel/apm-linux-x86_64/apm` (v1.0.0 release binary) for controls.
 - Staging: runners copy `$F/d9` -> `/tmp/h1c-d9` and `$F/d9q` -> `/tmp/h1c-d9q`; `safe_rm.sh` -> `/tmp/h1c-safe_rm.sh`; `build.sh`/`pyt2.sh` -> `/tmp/h1c-*.sh`.
 - Typical: `MERGEBASE=<main> run_final.sh <pr-head>` (~15 min), fence: `ENGINE=1 OVERLAY="<sha>:<path>" OUTF=<file> pyt2.sh <sha> <sha> fence <tests...> -n 2 -rA`.
+- Byte-equality legs compare the candidate against the MAIN CONTROL, so pass the current main as the 2nd arg: `MERGEBASE=<main> run_final.sh <pr-head> <main>`.

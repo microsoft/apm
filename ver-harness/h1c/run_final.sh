@@ -32,7 +32,7 @@ mkdir -p /tmp/h1c-d9 /tmp/h1c-d9q; cp -r $F/d9/. /tmp/h1c-d9/; cp -r $F/d9q/. /t
 # outputs go to /tmp first: the session-files fs rejects writes from the vscode-owned children (EPERM), which broke repo setup
 for b in "$CTL/.venv/bin/apm:main-$M" "/tmp/h1c-rel/apm-linux-x86_64/apm:v1.0.0"; do : > $OD/ctl-${b#*:}.out; chmod 666 $OD/ctl-${b#*:}.out
   for s in d9 d7253 d7264 dssh dssh2 dextra dql2; do su vscode -s /bin/bash -c "umask 022; SKIP_P1=1 APM=${b%%:*} TAG=${b#*:} timeout 900 /tmp/h1c-d9/$s.sh >> $OD/ctl-${b#*:}.out 2>&1"; done
-  for s in dql3 dql4 dg3 dprobe; do su vscode -s /bin/bash -c "umask 022; APM=${b%%:*} TAG=${b#*:} timeout 1200 /tmp/h1c-d9q/$s.sh >> $OD/ctl-${b#*:}.out 2>&1"; done
+  for s in dql3 dql4 dg3 dprobe dcase; do su vscode -s /bin/bash -c "umask 022; APM=${b%%:*} TAG=${b#*:} timeout 1200 /tmp/h1c-d9q/$s.sh >> $OD/ctl-${b#*:}.out 2>&1"; done
   cp $OD/ctl-${b#*:}.out $O/ctl_${b#*:}.txt; done
 # summary
 v() { grep -oE "VERDICT [^:]+: (PASS|FAIL|INFO[a-z-]*)" $1 | sed 's/VERDICT //' | awk -F': ' '{c[$1]++; print $1"#"c[$1]"|"$2}' | sort; }
@@ -40,6 +40,13 @@ echo "cell | $T | main-$M | v1.0.0" >> $O/SUMMARY.txt
 label() { while IFS= read -r line; do c=${line%% | *}; l=""; while IFS='|' read -r pat txt; do [[ "$c" =~ $pat ]] && { l=" [$txt]"; break; }; done < $F/expected_red.txt
   cand=$(echo "$line" | awk -F' [|] ' '{print $2}'); [ "$cand" = FAIL ] && echo "$line$l" || echo "$line"; done; }
 join -t'|' -a1 -e - -o 0,1.2,2.2 <(v $O/d9_$T.txt) <(v $O/ctl_main-$M.txt) | join -t'|' -a1 -e - -o 0,1.2,1.3,2.2 - <(v $O/ctl_v1.0.0.txt) | sed 's/#1|/|/; s/|/ | /g' | label >> $O/SUMMARY.txt
+# capitalized-host legs (binding, VER 19:50Z): candidate transcript must be byte-equal to the main control's
+ex() { awk -v c="$1" 'index($0," "c" :: transcript"){p=1;next} /^== |VERDICT/{p=0} p' "$2"; }
+for c in CASE-ghes-dep CASE-generic-8443 CASE-ado-server-9443 CASE-ghes-policy-ref CASE-ipv6-policy-ref; do
+  a=$(ex $c $O/d9_$T.txt | sha256sum | cut -c1-16); b=$(ex $c $O/ctl_main-$M.txt | sha256sum | cut -c1-16)
+  a2=$(ex $c $O/d9_$T.txt | grep -v policy_v1/ | sha256sum | cut -c1-16); b2=$(ex $c $O/ctl_main-$M.txt | grep -v policy_v1/ | sha256sum | cut -c1-16)
+  r=FAIL; [ "$a" = "$b" ] && r=PASS; [ $r = FAIL ] && [ "$a2" = "$b2" ] && r="FAIL-policy-cache-key-only"
+  echo "$c (vs main-$M) | $r | cand=$a main=$b" >> $O/SUMMARY.txt; done
 echo "UNEXPECTED FAILs on candidate: $(grep -E '^[^|]+ \| FAIL \|' $O/SUMMARY.txt | grep -vc 'expected-red')" >> $O/SUMMARY.txt
 n() { sed -E "s/\[$2\]/[T]/g; s/(in|after) [0-9.]+s/\1 Xs/g; s/wall=[0-9.]+s( OVER-BUDGET-25s)?/wall=Xs\1/; s#/tmp/h1c-[A-Za-z0-9_-]+#T#g; s/canary length [0-9]+/canary length N/; s/files=[0-9]+/files=N/; s/h1c-noorg-[a-z0-9]+/ORG/g; s/fetched [0-9]+s ago/fetched Ns ago/" $1; }
 echo "canary non-zero lines: $(grep 'hits=' $O/r101_$T.txt | grep -vc 'hits=0 prefix20-hits=0')" >> $O/SUMMARY.txt
