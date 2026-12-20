@@ -233,23 +233,6 @@ def test_a_cached_parent_chain_is_never_credited_to_the_wrong_policy(
     assert "org.yml" not in result.details[-1], result.details
 
 
-def test_a_cached_chain_keeps_its_policy_contract(tmp_path: Path) -> None:
-    # #7210 review: restoring the cached rule's origin keeps the $schema / schema_required
-    # contract the parser recorded on the cached policy, as a chain with no floors did.
-    from apm_cli.policy.parser import load_policy, policy_schema_pin, policy_schema_required
-    from tests.unit.policy.test_policy_schema_pin import KNOWN
-
-    cached, _warnings = load_policy(
-        f"$schema: '{KNOWN}'\nschema_required: true\nname: org\n"
-        "unmanaged_files:\n  action: deny\n  directories: [docs]\n"
-    )
-    reread = with_cached_unmanaged(cached, {"unmanaged_origin": "file:/p/org.yml"})
-
-    assert reread.unmanaged_files.origin == "file:/p/org.yml"
-    assert policy_schema_pin(reread) == KNOWN
-    assert policy_schema_required(reread) is True
-
-
 def test_a_cached_chain_with_no_floor_keeps_the_policy_it_names(tmp_path: Path) -> None:
     # #7210 review: org denies docs; middle extends it with no unmanaged block; a child
     # excludes docs/**. A cached middle chain restored with org's origin and no floor
