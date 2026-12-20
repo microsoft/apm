@@ -467,12 +467,6 @@ def recordable_file_mode(mode: int | None) -> str | None:
     return "exec" if mode == executable_file_mode() else None
 
 
-def posix_file_modes() -> bool:
-    """Whether this platform has POSIX file modes; the one platform seam of the replay
-    mode rules (Windows has none: a replay there judges bytes only)."""
-    return os.name != "nt"
-
-
 def replay_mode_matches(
     record: dict, rel: str, mode: int | None, *, posix: bool | None = None
 ) -> bool:
