@@ -1,0 +1,22 @@
+{
+  "issue": 7365,
+  "pr": 7368,
+  "fixed_in": "Unreleased",
+  "summary": "A command run at user scope (-g) printed some remedies in their project form: a -g dry run that could not resolve the plan printed 'apm install', and a -g frozen refusal printed 'apm install' and 'apm install --no-frozen'. Run as printed from outside a project they exit 1. The remediation catalog now renders every command for the running command's scope (core/remediation.Remediation.for_scope through option, argv and to_json; bind_remedy_scope per -g command): -g is added for install, uninstall, update, lock, approve and deps list/tree/update, never doubled, and never for a command without -g or with --root.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "docs.output_matches_cli"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_an_incomplete_preview_names_the_install_of_its_scope[user-apm install -g]",
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_an_incomplete_preview_names_the_install_of_its_scope[project-apm install]",
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_a_frozen_mismatch_names_the_install_of_its_scope[user-flag0]",
+    "tests/lifecycle/scenarios/test_user_scope_remedy_hints.py::test_a_frozen_mismatch_names_the_install_of_its_scope[project-flag1]",
+    "tests/unit/core/test_remediation_scope.py::test_a_user_scope_command_prints_its_remedies_with_g",
+    "tests/unit/core/test_remediation_scope.py::test_the_user_scope_binding_ends_with_its_command"
+  ],
+  "why_missed": "Remedy cells ran the printed command at project scope only; no cell ran a remedy a -g command printed, verbatim, from the user-scope working directory (law: every printed hint runs as printed to its stated outcome).",
+  "negative_control": "On main c398a101 the user-scope cells fail: the -g dry run prints 'apm install' and the -g frozen refusal 'apm install --no-frozen', each exiting 1 when run as printed. Removing the for_scope call from Remediation.option turns the user-scope cells red again; the project-scope controls pass on main and on the fix."
+}
