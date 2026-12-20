@@ -225,6 +225,8 @@ def test_the_registry_route_creates_the_same_root(
     # The executables gate parks the package's hooks; run the approval it prints.
     (hint,) = re.findall(r"Run '(apm approve -g [^']+)'", parked.stdout + parked.stderr)
     _apm(world, *shlex.split(hint)[1:], expect=0)
+    # A deliberate step, not a printed hint: the approval records consent, and this
+    # install deploys the now-approved hooks.
     installed = _apm(world, "install", "-g", str(producer), expect=0)
     bundled_world, bundle = _world(tmp_path / "bundle", apm_binary_path, target)
     bundled = _install(bundled_world, bundle, [])
@@ -384,6 +386,7 @@ def test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_regis
         for hint in hints:
             world.apm(project, *shlex.split(hint)[1:], expect=0)
         if hints:
+            # A deliberate step, not a printed hint: once approved, the install deploys.
             first = world.apm(project, "install", source, "--target", target, expect=0)
         assert first.returncode == 0, evidence(first)
         from apm_cli.factory import ClientFactory
