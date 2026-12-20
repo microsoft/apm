@@ -268,7 +268,7 @@ def github_policy_origin(host: str, port: int | None) -> str:
 
     name = host.lower()
     if port in (None, 443) or name == "github.com" or name.endswith(".ghe.com"):
-        return host
+        return url_authority(host) if ":" in host else host  # IPv6 stays bracketed
     return url_authority(host, port)
 
 
@@ -341,14 +341,31 @@ def github_policy_repo(repo_ref: str) -> tuple[str, int | None, str, str] | None
     return origin.hostname, port, parts[1], "/".join(parts[2:])
 
 
+def _extends_ref_origin(ref: str) -> tuple[str, int | None] | None:
+    """``(host, port)`` an ``extends:`` ref names in its first segment, else ``None``.
+
+    GitHub-family ``host[:port]/owner/repo`` and Azure DevOps
+    ``host[:port]/org/project/repo`` share the authority form.
+    """
+    try:
+        origin = urlparse(f"//{ref.split('/', 1)[0]}")
+        port = origin.port
+    except ValueError:
+        return None
+    if not origin.hostname or port == 0:
+        return None
+    return origin.hostname, port
+
+
 def extends_origin_crossed(leaf_host: str, leaf_port: int | None, ref: str) -> str | None:
-    """The refusal for a GitHub-family ``host[:port]/owner/repo`` extends ref naming the
-    leaf's host on another port (#7236), else ``None``; the host pin judges other hosts."""
-    if is_azure_devops_hostname(leaf_host) or is_gitlab_hostname(leaf_host):
+    """The refusal for a GitHub-family or Azure DevOps ``extends:`` ref naming the leaf's
+    host on another port (#7236), else ``None``; the host pin judges other hosts, and a
+    shorthand parent inherits the leaf's origin."""
+    if is_gitlab_hostname(leaf_host):
         return None
     if ref.startswith(("http://", "https://")) or ref.count("/") < 2:
         return None
-    parsed = github_policy_repo(ref)
+    parsed = _extends_ref_origin(ref)
     if parsed is None or parsed[0] != leaf_host.lower():
         return None
     named = github_policy_origin(parsed[0], parsed[1])

@@ -58,7 +58,7 @@ class HostProviderDescriptor:
         parsed = urllib.parse.urlsplit(base)
         if parsed.hostname != host.lower() or parsed.port is not None:
             return base
-        netloc = f"{parsed.hostname}:{port}"
+        netloc = url_authority(parsed.hostname, port)
         return urllib.parse.urlunsplit(
             (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
         )
@@ -77,7 +77,7 @@ def _ado_api(host: str) -> str:
 
 
 def _api_v3(host: str) -> str:
-    return f"https://{host}/api/v3"
+    return f"https://{url_authority(host)}/api/v3"  # an IPv6 host stays bracketed
 
 
 def bare_host(host: str) -> str:
