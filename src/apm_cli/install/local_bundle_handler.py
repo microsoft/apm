@@ -274,6 +274,7 @@ def install_local_bundle(  # noqa: PLR0913
                 LSPIntegrator.supported_target_runtimes(target_names), bundle=True
             )
 
+        _refuse_bundle_owner_conflicts(bundle_info, bundle_mcp_deps, bundle_lsp_deps, global_)
         deploy = functools.partial(
             integrate_local_bundle,
             bundle_info,
@@ -471,6 +472,23 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _refuse_bundle_owner_conflicts(bundle_info, mcp_deps, lsp_deps, user_scope: bool) -> None:
+    """Refuse server names another owner holds before the bundle writes anything (#7232)."""
+    if bundle_info.source_dir is None or not (mcp_deps or lsp_deps):
+        return
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.lsp.integration import refuse_bundle_lsp_owner_conflicts
+    from apm_cli.install.mcp.ownership import refuse_mcp_owner_conflicts
+    from apm_cli.integration.mcp_config_view import bundle_mcp_owner_token
+    from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+    lockfile = LockFile.read(get_lockfile_path(_bundle_lock_root(user_scope))) or LockFile()
+    owner = _bundle_owner_key(bundle_info)
+    names = MCPIntegrator.get_server_names(list(mcp_deps))
+    refuse_mcp_owner_conflicts(lockfile, names, bundle_mcp_owner_token(owner))
+    refuse_bundle_lsp_owner_conflicts(lockfile, lsp_deps, owner)
 
 
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
