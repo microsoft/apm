@@ -527,3 +527,28 @@ def test_a_native_dry_run_reports_the_link_refusal_the_install_reports(
     again = _native(world, cwd, flags, bundle)
     assert again.returncode == 0, _said(again)
     assert _native_state(world) == settled
+
+
+def test_an_outside_home_codex_home_is_treated_alike_by_both_routes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g --target codex with CODEX_HOME outside HOME: the native route and the loose
+    (local-bundle) route decide that home alike, dry run and install agreeing, and write
+    the same files into it (#7186; the admitted relocated root of #7229)."""
+    outcomes = []
+    for route in ("native", "loose"):
+        world, bundle, _root, cwd, flags = _native_world(tmp_path / route, apm_binary_path, "user")
+        profile = world.home.parent / "codex-profile"
+        profile.mkdir()
+        world.env["CODEX_HOME"] = str(profile)
+        alias = ("--as", "rh-pack") if route == "loose" else ()
+        args = ("install", *flags, "--target", "codex", *alias)
+        before = _native_state(world)
+        planned = world.apm(cwd, *args, "--dry-run", str(bundle))
+        assert _native_state(world) == before, _said(planned)
+        installed = world.apm(cwd, *args, str(bundle))
+        assert planned.returncode == installed.returncode, _said(planned) + _said(installed)
+        assert _failures(planned)[:1] == _failures(installed)[:1], _said(installed)
+        written = sorted(p.relative_to(profile).as_posix() for p in profile.rglob("*"))
+        outcomes.append((installed.returncode, written))
+    assert outcomes[0] == outcomes[1], outcomes

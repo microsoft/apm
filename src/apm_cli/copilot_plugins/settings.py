@@ -43,9 +43,9 @@ class RegistrationLedger:
 
 def copilot_home() -> Path:
     """Return the Copilot CLI configuration home, honoring ``COPILOT_HOME``."""
-    from apm_cli.integration.targets import resolve_user_root
+    from apm_cli.native_plugins.scopes import COPILOT, harness_user_root
 
-    return resolve_user_root("copilot")
+    return harness_user_root(COPILOT)
 
 
 def read_ledger(path: Path) -> RegistrationLedger:

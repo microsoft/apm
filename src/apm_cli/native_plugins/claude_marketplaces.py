@@ -53,10 +53,9 @@ class _Skip(Exception):
 
 
 def _claude_root() -> Path:
-    from apm_cli.integration.targets import resolve_user_root
-    from apm_cli.native_plugins.scopes import CLAUDE
+    from apm_cli.native_plugins.scopes import CLAUDE, harness_user_root
 
-    return resolve_user_root(CLAUDE)
+    return harness_user_root(CLAUDE)
 
 
 def known_marketplaces_path() -> Path:
