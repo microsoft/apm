@@ -50,10 +50,6 @@ class PathTraversalError(ValueError):
     """Raised when a computed path escapes its expected base directory."""
 
 
-class LinkRefusalError(PathTraversalError):
-    """A ``-g`` link refusal: printed as it is, never framed as a dependency failure."""
-
-
 # The -g link allowance lives in user_link_policy, shared with deletion (S113).
 _USER_LINK_ROOTS = USER_LINK_ROOTS
 
@@ -789,14 +785,14 @@ class PinnedDirs:
         allowed, key = _judged_link(candidate, roots)
         if not allowed or (key is None and _judged_region(candidate, roots)):
             # A judged link whose identity cannot be read is never followed (fail closed).
-            raise LinkRefusalError(_foreign_link_refusal(Path(candidate)))
+            raise LinkedDestinationError(_foreign_link_refusal(Path(candidate)))
         try:
             fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
         except OSError:
             return None
         if key is not None and not _opened_is(fd, key):
             os.close(fd)
-            raise LinkRefusalError(_foreign_link_refusal(Path(candidate)))
+            raise LinkedDestinationError(_foreign_link_refusal(Path(candidate)))
         return fd
 
     def _final_present(self, fd: int, text: str, name: str, roots: tuple[str, ...]) -> bool:
@@ -882,7 +878,7 @@ def _is_ancestor_or_self(candidate: str, directory: str) -> bool:
 def _refuse_unjudged_link(text: str, roots: tuple[str, ...]) -> None:
     """The walk's verdict on the link at *text*: raise unless followed or user owned."""
     if not _judged_link(text, roots)[0]:
-        raise LinkRefusalError(_foreign_link_refusal(Path(text)))
+        raise LinkedDestinationError(_foreign_link_refusal(Path(text)))
 
 
 def _judged_link(text: str, roots: tuple[str, ...]) -> tuple[bool, tuple | None]:
@@ -962,7 +958,7 @@ def refuse_foreign_user_link(path: Path) -> None:
     """Raise :class:`PathTraversalError` naming ``link -> target`` for :func:`foreign_user_link`."""
     link = foreign_user_link(path)
     if link is not None:
-        raise LinkRefusalError(_foreign_link_refusal(link))
+        raise LinkedDestinationError(_foreign_link_refusal(link))
 
 
 def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
@@ -1376,6 +1372,10 @@ class SymlinkedDeployError(PathTraversalError):
     def __init__(self, link: str, root: Path | None = None) -> None:
         super().__init__(symlinked_deploy_refusal(link, root))
         self.link = link
+
+
+class LinkedDestinationError(PathTraversalError):
+    """A deploy destination is itself a link; the message names it and its target."""
 
 
 def decode_url_path_segments(
