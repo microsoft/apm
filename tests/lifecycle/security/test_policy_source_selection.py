@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apm_cli.policy._policy_http import POLICY_FETCH_TIMEOUT
 from tests.lifecycle import driver, oracles
 from tests.lifecycle.security.test_policy_outcomes import _replay
 from tests.lifecycle.world import World, routes, use_policy
@@ -908,8 +909,8 @@ def test_an_unreachable_org_host_keeps_the_local_policy_verdict(
     lifecycle_world: World, op: str, mode: str
 ) -> None:
     """#7192: ``install``/``update --policy <local chain>`` with the org host refusing
-    or never answering makes one discovery attempt, within one policy fetch timeout
-    (10 s) twice over plus slack, and keeps the same deny verdict."""
+    or never answering makes one discovery attempt, within twice the policy fetch
+    timeout plus slack, and keeps the same deny verdict."""
     world = lifecycle_world
     _prepare(world, op)
     child = _local_chain(world)
@@ -926,7 +927,7 @@ def test_an_unreachable_org_host_keeps_the_local_policy_verdict(
     assert result.returncode == 1, output
     assert "denied by pattern" in output, output
     assert proxy.connections <= 1, proxy.connections
-    assert elapsed < 2 * 10 + 5, elapsed
+    assert elapsed < 2 * POLICY_FETCH_TIMEOUT + 5, elapsed
 
 
 def test_a_local_policy_never_relaxes_the_org_policy(lifecycle_world: World) -> None:
