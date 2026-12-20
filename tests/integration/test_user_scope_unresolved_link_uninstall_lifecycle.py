@@ -104,7 +104,7 @@ def test_uninstall_g_refuses_a_hooks_link_that_resolves_nowhere(
     why = "it is a symlink loop" if kind == "loop" else "its target does not exist"
     assert refused.returncode == 1, said
     assert (
-        f"Refusing to remove through the link .copilot/hooks -> {os.readlink(link)}: it "
+        f"Refusing to remove through the link {link} -> {os.readlink(link)}: it "
         f"resolves nowhere ({why}). Point it at the directory it named when APM installed "
         "through it, then retry. No APM writes were made." in said
     ), said
@@ -210,3 +210,53 @@ def test_uninstall_g_refuses_an_unresolved_hooks_link_under_a_relocated_root(
     assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
     assert [p for p in folder.rglob("*") if p.is_file()] == [], removed_said
     assert "nb-hooked" not in lock.read_text(encoding="utf-8"), removed_said
+
+
+@pytest.mark.parametrize("via", ["path", "name"])
+@pytest.mark.parametrize(
+    ("target", "variable"),
+    [("copilot", None), ("copilot", "COPILOT_HOME"), ("claude", "CLAUDE_CONFIG_DIR")],
+    ids=["copilot-default", "copilot-relocated", "claude-relocated"],
+)
+def test_uninstall_g_names_an_unsearchable_hooks_root_as_itself(
+    tmp_path: Path, apm_binary_path: Path, target: str, variable: str | None, via: str
+) -> None:
+    """The folder holding the hooks link loses search permission after install -g: the
+    uninstall refuses before any change, naming the link and the permission error, never
+    "not installed" (the lock still names the bundle) nor a raw errno line."""
+    if os.geteuid() == 0:
+        pytest.skip("root searches any folder")
+    world, bundle = _world(tmp_path, apm_binary_path, target)
+    home = world.isolated.home
+    if variable is None:
+        root = home / f".{target}"
+    else:
+        root = tmp_path / "relocated" / target
+        world.env[variable] = str(root)
+    root.mkdir(parents=True)
+    folder = home / "dotfiles" / "hooks"
+    folder.mkdir(parents=True)
+    link = root / "hooks"
+    os.symlink(folder, link, target_is_directory=True)
+    world.apm("install", "-g", str(bundle), cwd=home)
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    before = _state(home, root)
+    root.chmod(0)
+    try:
+        refused = world.apm(
+            "uninstall", "-g", str(bundle) if via == "path" else "nb-hooked", cwd=home, expect=None
+        )
+    finally:
+        root.chmod(0o755)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, said
+    assert (
+        f"Refusing to remove through the link {link}: it cannot be followed (EACCES: "
+        "Permission denied). Make its target reachable, then retry. No APM writes were made."
+        in said
+    ), said
+    assert "is not installed" not in said and "[Errno" not in said, said
+    assert _REMOVED not in said, said
+    assert _state(home, root) == before
+    assert "nb-hooked" in lock.read_text(encoding="utf-8")

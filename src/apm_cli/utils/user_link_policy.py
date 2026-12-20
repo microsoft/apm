@@ -75,8 +75,7 @@ def unresolved_link_refusal(link: os.PathLike[str] | str) -> str | None:
         code = exc.errno
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    text, home = os.path.abspath(link), os.path.abspath(os.path.expanduser("~"))
-    name = os.path.relpath(text, home) if text.startswith(home + os.sep) else text
+    name = os.path.abspath(link)  # one shape at every root, default or relocated
     try:
         shown = printable_ascii_text(f"{name} -> {os.readlink(link)}")
     except OSError:

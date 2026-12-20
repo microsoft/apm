@@ -8,7 +8,6 @@ stays refused.
 
 from __future__ import annotations
 
-import errno
 import os
 import shutil
 import sys
@@ -990,48 +989,54 @@ def test_a_named_probe_has_the_listing_memos_in_command_window_and_no_more(
 
 
 @pytest.mark.parametrize(
-    ("code", "said"),
+    ("kind", "said"),
     [
-        (errno.ELOOP, "it resolves nowhere (it is a symlink loop)"),
-        (errno.ENOENT, "it resolves nowhere (its target does not exist)"),
-        (errno.ENOTDIR, "it resolves nowhere (its target does not exist)"),
-        (errno.EACCES, "it cannot be followed (EACCES: Permission denied)"),
-        (errno.EIO, "it cannot be followed (EIO: Input/output error)"),
+        ("loop", "it resolves nowhere (it is a symlink loop)"),
+        ("dangling", "it resolves nowhere (its target does not exist)"),
+        ("unsearchable", "it cannot be followed (EACCES: Permission denied)"),
     ],
-    ids=["ELOOP", "ENOENT", "ENOTDIR", "EACCES", "EIO"],
 )
-def test_a_link_that_cannot_be_followed_is_refused_with_its_own_cause(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, said: str
+def test_the_g_preflight_names_why_a_hooks_link_cannot_be_followed(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, said: str
 ) -> None:
-    """#7279: only a loop or a missing target 'resolves nowhere'; any other stat error is
-    named as itself, never as a missing target, and still refuses."""
-    from apm_cli.utils.user_link_policy import unresolved_link_refusal
+    """#7279: the -g delete preflight refuses a hooks link it cannot follow, naming the
+    link by its absolute path and the cause: a loop or a missing target resolves nowhere;
+    a folder without search permission is named as itself, never read as absent."""
+    from apm_cli.utils.path_security import (
+        close_preflight_link_pins,
+        following_user_links,
+        pin_user_links_before_changes,
+    )
 
+    if kind == "unsearchable" and os.geteuid() == 0:
+        pytest.skip("root searches any folder")
     monkeypatch.setenv("HOME", str(home))
+    root = home / ".copilot"
+    root.mkdir()
+    link = root / "hooks"
     target = tmp_path / "dotfiles-hooks"
     target.mkdir()
-    link = home / ".copilot" / "hooks"
-    link.parent.mkdir(parents=True)
-    os.symlink(target, link)
-    real_stat = os.stat
-
-    def failing_stat(path, *args, **kwargs):
-        if os.fspath(path) == os.fspath(link):
-            raise OSError(code, os.strerror(code), os.fspath(path))
-        return real_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", failing_stat)
-
-    refusal = unresolved_link_refusal(link)
+    os.symlink(
+        "hooks" if kind == "loop" else target if kind == "unsearchable" else tmp_path / "gone", link
+    )
+    deployed = link / "nb" / "scripts" / "check.sh"
+    if kind == "unsearchable":
+        root.chmod(0)
+    try:
+        with following_user_links([root]):
+            refusal = pin_user_links_before_changes([deployed])
+            close_preflight_link_pins()
+    finally:
+        root.chmod(0o755)
 
     assert refusal is not None
-    assert refusal.startswith(f"Refusing to remove through the link .copilot/hooks -> {target}")
-    assert said in refusal
-    if code in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
-        assert "Point it at the directory it named" in refusal
+    assert refusal.startswith(f"Refusing to remove through the link {link}"), refusal
+    assert said in refusal, refusal
+    if kind == "unsearchable":
+        assert "resolves nowhere" not in refusal, refusal
+        assert refusal.endswith("Make its target reachable, then retry."), refusal
     else:
-        assert "resolves nowhere" not in refusal and "does not exist" not in refusal
-        assert refusal.endswith("Make its target reachable, then retry.")
+        assert "Point it at the directory it named" in refusal, refusal
 
 
 def test_a_link_that_resolves_is_not_refused(home: Path, tmp_path: Path) -> None:

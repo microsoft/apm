@@ -203,6 +203,7 @@ def select_local_bundles(
             logger.error(f"Local bundle hooks could not be located: {bundle_scope}")
             sys.exit(1)
         return [], None
+    _refuse_unreachable_user_links(bundle_scope, scope, logger)
     installed = _installed_slugs(bundle_scope) if names else set()
     slugs = [name for name in names if name in installed]
     for package in bundle_paths:
@@ -312,23 +313,32 @@ def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) 
     return list(dict.fromkeys(lines))
 
 
-def _refuse_unreachable_user_links(
-    bundle_scope: _BundleScope, slugs: list[str], scope: Any, logger: Any
-) -> None:
-    """At -g, judge every link on the bundle's recorded hook paths before any change (#7279).
+def _refuse_unreachable_user_links(bundle_scope: _BundleScope, scope: Any, logger: Any) -> None:
+    """At -g, judge every link on the local bundles' recorded paths before any change (#7279).
 
-    The same preflight a package uninstall runs (``pin_user_links_before_changes``): a
-    user-owned link is pinned, so the removal goes through it; a link that resolves
-    nowhere, or that is not the user's, refuses here, naming it, with nothing changed.
+    The same preflight a package uninstall runs (``pin_user_links_before_changes``), on
+    every path the lockfile records for a local bundle, resolved as the removal resolves
+    it (a relocated ``CLAUDE_CONFIG_DIR``, ``COPILOT_HOME`` or ``CODEX_HOME`` included):
+    a user-owned link is pinned, so the removal goes through it; a link that resolves
+    nowhere, cannot be followed, or is not the user's refuses here, naming it, with
+    nothing changed. It runs before a bundle is selected, so an unreadable root never
+    reads as a bundle that is not installed.
     """
     from ...core.scope import is_user_scope
-    from ...install.local_bundle_hook_trust import _relative_value
+    from ...install.local_bundle_hook_trust import _relative_value, _script_path
+    from ...install.local_bundle_hook_trust import local_bundle_paths as recorded_paths
     from ...utils.path_security import pin_user_links_before_changes
 
-    if not slugs or not is_user_scope(scope):
+    if not is_user_scope(scope):
         return
-    root, owned = bundle_scope.root, _owned(bundle_scope)
-    paths = [root / _relative_value(value, root) for slug in slugs for value in owned[slug]]
+    root, targets = bundle_scope.root, bundle_scope.targets
+    paths = []
+    for value in recorded_paths(bundle_scope.lock_dir):
+        try:
+            found = _script_path(root, value, targets)
+        except OSError:
+            found = None
+        paths.append(found[0] if found else root / _relative_value(value, root))
     if refusal := pin_user_links_before_changes(paths):
         logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")
         sys.exit(1)
@@ -417,7 +427,6 @@ def uninstall_local_bundles(
             )
         sys.exit(1)
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
-    _refuse_unreachable_user_links(bundle_scope, [s for s in slugs if s in deployed], scope, logger)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
     from ...core.scope import is_user_scope
 

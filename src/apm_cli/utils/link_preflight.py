@@ -68,6 +68,8 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
                 # directory, so an unrelated entry there changes nothing (#5838).
                 linked = _named_link(text)
             if linked is None:
+                if refusal := _unprobed_refusal(text):
+                    return refusal  # unreadable, not missing: never read as absent (#7279)
                 break  # missing: nothing below it to remove through
             if not linked or (pins is not None and text in pins):
                 continue
@@ -104,3 +106,19 @@ def close_preflight_link_pins() -> None:
     while _PREFLIGHT_FDS:
         with contextlib.suppress(OSError):
             os.close(_PREFLIGHT_FDS.pop())
+
+
+def _unprobed_refusal(text: str) -> str | None:
+    """The refusal for a path component the walk could not probe, or ``None`` when it is
+    missing: a folder without search permission must not read as an absent one."""
+    import errno
+
+    from .user_link_policy import unresolved_link_refusal
+
+    try:
+        os.lstat(text)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            return None
+        return unresolved_link_refusal(text)
+    return None
