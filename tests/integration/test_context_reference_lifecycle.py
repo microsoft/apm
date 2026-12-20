@@ -749,3 +749,89 @@ def test_single_agents_warns_for_a_bare_suffixed_link_it_leaves_as_written(
     text = re.sub(r"Build ID: [0-9a-f]+", "Build ID: ID", text)
     text = re.sub(r"APM Version: [^ ]+", "APM Version: VERSION", text)
     assert text == _BARE_SUFFIXED_AGENTS, repr(text)
+
+
+_SUFFIXES = ("#intro", "?plain=1", "?plain=1#intro")
+
+
+def _said(result: CommandResult) -> list[str]:
+    return [ln.strip() for ln in (result.stdout + result.stderr).splitlines()]
+
+
+def _suffixed_rules(label: str) -> str:
+    links = ", ".join(f"[s{i}](../context/arch.context.md{s})" for i, s in enumerate(_SUFFIXES))
+    return (
+        f"{label} rules: {links}; [readme](../../README.md#top) and "
+        "[gone](../context/missing.context.md#intro).\n"
+    )
+
+
+# (compile flags, the instruction's applyTo or None for a global one, output file)
+_SUFFIXED_OUTPUTS = [
+    ((), "**", "AGENTS.md"),
+    (("--single-agents",), "**", "AGENTS.md"),
+    (("--single-agents", "-o", "docs/AGENTS.md"), "**", "docs/AGENTS.md"),
+    # A global instruction also renders into copilot-instructions.md (dedup off: install
+    # deployed it to .github/instructions/ too).
+    (("--no-dedup",), None, ".github/copilot-instructions.md"),
+    (("--single-agents", "--no-dedup"), None, ".github/copilot-instructions.md"),
+]
+_SUFFIXED_IDS = [
+    "agents",
+    "single-agents",
+    "single-agents-output",
+    "copilot-global",
+    "single-agents-copilot-global",
+]
+
+
+@pytest.mark.parametrize(("flags", "applies", "output"), _SUFFIXED_OUTPUTS, ids=_SUFFIXED_IDS)
+def test_a_suffixed_relative_context_link_resolves_from_each_output_file(
+    tmp_path: Path, apm_binary_path: Path, flags: tuple, applies: str | None, output: str
+) -> None:
+    """#7219: an instruction's ``../context/arch.context.md#intro`` (or ``?query``) link is
+    written relative to every file compile generates, project and dependency alike, and
+    keeps its suffix; a non-context link and a missing path stay as written, and a second
+    compile changes no byte."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    head = f"---\napplyTo: '{applies}'\n---\n" if applies else "---\ndescription: rules\n---\n"
+    packages.add_instruction(project, "local-rules", head + _suffixed_rules("Local"))
+    _context(project, "arch", "# Local architecture\n\n## intro\n")
+    shared = packages.create("shared")
+    packages.add_instruction(shared, "shared-rules", head + _suffixed_rules("Shared"))
+    _context(shared, "arch", "# Shared architecture\n\n## intro\n")
+    packages.add_relative_dependency(project, shared)
+    installed = runner.run(("install",), cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    result = runner.run(("compile", *flags), cwd=project.root, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    missing = sorted(ln.split(": ", 1)[1] for ln in _said(result) if "not found" in ln)
+    # Validation agrees with the rewrite: only the two unresolvable paths are named.
+    assert missing == sorted(
+        f"Referenced file not found: {path} (in link '{name}')"
+        for path, name in (("../../README.md", "readme"), ("../context/missing.context.md", "gone"))
+        for _ in ("Local", "Shared")
+    ), missing
+    compiled = project.root / output
+    text = compiled.read_text(encoding="utf-8")
+    for label, expected in (
+        ("Local", "/consumer/.apm/context/arch.context.md"),
+        ("Shared", "/shared/.apm/context/arch.context.md"),
+    ):
+        line = next(ln for ln in text.splitlines() if ln.startswith(f"{label} rules: "))
+        for i, suffix in enumerate(_SUFFIXES):
+            found = re.findall(rf"\[s{i}\]\(([^)]*)\)", line)
+            assert len(found) == 1 and found[0].endswith(suffix), (label, suffix, line)
+            target = (compiled.parent / found[0].removesuffix(suffix)).resolve()
+            assert target.is_file(), (label, suffix, found[0], text)
+            assert target.is_relative_to(project.root.resolve()), (label, found[0])
+            assert target.as_posix().endswith(expected), (label, suffix, found[0], text)
+        assert "[readme](../../README.md#top)" in line, line
+        assert "[gone](../context/missing.context.md#intro)" in line, line
+    again = runner.run(("compile", *flags), cwd=project.root, env=env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert compiled.read_text(encoding="utf-8") == text

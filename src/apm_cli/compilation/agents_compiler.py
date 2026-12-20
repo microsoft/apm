@@ -1421,11 +1421,15 @@ class AgentsCompiler:
         # Links resolve while the template data is built, per instruction (#6035).
         return generate_agents_md_template(template_data, config.agents_md_mode)
 
-    def _instruction_link_inliner(self, primitives: PrimitiveCollection, config: CompilationConfig):
-        """Per-instruction single-file link resolution (#6035), or ``None``."""
+    def _instruction_link_inliner(
+        self, primitives: PrimitiveCollection, config: CompilationConfig, output_dir: Path
+    ):
+        """Single-file link resolution (#6035) for a file in *output_dir* (#7219)."""
         if not config.resolve_links:
             return None
-        return instruction_link_inliner(self.source_dir, primitives, self.warnings, self.base_dir)
+        return instruction_link_inliner(
+            self.source_dir, primitives, self.warnings, self.base_dir, output_dir
+        )
 
     def _generate_template_data(
         self, primitives: PrimitiveCollection, config: CompilationConfig
@@ -1445,7 +1449,9 @@ class AgentsCompiler:
         instructions_content = build_conditional_sections(
             primitives.instructions,
             source_dir=self.source_dir,
-            resolve_links=self._instruction_link_inliner(primitives, config),
+            resolve_links=self._instruction_link_inliner(
+                primitives, config, (self.base_dir / config.output_path).parent
+            ),
         )
 
         # Metadata (version only; timestamp intentionally omitted for determinism)
@@ -1627,7 +1633,9 @@ class AgentsCompiler:
     ) -> str:
         """Generate root Copilot instructions content from global instruction primitives."""
         inline = self._instruction_link_inliner(
-            primitives if primitives is not None else PrimitiveCollection(), config
+            primitives if primitives is not None else PrimitiveCollection(),
+            config,
+            self.base_dir / ".github",
         )
         # Functional marker and Build ID are always present (injection/drift/cleanup coupling).
         sections = [
