@@ -1,0 +1,20 @@
+{
+  "issue": 7192,
+  "pr": 7216,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci --policy <file> replaces org policy discovery, but when a dependency declared an MCP server its MCP and executable trust readers (mcp_config_view -> security/trust.McpAdmission.for_project -> outcome_routing.classify_project_policy) discovered the org policy from the git remote anyway: with a local policy chain and no network, one audit run opened 8 (lifecycle world) to 12 connections. The command now binds its --policy as a process-scoped replacing selection in policy/explicit_source.py (replacing_policy_scope); discover_policy_with_chain (with_replacing_selection) gives it to every discovery that names no source, so the trust readers apply the same policy as the checks, as they already did for APM_POLICY_SOURCE. install/update --policy are unchanged: a local file still combines with the discovered org policy.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_policy_source_selection.py::test_a_local_policy_chain_bounds_the_policy_network_contacts",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_audit_policy_judges_like_the_selected_source_whatever_the_org_says",
+    "tests/unit/policy/test_explicit_policy_source.py::test_an_audit_policy_reaches_every_reader_and_ends_with_its_command"
+  ],
+  "why_missed": "The #5547 and #7087 cells checked that APM_POLICY_SOURCE sends no policy request to the git host, but the --policy cells assumed audit --policy behaved the same and did not assert the git-host egress; no cell combined audit --ci --policy with an installed dependency that declares an MCP server, the only state in which the trust readers discover.",
+  "negative_control": "On 970ee2ed [audit-policy-flag-ssh] and [audit-policy-flag-github] count 8 connections at the dead proxy and fail, while the env and install/update --policy controls pass; the discovery route counts at least 1 on both. Mutation: drop @with_replacing_selection from discover_policy_with_chain -> the audit-policy-flag cells count 8 again."
+}

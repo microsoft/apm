@@ -34,6 +34,10 @@ _OWNERS = {
 }
 _PREFLIGHT_CALL = "_refuse_bundle_owner_conflicts(bundle_info,"
 _DEPLOY_STEP = "deploy = functools.partial("
+_DELEGATIONS = (
+    "refuse_mcp_owner_conflicts(lockfile, names,",
+    "refuse_bundle_lsp_owner_conflicts(lockfile, lsp_deps,",
+)
 
 
 def check_bundle_server_name_owner(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -72,6 +76,16 @@ def _preflight_findings(provider: FactsProvider) -> list[Violation]:
     if failures:
         return list(failures)
     lines = _lines(facts)
+    missing = [needle for needle in _DELEGATIONS if not _present(facts, needle)]
+    if missing:
+        return [
+            _summary(
+                GUARD,
+                HANDLER,
+                "_refuse_bundle_owner_conflicts must refuse through both server name owners; "
+                f"missing {missing}",
+            )
+        ]
     call = next((n for n, line in enumerate(lines) if _PREFLIGHT_CALL in line), None)
     deploy = next((n for n, line in enumerate(lines) if _DEPLOY_STEP in line), None)
     if call is None or deploy is None or call > deploy:
