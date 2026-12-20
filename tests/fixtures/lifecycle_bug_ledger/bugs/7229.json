@@ -20,6 +20,7 @@
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_different_hook_file_at_the_same_path_stays_the_users",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_hook_file_left_by_an_earlier_refused_install_is_taken_over",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_left_hook_file_with_another_link_to_it_stays_the_users",
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_matching_hook_file_under_the_default_copilot_root_stays_as_before",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_project_hook_file_matching_a_dependency_stays_a_collision",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_relative_copilot_home_refuses_and_changes_nothing",
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_a_relocated_copilot_home_installs_like_the_default_root_for_the_same_layout",

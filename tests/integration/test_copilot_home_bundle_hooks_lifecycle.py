@@ -521,3 +521,26 @@ def test_a_project_hook_file_matching_a_dependency_stays_a_collision(
     assert ".github/hooks/hookpkg-hooks.json" not in (project / "apm.lock.yaml").read_text()
     world.apm(project, "uninstall", str(producer))
     assert hook_file.read_bytes() == rendered
+
+
+def test_a_matching_hook_file_under_the_default_copilot_root_stays_as_before(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """With COPILOT_HOME unset the default ~/.copilot root keeps main's collision handling."""
+    world, bundle = _user_world(tmp_path, apm_binary_path)
+    world.env.pop("COPILOT_HOME", None)
+    copilot = world.isolated.home / ".copilot"
+    # The exact bytes this install writes there, left behind with no record.
+    _apm(world, "install", "-g", str(bundle), expect=0)
+    left = (copilot / _HOOK_FILE).read_bytes()
+    _apm(world, "uninstall", "-g", "hookpkg", expect=0)
+    write(copilot / _HOOK_FILE, left.decode())
+
+    installed = _apm(world, "install", "-g", str(bundle), "--verbose", expect=0)
+
+    text = output(installed)
+    assert "Adopted" not in text, text
+    assert "hookpkg-hooks.json -- local file exists (not managed by APM)" in text, text
+    assert (copilot / _HOOK_FILE).read_bytes() == left
+    claims = _lock(world).get("local_deployed_files") or []
+    assert not [c for c in claims if "hookpkg-hooks.json" in c], claims
