@@ -1592,4 +1592,101 @@ def test_a_declared_bundle_leaves_the_uninstall_walk_complete(
     assert not (world.project / ".github/instructions/p-doc.instructions.md").exists()
     assert "_local/p-doc" not in _rows(world)
     world.apm("install", "--frozen")
+
+
+def _doc_world(tmp_path: Path, apm_binary_path: Path) -> ReplayWorld:
+    """Local p and p2 both declare ../c; doc ships one instruction (#7241)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "c", "c")
+    _skill_package(vendor / "p", "p", ("../c",))
+    _skill_package(vendor / "p2", "p2", ("../c",))
+    write(vendor / "doc/apm.yml", "name: doc\nversion: 1.0.0\n")
+    write(vendor / "doc/.apm/instructions/doc.instructions.md", "---\napplyTo: '**'\n---\nDoc.\n")
+    _manifest(world, ["./vendor/p", "./vendor/p2", "./vendor/doc"], [])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    return world
+
+
+def _strand_the_child_row(world: ReplayWorld, trigger: str) -> None:
+    """Leave c's lock row naming a parent the lock no longer holds."""
+    if trigger == "recorded-parent-edited":
+        lock = world.project / "apm.lock.yaml"
+        text = lock.read_text(encoding="utf-8")
+        stale = text.replace("resolved_by: _local/p\n", "resolved_by: _local/zz\n")
+        stale = stale.replace("resolved_by: _local/p2\n", "resolved_by: _local/zz\n")
+        assert stale != text
+        lock.write_text(stale, encoding="utf-8")
+        return
+    # An archive declared in apm.yml leaves the offline walk incomplete, so the
+    # uninstall of p keeps c's row as it was instead of re-anchoring it to p2.
+    import zipfile
+
+    archive = world.project / "vendor/bundle-1.0.0.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("plugin.json", '{"name": "bundle", "version": "1.0.0"}')
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"].append("./vendor/bundle-1.0.0.zip")
+    dump_yaml(manifest, world.project / "apm.yml")
+    world.apm("uninstall", "./vendor/p")
+    assert _rows(world)["_local/c"]["resolved_by"] == "_local/p", _rows(world)["_local/c"]
+
+
+@pytest.mark.parametrize("trigger", ["recorded-parent-edited", "unverifiable-declaration"])
+def test_an_uninstall_cleanup_cannot_prove_is_refused_before_anything_is_removed(
+    tmp_path: Path, apm_binary_path: Path, trigger: str
+) -> None:
+    """#7241: a refused uninstall leaves every byte as it was (I7).
+
+    A child row whose recorded parent left the lock has no resolvable source
+    folder, so cleanup cannot prove the removed package's deployed files lie
+    outside it. The uninstall is refused before the package directory or any
+    file goes, not after.
+    """
+    world = _doc_world(tmp_path, apm_binary_path)
+    _strand_the_child_row(world, trigger)
+    assert (world.project / "apm_modules/_local/doc/apm.yml").is_file()
+    before, receipts = tree_digest(world.project), _receipts(world)
+
+    refused = world.apm("uninstall", "./vendor/doc", expect=1)
+
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert "Lockfile entry ../c has no resolvable source folder" in output, output
+    assert "- .claude/rules/doc.md" in output, output
+    assert "Nothing was removed; apm.yml and apm.lock.yaml were not changed" in output, output
+    assert "Package directories may already have been removed" not in output, output
+    assert "Traceback" not in output, output
+    assert tree_digest(world.project) == before
+    assert _receipts(world) == receipts
+
+
+# main 970ee2ed's output for the clean removal, byte for byte (#7241 control).
+_CLEAN_DOC_UNINSTALL = (
+    "[>] Uninstalling 1 package...\n"
+    "[+] ./vendor/doc - found in apm.yml\n"
+    "[i] Removed ./vendor/doc from apm_modules/\n"
+    "[i] Cleaned 1 stale deployed file for ./vendor/doc:\n"
+    "  - .claude/rules/doc.md\n"
+    "[i] Removed ./vendor/doc from dependencies.apm in apm.yml\n"
+    "[*] Updated apm.yml\n"
+    "[*] Uninstall complete: removed 1 package\n",
+    "",
+)
+
+
+def test_an_uninstall_cleanup_can_prove_removes_the_package_as_before(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7241 control: with every file provably APM's, the output is main's, byte for byte."""
+    world = _doc_world(tmp_path, apm_binary_path)
+
+    removed = world.apm("uninstall", "./vendor/doc")
+
+    assert (removed.stdout, removed.stderr) == _CLEAN_DOC_UNINSTALL, (
+        removed.stdout,
+        removed.stderr,
+    )
+    assert not (world.project / "apm_modules/_local/doc").exists()
+    assert not (world.project / ".claude/rules/doc.md").exists()
     world.audit_clean()

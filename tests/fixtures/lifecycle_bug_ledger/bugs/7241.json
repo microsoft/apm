@@ -1,0 +1,20 @@
+{
+  "issue": 7241,
+  "pr": 7242,
+  "fixed_in": "Unreleased",
+  "summary": "When cleanup could not prove a deployed file lies outside a local source (a locked entry whose source folder cannot be located), apm uninstall removed the package directory and then refused, leaving the project partly changed. The same keep decision (integration/protected_sources._match) is now asked in the uninstall preflight (commands/uninstall/cli.py _refuse_unproven_cleanup via protected_sources.unproven_paths), so a refused uninstall changes nothing and says so.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_an_uninstall_cleanup_cannot_prove_is_refused_before_anything_is_removed",
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_an_uninstall_cleanup_can_prove_removes_the_package_as_before"
+  ],
+  "why_missed": "Every refused-uninstall cell refused in a preflight that already ran before removal (missing deployment evidence, unproven hook entries), so no cell drove a refusal that only the post-removal cleanup reaches and compared the whole tree, apm_modules included, before and after (law: a failed command preserves state).",
+  "negative_control": "On main 970ee2ed both trigger legs fail: apm_modules/_local/doc is removed, then rc 1 with 'Package directories may already have been removed'. The control passes on main and on the fix with byte-equal output. Removing the _refuse_unproven_cleanup call from _uninstall_evidence_preflight turns both legs red again."
+}

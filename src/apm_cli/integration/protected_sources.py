@@ -504,6 +504,22 @@ def release_sources(
     return remaining
 
 
+def unproven_paths(project_root: Path, rel_paths, user_scope: bool, diagnostics=None) -> list[str]:
+    """The paths :func:`release_sources` would keep as unproven, asked before a removal.
+
+    Cleanup keeps any path an unlocatable locked entry might own; a command that
+    would remove them refuses first, while nothing has changed (I7). The entry is
+    named once per command, as cleanup names it.
+    """
+    unresolved = _protected(project_root, user_scope)[2]
+    if not unresolved:
+        return []
+    unproven = [path for path in rel_paths if _match(project_root, path, user_scope) == "unproven"]
+    if unproven and diagnostics is not None:
+        _warn_unresolved(diagnostics, project_root, user_scope, unresolved)
+    return unproven
+
+
 def _warn_unresolved(diagnostics, project_root: Path, user_scope: bool, names) -> None:
     memo = invocation_memo("protected_sources")
     seen_key = ("warned", str(project_root), user_scope)
