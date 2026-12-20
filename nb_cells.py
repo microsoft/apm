@@ -804,11 +804,14 @@ def run_hints(binary, p, o, guards, tag):
     for h in printed_hints(o):
         argv = shlex.split(h)[1:]
         if argv and argv[0] in ("policy", "approve") and "explain" not in argv: pass
-        r, oh = run(binary, p, E, *argv)
+        r, oh = run(binary, p, E, *argv)  # VER hint rule: verbatim argv, nothing added
         g1 = {str(g): manifest(g) for g in guards}
         intact = g1 == g0
-        ok = ok and intact
-        notes.append(f"`{h}` rc={r} bundle sources intact={intact} {[l.strip()[:120] for l in oh.splitlines() if l.strip()][-1:]}")
+        # stated outcome: rc 0; an `uninstall <path>` hint leaves that path out of apm.yml
+        tgt = [x for x in argv[1:] if not x.startswith("-")] if argv[:1] == ["uninstall"] else []
+        reached = r == 0 and all(t not in (p / "apm.yml").read_text() for t in tgt)
+        ok = ok and intact and reached
+        notes.append(f"`{h}` rc={r} outcome reached={reached} bundle sources intact={intact} {[l.strip()[:120] for l in oh.splitlines() if l.strip()][-1:]}")
     say(f"    {tag} printed hints executed: {notes if notes else 'none printed'}")
     return ok, notes
 
