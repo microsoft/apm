@@ -1,0 +1,17 @@
+{
+  "issue": 7208,
+  "pr": 7213,
+  "fixed_in": "Unreleased",
+  "summary": "The docs said install rewrites a primitive's link so it still points at the file the author linked, and that a path relative to the instruction wins at compile. A context link by path (no #fragment or ?query) is resolved at install by UnifiedLinkResolver._resolve_to_actual_file, which asks the package's context registry by file name first, so when the package also registers a same-named .apm/context/ or .apm/memory/ file the deployed copy links that registered file; a consumer compile reads the deployed copy and follows it. The docs (write-primitives.md, primitive-types.md, apm-usage package-authoring.md) now state this exception; behaviour is unchanged and #7207 tracks changing it.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_context_reference_lifecycle.py::test_install_points_a_path_link_at_a_same_named_registered_context_file"
+  ],
+  "why_missed": "The #6035 and #7157 cells gave each package one context file per name, so the registry answer and the linked path were always the same file; no cell had a package link one file by path while registering another of the same name, and no cell read the deployed copy's link, so the docs sentence was never compared with what install wrote.",
+  "negative_control": "Mutation: _resolve_to_actual_file tries the linked path before the registry (the behaviour the old docs described) -> only test_install_points_a_path_link_at_a_same_named_registered_context_file[path] fails (the deployed link names standards/arch.context.md); [fragment] and [query] stay green because install never takes the registry for a link with a #fragment or ?query."
+}

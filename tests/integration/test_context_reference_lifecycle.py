@@ -568,6 +568,48 @@ def test_a_link_compile_resolves_is_never_reported_missing(
         assert len(ambiguous) == 1 and "first" in ambiguous[0] and "second" in ambiguous[0]
 
 
+@pytest.mark.parametrize("suffix", ["", "#intro", "?v=1"], ids=["path", "fragment", "query"])
+def test_install_points_a_path_link_at_a_same_named_registered_context_file(
+    tmp_path: Path, apm_binary_path: Path, suffix: str
+) -> None:
+    """#7208 (documented; #7207 tracks changing it): a dependency's instruction links
+    ``../../standards/arch.context.md`` and the package also registers
+    ``.apm/context/arch.context.md``. Install points the deployed copy's link at the
+    registered copy, and compile, which reads that deployed copy, follows it. A link
+    with a ``#fragment`` or ``?query`` keeps the file the author linked."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    shared = packages.create("shared")
+    packages.add_instruction(
+        shared,
+        "shared-rules",
+        f"---\napplyTo: '**'\n---\nShared rules: [arch](../../standards/arch.context.md{suffix}).\n",
+    )
+    _context(shared, "arch", "# Registered architecture\n")
+    (shared.root / "standards").mkdir()
+    (shared.root / "standards" / "arch.context.md").write_text("# Linked\n", encoding="ascii")
+    packages.add_relative_dependency(project, shared)
+    installed = runner.run(("install",), cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    compiled = runner.run(("compile", "--force-instructions"), cwd=project.root, env=env)
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+
+    expected = (
+        "/shared/.apm/context/arch.context.md"
+        if not suffix
+        else "/shared/standards/arch.context.md"
+    )
+    deployed = project.root / ".github" / "instructions" / "shared-rules.instructions.md"
+    link = _link(deployed.read_text(encoding="utf-8"), "Shared")
+    assert link.endswith(f"arch.context.md{suffix}"), link
+    assert _target(project.root, link.removesuffix(suffix), deployed).endswith(expected), link
+    if not suffix:
+        agents = project.root / "AGENTS.md"
+        link = _link(agents.read_text(encoding="utf-8"), "Shared")
+        assert _target(project.root, link, agents).endswith(expected), link
+
+
 _SUFFIXED_LINKS = (
     "Local rules: [arch](.apm/context/arch.context.md#intro), "
     "[q](.apm/context/arch.context.md?view=full) and [g](docs/guide.md#sec).\n"
