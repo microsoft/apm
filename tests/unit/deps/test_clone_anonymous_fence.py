@@ -22,7 +22,7 @@ from apm_cli.deps.clone_engine import CloneEngine
 from apm_cli.deps.transport_selection import ProtocolPreference, TransportSelector
 from apm_cli.models.dependency.reference import DependencyReference
 
-pytestmark = pytest.mark.component
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-git-transport-selection")]
 
 _PAT = "LifecycleAdoPatForThePortedRow"
 
@@ -51,15 +51,15 @@ def _host(url: str) -> MagicMock:
     return host
 
 
-def _clone(dep: DependencyReference, url: str, tmp_path: Path) -> tuple[MagicMock, MagicMock]:
-    host = _host(url)
+def _clone(dep: DependencyReference, url: str, tmp_path: Path) -> MagicMock:
+    """Clone through the real plan and the real auth chain; the Git action is the I/O
+    boundary, so its environment is what the request would carry."""
     action = MagicMock()
-    with (
-        patch.dict("os.environ", {"ADO_APM_PAT": _PAT}),
-        patch.object(AuthResolver, "try_with_fallback") as chain,
-    ):
-        CloneEngine(host).execute("org/proj/_git/repo", tmp_path, dep_ref=dep, clone_action=action)
-    return chain, action
+    with patch.dict("os.environ", {"ADO_APM_PAT": _PAT}):
+        CloneEngine(_host(url)).execute(
+            "org/proj/_git/repo", tmp_path / "target", dep_ref=dep, clone_action=action
+        )
+    return action
 
 
 @pytest.mark.parametrize("row", ["transport-unknown", "noted-ssh-origin"])
@@ -74,13 +74,12 @@ def test_an_ado_attempt_the_plan_marks_anonymous_never_enters_the_auth_chain(
     else:
         _fresh_ssh_origins.note_ssh_origin("dev.azure.com", 2222)
 
-    chain, action = _clone(dep, url, tmp_path)
+    action = _clone(dep, url, tmp_path)
 
-    chain.assert_not_called()
     action.assert_called_once()
     sent_url, env, _target = action.call_args.args
     assert sent_url == url
-    assert _PAT not in repr(env)
+    assert _PAT not in repr(env) and "authorization" not in repr(env).lower()
     assert "ADO_APM_PAT" not in env
     assert not any(Path(env["HOME"]).iterdir())  # the isolated, empty home: no netrc
 
@@ -88,8 +87,9 @@ def test_an_ado_attempt_the_plan_marks_anonymous_never_enters_the_auth_chain(
 def test_a_default_port_ado_attempt_still_authenticates(_fresh_ssh_origins, tmp_path: Path) -> None:
     url = "https://dev.azure.com/org/proj/_git/repo"
 
-    chain, action = _clone(DependencyReference.parse(url), url, tmp_path)
+    action = _clone(DependencyReference.parse(url), url, tmp_path)
 
-    chain.assert_called_once()
-    assert chain.call_args.kwargs["port"] is None
-    action.assert_not_called()  # the mocked chain runs no clone itself
+    action.assert_called_once()
+    _sent_url, env, _target = action.call_args.args
+    assert "authorization" in repr(env).lower() or _PAT in repr(env)
+    assert not (tmp_path / "target").exists()  # the mocked Git action wrote nothing
