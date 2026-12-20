@@ -1196,6 +1196,10 @@ class BaseIntegrator:
                 on_identical()
             # Already receipted with these bytes: unchanged, not an adoption (RA-007).
             if self.receipted_unchanged(target_path):
+                gate = self._overwrite_gate
+                if gate is not None and gate.session is not None:
+                    if gate.session.hands_over_loose_receipt(target_path, gate.owner):
+                        self.note_rendered_write(target_path)  # the package's now (#7273)
                 return True, False
             # A managed file already holding the final render is APM's bytes:
             # record the receipt the skipped rewrite would have (#4184, #3701).

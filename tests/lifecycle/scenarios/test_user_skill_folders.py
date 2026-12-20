@@ -160,7 +160,7 @@ def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
     the skill is written once and no overlap is named. Not yet approved, the bundle
     takes main's route: the loose copy is written and that real overlap is named
     once. Approved, the install loads the plugin, retires the loose copy as it
-    closes and names no overlap; a rerun changes no deployed file.
+    closes and names no overlap; a rerun changes no byte under HOME, ~/.apm included.
     """
     world = lifecycle_world
     use_policy(world, "allow")
@@ -185,8 +185,38 @@ def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
     assert again.returncode == 0, (again.stdout, again.stderr)
     assert _overlap_lines(again.stdout) == [], again.stdout
     rerun = before.snapshot("home").diff(_home(world).snapshot("home"))
-    deployed = {p for p in rerun.added | rerun.removed | rerun.changed if not p.startswith(".apm/")}
-    assert deployed == set(), (sorted(deployed), again.stdout)
+    changed = sorted(rerun.added | rerun.removed | rerun.changed)
+    assert changed == [], (changed, again.stdout)  # ~/.apm included (#7273)
+
+
+def test_an_ungated_user_bundle_install_converges_in_one_run(lifecycle_world: World) -> None:
+    """Control (gate off, also green before #7273): the first install -g loads the plugin.
+
+    No loose route runs first, so there is no handover: the rerun changes no byte
+    under HOME, ~/.apm included, and no run names a file kept for another local
+    bundle. It guards the plain path against the converge fix.
+    """
+    world = lifecycle_world
+    use_policy(world, "allow")
+    manifest = world.apm_home / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.pop("executables", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    bundle = world.packages["p-pack:bundle"].spec
+    targets = ("--target", "claude,cursor,opencode")
+
+    first = _install(world, bundle, *targets)
+
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    assert (world.home / _PACK_SHARED).is_file(), first.stdout
+    assert not (world.home / ".claude" / "skills" / "p-pack").exists(), first.stdout
+    before = _home(world)
+    again = _install(world, bundle, *targets)
+    assert again.returncode == 0, (again.stdout, again.stderr)
+    rerun = before.snapshot("home").diff(_home(world).snapshot("home"))
+    changed = sorted(rerun.added | rerun.removed | rerun.changed)
+    assert changed == [], (changed, again.stdout)
+    assert "another local bundle" not in first.stdout + again.stdout
 
 
 def test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy(
