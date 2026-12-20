@@ -363,3 +363,38 @@ def test_a_ported_row_no_manifest_declares_is_fetched_anonymously_with_one_notic
         f"Transport for {keys['g/c']} could not be recovered from {keys['g/b']}; "
         "fetching it anonymously.",
     ]
+
+
+def test_outdated_on_a_fresh_clone_keeps_a_ported_transitive_row_anonymous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7253 G3-b: ``apm outdated`` with no apm_modules records only the root manifest,
+    so a transitive row on port 2222 has no recovered scheme. Its listing plan sends
+    nothing configured over HTTPS, and one notice names it."""
+    from apm_cli.deps.transport_selection import TransportSelector
+
+    warnings: list[str] = []
+    monkeypatch.setattr("apm_cli.utils.console._rich_warning", lambda m, **_: warnings.append(m))
+    host = "outdated-fresh.example"
+    _write_manifest(tmp_path, "consumer", [f"https://{host}/g/a.git"])
+    lockfile = LockFile()
+    parent = LockedDependency(repo_url="g/a", host=host, resolved_commit=_SHA, depth=1)
+    child = LockedDependency(
+        repo_url="g/b",
+        host=host,
+        port=2222,
+        resolved_commit=_SHA,
+        depth=2,
+        resolved_by=parent.get_unique_key(),
+    )
+    lockfile.add_dependency(parent)
+    lockfile.add_dependency(child)
+
+    index = project_declared_transports(tmp_path, tmp_path / "apm_modules", lockfile)
+    replayed = _apply(index, child)
+
+    assert replayed.transport_unknown and replayed.explicit_scheme is None
+    attempts = TransportSelector().select(replayed, has_token=True).attempts
+    assert attempts and all(a.anonymous and not a.use_token for a in attempts)
+    assert len(warnings) == 1 and child.get_unique_key() in warnings[0], warnings
+    assert not _apply(index, parent).transport_unknown

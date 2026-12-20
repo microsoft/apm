@@ -7388,6 +7388,18 @@ POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-ssh-port-anonymous",
         rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="            if attempt.anonymous:\n                from ..core.auth_chain",
+        new=(
+            "            if attempt.use_token and dep_auth_ctx is not None:\n"
+            "                return host.auth_resolver.git_env_for_remote(dep_auth_ctx, attempt_url)\n"
+            "            if attempt.anonymous:\n                from ..core.auth_chain"
+        ),
+        intent="The clone builds the host's access env before it checks the anonymous mark.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
         path="src/apm_cli/deps/github_downloader_validation.py",
         old="    if is_ado and not anonymous_https:\n",
         new="    if is_ado:\n",

@@ -97,6 +97,14 @@ def _arm_sources(world: World, family: str) -> dict[str, str]:
     return configured
 
 
+def _used_ssh_port(calls: str, host: str) -> bool:
+    """The SSH calls name the declared port. Azure DevOps' SSH URL carries no port
+    until #7302 lands, so for it the calls only have to exist."""
+    if host == ADO_HOST:
+        return bool(calls.strip())
+    return f" -p {_SSH_PORT} " in f" {calls} "
+
+
 def _challenge_ssh_port(world: World, host: str) -> None:
     """HTTPS on HOST:2222 answers 401 with a Basic challenge, so any helper, netrc
     entry or sign-in that is not fenced would answer it (W2)."""
@@ -191,14 +199,37 @@ def test_a_fallback_retry_on_an_ssh_port_is_anonymous(
 
     output = _output(result)
     evidence = (_at_ssh_port(world, host), output)
+    assert _at_ssh_port(world, host), output  # the fallback did reach HOST:2222
     assert _reached(world, host, configured) == set(), evidence
     assert all(value not in output for value in configured.values()), output
     assert output.count("Protocol fallback:") <= 1, output
     refused = refused_log.read_text(encoding="ascii")
-    assert f" -p {_SSH_PORT} " in f" {refused} ", (refused, output)
+    assert _used_ssh_port(refused, host), (refused, output)
     assert not ssh_log.read_text(encoding="ascii").strip(), output
     if result.returncode != 0:
         assert _state(world) == before, output
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+def test_an_argument_fallback_to_an_open_ssh_port_sends_nothing_configured(
+    lifecycle_world: World, family: str
+) -> None:
+    """B3: ``apm install <ssh url> --allow-protocol-fallback`` with the key refused and
+    HOST:2222 answering HTTPS WITHOUT a challenge: nothing configured is sent
+    proactively on any request that reaches HOST:2222."""
+    world = lifecycle_world
+    host, _ = _FAMILIES[family]
+    _ado_ssh_world(world, _remote(family))
+    configured = _arm_sources(world, family)
+    refused_log = _refuse_ssh(world)
+    argv = _verb_argv(world, family, "argument")
+
+    result, _targets = _run(world, [*argv, "--allow-protocol-fallback", "--verbose"])
+
+    output = _output(result)
+    assert _reached(world, host, configured) == set(), (_at_ssh_port(world, host), output)
+    assert all(value not in output for value in configured.values()), output
+    assert refused_log.read_text(encoding="ascii").strip(), output
 
 
 @pytest.mark.parametrize("verb", ("install", "argument"))
@@ -270,7 +301,7 @@ def test_an_accepted_key_installs_over_ssh_alone(lifecycle_world: World, family:
     assert f"{host}:{_SSH_PORT}" not in targets, (targets, _at_ssh_port(world, host), output)
     assert _at_ssh_port(world, host) == [], output
     assert _reached(world, host, configured) == set(), output
-    assert f" -p {_SSH_PORT} " in f" {ssh_log.read_text(encoding='ascii')} ", output
+    assert _used_ssh_port(ssh_log.read_text(encoding="ascii"), host), output
 
 
 def test_an_accepted_key_virtual_subdirectory_installs_with_no_https_on_its_ssh_port(
@@ -345,7 +376,7 @@ def test_an_update_of_an_ado_ssh_dependency_sends_nothing_to_its_ssh_port(
     )
     assert _at_ssh_port(world, ADO_HOST) == [], output
     assert _reached(world, ADO_HOST, configured) == set(), output
-    assert f" -p {_SSH_PORT} " in f" {ssh_log.read_text(encoding='ascii')} ", output
+    assert _used_ssh_port(ssh_log.read_text(encoding="ascii"), ADO_HOST), output
 
 
 @pytest.mark.parametrize("verb", ("install", "update"))
@@ -353,9 +384,9 @@ def test_an_ado_ssh_virtual_path_fallback_sends_nothing_configured_to_its_ssh_po
     lifecycle_world: World, verb: str
 ) -> None:
     """C1: an Azure DevOps virtual path declared from ``ssh://HOST:2222``, key refused,
-    ``--allow-protocol-fallback`` given, HOST:2222 challenging with 401. Validation's
-    ls-remote fallback takes the SSH route, then anonymous HTTPS: no environment value,
-    helper answer or netrc entry reaches HOST:2222, and the fallback notice prints once."""
+    ``--allow-protocol-fallback`` given, HOST:2222 challenging with 401. No request, and
+    so no environment value, helper answer or netrc entry, reaches HOST:2222; the
+    fallback notice prints at most once and a failed install changes nothing."""
     world = lifecycle_world
     remote = f"ssh://git@{ADO_HOST}:{_SSH_PORT}/{_ADO_ORG}/lifecycle/adokit"
     _ado_ssh_world(world, {"git": remote, "path": _PROMPT})
@@ -368,7 +399,9 @@ def test_an_ado_ssh_virtual_path_fallback_sends_nothing_configured_to_its_ssh_po
     result, _targets = _run(world, [*argv, "--allow-protocol-fallback"])
 
     output = _output(result)
-    assert _reached(world, ADO_HOST, configured) == set(), (_at_ssh_port(world, ADO_HOST), output)
+    # The ref listing is strict: after the refused SSH call nothing goes to HOST:2222.
+    assert _at_ssh_port(world, ADO_HOST) == [], output
+    assert _reached(world, ADO_HOST, configured) == set(), output
     assert all(value not in output for value in configured.values()), output
     assert output.count("Protocol fallback:") <= 1, output
     assert refused_log.read_text(encoding="ascii").strip(), output

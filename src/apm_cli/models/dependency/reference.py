@@ -1938,8 +1938,16 @@ class DependencyReference(ProviderCoordinateMixin):
             if self.target_subset:
                 entry["targets"] = sorted(self.target_subset)
             return entry
-        if self.skill_subset or self.target_subset:
+        # An ssh:// source on an explicit port keeps its URL: the scheme-free form
+        # would name that port as an HTTPS origin on the next install (#7253).
+        ssh_port = self.explicit_scheme == "ssh" and self.port is not None
+        if self.skill_subset or self.target_subset or ssh_port:
             entry = {"git": self._format_reference(self.repo_url).split("#", 1)[0]}
+            if ssh_port:
+                netloc = f"{self.ssh_user or 'git'}@{self.host}:{self.port}"
+                entry = {"git": f"ssh://{netloc}/{self.repo_url}"}
+                if self.virtual_path:
+                    entry["path"] = self.virtual_path
             if self.reference:
                 entry["ref"] = self.reference
             if self.alias:

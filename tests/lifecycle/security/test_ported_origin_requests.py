@@ -309,16 +309,16 @@ def test_a_ported_ado_leaf_reads_its_extends_parent_on_its_port(lifecycle_world:
     ("path", "deployed", "read"),
     [
         (_PROMPT, ".github/prompts/review.prompt.md", f"/contents/{_PROMPT}"),
-        (_BUNDLE, f".agents/skills/{_BUNDLE_SKILL}/SKILL.md", f"/{_KIT}/git-upload-pack"),
+        (_BUNDLE, f".agents/skills/{_BUNDLE_SKILL}/SKILL.md", None),
     ],
     ids=["virtual-file", "virtual-subdirectory"],
 )
 def test_an_ssh_dependency_reads_its_api_on_the_https_port(
-    lifecycle_world: World, path: str, deployed: str, read: str
+    lifecycle_world: World, path: str, deployed: str, read: str | None
 ) -> None:
     """#7253: a dependency declared from ``ssh://host:2222`` with ``path:`` clones over
-    SSH on port 2222, and its API reads (the Contents API, the directory probe) go to
-    the default HTTPS port. The virtual-subdirectory case is red on main (the install
+    SSH on port 2222. Its Contents API read goes to the default HTTPS port; the
+    subdirectory takes the SSH plan alone, so nothing HTTPS is sent for it. The virtual-subdirectory case is red on main (the install
     took the SSH port for its HTTPS origin); the virtual-file case is red on the
     port-aware send sites without the SSH rule."""
     world = lifecycle_world
@@ -349,11 +349,15 @@ def test_an_ssh_dependency_reads_its_api_on_the_https_port(
         world.env.update(before)
 
     output = _output(result)
-    assert _ports(proxy, _GHES) == {f"{_GHES}:443"}, (proxy.targets, output)
+    expected_ports = {f"{_GHES}:443"} if read else set()
+    assert _ports(proxy, _GHES) == expected_ports, (proxy.targets, output)
     assert result.returncode == 0, output
     assert (world.project / deployed).is_file(), output
     reads = [unquote(request.path) for request in world.services.proxy.requests_to(_GHES)]
-    assert any(path.endswith(read) for path in reads), reads
+    if read:
+        assert any(path.endswith(read) for path in reads), reads
+    else:
+        assert reads == [], reads
     ssh_calls = ssh_log.read_text(encoding="ascii").splitlines()
     assert ssh_calls, output
     assert all(" -p 2222 " in f" {call} " for call in ssh_calls), ssh_calls

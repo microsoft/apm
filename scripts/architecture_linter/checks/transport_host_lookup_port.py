@@ -257,6 +257,17 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
 )
 
 
+def _anonymous_env_first(function: ast.AST) -> bool:
+    """In the clone's ``_env_for`` the anonymous branch is the first returning ``if``:
+    every later branch builds an environment with the host's access (C7b)."""
+    for node in ast.walk(function):
+        if isinstance(node, ast.FunctionDef) and node.name == "_env_for":
+            for stmt in node.body:
+                if isinstance(stmt, ast.If) and any(isinstance(s, ast.Return) for s in stmt.body):
+                    return ast.unparse(stmt.test) == "attempt.anonymous"
+    return False
+
+
 def _guarded(function: ast.AST, test: str, needle: str | None) -> bool:
     for node in ast.walk(function):
         if not isinstance(node, ast.If) or ast.unparse(node.test) != test:
@@ -350,6 +361,18 @@ def _check_ssh_port_anonymous(provider: FactsProvider) -> tuple[Violation, ...]:
                 f"{qualname} must call {name}: an HTTPS request to a port an ssh:// "
                 "source declared goes anonymously, decided by the owner",
                 line=getattr(function, "lineno", 1),
+            )
+        )
+    clone = provider.tree_index("src/apm_cli/deps/clone_engine.py")
+    execute = None if clone is None else clone.function("CloneEngine.execute")
+    if execute is None or not _anonymous_env_first(execute):
+        findings.append(
+            violation(
+                _ANONYMOUS_RULE_ID,
+                "src/apm_cli/deps/clone_engine.py",
+                "CloneEngine.execute._env_for must test `attempt.anonymous` before any other "
+                "returning branch: later branches carry the host's access",
+                line=getattr(execute, "lineno", 1),
             )
         )
     for path, qualname, test, needle in _CONSUMER_GUARDS:
