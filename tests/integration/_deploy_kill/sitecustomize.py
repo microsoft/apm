@@ -43,7 +43,8 @@ Ctrl+C would (SIGINT to itself), once the write to the
 point instead. ``APM_TEST_REFUSE_AFTER`` raises an org-policy refusal (a
 check refusal, which commits nothing) at the same point instead.
 ``APM_TEST_INTERRUPT_PHASE=<module>:<function>:<before|after>`` interrupts right
-before or right after the first call of one phase, as ``APM_TEST_KILL_PHASE`` exits.
+before or right after the first call of one phase, as ``APM_TEST_KILL_PHASE`` exits;
+``APM_TEST_INTERRUPT_PRESSES=2`` sends a second Ctrl+C right after the first.
 
 Python runs only the first ``sitecustomize`` on its path, so this one runs
 the next one (the isolated environment's network guard) before anything else.
@@ -286,15 +287,22 @@ if _INTERRUPT_PHASE:
     _int_spec, _int_side = _INTERRUPT_PHASE.rsplit(":", 1)
     _int_owner, _int_name, _int_original = _phase(_int_spec)
     _int_calls = [0]
+    # APM_TEST_INTERRUPT_PRESSES=2: a second Ctrl+C right after the first, which after a
+    # lockfile commit is the one that stops at once (#6519).
+    _int_presses = int(os.environ.get("APM_TEST_INTERRUPT_PRESSES") or "1")
+
+    def _press() -> None:
+        for _ in range(_int_presses):
+            os.kill(os.getpid(), signal.SIGINT)
 
     def _interrupting(*args, **kwargs):
         _int_calls[0] += 1
         first = _int_calls[0] == 1
         if first and _int_side == "before":
-            os.kill(os.getpid(), signal.SIGINT)
+            _press()
         result = _int_original(*args, **kwargs)
         if first and _int_side == "after":
-            os.kill(os.getpid(), signal.SIGINT)
+            _press()
         return result
 
     setattr(_int_owner, _int_name, _interrupting)

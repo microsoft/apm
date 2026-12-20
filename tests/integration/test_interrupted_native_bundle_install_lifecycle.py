@@ -63,13 +63,15 @@ _VOLATILE = (
     ".apm-local/installation",
 )
 
-# The native registration is not journaled: it is stopped at its phases (SIGINT).
-_PROJECT_SEAMS = (
+# The native registration is not journaled: it is stopped at its phases (SIGINT). It runs
+# after the lockfile commit (pipeline: "native plugin registration, LAST"), where one Ctrl+C
+# lets the command finish and exit interrupted (#6519); @commit is still before it.
+_NATIVE_PHASES = (
     "apm_cli.native_plugins.layout:deploy_plugin:after",
     "apm_cli.native_plugins.layout:write_catalog:after",
     "apm_cli.native_plugins.settings:write_declaration:after",
-    "@commit",
 )
+_PROJECT_SEAMS = (*_NATIVE_PHASES, "@commit")
 
 
 def _evidence(result: CommandResult | subprocess.CompletedProcess) -> str:
@@ -210,13 +212,18 @@ class _NativeWorld:
         return result
 
     def faulted(
-        self, seam: str, *, refuse: bool = False, kill: bool = False
+        self, seam: str, *, refuse: bool = False, kill: bool = False, presses: int = 1
     ) -> subprocess.CompletedProcess:
         """The install stopped at *seam*: a journaled path suffix (SIGINT, or with
         *refuse* an injected refusal), or with *kill* a ``module:function:side`` phase
-        where the process dies as SIGKILL would (``os._exit``), with no rollback."""
+        where the process dies as SIGKILL would (``os._exit``), with no rollback.
+        *presses* Ctrl+C in a row at a phase."""
         path, _, nth = seam.partition("#")
-        env = {**self.env, "APM_TEST_INTERRUPT_NTH": nth or "1"}
+        env = {
+            **self.env,
+            "APM_TEST_INTERRUPT_NTH": nth or "1",
+            "APM_TEST_INTERRUPT_PRESSES": str(presses),
+        }
         if kill:
             env["APM_TEST_KILL_PHASE"] = seam
         elif seam.startswith("apm_cli."):
@@ -258,11 +265,16 @@ def test_an_interrupted_native_project_bundle_install_converges_on_one_rerun(
 
     stopped = world.faulted(seam)
 
-    # I7: the interrupted command fails and leaves the scope as it found it.
+    # I7: the interrupted command fails. Before the lockfile commit it leaves the scope as it
+    # found it; after it (the native phases) the command finishes first (#6519).
     assert stopped.returncode != 0, _evidence(stopped)
     assert "Traceback" not in stopped.stdout, _evidence(stopped)
     assert "Could not put" not in stopped.stdout + stopped.stderr, _evidence(stopped)
-    assert world.state() == before, _evidence(stopped)
+    if seam in _NATIVE_PHASES:
+        assert world.state() == clean, _evidence(stopped)
+        assert world.lockfile() == lock, _evidence(stopped)
+    else:
+        assert world.state() == before, _evidence(stopped)
 
     rerun = world.install()
     assert world.state() == clean, _evidence(rerun)
@@ -274,6 +286,38 @@ def test_an_interrupted_native_project_bundle_install_converges_on_one_rerun(
     assert world.state() == clean
 
 
+@pytest.mark.parametrize("seam", _NATIVE_PHASES)
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_second_ctrl_c_during_native_registration_leaves_no_half_declaration(
+    tmp_path: Path, apm_binary_path: Path, scope: str, seam: str
+) -> None:
+    """After the lockfile commit the second Ctrl+C stops at once (#6519): the registrar
+    undoes its half declaration, and one plain rerun converges byte-identical."""
+    world = _NativeWorld(tmp_path, apm_binary_path, scope)
+    _, clean, lock = _clean(world)
+
+    stopped = world.faulted(seam, presses=2)
+
+    assert stopped.returncode != 0, _evidence(stopped)
+    assert "Traceback" not in stopped.stdout + stopped.stderr, _evidence(stopped)
+    assert "Could not put" not in stopped.stdout + stopped.stderr, _evidence(stopped)
+    # No half declaration: no plugin copy, and no settings file names the plugin.
+    stopped_state = world.state()
+    assert "0:" + _PLUGIN not in stopped_state, _evidence(stopped)
+    for root in world.roots:
+        for settings in (".claude/settings.json", ".github/copilot/settings.json"):
+            path = root / settings
+            text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            assert f'"{_NAME}@' not in text, (settings, text, _evidence(stopped))
+
+    rerun = world.install()
+    assert world.state() == clean, _evidence(rerun)
+    assert world.lockfile() == lock, _evidence(rerun)
+    assert "not managed by APM" not in rerun.stdout + rerun.stderr, _evidence(rerun)
+    world.install()
+    assert world.state() == clean
+
+
 def test_a_refusal_after_the_native_project_registration_leaves_the_scope_byte_identical(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -281,7 +325,7 @@ def test_a_refusal_after_the_native_project_registration_leaves_the_scope_byte_i
     world = _NativeWorld(tmp_path, apm_binary_path, "project")
     before, clean, lock = _clean(world)
 
-    # At the lockfile commit: after the plugin is copied and declared.
+    # At the lockfile commit point: before the plugin is copied and declared.
     refused = world.faulted("@commit", refuse=True)
 
     assert refused.returncode == 1, _evidence(refused)

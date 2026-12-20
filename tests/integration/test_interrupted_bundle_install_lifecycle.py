@@ -66,6 +66,8 @@ _VOLATILE = (
 # Every named write after which main left the rerun short of a clean install.
 # -g takes the native route (#7186). Its registration (plugin copy, catalog, settings) is
 # not journaled, so it is stopped at its phases; Copilot's loose hook and config by path.
+# The registration runs after the lockfile commit, where one Ctrl+C lets the command
+# finish and exit interrupted (#6519).
 _NATIVE_PHASES = (
     "apm_cli.native_plugins.layout:deploy_plugin:after",
     "apm_cli.native_plugins.layout:write_catalog:after",
@@ -249,11 +251,15 @@ def _assert_interrupt_converges(world: _World, seam: str) -> None:
     stopped = world.faulted(seam, phase=seam.startswith("apm_cli."))
 
     # I7: the interrupted command fails and leaves the scope as it found it, put back
-    # once: no restore is reported as failed.
+    # once: no restore is reported as failed. After the commit it finishes first.
     assert stopped.returncode != 0, _evidence(stopped)
     assert "Traceback" not in stopped.stdout, _evidence(stopped)
     assert "Could not put" not in stopped.stdout + stopped.stderr, _evidence(stopped)
-    assert world.state() == before, _evidence(stopped)
+    if seam in _NATIVE_PHASES:
+        assert world.state() == clean, _evidence(stopped)
+        assert world.lockfile() == lock, _evidence(stopped)
+    else:
+        assert world.state() == before, _evidence(stopped)
 
     rerun = world.install()
     assert world.state() == clean, _evidence(rerun)
@@ -271,7 +277,15 @@ def test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun(
 ) -> None:
     world = _World(tmp_path, apm_binary_path, "user", "hooked")
     _assert_interrupt_converges(world, seam)
-    assert (world.home / ".copilot" / "apm-hooks.json").is_file()
+    # I1: the native route's lock row owns Copilot's loose hook files, with their hashes
+    # (the per-file apm-hooks.json record is the lockless local-bundle route's).
+    row = world.lockfile().decode("utf-8")
+    for hook in (
+        ".copilot/hooks/nb-hooked-1.0.0-hooks.json",
+        ".copilot/hooks/scripts/nb-hooked-1.0.0/scripts/start.sh",
+    ):
+        digest = hashlib.sha256((world.home / hook).read_bytes()).hexdigest()
+        assert f"{hook}: sha256:{digest}" in row, (hook, row)
 
 
 @pytest.mark.parametrize("seam", _PROJECT_HOOKED)

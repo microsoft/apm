@@ -448,7 +448,9 @@ def reconcile_native_plugins(
         for name, (key, own, source) in declared.items():
             if source is None:
                 continue
-            fresh = not (root / name).exists()
+            if not (root / name).exists():
+                # Known before the copy: an interrupt right after it still drops it (I7).
+                rollback.created.append(name)
             plan = (prepared or {}).get(key)
             deployment = deploy_plugin(
                 root,
@@ -463,8 +465,6 @@ def reconcile_native_plugins(
             )
             if deployment.changed:
                 changed += 1
-                if fresh:
-                    rollback.created.append(name)
                 if deployment.replaced is not None:
                     rollback.replaced[name] = deployment.replaced
                     if locked_before.get(name) == own.record.fingerprint:

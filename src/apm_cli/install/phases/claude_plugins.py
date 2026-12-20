@@ -115,9 +115,11 @@ def run(ctx: InstallContext) -> None:
             rejected=frozenset(ctx.native_rejected_names),
             retired_harnesses=retired,
         )
-    except BaseException:
-        # A refusal or an interrupt rolls the lock back too (#6825 review, I7), and the
-        # .gitignore this command edited (#7186).
+    except Exception:
+        # A refusal rolls the lock back too (#6825 review, I7), and the .gitignore this
+        # command edited (#7186). An interrupt does not: this phase runs after the lockfile
+        # commit, where the deploys it records stay (#6519); the registrar has already
+        # undone its half declaration, and the next install converges.
         from apm_cli.install.helpers.gitignore import restore_gitignore_edited_this_command
 
         restore_gitignore_edited_this_command()
