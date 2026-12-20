@@ -5,6 +5,7 @@ At project scope it targets .github/mcp.json (read by Copilot CLI); at user scop
 it targets the global ~/.copilot/mcp-config.json file.
 """
 
+import itertools
 import os
 from pathlib import Path
 from typing import ClassVar
@@ -62,6 +63,9 @@ class CopilotClientAdapter(MCPClientAdapter):
     # actionable warning that lists vars the user must export before
     # launching ``gh copilot``.
     _unset_env_keys_by_server: ClassVar[dict] = {}
+    # apm.yml ``env:`` values of a registry server that this target wrote as a
+    # runtime reference instead (#7203): the unset-variable warning names them.
+    _unwritten_overlay_keys: ClassVar[set] = set()
     # Guard so the post-install summary is emitted at most once per CLI
     # invocation, regardless of how many ``configure_mcp_server`` calls
     # contributed to the aggregation buckets.
@@ -202,6 +206,7 @@ class CopilotClientAdapter(MCPClientAdapter):
         # Reset per-server tracking before formatting (so the per-server
         # summary line and aggregated diagnostics reflect this server only).
         self._last_env_placeholder_keys = set()
+        self._authored_env = dict((server_info or {}).get("_apm_env_overlay") or {})
 
         # Detect security upgrade: was the previous on-disk config for
         # this server holding literal (resolved) values for env keys
@@ -283,6 +288,7 @@ class CopilotClientAdapter(MCPClientAdapter):
         """
         if not self._supports_runtime_env_substitution:
             return
+        self._note_unwritten_overlay(server_config)
         keys = set(self._last_env_placeholder_keys)
         if isinstance(server_config, dict):
             for block_key in ("env", "headers"):
@@ -300,6 +306,24 @@ class CopilotClientAdapter(MCPClientAdapter):
                 for u in unset
                 if u not in self.__class__._unset_env_keys_by_server.get(config_key, [])
             )
+
+    def _note_unwritten_overlay(self, server_config) -> None:
+        """Note the apm.yml ``env:`` values written as a runtime reference (#7203)."""
+        if not isinstance(server_config, dict):
+            return
+        env = server_config.get("env")
+        written = dict(env) if isinstance(env, dict) else {}
+        # A Docker package carries the value as a ``-e NAME=value`` argument.
+        args = server_config.get("args")
+        if isinstance(args, list):
+            for flag, item in itertools.pairwise(args):
+                if flag in ("-e", "--env") and isinstance(item, str) and "=" in item:
+                    name, _, value = item.partition("=")
+                    written.setdefault(name, value)
+        for name, value in getattr(self, "_authored_env", {}).items():
+            if name in written and written[name] != str(value):
+                if not _ENV_VAR_RE.search(str(value)):
+                    type(self)._unwritten_overlay_keys.add(name)
 
     @classmethod
     def emit_install_run_summary(cls):
@@ -367,10 +391,21 @@ class CopilotClientAdapter(MCPClientAdapter):
                 f"that {'is' if count == 1 else 'are'} not currently set: "
                 f"{', '.join(sorted_unset)}.\n"
                 f"    {cls._summary_unset_guidance(count)}, e.g.:\n"
-                f"      export {export_hint}",
+                f"      export {export_hint}" + cls._unwritten_overlay_note(sorted_unset),
                 symbol="warning",
             )
         cls._install_run_summary_emitted = True
+
+    @classmethod
+    def _unwritten_overlay_note(cls, unset: list[str]) -> str:
+        """The warning line for unset variables whose apm.yml value was not written."""
+        names = [name for name in unset if name in cls._unwritten_overlay_keys]
+        if not names:
+            return ""
+        return (
+            f"\n    The value set in apm.yml for {', '.join(names)} is not written for "
+            f"{cls._client_label}; export it before starting {cls._client_label}."
+        )
 
     @classmethod
     def _summary_config_label(cls) -> str:
@@ -400,6 +435,7 @@ class CopilotClientAdapter(MCPClientAdapter):
         process."""
         cls._security_upgraded_keys = set()
         cls._unset_env_keys_by_server = {}
+        cls._unwritten_overlay_keys = set()
         cls._install_run_summary_emitted = False
 
     def _format_server_config(self, server_info, env_overrides=None, runtime_vars=None):
