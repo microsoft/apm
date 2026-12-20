@@ -45,6 +45,21 @@ def declared_bundle_content_keys(local_path: str | None, project_root: Any) -> t
     records and ``apm approve --pending`` prints for the same bytes."""
     if not local_path or project_root is None:
         return ()
+    from ..core.invocation_memo import invocation_memo
+
+    # One probe per declared path per command: the exec gate, the native verdict and
+    # the MCP and LSP collectors all ask, and a source bundle does not change mid-command.
+    memo = invocation_memo("install.bundle_trust_keys.declared_bundle_content_keys")
+    key = (str(project_root), str(local_path))
+    if memo is not None and key in memo:
+        return memo[key]
+    keys = _declared_bundle_content_keys(local_path, project_root)
+    if memo is not None:
+        memo[key] = keys
+    return keys
+
+
+def _declared_bundle_content_keys(local_path: str, project_root: Any) -> tuple[str, ...]:
     from ..agent_plugins.errors import AgentPluginError
     from ..bundle.local_bundle import detect_local_bundle, looks_like_local_bundle
     from .local_archive_source import local_source_root
