@@ -48,3 +48,10 @@ absent: they reproduce embargoed credential findings and are held privately.
   `pyt3v.sh` (vscode: build, pytest with --basetemp in the marked dir, watchdog, safe_rm cleanup).
   Before the migrated harness gives a binding verdict, a parity control on main reproduces the
   pre-migration verdicts exactly (VER 22:19Z).
+- S140 (Regent, 2026-12-20): a finding is "verified in vX" (v1.0.0, main, a head) ONLY with a
+  black-box repro on that version's binary, reported with the exact command and its output.
+  A finding from reading code or tests is labelled "suspected".
+- Refusal oracle, NET writes (VER 22:57Z): excluded exactly the Law C bookkeeping set
+  (basenames `.apm-lifecycle.lock`, `last_version_check`, `device-id`; anything under
+  `~/.apm-local/` or `<project>/.apm-local/`; a parent dir only when everything new beneath it is
+  bookkeeping). Any other write on a refusal is a FAIL; the strict count is reported alongside.
