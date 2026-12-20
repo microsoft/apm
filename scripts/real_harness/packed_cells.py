@@ -35,12 +35,29 @@ def allowed_artifacts() -> dict[str, dict]:
     return json.loads(ALLOWLIST.read_text(encoding="utf-8"))["artifacts"]
 
 
-def selected_artifact(name: str | None) -> str:
-    """The allowlisted artifact *name* (the default when unset); anything else raises."""
+def selected_artifact(name: str | None, fmt: str | None = None) -> str:
+    """The allowlisted artifact *name* (the default when unset); anything else raises,
+    as does a *fmt* the artifact is not allowlisted for."""
     chosen = name or "rh-probe"
-    if chosen not in allowed_artifacts():
+    allowed = allowed_artifacts()
+    if chosen not in allowed:
         raise ValueError(f"packed artifact {chosen!r} is not in {ALLOWLIST.name}")
+    if fmt is not None and fmt not in allowed[chosen].get("formats", ()):
+        raise ValueError(f"packed artifact {chosen!r} has no {fmt} format")
     return chosen
+
+
+# #7186: which signals each artifact can produce. The frontmatter hook runs only while
+# its skill runs, which needs a model turn the harness never completes (a closed
+# ANTHROPIC_BASE_URL), so that artifact proves the hook by where it lands: the hooked
+# SKILL.md inside the plugin root Claude loads, where ${CLAUDE_PLUGIN_ROOT} resolves.
+_CARRIES_HOOK_FILE = frozenset({"rh-probe"})
+_CARRIES_MCP = frozenset({"rh-probe", "rh-probe-fm"})
+_FRONTMATTER_HOOK = (
+    'hooks:\n  PreToolUse:\n    - matcher: "*"\n      hooks:\n'
+    "        - type: command\n"
+    f"          command: ${{CLAUDE_PLUGIN_ROOT}}/skills/{probe.SKILL}/hook.sh\n"
+)
 
 
 def bundle_digest(bundle: Path, tars: Path) -> str:
@@ -67,15 +84,29 @@ class PackedCell(probe.Cell):
 
     def write_fixture(self) -> Path:
         name = selected_artifact(os.environ.get("RH_PACKED_ARTIFACT"))
+        self.artifact = name
         project = self.root / "src" / f"{probe.PLUGIN}-project"
+        try:
+            selected_artifact(name, self.fixture)
+        except ValueError as error:
+            # An artifact without this cell's format (rh-probe-fm has no agent-plugin
+            # form: Agent Plugins v1 carries no hooks) is an ERROR cell, not a crash.
+            self.evidence["apm_error"] = str(error)
+            return project
         skill = project / ".apm" / "skills" / probe.SKILL
-        probe._write(skill / "probe.js", probe._PROBE_JS)
+        if name in _CARRIES_MCP:
+            probe._write(skill / "probe.js", probe._PROBE_JS)
+        hooks = ""
+        if name == "rh-probe-fm":
+            hooks = _FRONTMATTER_HOOK
+            probe._write(skill / "hook.sh", f"#!/bin/sh\necho PreToolUse >> '{self.hook_marker}'\n")
+            (skill / "hook.sh").chmod(0o755)
         probe._write(
             skill / "SKILL.md",
-            f"---\nname: {probe.SKILL}\ndescription: RH_PROBE_SKILL marker skill\n---\n\n"
+            f"---\nname: {probe.SKILL}\ndescription: RH_PROBE_SKILL marker skill\n{hooks}---\n\n"
             "Reply RH_PROBE.\n",
         )
-        if not self.agent_plugin:
+        if not self.agent_plugin and name in _CARRIES_HOOK_FILE:
             # Agent Plugins v1 carries no hooks (apm pack refuses them); the base
             # verdict requires the hook only for Claude-format plugins.
             hook_cmd = f"echo SessionStart >> '{self.hook_marker}'"
@@ -102,11 +133,12 @@ class PackedCell(probe.Cell):
             "command": "node",
             "args": [script, str(self.mcp_marker)],
         }
+        mcp = f"  mcp:\n    - {json.dumps(server)}\n" if name in _CARRIES_MCP else ""
         probe._write(
             project / "apm.yml",
             f"name: {probe.PLUGIN}\nversion: 1.0.0\nlicense: MIT\n"
             f"description: real-harness probe\ntargets: [{target}]\n"
-            f"dependencies:\n  apm: []\n  mcp:\n    - {json.dumps(server)}\n",
+            f"dependencies:\n  apm: []\n{mcp}",
         )
         dist = self.root / "dist"
         apm = os.environ.get("APM_BIN", "apm")
@@ -143,6 +175,40 @@ class PackedCell(probe.Cell):
             return False
         return super().apm_install(plugin)
 
+    def plugin_root(self) -> Path:
+        """The root APM deploys the native plugin to at this cell's scope."""
+        base = self.home if self.scope == "user" else self.install_root
+        return base / ".agents" / "plugins" / probe.PLUGIN
+
+    def signals(self) -> dict:
+        sig = super().signals()
+        if getattr(self, "artifact", "rh-probe") == "rh-probe-fm":
+            skill = self.plugin_root() / "skills" / probe.SKILL
+            text = probe._read(skill / "SKILL.md")
+            sig["frontmatter_hook_in_root"] = (
+                "PreToolUse:" in text
+                and f"${{CLAUDE_PLUGIN_ROOT}}/skills/{probe.SKILL}/hook.sh" in text
+                and (skill / "hook.sh").is_file()
+            )
+        return sig
+
+    def artifact_verdict(self, sig: dict) -> tuple[str, str]:
+        """#7186: the verdict for an artifact without the probe's full signal set: the
+        skill always, the MCP server and the frontmatter hook's placement when it
+        carries them, and the project listing for Claude."""
+        required = {"tui_skill" if self.harness == "claude" else "skill_listed": None}
+        if self.artifact in _CARRIES_MCP:
+            required.update(mcp_initialized=None, mcp_tools_listed=None)
+        if self.artifact == "rh-probe-fm":
+            required["frontmatter_hook_in_root"] = None
+        if self.harness == "claude" and self.scope == "project":
+            required["details_listed"] = None
+        missing = [key for key in required if not sig.get(key)]
+        if not missing:
+            return "LOADS", ", ".join(k for k, v in sig.items() if v)
+        partial = any(sig.get(key) for key in required)
+        return ("PARTIAL" if partial else "DOES NOT LOAD"), "missing: " + ", ".join(missing)
+
     def verdict(self, sig: dict) -> tuple[str, str]:
         """A packed Claude plugin loads only when its skill loaded too (#5752), and at
         project scope only when ``claude plugin details`` lists it (#7186).
@@ -153,6 +219,11 @@ class PackedCell(probe.Cell):
         listing gates the project cells only.
         """
         verdict, reason = super().verdict(sig)
+        if getattr(self, "artifact", "rh-probe") != "rh-probe" and verdict not in (
+            "ERROR",
+            "BLOCKED",
+        ):
+            return self.artifact_verdict(sig)
         if verdict == "LOADS" and self.harness == "claude" and not sig.get("tui_skill"):
             return "PARTIAL", "missing: tui_skill (the packed skill did not load)"
         if (

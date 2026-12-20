@@ -473,6 +473,30 @@ def test_uninstalling_a_project_native_bundle_leaves_no_more_than_the_1_0_0_rout
     assert _tree(scope.world.home) == home, _evidence(removed)
 
 
+def test_a_native_uninstall_keeps_the_users_own_agents_folder(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """D6=B (#7186): uninstall prunes only what it emptied. With the user's own skill
+    under .agents/ before the install, `apm uninstall <bundle>` removes .agents/plugins
+    and keeps .agents/ and the user's skill with their bytes."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle = _hookless(scope.world)
+    mine = scope.root / ".agents" / "skills" / "mine" / "SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("---\nname: mine\ndescription: mine\n---\nMine.\n", encoding="utf-8")
+    before = _tree(scope.root / ".agents")
+    installed = scope.install(bundle)
+    assert _registered(scope.settings) is not None, _evidence(installed)
+
+    removed = driver.run(
+        _DriverWorld.of(scope), ["uninstall", str(bundle)], entry_point=(scope.world.binary,)
+    )
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert not (scope.root / ".agents" / "plugins").exists(), _evidence(removed)
+    assert _tree(scope.root / ".agents") == before, _evidence(removed)
+
+
 _USER_SERVER = {"mcpServers": {"mine": {"command": "mine-server", "args": ["--stdio"]}}}
 
 
@@ -484,7 +508,7 @@ def _mcp_configs(scope: _Scope) -> list[Path]:
 def _naming(scope: _Scope, needle: str) -> list[str]:
     """JSON files under the scope root, outside APM's stores and the bundle source,
     whose text names *needle*."""
-    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    skip = _apm_and_source_roots(scope)
     found = []
     for path in sorted(scope.root.rglob("*.json")):
         rel = path.relative_to(scope.root).as_posix()
@@ -533,6 +557,16 @@ def test_uninstalling_a_native_bundle_leaves_no_trace_of_its_mcp_server(
         assert config.read_bytes() == data, config
 
 
+def _apm_and_source_roots(scope: _Scope) -> tuple[Path, ...]:
+    """APM_HOME and the bundle sources beside the project: never the project itself,
+    which lives in the same work folder."""
+    project = scope.root.resolve()
+    sources = tuple(
+        child.resolve() for child in scope.world.work.iterdir() if child.resolve() != project
+    )
+    return (*sources, Path(scope.world.env["APM_HOME"]).resolve())
+
+
 _APPROVE = re.compile(r"Re-approve: (apm approve (?:-g )?\S+)")
 
 
@@ -540,10 +574,19 @@ def _hook_references(scope: _Scope) -> list[str]:
     """Paths under *scope*'s root that Claude or Copilot read and that name the hook:
     APM's own stores (apm_modules, .apm-local, APM_HOME) and the bundle's source aside."""
     found = []
-    skip = (scope.world.work.resolve(), Path(scope.world.env["APM_HOME"]).resolve())
+    skip = _apm_and_source_roots(scope)
     for path in sorted(scope.root.rglob("*")):
         rel = path.relative_to(scope.root).as_posix()
         if not path.is_file() or rel.startswith((".git/", "apm_modules/", ".apm-local/")):
+            continue
+        if path.name in (
+            "apm.yml",
+            "apm.lock.yaml",
+            ".gitattributes",
+        ) and path.parent.resolve() in (
+            scope.root.resolve(),
+            scope.manifest.parent.resolve(),
+        ):
             continue
         if any(path.resolve().is_relative_to(root) for root in skip):
             continue
@@ -581,6 +624,9 @@ def test_a_skill_frontmatter_hook_in_a_native_plugin_is_parked_until_approved(
     assert not copilot.is_file() or _ours(copilot) == [], copilot.read_text(encoding="utf-8")
     assert not scope.settings.is_file() or _ours(scope.settings) == [], _evidence(parked)
     assert _hook_references(scope) == [], _evidence(parked)
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    listed = " ".join((pending.stdout + pending.stderr).split())
+    assert pending.returncode == 0 and str(bundle) in listed, _evidence(pending)
     (hint,) = _APPROVE.findall(text)
     approved = scope.apm(*hint.split()[1:])
     assert approved.returncode == 0, _evidence(approved)
@@ -592,6 +638,59 @@ def test_a_skill_frontmatter_hook_in_a_native_plugin_is_parked_until_approved(
     assert f"{_VARIABLE}/skills/s/run.sh" in skill, skill
     assert (plugin / "skills" / "s" / "run.sh").read_bytes() == b"#!/bin/sh\necho hi\n"
     assert scope.user or _ours(copilot) == _ours(scope.settings), _evidence(loaded)
+
+
+def _unapproved_scripts(scope: _Scope) -> list[str]:
+    """The hooked skill's script anywhere under the scope root outside APM's stores
+    and the bundle source: none may exist while the plugin waits for approval."""
+    skip = _apm_and_source_roots(scope)
+    return [
+        path.relative_to(scope.root).as_posix()
+        for path in sorted(scope.root.rglob("run.sh"))
+        if "apm_modules" not in path.relative_to(scope.root).parts
+        and not any(path.resolve().is_relative_to(root) for root in skip)
+    ]
+
+
+@pytest.mark.parametrize("targets", ["claude", "claude-copilot"])
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_parked_native_hooked_skill_stays_parked_when_its_script_changes(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
+) -> None:
+    """#7186 with #7197: a bundle parked for approval and then re-sealed with a changed
+    script stays parked on the next install: not registered, no loose copy of the
+    skill (Copilot's .agents/skills included when the manifest targets it), and none of
+    its unapproved bytes outside APM's own store."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = _frontmatter_hooked(scope.world)
+    _gated(scope)
+    if targets == "claude-copilot":
+        scope.manifest.write_text(
+            scope.manifest.read_text(encoding="utf-8").replace(
+                "targets: [claude]", "targets: [claude, copilot]"
+            ),
+            encoding="utf-8",
+        )
+        first = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+    else:
+        first = scope.install(bundle)
+    assert _registered(scope.settings) is None, _evidence(first)
+    assert _unapproved_scripts(scope) == [], _evidence(first)
+    (bundle / "skills" / "s" / "run.sh").write_text("#!/bin/sh\necho changed\n", "utf-8")
+    _rehash(bundle, "skills/s/run.sh")
+
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None, _evidence(result)
+    loose = [
+        rel
+        for rel in (".agents/skills/s", ".claude/skills/s", ".github/skills/s")
+        if (scope.root / rel).exists()
+    ]
+    assert loose == [], _evidence(result)
+    assert _unapproved_scripts(scope) == [], _evidence(result)
+    assert _hook_references(scope) == [], _evidence(result)
 
 
 @pytest.mark.parametrize("scope_name", ["project", "user"])
@@ -619,8 +718,14 @@ def test_a_native_hooked_skill_whose_script_changes_after_approval_is_parked_aga
     copilot = scope.root / _COPILOT
     assert _registered(scope.settings) is None, _evidence(result)
     assert not copilot.is_file() or _ours(copilot) == [], _evidence(result)
-    changed = [p for p in plugin.rglob("run.sh") if b"changed" in p.read_bytes()]
-    assert changed == [], _evidence(result)
+    deployed = [p for p in plugin.rglob("run.sh") if p.read_bytes() != b"#!/bin/sh\necho hi\n"]
+    assert deployed == [], _evidence(result)
+    loose = [
+        rel
+        for rel in (".agents/skills/s", ".claude/skills/s", ".github/skills/s")
+        if (scope.root / rel).exists()
+    ]
+    assert loose == [], _evidence(result)
     assert _hook_references(scope) == [], _evidence(result)
     assert _APPROVE.search(" ".join((result.stdout + result.stderr).split())), _evidence(result)
 
