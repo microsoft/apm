@@ -4,6 +4,9 @@ A child routed through it (``HTTPS_PROXY`` and friends) reaches every host
 through *upstream* (the lifecycle world's recording proxy), except *silent_host*:
 a CONNECT to that host is accepted, counted and never answered, as a black-holed
 route does. :attr:`silent_connections` counts the attempts on the silent host.
+*silent_host* may also be one exact ``host:port`` target, and a CONNECT to a
+*refused* ``host:port`` target is closed at once, as a port nothing listens on
+(#7236). :attr:`targets` records every CONNECT target, port included.
 """
 
 from __future__ import annotations
@@ -11,7 +14,7 @@ from __future__ import annotations
 import contextlib
 import socket
 import threading
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from urllib.parse import urlsplit
 
 _PROXY_VARIABLES = (
@@ -25,10 +28,12 @@ _PROXY_VARIABLES = (
 
 
 class HostSplitProxy:
-    def __init__(self, upstream: str, silent_host: str) -> None:
+    def __init__(self, upstream: str, silent_host: str, refused: Collection[str] = ()) -> None:
         parts = urlsplit(upstream)
         self._upstream = (parts.hostname or "127.0.0.1", parts.port or 80)
         self.silent_host = silent_host.lower()
+        self.refused = frozenset(target.lower() for target in refused)
+        self._targets: list[str] = []
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.bind(("127.0.0.1", 0))
         self._server.listen(64)
@@ -49,6 +54,12 @@ class HostSplitProxy:
     def silent_connections(self) -> int:
         with self._lock:
             return self._silent
+
+    @property
+    def targets(self) -> list[str]:
+        """Every CONNECT target (``host:port``) in arrival order."""
+        with self._lock:
+            return list(self._targets)
 
     def _serve(self) -> None:
         while not self._stopped.is_set():
@@ -73,8 +84,14 @@ class HostSplitProxy:
             conn.close()
             return
         target = head.split(b"\r\n", 1)[0].split(b" ")
-        host = target[1].decode("latin-1").rsplit(":", 1)[0].lower() if len(target) > 1 else ""
-        if host == self.silent_host:
+        authority = target[1].decode("latin-1").lower() if len(target) > 1 else ""
+        host = authority.rsplit(":", 1)[0]
+        with self._lock:
+            self._targets.append(authority)
+        if authority in self.refused:
+            conn.close()
+            return
+        if self.silent_host in (host, authority):
             with self._lock:
                 self._silent += 1
                 self._held.append(conn)

@@ -1017,6 +1017,12 @@ _TLS_TRANSPORT_CONFIG_KEYS: frozenset[str] = frozenset(
     {"http.sslbackend", "http.sslcainfo", "http.sslcapath"}
 )
 
+
+def _is_proxy_config_key(key: str) -> bool:
+    """``http.proxy`` or ``http.<url>.proxy``: how to reach the network, never origin access."""
+    return key == "http.proxy" or (key.startswith("http.") and key.endswith(".proxy"))
+
+
 # (stamp, answer) of the ambient (env=None) TLS probe; {} is a real answer.
 # The lock makes racing workers share one probe (each has a retry budget).
 _real_git_tls_config_cache: tuple[tuple, dict[str, str]] | None = None
@@ -1067,7 +1073,7 @@ def real_git_tls_config(env: dict[str, object] | None = None) -> dict[str, str]:
     stamp = ambient_tls_stamp() if env is None else None
     kept = _real_git_tls_config_cache
     if kept is not None and kept[0] == stamp:
-        return dict(kept[1])
+        return _tls_only(kept[1])
 
     def _probe() -> dict[str, str]:
         try:
@@ -1078,22 +1084,37 @@ def real_git_tls_config(env: dict[str, object] | None = None) -> dict[str, str]:
                 if entry.scope in {"local", "worktree"}:
                     continue
                 normalized = entry.key.lower()
-                if normalized in _TLS_TRANSPORT_CONFIG_KEYS:
+                if normalized in _TLS_TRANSPORT_CONFIG_KEYS or _is_proxy_config_key(normalized):
                     values[normalized] = entry.value
             return {key: value for key, value in values.items() if value}
         except (GitUrlRewriteProbeError, OSError):
             return {}
 
     if env is not None:
-        return _probe()
+        return _tls_only(_probe())
 
     with _real_git_tls_config_lock:
         kept = _real_git_tls_config_cache
-        if kept is not None and kept[0] == stamp:
-            return dict(kept[1])
-        result = _probe()
-        _real_git_tls_config_cache = (stamp, result)
-        return dict(result)
+        if kept is None or kept[0] != stamp:
+            kept = (stamp, _probe())
+            _real_git_tls_config_cache = kept
+    return _tls_only(kept[1])
+
+
+def _tls_only(values: dict[str, str]) -> dict[str, str]:
+    return {key: value for key, value in values.items() if key in _TLS_TRANSPORT_CONFIG_KEYS}
+
+
+def real_git_proxy_config() -> dict[str, str]:
+    """The ambient ``http.proxy`` / ``http.<url>.proxy`` config, from the same cached probe.
+
+    An anonymous environment (#7253) isolates the user's Git config; the proxy that
+    reaches the network is carried over, origin access never is.
+    """
+    real_git_tls_config()
+    kept = _real_git_tls_config_cache
+    values = kept[1] if kept is not None else {}
+    return {key: value for key, value in values.items() if _is_proxy_config_key(key)}
 
 
 def validate_resolved_git_url_rewrite(
