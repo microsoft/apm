@@ -364,8 +364,6 @@ def reconcile_native_plugins(
     run created; the caller restores the lock. Retirement runs only after the
     commit and keeps (with a warning) any root it cannot safely remove.
     """
-    if dry_run:
-        return {}
     user_scope = is_user_scope(scope)
     modules_dir = Path(modules_dir).absolute()
     if user_scope:
@@ -373,13 +371,16 @@ def reconcile_native_plugins(
     elif deploy_root is None:
         deploy_root = modules_dir.parent
     deploy_root = Path(deploy_root).absolute()
-    root = plugins_root(deploy_root)
-    fingerprint_of = _fingerprinter(user_scope)
-    hint = "apm install --global" if user_scope else "apm install"
+    # The dry run is refused alike: an unusable relocated harness home fails here (#7186).
     settings_paths = {
         harness: settings_path(harness, user_scope=user_scope, project_root=deploy_root)
         for harness in HARNESSES
     }
+    if dry_run:
+        return {}
+    root = plugins_root(deploy_root)
+    fingerprint_of = _fingerprinter(user_scope)
+    hint = "apm install --global" if user_scope else "apm install"
     rollback = _Rollback(root, settings_paths.values(), fingerprint_of)
     prior = dict(previous or {})
     prior_names = {own.record.name for own in prior.values()}
