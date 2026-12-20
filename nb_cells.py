@@ -1,5 +1,5 @@
 """B2 target (5) native-bundle cells. usage: nb_cells.py <world_dir> <OLD apm> <RC apm> <cells csv>"""
-import json, os, re, shutil, signal, subprocess, sys, time
+import json, os, re, shlex, shutil, signal, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nb_lib import *
@@ -1084,7 +1084,7 @@ def d9_7230():
         run(binary, dq, ed, "compile", "--single-agents"); rdd, odd = run(binary, dq, ed, "audit", "--ci"); fdd = flat(odd)
         sugg = "single-file" in fdd and "compilation" in fdd
         rem = re.findall(r"Run '(apm [^']+)'", odd)
-        rr_, or_ = run(binary, dq, ed, *rem[0].split()[1:]) if rem else (None, "")
+        rr_, or_ = run(binary, dq, ed, *shlex.split(rem[0])[1:]) if rem else (None, "")
         rda, oda = run(binary, dq, ed, "audit", "--ci")
         ok_d = rdd == 1 and not sugg and bool(rem) and rr_ == 0 and rda == 0
         say(f"D9-7230 {bl} (distributed policy) audit rc={rdd} suggests single-file={sugg} printed remedy={rem[:1]} -> ran rc={rr_} | audit after rc={rda} {last(oda)} -> {ok_d}")
@@ -1297,7 +1297,7 @@ def p7151r():
         if not rem:
             say(f"P7151R {bl}: NO remedy command printed in the refusal; trying none (refusal names no next step)"); continue
         cmd = rem[0].strip(); say(f"P7151R {bl}: executing the printed remedy exactly: `{cmd}`")
-        r1, o1 = run(binary, p, E, *cmd.split()[1:]); say(f"    remedy rc={r1} last={last(o1, 2)}")
+        r1, o1 = run(binary, p, E, *shlex.split(cmd)[1:]); say(f"    remedy rc={r1} last={last(o1, 2)}")
         r2, o2 = run(binary, p, E, "prune"); say(f"    then apm prune rc={r2} last={last(o2)}")
         lk, md = state(p)
         same_lock = json.dumps(lk, sort_keys=True, default=str) == json.dumps(ref_lock, sort_keys=True, default=str)
@@ -1672,13 +1672,15 @@ def n3gg():
                 for k in keys: run(binary, cwd, e, "approve", *fl, k)
                 ri, oi = run(binary, cwd, e, "install", *fl, typed)
                 ra, oa = run(binary, cwd, e, "audit", "--ci") if scope == "project" else (None, "")  # `apm audit` has no -g (user scope)
-                rf, of = run(binary, cwd, e, "install", *fl, "--frozen")
+                def st0(): return {k: v for k, v in manifest(r, skip=(".git", "Library", ".cache", ".apm-local")).items() if not k.startswith(".apm/.apm-lifecycle")}
+                fz0 = st0(); rf, of = run(binary, cwd, e, "install", *fl, "--frozen"); fz1 = st0(); fwrote = {k: v[:3] for k, v in delta(fz0, fz1).items() if v}
                 drift = [l.strip()[:150] for l in oa.splitlines() if "drift detected:" in l or "unintegrated:" in l][:3]
                 hints = printed_hints(oi + oa + of); notes = []; hint_ok = True
+                late = []
                 for h in hints:
+                    # VER hint rule (#7324): the executed argv is the printed command verbatim (shell quoting removed, nothing added)
                     argv = shlex.split(h)[1:]
-                    if argv[:1] == ["approve"] or argv[:2] == ["policy", "explain"] or (scope == "user" and argv[:1] == ["audit"]): notes.append(f"`{h}` (approval/inspect hint, not executed)"); continue
-                    if scope == "user" and argv[:1] and argv[0] in ("install", "uninstall", "update", "prune", "deny") and "-g" not in argv: argv = argv[:1] + ["-g"] + argv[1:]  # the tip says keep --global
+                    if argv[:1] == ["approve"] or argv[:2] == ["policy", "explain"]: late.append((h, argv)); continue
                     rh, oh = run(binary, cwd, e, *argv); rfh, ofh = run(binary, cwd, e, "install", *fl, "--frozen")
                     rah = run(binary, cwd, e, "audit", "--ci")[0] if scope == "project" else None
                     hint_ok = hint_ok and rh == 0 and rfh == 0 and rah in (0, None)
@@ -1700,9 +1702,19 @@ def n3gg():
                 fresh = {k for k in manifest(fr, skip=(".git", "Library", ".cache", ".apm-local")) if k.startswith(SK)}
                 loose = sorted(k for k in st() if k.startswith(SK) and k not in fresh)
                 beside = bool(en) and bool(loose)
-                ok = r0 == 0 and ri == 0 and ra in (0, None) and rf == 0 and hint_ok and noop and not beside
-                say(f"N3GG {bl} {shape} {scope}: v1.0.0 rc={r0} keys={[k[-30:] for k in keys]} | install rc={ri} native claude={bool(en)} | audit --ci rc={ra} {drift} | install --frozen rc={rf} {[l.strip()[:120] for l in of.splitlines() if l.strip().startswith(('[x]', '- '))][:2]} | skill files beyond a fresh install={loose[:3] if beside else []} | hints={notes} | rerun no-op (receipts excluded)={noop}{'' if noop else ' ' + str({k: v[:4] for k, v in other.items() if v})}")
+                ok = r0 == 0 and ri == 0 and ra in (0, None) and rf == 0 and not fwrote and hint_ok and noop and not beside
+                say(f"N3GG {bl} {shape} {scope}: v1.0.0 rc={r0} keys={[k[-30:] for k in keys]} | install rc={ri} native claude={bool(en)} | audit --ci rc={ra} {drift} | install --frozen rc={rf} wrote={fwrote or 'nothing'} {[l.strip()[:120] for l in of.splitlines() if l.strip().startswith(('[x]', '- '))][:2]} | skill files beyond a fresh install={loose[:3] if beside else []} | hints={notes} | rerun no-op (receipts excluded)={noop}{'' if noop else ' ' + str({k: v[:4] for k, v in other.items() if v})}")
                 if rec: say(f"    N3GG {bl} {shape} {scope}: receipt-only lag on rerun (tolerated, f0c6 #7273 paired item): {rec[:2]}")
+                # approve / policy explain hints run LAST (after the no-op and fresh-install assertions), verbatim, same world
+                for h, argv in late:
+                    rh, oh = run(binary, cwd, e, *argv)
+                    if argv[:1] == ["approve"]:
+                        rp_, op_ = run(binary, cwd, e, "approve", *fl, "--pending"); still = approve_targets(op_)
+                        good = rh == 0 and not still; what = f"pending after={[k[-30:] for k in still]}"
+                    else:
+                        good = rh == 0 and bool(re.search(r"rule|executables|allow|deny", oh, re.I)); what = f"names a rule={bool(re.search(r'rule|executables|allow|deny', oh, re.I))}"
+                    hint_ok = hint_ok and good; ok = ok and good
+                    say(f"    N3GG {bl} {shape} {scope}: printed hint `{h}` executed verbatim rc={rh} {what} -> {good}")
                 say(f"N3GG-VERDICT {bl} {shape} {scope}: {'PASS' if ok else 'FAIL'}{'' if bl == 'RC' else ' [control]'}")
                 clear(root)
 
