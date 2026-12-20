@@ -7,6 +7,10 @@ Seat-F changes vs Cloud D:
   dropbuild (new)        dropbuild <build dir>: verrm + `git worktree prune` in the seat clone + df.
   vrun (new)             vrun <build dir> <test file> [n]: pytest as ver with that build's apm, log in the build dir,
                          prints per-test outcome, summary and the FIRST E-line of every failure.
+                         VRUN_UMASK=022 runs pytest under that umask (useradd's usergroups give `ver` 0002;
+                         tests/unit/install/test_deploy_snapshot.py fails closed on a group-writable APM_HOME at 0002).
+  mutations:             patch the worktree, then `uv pip install --reinstall --no-deps ./t` into the build venv so apm carries it;
+                         restore with `git checkout [HEAD] -- <file>` (never stash) and reinstall.
   cloudd-run-b2.sh, cloudd-safe_rm.sh: inherited unchanged from Cloud D, not used by seat F.
 Seat setup: useradd -m ver; install -m 755 bin/{vernew,verrm,asver,build.sh,dropbuild,vrun} /usr/local/bin;
   RD=$(vernew repo); asver "git clone --filter=blob:none --no-checkout https://github.com/microsoft/apm.git $RD/src"; echo $RD/src > <files>/repo.txt
