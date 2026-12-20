@@ -1,0 +1,168 @@
+"""``apm uninstall -g`` removes what ``install -g`` wrote through a dotfiles-managed link (#7289).
+
+``docs/src/content/docs/reference/cli/install.md`` ("Dotfiles-managed links (-g)"):
+``-g`` writes through links the user owns. Two layouts, for every harness with a
+relocatable user root:
+
+- symroot: the root variable (``CLAUDE_CONFIG_DIR``, ``COPILOT_HOME``) names a link
+  under HOME whose target is outside HOME;
+- linkhooks: the root is outside HOME and its ``hooks`` folder links into
+  ``~/dotfiles``.
+
+After ``install -g <bundle with a hook and scripts/start.sh>``, ``uninstall -g`` exits 0
+and leaves no hook entry, hook file, ``scripts/`` file or lockfile row of the bundle;
+the links, their targets and the user's files stay. A repeat says the name is not
+installed. A plain root (no link) is the control.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.e2e,
+    pytest.mark.promise("P-INV-I1", "P-INV-I7", "P-INV-I8", "P-LAW-outcome.status_matches_state"),
+]
+
+_VARIABLE = {"claude": "CLAUDE_CONFIG_DIR", "copilot": "COPILOT_HOME"}
+_NAME = "nb-hooked"
+
+
+def _hooked_bundle(world: ReplayWorld, tmp_path: Path, *, script: bool = True) -> Path:
+    """A packed claude-plugin bundle with one SessionStart hook running scripts/start.sh
+    (or, hooks-only, an inline command)."""
+    source = world.sources / _NAME
+    write(source / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: marker\n---\nHi.\n")
+    if not script:
+        write(
+            source / ".apm/hooks/start.json",
+            (
+                '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}'
+            ),
+        )
+        write(
+            source / "apm.yml",
+            f"name: {_NAME}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+            "targets: [claude]\ndependencies:\n  apm: []\n",
+        )
+        world.apm("install", "--no-policy", cwd=source)
+        world.apm("pack", "--format", "claude-plugin", "-o", str(tmp_path / "dist"), cwd=source)
+        (bundle,) = sorted((tmp_path / "dist").iterdir())
+        return bundle
+    write(
+        source / ".apm/hooks/start.json",
+        (
+            '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", '
+            '"command": "${CLAUDE_PLUGIN_ROOT}/scripts/start.sh"}]}]}}'
+        ),
+    )
+    write(source / "scripts/start.sh", "#!/bin/sh\necho hi\n").chmod(0o755)
+    write(
+        source / "apm.yml",
+        f"name: {_NAME}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    world.apm("install", "--no-policy", cwd=source)
+    world.apm("pack", "--format", "claude-plugin", "-o", str(tmp_path / "dist"), cwd=source)
+    (bundle,) = sorted((tmp_path / "dist").iterdir())
+    return bundle
+
+
+def _layout(tmp_path: Path, home: Path, target: str, layout: str) -> tuple[Path, list[Path]]:
+    """The root to configure and the links the layout makes (``[]`` for the plain control)."""
+    outside = tmp_path / "elsewhere"
+    if layout == "symroot":
+        real = outside / f"{target}-real"
+        real.mkdir(parents=True)
+        root = home / f"{target}-link"
+        root.symlink_to(real)
+        write(real / "user-own.txt", "mine\n")
+        return root, [root]
+    root = outside / f"{target}-root"
+    root.mkdir(parents=True)
+    write(root / "user-own.txt", "mine\n")
+    if layout == "plain":
+        return root, []
+    dotfiles = home / f"dotfiles/{target}-hooks"
+    dotfiles.mkdir(parents=True)
+    write(dotfiles / "user-own-hooks.txt", "mine\n")
+    (root / "hooks").symlink_to(dotfiles)
+    return root, [root / "hooks"]
+
+
+def _world(tmp_path: Path, apm_binary_path: Path, target: str, layout: str):
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    bundle = _hooked_bundle(world, tmp_path, script=layout != "hooks-only")
+    layout = "linkhooks" if layout == "hooks-only" else layout
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", f"name: user\nversion: 1.0.0\ntargets: [{target}]\n")
+    root, links = _layout(tmp_path, home, target, layout)
+    world.env[_VARIABLE[target]] = str(root)
+    return world, bundle, home, root, links
+
+
+def _snapshot(home: Path, real: Path) -> tuple[dict[str, bytes], ...]:
+    return tree_digest(real), tree_digest(home / ".apm"), tree_digest(home / "dotfiles")
+
+
+def _bundle_traces(home: Path, root: Path) -> list[str]:
+    """Every file, config line and lock line that still names the bundle."""
+    found: list[str] = []
+    real = Path(os.path.realpath(root))
+    for top in {real, home / "dotfiles"}:
+        if not top.is_dir():
+            continue
+        for path in sorted(top.rglob("*")):
+            if not path.is_file():
+                continue
+            if _NAME in path.relative_to(top).as_posix():
+                found.append(f"file {path}")
+            elif path.suffix == ".json" and _NAME in path.read_text(errors="replace"):
+                found.append(f"entry {path}")
+    lock = home / ".apm/apm.lock.yaml"
+    if lock.exists():
+        found += [f"lock {line.strip()}" for line in lock.read_text().splitlines() if _NAME in line]
+    return found
+
+
+# plain and hooks-only (under the linked layout, D9-7276) are the controls: as on main.
+@pytest.mark.parametrize("layout", ["symroot", "linkhooks", "plain", "hooks-only"])
+@pytest.mark.parametrize("target", sorted(_VARIABLE))
+def test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link(
+    tmp_path: Path, apm_binary_path: Path, target: str, layout: str
+) -> None:
+    world, bundle, home, root, links = _world(tmp_path, apm_binary_path, target, layout)
+    pointers = {link: os.readlink(link) for link in links}
+    user_files = {p: p.read_bytes() for p in home.rglob("user-own*.txt")}
+    user_files |= {p: p.read_bytes() for p in Path(os.path.realpath(root)).glob("user-own*.txt")}
+
+    world.apm("install", "-g", "--target", target, str(bundle))
+    assert _bundle_traces(home, root), "the install wrote nothing to remove"
+    real = Path(os.path.realpath(root))
+    before_dry = _snapshot(home, real)
+
+    dry = world.apm("uninstall", "-g", "--dry-run", _NAME)
+    assert _snapshot(home, real) == before_dry  # (f) writes nothing
+    assert f"Would remove hooks from local bundle '{_NAME}'" in dry.stdout + dry.stderr
+
+    removed = world.apm("uninstall", "-g", _NAME)  # (a)/(b): exit 0
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert _bundle_traces(home, root) == [], said  # (a)/(b): nothing of the bundle stays
+    assert f"Removed hooks from local bundle '{_NAME}'" in said  # (g): said only when true
+    for link, pointer in pointers.items():  # (c) the links and their targets stay
+        assert link.is_symlink() and os.readlink(link) == pointer
+    for path, data in user_files.items():
+        assert path.read_bytes() == data
+
+    state = _snapshot(home, real)
+    again = world.apm("uninstall", "-g", _NAME, expect=1)  # (d)
+    assert f"{_NAME} is not installed" in again.stdout + again.stderr
+    assert _snapshot(home, real) == state

@@ -360,7 +360,9 @@ def hook_cleanup_root(target, project_root: Path) -> Path | None:
     The :func:`hook_containment_root` of *target*. An outside-HOME Claude root
     that is itself a symlink, as configured or as stored, may have been
     redirected since install, so it yields ``None``: the cleanup rewrites the
-    file in place, never deletes it.
+    file in place, never deletes it. A configured root that is the user's own
+    link (``-g`` link policy) and still resolves to the stored root is the root
+    install wrote through, so its files are removed through it (#7289).
     """
     from apm_cli.integration.targets import configured_user_root
 
@@ -372,7 +374,20 @@ def hook_cleanup_root(target, project_root: Path) -> Path | None:
         configured = configured_user_root(target.name)
     except PathTraversalError:
         return None
-    return None if _linked_root(root, configured) else root
+    if _linked_root(root, configured) and not _users_link_to(root, configured):
+        return None
+    return root
+
+
+def _users_link_to(root: Path, configured: Path | None) -> bool:
+    """Whether *configured* is the user's own link that still resolves to the stored *root*."""
+    from apm_cli.utils.path_security import user_owned_link
+    from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
+
+    if configured is None or root.is_symlink() or not USER_LINK_ROOTS.get():
+        return False
+    link = Path(os.path.normpath(configured))
+    return os.path.realpath(link) == os.path.realpath(root) and user_owned_link(link)
 
 
 def _linked_root(root: Path, configured: Path | None) -> bool:
