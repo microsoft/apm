@@ -59,6 +59,7 @@ from ..utils.path_security import (
     validate_path_segments,
 )
 from .github_rate_limit import GitHubThrottleError, raise_for_github_throttle
+from .host_backends import https_api_reference
 
 if TYPE_CHECKING:
     from ..models.dependency.reference import DependencyReference
@@ -171,7 +172,7 @@ def validate_virtual_package_exists(
             return (
                 downloader.auth_resolver.uses_public_github_anonymous_first(
                     host,
-                    port=dep_ref.port,
+                    port=dep_ref.https_port,
                     host_type=dep_ref.host_type,
                 )
                 is True
@@ -321,7 +322,7 @@ def _directory_exists_at_ref(
     from ..core.host_providers import github_api_base
 
     api_url = (
-        f"{github_api_base(host, dep_ref.port)}/repos/{owner}/{repo}/contents/{encoded_path}"
+        f"{github_api_base(host, dep_ref.https_port)}/repos/{owner}/{repo}/contents/{encoded_path}"
         f"?ref={encoded_ref}"
     )
 
@@ -357,7 +358,7 @@ def _directory_exists_at_ref(
         if (
             downloader.auth_resolver.uses_public_github_anonymous_first(
                 host,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 host_type=dep_ref.host_type,
             )
             is True
@@ -366,12 +367,12 @@ def _directory_exists_at_ref(
                 host,
                 _request,
                 org=owner,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 unauth_first=True,
             )
-        auth_ctx = downloader.auth_resolver.resolve_for_dep(dep_ref)
+        auth_ctx = downloader.auth_resolver.resolve_for_dep(https_api_reference(dep_ref))
         return _request(auth_ctx.token, auth_ctx.git_env)
     except GitHubThrottleError:
         raise
