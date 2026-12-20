@@ -208,8 +208,9 @@ def home_state():
     return out
 
 def sigint_series(tag, p, argv, delays, rerun_argv):
+    def mf(q): return {k: v for k, v in manifest(q).items() if k != ".apm-local/installation"}  # per-install random record (QL/VER 19:26)
     ps, hs = snap(p), snap(w.home)
-    rc, o = run(RC, p, E, *argv); ref = manifest(p); refh = home_state()
+    rc, o = run(RC, p, E, *argv); ref = mf(p); refh = home_state()
     say(f"N4 {tag} reference rc={rc} last={last(o)}")
     for d in delays:
         restore(p, ps); restore(w.home, hs)
@@ -218,9 +219,9 @@ def sigint_series(tag, p, argv, delays, rerun_argv):
         try: out, _ = pr.communicate(timeout=120)
         except subprocess.TimeoutExpired: pr.kill(); out = "HUNG"
         landed(f"N4 {tag}", pr.returncode)
-        mid = manifest(p); state = "none" if mid == manifest(ps) else ("full" if mid == ref else "PARTIAL " + str(delta(ref, mid))[:300])
+        mid = mf(p); state = "none" if mid == mf(ps) else ("full" if mid == ref else "PARTIAL " + str(delta(ref, mid))[:300])
         us = user_state(p) == expected_user_state()
-        r2, o2 = run(RC, p, E, *rerun_argv); a2 = manifest(p); r3, o3 = run(RC, p, E, *rerun_argv); a3 = manifest(p)
+        r2, o2 = run(RC, p, E, *rerun_argv); a2 = mf(p); r3, o3 = run(RC, p, E, *rerun_argv); a3 = mf(p)
         conv = a2 == ref and home_state() == refh
         say(f"N4 {tag} d={d} sigint_rc={pr.returncode} last={last(out)} state={state} user_ok={us} | rerun rc={r2} converged={conv} idempotent={a2 == a3}" + ("" if conv else f" diff={delta(ref, a2)}"))
         for l in grepl(out + o2, *BAD): say("    BAD:", l[:220])
