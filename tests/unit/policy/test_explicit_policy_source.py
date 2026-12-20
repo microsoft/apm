@@ -18,6 +18,7 @@ from apm_cli.policy.explicit_source import (
     active_explicit_policy_source,
     compose_explicit_policy,
     explicit_policy_scope,
+    replacing_policy_scope,
 )
 from apm_cli.policy.matcher import check_dependency_allowed
 from apm_cli.policy.outcome_routing import (
@@ -58,6 +59,21 @@ def test_scope_normalizes_and_restores(project: Path) -> None:
         assert bound == str((project / "p.yml").resolve())
         assert active_explicit_policy_source() == bound
     assert active_explicit_policy_source() is None
+
+
+def test_an_audit_policy_reaches_every_reader_and_ends_with_its_command(project: Path) -> None:
+    # #7192: audit --ci --policy replaces discovery for every policy reader of the
+    # command (a reader that names no source sees it), and the binding ends with the
+    # command, even when it exits early.
+    (project / "sel.yml").write_text(_DENY_B, encoding="utf-8")
+
+    with pytest.raises(SystemExit), replacing_policy_scope(str(project / "sel.yml")):
+        inside = discover_policy_with_chain(project)
+        raise SystemExit(1)
+    after = discover_policy_with_chain(project)
+
+    assert inside.outcome == "found" and inside.source.endswith("sel.yml"), inside
+    assert after.policy is None and "sel.yml" not in (after.source or ""), after
 
 
 def test_explicit_local_file_applies_without_remote(project: Path) -> None:

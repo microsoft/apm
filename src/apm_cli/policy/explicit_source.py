@@ -34,6 +34,7 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only
 
 _LOCK = threading.RLock()
 _active_source: str | None = None
+_replacing_source: str | None = None
 
 
 def is_explicit_policy_source(source: str | None) -> bool:
@@ -112,6 +113,40 @@ def active_explicit_policy_source() -> str | None:
     """Return the explicit policy source bound to this invocation, if any."""
     with _LOCK:
         return _active_source
+
+
+@contextlib.contextmanager
+def replacing_policy_scope(source: str | None) -> Iterator[None]:
+    """Bind audit ``--policy``, which replaces discovery, to one invocation (#7192).
+
+    Every policy reader of the run (the checks, the drift replay, executable and
+    MCP trust) then resolves *source* instead of Git-remote discovery.
+    """
+    global _replacing_source
+    with _LOCK:
+        previous = _replacing_source
+        _replacing_source = source or None
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _replacing_source = previous
+
+
+def with_replacing_selection(discover: Callable[..., PolicyFetchResult]):
+    """Give a discovery that names no override the run's replacing ``--policy``."""
+    import functools
+
+    @functools.wraps(discover)
+    def selected(project_root: Path, **options) -> PolicyFetchResult:
+        if options.get("policy_override") is None:
+            with _LOCK:
+                source = _replacing_source
+            if source is not None:
+                options["policy_override"] = source
+        return discover(project_root, **options)
+
+    return selected
 
 
 def explicit_source_needs_standalone_check(apm_package, project_root=None) -> bool:
