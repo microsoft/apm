@@ -211,6 +211,61 @@ class TestValidateLinkTargetsWithTheCompileLookup:
         assert errors == [f"Referenced file not found: {link} (in link 'bad')"]
 
 
+class TestSingleFileSuffixedContextLinks:
+    """#7219: single-file compile rewrites a suffixed context link with an explicit path
+    for the file it writes, and validation agrees; a bare suffixed name stays as
+    written and is still named missing (#7162)."""
+
+    @staticmethod
+    def _world(tmp_path: Path) -> tuple[UnifiedLinkResolver, Path]:
+        source = tmp_path / ".apm" / "instructions" / "rules.instructions.md"
+        source.parent.mkdir(parents=True)
+        context = tmp_path / ".apm" / "context" / "arch.context.md"
+        context.parent.mkdir(parents=True)
+        context.write_text("# Arch\n", encoding="utf-8")
+        resolver = UnifiedLinkResolver(tmp_path)
+        resolver.context_registry["arch.context.md"] = context
+        resolver.context_candidates["arch.context.md"] = [context]
+        return resolver, source
+
+    @pytest.mark.parametrize(
+        ("output_dir", "expected"),
+        [(".", ".apm/context/arch.context.md"), (".github", "../.apm/context/arch.context.md")],
+    )
+    def test_an_explicit_path_is_written_for_the_output_file(
+        self, tmp_path: Path, output_dir: str, expected: str
+    ) -> None:
+        resolver, source = self._world(tmp_path)
+        content = "[a](../context/arch.context.md#intro) [b](arch.context.md?view=1)"
+
+        out = resolver.inline_instruction_links(
+            content, source, tmp_path, output_dir=tmp_path / output_dir
+        )
+
+        assert out == f"[a]({expected}#intro) [b](arch.context.md?view=1)"
+
+    @pytest.mark.parametrize(
+        ("link", "errors"),
+        [
+            (".apm/context/arch.context.md#intro", []),
+            (
+                "arch.context.md#intro",
+                ["Referenced file not found: arch.context.md (in link 'x')"],
+            ),
+        ],
+    )
+    def test_validation_agrees_with_the_single_file_rewrite(
+        self, tmp_path: Path, link: str, errors: list[str]
+    ) -> None:
+        resolver, source = self._world(tmp_path)
+
+        found = validate_link_targets(
+            f"[x]({link})", source.parent, resolver=resolver, source_file=source, single_file=True
+        )
+
+        assert found == errors
+
+
 class TestCompileLookupContainment:
     """#7162: a ``../`` link out of the package is refused on its lexical path, before
     any filesystem call outside the package; a symlink out is refused once resolved."""
