@@ -1,0 +1,19 @@
+{
+  "issue": 7264,
+  "pr": 7271,
+  "fixed_in": "Unreleased",
+  "summary": "A shorthand dependency that names a port and a path (host:8443/owner/repo/prompts/x.prompt.md in apm.yml) dropped the port: DependencyReference._resolve_virtual_shorthand_repo returned only the host and repository, so the dependency resolved on the default port, and the install output and lockfile named no port. The narrowing now returns the port the canonical host-qualified parser already read, so the reference equals its https://host:8443 twin, with or without GITHUB_HOST. host:8443/owner/repo (no path) already kept its port.",
+  "failure_modes": [
+    "reference",
+    "routing"
+  ],
+  "properties": [
+    "routing.requests_keep_declared_origin"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_a_shorthand_with_a_port_is_resolved_on_that_port",
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_a_shorthand_resolves_where_main_resolves_it"
+  ],
+  "why_missed": "The shorthand port cells parsed host:port/owner/repo without a path; no cell declared a host:port shorthand with a virtual path, and no lifecycle cell recorded which port the requests used.",
+  "negative_control": "On main the decisive cell fails: the only CONNECT is to ghes.lifecycle.test:443, refused by the front proxy. The two controls pass on main and on the fix. Returning None for the port from _resolve_virtual_shorthand_repo turns the decisive cell red again."
+}
