@@ -37,6 +37,7 @@ pytestmark = [
     pytest.mark.promise("P-INV-I7"),
 ]
 
+_DRIFT_FINDING = "- unintegrated: .claude/apm-hooks.json"
 _UNREADABLE = (
     "- .claude/settings.json: the hook config or its ownership record cannot be read"
     " (unreadable: .claude/apm-hooks.json)"
@@ -96,5 +97,43 @@ def test_a_fifo_hook_sidecar_from_a_package_never_stalls_a_command(
     assert elapsed < 60, elapsed
     assert stat.S_ISFIFO(sidecar.lstat().st_mode), "the FIFO was replaced or removed"
     if op == "audit":
+        # A refusal with a failing exit code and a named drift finding, never "no drift".
         assert result.returncode == 1, _evidence(result)
         assert _UNREADABLE in result.stdout + result.stderr, _evidence(result)
+        assert _DRIFT_FINDING in result.stdout + result.stderr, _evidence(result)
+
+
+@pytest.mark.parametrize("shape", ["link-to-regular", "link-to-fifo", "untouched"])
+def test_audit_judges_a_hook_sidecar_link_as_before_and_never_waits_behind_one(
+    lifecycle_world: World,  # noqa: F811
+    shape: str,
+) -> None:
+    """[link-to-regular] and [untouched] give the same exit code and findings as on main;
+    [link-to-fifo], a FIFO behind a link, is refused like a FIFO in place."""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("named pipes are unavailable")
+    world = lifecycle_world
+    _claude_package_world(world)
+    sidecar = world.project / ".claude" / "apm-hooks.json"
+    real = sidecar.with_name("apm-hooks.real.json")
+    if shape == "link-to-regular":
+        sidecar.replace(real)
+        sidecar.symlink_to(real.name)
+    elif shape == "link-to-fifo":
+        sidecar.unlink()
+        os.mkfifo(real)
+        sidecar.symlink_to(real.name)
+
+    started = time.monotonic()
+    result = _apm(world, "audit", "--ci")
+    elapsed = time.monotonic() - started
+
+    text = result.stdout + result.stderr
+    assert elapsed < 60, elapsed
+    if shape == "untouched":
+        assert result.returncode == 0, _evidence(result)
+        assert "No drift detected" in text, _evidence(result)
+        return
+    assert result.returncode == 1, _evidence(result)
+    assert _UNREADABLE in text, _evidence(result)
+    assert _DRIFT_FINDING in text, _evidence(result)
