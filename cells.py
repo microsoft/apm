@@ -639,14 +639,21 @@ def d9_repack_identical(b):
         w.rm_in(w.root / "dist")
         w.run(b, "pack", "-o", str(w.root / "dist"), cwd=prod)
         rows, ok = [], r0.rc == 0
+        lock = w.proj / "apm.lock.yaml"
+        lock0 = lock.read_bytes()
         for name, args in (("frozen", ("install", "--frozen")), ("audit", ("audit", "--ci")), ("install", ("install",))):
-            s0 = snapshot(w.proj, SKIP)
+            s0 = nsnap(w.proj, w.root, mask_packed=True)
+            raw0 = snapshot(w.proj, SKIP)
             r = w.run(b, *args)
-            d = diff(s0, snapshot(w.proj, SKIP))
+            d = diff(s0, nsnap(w.proj, w.root, mask_packed=True))  # everything but the ONE exempt packed_at line
+            exempt = [x for x in diff(raw0, snapshot(w.proj, SKIP)) if x not in d]
             ok = ok and r.rc == 0 and not d
             x = (xlines(r.out) or [""])[0].replace(str(w.root), "<W>")
-            rows.append(f"{name}: rc={r.rc} changed={d[:3]}" + (f" x='{short(x, 110)}'" if r.rc else ""))
-        return ok, "-", "re-pack of identical content: " + " | ".join(rows)
+            rows.append(f"{name}: rc={r.rc} changed-beyond-exempt={d[:3]} exempt-packed_at-only={[e.split(':')[0] for e in exempt][:3]}"
+                        + (f" x='{short(x, 110)}'" if r.rc else ""))
+        lock_same = lock.read_bytes() == lock0
+        ok = ok and lock_same
+        return ok, "-", "re-pack of identical content: " + " | ".join(rows) + f" | consumer apm.lock.yaml bytes+hash equal={lock_same}"
 
 
 def _samepack(fn):
@@ -683,11 +690,14 @@ def d9_repack_changed(b):
         fr = w.run(b, "install", "--frozen")
         fr_same = not diff(s0, snapshot(w.proj, SKIP))
         au = w.run(b, "audit", "--ci")
+        m0 = nsnap(w.proj, w.root, mask_packed=True)
         ins = w.run(b, "install")
+        beyond = diff(m0, nsnap(w.proj, w.root, mask_packed=True))  # the change must show beyond the exempt line
         picked = [p for p in w.proj.rglob("SKILL.md") if "s0" in p.parts and b"skill 0!" in p.read_bytes() and "apm_modules" not in p.parts]
-        ok = r0.rc == 0 and fr.rc != 0 and fr_same and au.rc != 0 and ins.rc == 0 and bool(picked)
+        lock_moved = any(x.startswith("apm.lock.yaml:") for x in beyond)
+        ok = r0.rc == 0 and fr.rc != 0 and fr_same and au.rc != 0 and ins.rc == 0 and bool(picked) and lock_moved
         return ok, f"{fr.rc}/{au.rc}/{ins.rc}", (f"1-byte change re-packed: --frozen rc={fr.rc} (refuses, wrote nothing={fr_same}) | audit --ci rc={au.rc} | "
-                                               f"install rc={ins.rc} deployed new byte={[str(p.relative_to(w.proj)) for p in picked][:2]}")
+                                               f"install rc={ins.rc} deployed new byte={[str(p.relative_to(w.proj)) for p in picked][:2]} consumer-lock-changed={lock_moved} beyond-exempt={beyond[:3]}")
 
 
 def f1_hint(b):
@@ -1517,14 +1527,26 @@ _conf("apmhome_guard")
 MARK = ".apm-install-unfinished"
 
 
-def nsnap(root, wroot, skip=()):
-    """Snapshot with the world path normalised out of file bytes (cross-world comparable)."""
+_PACKED_AT = re.compile(rb"(?m)^(\s*packed_at:\s*).*$")
+
+
+def mask_packed_ok(rel: str) -> bool:
+    """The ONE exempt line (QL 21:29): packed_at inside a DEPLOYED BUNDLE's own apm.lock.yaml
+    (.agents/plugins/<name>/, apm_modules/_local/<bundle>/, ...), never the consumer's root apm.lock.yaml."""
+    return rel != "apm.lock.yaml" and rel.endswith("/apm.lock.yaml")
+
+
+def nsnap(root, wroot, skip=(), mask_packed=False):
+    """Snapshot with the world path normalised out of file bytes (cross-world comparable).
+    mask_packed: blank exactly the packed_at line of deployed bundle locks (mask_packed_ok); nothing else."""
     out = {}
     root = Path(root)
     for k, v in snapshot(root, SKIP + tuple(skip)).items():
         if v.startswith("F:"):
             b = (root / k).read_bytes().replace(str(wroot).encode(), b"<W>")
             b = re.sub(rb"apm-u-[0-9a-f]{8}", b"apm-u-X", b)
+            if mask_packed and mask_packed_ok(k):
+                b = _PACKED_AT.sub(rb"\1<packed_at>", b)
             out[k] = "F:" + hashlib.sha256(b).hexdigest()[:16]
         else:
             out[k] = v.replace(str(wroot), "<W>")
@@ -1646,7 +1668,7 @@ def d9_7262_res(b):
         bundle = _producer(w)
         _consumer(w)
         w.run(b, "install", bundle)
-        ref = nsnap(w.proj, w.root)
+        ref = nsnap(w.proj, w.root, mask_packed=True)
     for mode in ("reinstall", "first"):
         for kind, seam, v in PLAN:
             with World("r62") as w:
@@ -1661,7 +1683,7 @@ def d9_7262_res(b):
                 if am.is_dir() and sorted(os.listdir(am)) == [MARK]:
                     marker_only_left += 1
                 r2 = w.run(b, "install", bundle)
-                d = diff(ref, nsnap(w.proj, w.root))
+                d = diff(ref, nsnap(w.proj, w.root, mask_packed=True))
                 if r2.rc != 0 or d or has_tb(out + r2.out):
                     res[mode].append((kind, seam, v, rc, r2.rc, d[:2]))
     n = len(PLAN)
@@ -1679,9 +1701,9 @@ def d9_7262_journal(b):
         b2 = _producer(w, variant=2)
         _consumer(w)
         w.run(b, "install", b1)
-        ref1 = nsnap(w.proj, w.root)
+        ref1 = nsnap(w.proj, w.root, mask_packed=True)
         w.run(b, "install", b2)
-        ref2 = nsnap(w.proj, w.root)
+        ref2 = nsnap(w.proj, w.root, mask_packed=True)
     bad, mixed, hits = [], [], 0
     for kind, seam, v in PLAN:
         with World("j62") as w:
@@ -1692,14 +1714,14 @@ def d9_7262_journal(b):
             seams = _seams_bundle(w)
             hit, rc, out = _interrupt(w, b, ("install", b2), kind, seam, v, seams)
             hits += bool(hit)
-            mid = nsnap(w.proj, w.root, (MARK,))
+            mid = nsnap(w.proj, w.root, (MARK,), mask_packed=True)
             dep = {k: x for k, x in mid.items() if k.startswith((".claude/", ".github/", ".agents/"))}
             is1 = all(ref1.get(k) == x for k, x in dep.items()) and all(k in dep for k in ref1 if k.startswith((".claude/", ".github/", ".agents/")))
             is2 = all(ref2.get(k) == x for k, x in dep.items()) and all(k in dep for k in ref2 if k.startswith((".claude/", ".github/", ".agents/")))
             if not is1 and not is2:
                 mixed.append((kind, seam, v))
             r2 = w.run(b, "install", b2)
-            d = diff(ref2, nsnap(w.proj, w.root))
+            d = diff(ref2, nsnap(w.proj, w.root, mask_packed=True))
             p = invariants(w, b, None)
             if r2.rc != 0 or d or p or has_tb(out + r2.out):
                 bad.append((kind, seam, v, rc, r2.rc, d[:2], p))
