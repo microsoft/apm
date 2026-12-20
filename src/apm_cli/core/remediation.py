@@ -48,6 +48,16 @@ def bind_remedy_scope(*, user_scope: bool) -> None:
         ctx.call_on_close(lambda: _RENDER_USER_SCOPE.reset(token))
 
 
+def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
+    """*command* in its scope's form, for a command named inside prose (#7365).
+
+    *user_scope* when the caller knows it (an audit of the user installation), else
+    the running command's bound scope; the same rule as :meth:`Remediation.for_scope`.
+    """
+    scope = _RENDER_USER_SCOPE.get() if user_scope is None else user_scope
+    return Remediation("scoped-command", command, "").for_scope(user_scope=scope).command
+
+
 # What a double-quoted shell string still interprets: a command holding any of these is
 # never wrapped in double quotes, so pasting it with its delimiters runs nothing.
 _DOUBLE_QUOTE_ACTIVE = frozenset('$`\\"!')

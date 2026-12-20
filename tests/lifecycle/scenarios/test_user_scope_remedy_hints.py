@@ -21,6 +21,7 @@ from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.requires_apm_binary,
     pytest.mark.promise("P-OWN-remediation-advice", "P-INV-I8"),
 ]
@@ -113,8 +114,8 @@ def test_a_frozen_mismatch_names_the_install_of_its_scope(
     lifecycle_world: World, scope: str, flag: list[str]
 ) -> None:
     """A frozen install that deploys a file apm.lock.yaml does not record is refused,
-    and every install it advises carries the scope: run as printed, it records the
-    deployment and the frozen install then passes. Red on main c398a101 at user scope:
+    and every install it advises (plain and --no-frozen) carries the scope: each, run
+    as printed, succeeds, and the frozen install then passes. Red on main c398a101 at user scope:
     the refusal prints 'apm install --no-frozen', which exits 1 there."""
     world = lifecycle_world
     _declare(world, scope)
@@ -130,8 +131,9 @@ def test_a_frozen_mismatch_names_the_install_of_its_scope(
     assert all(shlex.split(line)[2:3] == flag[:1] for line in advised if flag), advised
     assert not any("-g" in shlex.split(line) for line in advised if not flag), advised
 
-    no_frozen = next(line for line in advised if "--no-frozen" in line)
-    recorded = _run_verbatim(world, no_frozen, scope)
-    assert recorded.returncode == 0, _output(recorded)
+    assert any("--no-frozen" in line for line in advised), advised
+    for line in dict.fromkeys(advised):  # every advised install, as printed, in order
+        ran = _run_verbatim(world, line, scope)
+        assert ran.returncode == 0, (line, _output(ran))
     again = driver.run(world, ["install", "--frozen"], scope=scope)
     assert again.returncode == 0, _output(again)

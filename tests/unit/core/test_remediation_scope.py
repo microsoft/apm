@@ -12,6 +12,7 @@ from apm_cli.core.remediation import (
     LOCKFILE_MISSING,
     bind_remedy_scope,
     either,
+    scoped_command,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-remediation-advice")]
@@ -93,3 +94,19 @@ def test_the_rendered_command_and_its_json_agree_at_user_scope() -> None:
     assert seen["argv"] == ("apm", "install", "-g")
     assert seen["json"] == "apm install -g"
     assert "'apm install' " not in str(seen["either"])
+
+
+def test_a_command_named_in_prose_takes_the_same_scope() -> None:
+    """``scoped_command`` follows the bound scope unless the caller names one."""
+    seen: dict[str, str] = {}
+
+    @click.command()
+    def run() -> None:
+        bind_remedy_scope(user_scope=True)
+        seen["bound"] = scoped_command("apm approve --pending")
+        seen["explicit"] = scoped_command("apm install", user_scope=False)
+
+    assert CliRunner().invoke(run, []).exit_code == 0
+    assert seen == {"bound": "apm approve -g --pending", "explicit": "apm install"}
+    assert scoped_command("apm update") == "apm update"
+    assert scoped_command("apm update", user_scope=True) == "apm update -g"

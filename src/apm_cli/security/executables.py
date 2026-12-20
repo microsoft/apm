@@ -44,6 +44,7 @@ from ..core.remediation import (
     EXECUTABLES_IDENTITY_UNLOCKED,
     EXECUTABLES_PIN_MALFORMED,
     MCP_EXECUTABLES_UNTRUSTED,
+    scoped_command,
 )
 
 # Executable type constants used as keys in the allowExecutables block.
@@ -599,7 +600,7 @@ def canonical_approval_spec(spec: str, lockfile: Any, *, selected_key: str | Non
         )
         raise ApprovalSpecError(
             f"{spec}: {why} {plugin}@{marketplace}. Name the package as "
-            "'apm approve --pending' lists it."
+            f"'{scoped_command('apm approve --pending')}' lists it."
         )
     return _strip_version(locked_dependency_approval(matches[0]).identity)
 
