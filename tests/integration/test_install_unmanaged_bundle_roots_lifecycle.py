@@ -584,7 +584,8 @@ def test_unmanaged_files_policy_names_each_withheld_skill_file_once(
 ) -> None:
     """The ``unmanaged_files`` preview runs the bundle deploy silently first; each file
     of a parked hooked skill's folder is still named exactly once by the real install,
-    and none of it is written."""
+    and none of it is written. Copilot loads the bundle loose (a Claude target loads it
+    as a native plugin, #7186)."""
     world = lifecycle_world
     use_policy(world, "unmanaged-deny")
     manifest = world.project / "apm.yml"
