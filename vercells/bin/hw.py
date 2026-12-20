@@ -5,7 +5,7 @@ Per binary x target x route (bundle | yml): HOME config pre-seeded with a user e
 (and, for hermes, an unrelated top-level key). Install at project scope, then uninstall from the
 project. Reports: the HOME config after install / after uninstall, whether the project lock and
 receipts record the HOME write, rc of each step, and leftovers."""
-import json, sys
+import json, re, shlex, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import saferm
@@ -50,9 +50,14 @@ def one(b, bundle, t, route):
                              and "deployment-receipts" not in k and "lifecycle.lock" not in k and ".apm-local" not in k and ".cache" not in k)
         _, dl, _ = run(b, ["deps", "list"], proj, env)
         deps_list = [l.rstrip() for l in norm(dl, base).splitlines() if l.strip()][:12]
-        if route == "yml":  # the documented way: drop it from apm.yml, then 'apm install'
-            (proj / "apm.yml").write_text(f"name: proj\nversion: 1.0.0\ntargets: [{t}]\n")
-            name = "(edit apm.yml) + apm install"; rc2, o2, _ = run(b, ["install", "--target", t], proj, env)
+        if route == "yml":  # VER hint rule: take the printed command verbatim, run exactly that argv
+            _, oh, _ = run(b, ["uninstall", "nb-hooked-mcp"], proj, env)
+            m = re.search(r"then run '([^']+)'", " ".join(oh.split()))
+            printed = m.group(1) if m else None
+            (proj / "apm.yml").write_text(f"name: proj\nversion: 1.0.0\ntargets: [{t}]\n")  # the edit the hint asks for
+            argv = shlex.split(printed)[1:] if printed and printed.startswith("apm ") else None
+            name = f"hint verbatim: {printed!r}"
+            rc2, o2, _ = run(b, argv, proj, env) if argv else (99, "NO PRINTED COMMAND", 0)
         else:
             name = f"apm uninstall <bundle path>"; rc2, o2, _ = run(b, ["uninstall", str(bundle)], proj, env)
         after_un = cfg.read_text() if cfg.exists() else None
