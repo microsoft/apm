@@ -4692,7 +4692,8 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "content-hash-lock-restore"
+        "content-hash-lock-restore",
+        "content-hash-nested-copy"
       ]
     },
     {

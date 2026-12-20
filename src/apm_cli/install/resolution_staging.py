@@ -579,8 +579,8 @@ class ResolutionStagingSession:
         leftover slot and hash stream, only when leftover backups exist (no
         ``apm_modules`` walk).
         """
-        from apm_cli.deps.carried_license import carried_license_paths
         from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.install.nested_packages import locked_hash_exclusions
         from apm_cli.utils.content_hash import compute_package_hash
 
         try:
@@ -592,7 +592,7 @@ class ResolutionStagingSession:
         rows = [dep for dep in lock.dependencies.values() if dep.content_hash]
 
         def digest(dep, folder: Path) -> str:
-            exclude = carried_license_paths(getattr(dep, "carried_licenses", None) or ())
+            exclude = locked_hash_exclusions(dep, lock)
             framed = getattr(dep, "content_hash_framed", True)
             return compute_package_hash(folder, exclude=exclude, framed=framed)
 
@@ -607,7 +607,7 @@ class ResolutionStagingSession:
         def held(slot: Path) -> bool:
             seen: dict[tuple, str] = {}
             for dep in rows:
-                exclude = carried_license_paths(getattr(dep, "carried_licenses", None) or ())
+                exclude = locked_hash_exclusions(dep, lock)
                 stream = (getattr(dep, "content_hash_framed", True), tuple(sorted(exclude)))
                 try:
                     if stream not in seen:

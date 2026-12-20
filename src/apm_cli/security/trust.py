@@ -1929,7 +1929,9 @@ def approval_scan_dir(source_dir: Path, installed_dir: Path) -> Path:
     return source_dir
 
 
-def installed_content_matches_lock(locked_dependency: Any, package_dir: Path) -> bool:
+def installed_content_matches_lock(
+    locked_dependency: Any, package_dir: Path, lockfile: Any = None
+) -> bool:
     """Return whether installed bytes still match the locked content hash.
 
     ``apm approve`` hashes what is in ``apm_modules``; this refuses to pin a
@@ -1939,10 +1941,10 @@ def installed_content_matches_lock(locked_dependency: Any, package_dir: Path) ->
     expected = getattr(locked_dependency, "content_hash", None)
     if locked_dependency is None or not expected or locked_dependency.is_local_source:
         return True
-    from apm_cli.deps.carried_license import carried_license_paths
+    from apm_cli.install.nested_packages import locked_hash_exclusions
     from apm_cli.utils.content_hash import verify_package_hash
 
-    excluded = carried_license_paths(tuple(locked_dependency.carried_licenses or ()))
+    excluded = locked_hash_exclusions(locked_dependency, lockfile)
     try:
         return verify_package_hash(
             package_dir,

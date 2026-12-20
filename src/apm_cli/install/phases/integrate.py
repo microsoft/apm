@@ -205,7 +205,7 @@ def _resolve_download_strategy(
             proof = (
                 LOCKED_COPY_CONTENT_HASH
                 if content_hash_already_verified
-                else locked_copy_proof(locked_dep, install_path)
+                else locked_copy_proof(locked_dep, install_path, lockfile=ctx.existing_lockfile)
             )
             if proof is not None:
                 lockfile_match = True
@@ -299,6 +299,7 @@ def _resolve_download_strategy(
         and not content_hash_already_verified
     ):
         from apm_cli.deps.carried_license import verify_locked_package
+        from apm_cli.install.nested_packages import locked_nested_dirs
         from apm_cli.install.source_helpers import carried_licenses_for
 
         # The lock's own carried records are the baseline; a pre-#3556 entry
@@ -308,6 +309,7 @@ def _resolve_download_strategy(
             _dep_locked_chk.content_hash,
             _dep_locked_chk.carried_licenses or carried_licenses_for(ctx, dep_key, _dep_locked_chk),
             framed=_dep_locked_chk.content_hash_framed,
+            nested=locked_nested_dirs(ctx.existing_lockfile, _dep_locked_chk),
         ):
             from apm_cli.install.source_helpers import (
                 locked_content_mismatch_line,
@@ -320,7 +322,9 @@ def _resolve_download_strategy(
                     locked_content_mismatch_line(
                         dep_ref.get_unique_key(),
                         _dep_locked_chk.content_hash,
-                        observed_package_hash(_dep_locked_chk, install_path),
+                        observed_package_hash(
+                            _dep_locked_chk, install_path, lockfile=ctx.existing_lockfile
+                        ),
                     )
                     + " Re-downloading from the locked source."
                 )

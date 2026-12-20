@@ -249,6 +249,34 @@ def nested_materialization_pairs(
     ]
 
 
+def package_dirs_inside(
+    outer: DependencyReference,
+    others: Iterable[DependencyReference],
+    apm_modules_dir: Path,
+) -> list[PurePosixPath]:
+    """Directories of *others* materialized strictly inside *outer*'s, relative to it.
+
+    A repository and its own subdirectory package (``path: ./plugins/sub``)
+    nest this way. Nesting is case-folded like
+    :func:`nested_materialization_pairs`; each result keeps the inner package's
+    own spelling.
+    """
+    try:
+        outer_path = PurePosixPath(build_materialization_path(outer, apm_modules_dir).as_posix())
+    except (ValueError, PathTraversalError):
+        return []
+    folded = PurePosixPath(outer_path.as_posix().casefold())
+    inside: list[PurePosixPath] = []
+    for dependency in others:
+        try:
+            path = PurePosixPath(build_materialization_path(dependency, apm_modules_dir).as_posix())
+        except (ValueError, PathTraversalError):
+            continue
+        if folded in PurePosixPath(path.as_posix().casefold()).parents:
+            inside.append(PurePosixPath(*path.parts[len(outer_path.parts) :]))
+    return inside
+
+
 def nested_root_declaration_message(outer: DependencyReference, inner: DependencyReference) -> str:
     """The one refusal wording for a repository declared beside its own subdirectory (#3699)."""
     return (

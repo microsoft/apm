@@ -60,6 +60,7 @@ def run(ctx: InstallContext) -> None:
 
     _pre_download_results = {}  # dep_key -> PackageInfo
     _need_download = []
+    _reused = []  # (dep_key, path) of copies kept as proven
     for _pd_ref in deps_to_install:
         _pd_key = _pd_ref.get_unique_key()
         _pd_path = _pd_ref.get_install_path(apm_modules_dir)
@@ -103,10 +104,11 @@ def run(ctx: InstallContext) -> None:
             and not _pd_ref_changed
         )
         if _pd_path.exists() and _pd_reuse_allowed:
-            _pd_proof = locked_copy_proof(_pd_locked_chk, _pd_path)
+            _pd_proof = locked_copy_proof(_pd_locked_chk, _pd_path, lockfile=ctx.existing_lockfile)
             if _pd_proof == LOCKED_COPY_CONTENT_HASH:
                 ctx.content_hash_verified_deps.add(_pd_key)
             if _pd_proof is not None:
+                _reused.append((_pd_key, _pd_path))
                 continue
             _report_cache_mismatch(ctx, _pd_key, _pd_locked_chk, _pd_path)
         # Build download ref (use locked commit for reproducibility).
@@ -117,6 +119,13 @@ def run(ctx: InstallContext) -> None:
         if parallel_downloads > 0:
             stage_existing_copy(ctx, _pd_path, _pd_locked_chk)
         _need_download.append((_pd_ref, _pd_path, _pd_dlref))
+
+    # A copy nested in a package fetched again is replaced with it (#7330): it is
+    # proved and materialized again after its outer package, never reused here.
+    _refetched = [_pd_path for _pd_ref, _pd_path, _pd_dlref in _need_download]
+    for _pd_key, _pd_path in _reused:
+        if any(folder in _pd_path.parents for folder in _refetched):
+            ctx.content_hash_verified_deps.discard(_pd_key)
 
     if _need_download and parallel_downloads > 0:
         _max_workers = min(parallel_downloads, len(_need_download))
@@ -166,7 +175,9 @@ def _report_cache_mismatch(ctx: InstallContext, dep_key: str, locked_dep, path) 
         return
     message = (
         locked_content_mismatch_line(
-            dep_key, locked_dep.content_hash, observed_package_hash(locked_dep, path)
+            dep_key,
+            locked_dep.content_hash,
+            observed_package_hash(locked_dep, path, lockfile=ctx.existing_lockfile),
         )
         + " Re-downloading from the locked source."
     )

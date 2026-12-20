@@ -49,11 +49,13 @@ class LockEvidence:
         )
         self._claims: Counter[str] | None = None
         self._owners: dict[str, str] = {}
+        self._lock: LockFile | None = None
 
     def bind(self, lock: LockFile) -> None:
         """Index which rows claim each deployed path, and the ledger's recorded owners."""
         from ..core.deployment_ledger import DeploymentLedgerCodec
 
+        self._lock = lock
         rows = lock.get_package_dependencies()
         self._claims = Counter(path for row in rows for path in set(row.deployed_files or ()))
         try:
@@ -111,12 +113,12 @@ class LockEvidence:
     def content_matches(self, row: LockedDependency) -> bool:
         if not self.installed(row):
             return True
-        from ..deps.carried_license import carried_license_paths
+        from ..install.nested_packages import locked_hash_exclusions
         from ..utils.content_hash import compute_package_hash, same_package_digest
 
         try:
             path = row.to_dependency_ref().get_install_path(self._modules_dir)
-            exclude = carried_license_paths(getattr(row, "carried_licenses", None) or ())
+            exclude = locked_hash_exclusions(row, self._lock)
             observed = compute_package_hash(
                 path, exclude=exclude, framed=getattr(row, "content_hash_framed", True)
             )

@@ -141,7 +141,7 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
             # new revision), so there is no new copy to compare: claim nothing.
             continue
         prior = staging.prior_copy(path) if staging is not None else None
-        if prior is not None and not _matches_lock(prior, locked):
+        if prior is not None and not _matches_lock(prior, locked, lockfile):
             prior = None
 
         # Each side under its own selection: the lock row's for the old copy, and
@@ -171,9 +171,10 @@ def _replaced(staging, path) -> bool:
         return True  # unknown: compare, never skip a real change
 
 
-def _matches_lock(package_root, locked) -> bool:
+def _matches_lock(package_root, locked, lockfile) -> bool:
     """Whether the replaced copy is the one the lock records: the install's hash check."""
     from apm_cli.deps.carried_license import verify_locked_package
+    from apm_cli.install.nested_packages import locked_nested_dirs
 
     expected = getattr(locked, "content_hash", None)
     if not expected:
@@ -184,6 +185,7 @@ def _matches_lock(package_root, locked) -> bool:
             expected,
             getattr(locked, "carried_licenses", ()) or (),
             framed=getattr(locked, "content_hash_framed", True),
+            nested=locked_nested_dirs(lockfile, locked),
         )
     except OSError:
         return False

@@ -2329,12 +2329,12 @@ def test_raw_manifest_target_readers_pass_the_manifest_path() -> None:
     [
         (
             "src/apm_cli/install/audit_replay.py",
-            "        if locked_copy_is_stale(dep, path):",
+            "        if locked_copy_is_stale(dep, path, lockfile):",
             "        if False:",
         ),
         (
             "src/apm_cli/install/drift.py",
-            "        if not locked_copy_holds_commit(lock_dep, candidate):",
+            "        if not locked_copy_holds_commit(lock_dep, candidate, lockfile):",
             "        if not verify_marker(candidate, lock_dep.resolved_commit):",
         ),
         (
@@ -3815,7 +3815,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-locked-copy-validity",
         rule_id="install-deployment-locked-copy-validity",
         path="src/apm_cli/install/phases/integrate.py",
-        old="else locked_copy_proof(locked_dep, install_path)",
+        old="else locked_copy_proof(locked_dep, install_path, lockfile=ctx.existing_lockfile)",
         new="else _should_skip_redownload(locked_dep, install_path) or None",
         intent="Integrate re-derives apm_modules copy validity outside drift.locked_copy_proof.",
     ),

@@ -225,7 +225,7 @@ def _verify_remote_cache_candidate(
         from apm_cli.drift import locked_copy_holds_commit
 
         # One copy-validity owner for install and audit (#3964).
-        if not locked_copy_holds_commit(lock_dep, candidate):
+        if not locked_copy_holds_commit(lock_dep, candidate, lockfile):
             raise CacheMissError(
                 f"{candidate} does not hold the locked commit {lock_dep.resolved_commit}; "
                 f"{_advice.REPLAY_CACHE_STALE.clause()}"
@@ -382,7 +382,9 @@ def _materialize_install_path(
     if locked_content_mismatch(
         key, lock_dep, candidate, lockfile=lockfile, package_info=package_info
     ):
-        raise DirectDependencyError(locked_content_failure(key, project_root, lock_dep, candidate))
+        raise DirectDependencyError(
+            locked_content_failure(key, project_root, lock_dep, candidate, lockfile=lockfile)
+        )
     return candidate
 
 

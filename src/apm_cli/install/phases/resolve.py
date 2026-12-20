@@ -504,6 +504,7 @@ def _resolve_dependencies(
                     update_refs=update_refs or reselected(ctx, dep_ref),
                     package_path=install_path,
                     update_keys=update_keys,
+                    lockfile=existing_lockfile,
                 ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
                     return install_path
             replacement_path = staging_session.prepare_replacement(install_path)

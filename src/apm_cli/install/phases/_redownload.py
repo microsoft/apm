@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 
-def _should_skip_redownload(locked_dep: Any, install_path: Path) -> bool:
+def _should_skip_redownload(locked_dep: Any, install_path: Path, lockfile: Any = None) -> bool:
     """Return True when ``install_path`` content matches ``locked_dep.content_hash``.
 
     Returns False when ``locked_dep`` is missing/has no ``content_hash``, when
@@ -33,6 +33,7 @@ def _should_skip_redownload(locked_dep: Any, install_path: Path) -> bool:
         return False
 
     from apm_cli.deps.carried_license import verify_locked_package
+    from apm_cli.install.nested_packages import locked_nested_dirs
 
     # Carried licence copies (#3556) are excluded from content_hash and must
     # still match their own recorded hash, else re-download re-carries them.
@@ -41,4 +42,5 @@ def _should_skip_redownload(locked_dep: Any, install_path: Path) -> bool:
         locked_dep.content_hash,
         getattr(locked_dep, "carried_licenses", ()) or (),
         framed=getattr(locked_dep, "content_hash_framed", True),
+        nested=locked_nested_dirs(lockfile, locked_dep),
     )
