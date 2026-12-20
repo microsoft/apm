@@ -952,6 +952,7 @@ transport-platform-git-credential-origin
 transport-platform-git-semver-preflight
 transport-platform-github-api-base-owner
 transport-platform-host-lookup-port
+transport-platform-https-api-port
 transport-platform-github-credential-class
 transport-platform-github-host-env-owner
 transport-platform-github-throttle

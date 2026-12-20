@@ -358,3 +358,86 @@ def test_an_ssh_port_is_never_used_as_an_https_port(
     ssh_calls = ssh_log.read_text(encoding="ascii").splitlines()
     assert ssh_calls, output
     assert all(" -p 2222 " in f" {call} " for call in ssh_calls), ssh_calls
+
+
+def test_an_ssh_marketplace_audit_reads_plugins_on_the_https_port(
+    lifecycle_world: World,
+) -> None:
+    """A marketplace added from ``ssh://host:2222`` is cloned over SSH on 2222, and
+    ``marketplace audit`` reads its plugins' manifests on the default HTTPS port:
+    nothing opens https://host:2222. Red on 362045b4 (the audit read took the
+    marketplace's SSH port)."""
+    world = lifecycle_world
+    _publish_market(world)
+    _on_ghes(world)
+    ssh_log = _serve_over_ssh(world, world.services.served_repository(_MARKET))
+    added = driver.run(world, ["marketplace", "add", f"ssh://git@{_GHES}:2222/{_MARKET}.git"])
+    assert added.returncode == 0, _output(added)
+    world.services.proxy.clear()
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "", refused=(f"{_GHES}:2222",))
+    before = dict(world.env)
+    _route_through(world, proxy)
+    try:
+        result = driver.run(world, ["marketplace", "audit", _MARKET_NAME])
+    finally:
+        proxy.close()
+        world.env.clear()
+        world.env.update(before)
+
+    output = _output(result)
+    assert f"{_GHES}:2222" not in proxy.targets, (proxy.targets, output)
+    assert result.returncode == 0, output
+    reads = [unquote(request.path) for request in world.services.proxy.requests_to(_GHES)]
+    assert any(path.endswith("/contents/apm.yml") for path in reads), reads
+    assert all(" -p 2222 " in f" {call} " for call in ssh_log.read_text().splitlines())
+
+
+_HELPER_ANSWER = "LifecycleHelperAnswerForPort2222"
+
+
+def test_an_ssh_dependency_cache_fetch_uses_its_https_origin_answer(
+    lifecycle_world: World,
+) -> None:
+    """The persistent cache of an ``ssh://host:2222`` dependency fetches over HTTPS on
+    the default port, so it asks for and sends what that origin is configured with,
+    never the answer configured for https://host:2222. Red on 362045b4."""
+    world = lifecycle_world
+    _publish_kit(world)
+    listing = [{"type": "dir", "name": "skills", "path": f"{_BUNDLE}/skills"}]
+    world.services.script(
+        _GHES,
+        f"/api/v3/repos/{_KIT}/contents/{_BUNDLE}",
+        200,
+        {"Content-Type": "application/json"},
+        json.dumps(listing).encode("ascii"),
+        when=lambda request: unquote(request.path).endswith(f"/contents/{_BUNDLE}"),
+    )
+    world.env["GITHUB_HOST"] = _GHES
+    world.env.pop("GITHUB_APM_PAT", None)
+    with Path(world.env["GIT_CONFIG_GLOBAL"]).open("a", encoding="ascii") as config:
+        config.write(
+            f'[credential "https://{_GHES}:2222"]\n'
+            '\thelper = "!f() { echo username=x-access-token; '
+            f'echo password={_HELPER_ANSWER}; }}; f"\n'
+        )
+    _serve_over_ssh(world, world.services.served_repository(_KIT))
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [{"git": f"ssh://git@{_GHES}:2222/{_KIT}.git", "path": _BUNDLE}]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "", refused=(f"{_GHES}:2222",))
+    before = dict(world.env)
+    _route_through(world, proxy)
+    try:
+        result = driver.run(world, ["install"])
+    finally:
+        proxy.close()
+        world.env.clear()
+        world.env.update(before)
+
+    output = _output(result)
+    assert result.returncode == 0, output
+    assert (world.project / ".agents" / "skills" / _BUNDLE_SKILL / "SKILL.md").is_file(), output
+    assert f"{_GHES}:2222" not in proxy.targets, proxy.targets
+    assert world.services.proxy.hosts_receiving(_HELPER_ANSWER) == set()
+    assert _HELPER_ANSWER not in output

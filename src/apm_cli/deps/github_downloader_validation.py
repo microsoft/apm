@@ -411,7 +411,7 @@ def _build_validation_attempts(
     host_info = (
         downloader.auth_resolver.classify_host(
             dep_ref.host,
-            port=dep_ref.port,
+            port=dep_ref.https_port,
             host_type=dep_ref.host_type,
         )
         if getattr(dep_ref, "host", None)
@@ -423,7 +423,7 @@ def _build_validation_attempts(
         and not is_insecure
         and downloader.auth_resolver.uses_public_github_anonymous_first(
             host_info.host,
-            port=dep_ref.port,
+            port=dep_ref.https_port,
             host_type=dep_ref.host_type,
         )
         is True
@@ -605,7 +605,7 @@ def _ref_exists_via_ls_remote(
         not dep_ref.is_insecure
         and downloader.auth_resolver.uses_public_github_anonymous_first(
             host,
-            port=dep_ref.port,
+            port=dep_ref.https_port,
             host_type=dep_ref.host_type,
         )
         is True
@@ -642,7 +642,7 @@ def _ref_exists_via_ls_remote(
                 host,
                 _public_github_ref_probe,
                 org=org,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 unauth_first=True,
@@ -701,7 +701,7 @@ def _ref_exists_via_ls_remote(
                 dep_ref.host or "dev.azure.com",
                 _probe_ado,
                 org=dependency_repository_owner(dep_ref),
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 remote_url=primary_attempt.url,

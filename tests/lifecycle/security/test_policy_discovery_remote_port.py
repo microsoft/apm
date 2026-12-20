@@ -221,3 +221,67 @@ def test_a_ported_leaf_reads_its_extends_parent_on_the_same_origin(lifecycle_wor
         if request.host != _GHES and any(_SENTINEL in value for _, value in request.headers)
     ]
     assert elsewhere == [], elsewhere
+
+
+_GITLAB = HOST_ALIASES["gitlab"][0]
+_ADO = HOST_ALIASES["ado"][0]
+
+
+@pytest.mark.parametrize(
+    ("remote", "refused", "origin"),
+    [
+        (
+            f"ssh://git@{_GITLAB}:2222/{HOST_ALIASES['gitlab'][1]}/consumer.git",
+            f"{_GITLAB}:2222",
+            f"{_GITLAB}:443",
+        ),
+        (
+            f"ssh://git@{_ADO}:2222/{HOST_ALIASES['ado'][1]}/consumer",
+            f"{_ADO}:2222",
+            f"{_ADO}:443",
+        ),
+        (
+            f"ssh://git@{_GHES}:2222/{policy_org('allow')}/consumer.git",
+            f"{_GHES}:2222",
+            _DEFAULT,
+        ),
+        (
+            f"https://{_GITLAB}:8443/{HOST_ALIASES['gitlab'][1]}/consumer.git",
+            f"{_GITLAB}:443",
+            f"{_GITLAB}:8443",
+        ),
+    ],
+    ids=["gitlab-ssh", "azure-devops-ssh", "ghes-ssh-control", "gitlab-https-control"],
+)
+def test_a_remote_policy_is_read_on_its_https_origin(
+    lifecycle_world: World, remote: str, refused: str, origin: str
+) -> None:
+    """Org policy discovery reads policy on the remote's HTTPS origin for every host
+    family: an ``ssh://host:2222`` remote's port is an SSH port, so policy is read on
+    host:443, and an ``https://host:8443`` remote keeps 8443. Every configured value
+    for the host reaches only that origin. The GitLab and Azure DevOps SSH cases are
+    red on 362045b4 and on main; the GHES SSH and GitLab https cases are controls."""
+    world = lifecycle_world
+    world.env["GITHUB_APM_PAT"] = _SENTINEL
+    world.env["GITLAB_APM_PAT"] = _SENTINEL
+    world.env["ADO_APM_PAT"] = _SENTINEL
+    use_policy(world, "deny-pkg")  # a git project with an origin, then this remote
+    git = ("git", "-C", str(world.project), "remote", "set-url", "origin", remote)
+    subprocess.run(git, env=world.env, check=True)
+    host = origin.split(":", 1)[0]
+    proxy = HostSplitProxy(world.env["HTTPS_PROXY"], "", refused=(refused,))
+    _route_through(world, proxy)
+    try:
+        result = driver.run(world, ["install", world.packages["p-skill"].spec])
+    finally:
+        proxy.close()
+
+    output = _output(result)
+    contacted = {target for target in proxy.targets if target.startswith(f"{host}:")}
+    assert contacted <= {origin}, (proxy.targets, output)
+    assert refused not in proxy.targets, (proxy.targets, output)
+    assert result.returncode == 0, output
+    assert world.services.proxy.hosts_receiving(_SENTINEL) - {"github.com", "api.github.com"} <= {
+        host
+    }
+    assert _SENTINEL not in output

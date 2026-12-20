@@ -2,7 +2,7 @@
   "issue": 7253,
   "pr": 7269,
   "fixed_in": "Unreleased",
-  "summary": "A dependency declared over SSH with an explicit port (ssh://host:2222/owner/repo plus path:) used port 2222 for HTTPS too: the canonical repository URL (to_github_url), the validation ls-remote HTTPS attempts, and the Contents API and directory probe of its virtual path all went to https://host:2222, an SSH port. An https:// URL now never carries an SSH dependency's port (DependencyReference.https_port, host_backends.https_api_reference): these HTTPS requests use the default HTTPS port, while the SSH clone keeps port 2222. The documented --allow-protocol-fallback HTTPS clone (#786) still keeps the declared port.",
+  "summary": "A dependency declared over SSH with an explicit port (ssh://host:2222/owner/repo plus path:) used port 2222 for HTTPS too: the canonical repository URL (to_github_url), the validation ls-remote HTTPS attempts, and the Contents API and directory probe of its virtual path all went to https://host:2222, an SSH port. An https:// URL now never carries an SSH dependency's port (DependencyReference.https_port, host_backends.https_api_reference): these HTTPS requests use the default HTTPS port, while the SSH clone keeps port 2222. The documented --allow-protocol-fallback HTTPS clone (#786) still keeps the declared port. Review folds: marketplace audit reads an ssh:// marketplace's plugins on the default HTTPS port (MarketplaceSource.https_port); the persistent git cache resolves its access for the same HTTPS origin it fetches; org policy discovery and a policy leaf's extends parents take a port only from an https:// remote, for GitHub, GitLab and Azure DevOps hosts (remote_https_port); a closed-world rule (transport-platform-https-api-port) keeps .port reads out of the HTTPS-API-only send modules.",
   "failure_modes": [
     "routing"
   ],
@@ -10,8 +10,11 @@
     "routing.requests_keep_declared_origin"
   ],
   "regression_tests": [
-    "tests/lifecycle/security/test_ported_origin_requests.py::test_an_ssh_port_is_never_used_as_an_https_port"
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_an_ssh_port_is_never_used_as_an_https_port",
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_an_ssh_marketplace_audit_reads_plugins_on_the_https_port",
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_an_ssh_dependency_cache_fetch_uses_its_https_origin_answer",
+    "tests/lifecycle/security/test_policy_discovery_remote_port.py::test_a_remote_policy_is_read_on_its_https_origin"
   ],
   "why_missed": "No cell declared an ssh:// dependency with a port: the lifecycle world had no SSH server and only allowed file and https transports, and no proxy recorded which port each HTTPS connection used.",
-  "negative_control": "On main ab1a3638 the virtual-subdirectory case fails (an HTTPS CONNECT to ghes.lifecycle.test:2222 is recorded) and the virtual-file case passes. With the port-aware Contents API read but without the SSH rule (b42aeedd), both cases fail. Both pass on the fix, and every ssh call the shim records carries -p 2222."
+  "negative_control": "On main ab1a3638 the virtual-subdirectory case fails (an HTTPS CONNECT to ghes.lifecycle.test:2222 is recorded) and the virtual-file case passes. With the port-aware Contents API read but without the SSH rule (b42aeedd), both cases fail. Both pass on the fix, and every ssh call the shim records carries -p 2222. On 362045b4 the ssh marketplace audit cell, the cache-fetch cell, and the GitLab and Azure DevOps SSH legs of the policy cell fail (a CONNECT to host:2222, or the host:2222 answer sent to host:443); the GHES SSH and GitLab https:8443 controls pass on both. The transport-platform-https-api-port MutationCase re-injects marketplace_source.port in audit.py and fires."
 }

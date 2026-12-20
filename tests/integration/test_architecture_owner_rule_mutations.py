@@ -5998,6 +5998,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
     ),
     MutationCase(
+        guard_id="transport-platform-https-api-port",
+        rule_id="transport-platform-https-api-port",
+        path="src/apm_cli/marketplace/audit.py",
+        old="port = marketplace_source.https_port if host == marketplace_source.host else None",
+        new="port = marketplace_source.port if host == marketplace_source.host else None",
+        intent="marketplace audit reads an ssh:// marketplace's plugins on its SSH port.",
+    ),
+    MutationCase(
         guard_id="transport-platform-inherited-stdio-children",
         rule_id="transport-platform-inherited-stdio-children",
         path="src/apm_cli/core/token_manager.py",
