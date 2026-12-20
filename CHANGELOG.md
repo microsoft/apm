@@ -9,17 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.1] - 2026-12-20
 
-1.0.1 fixes what was reported against 1.0.0, including every known issue listed with 1.0.0.
-
 ### Fixed
 
 - `apm uninstall` and `apm prune` keep `apm.lock.yaml` consistent, finish team cleanup in one run, and reliably remove MCP servers for runtimes you no longer target, including under `target: agents`. (#6655, #6900, #7120, #7136, #7145, #7150, #7151)
 - Clearer messages: "Updated apm.lock.yaml" when the lock changes, one grouped warning for clashing file or skill names, reload hints only where needed, and the first `apm targets add` names the inferred harnesses it leaves out -- by @badrisatyam1-ctrl (#7115, #7140, #7149, #7181, #7183, #7199)
 - `apm install` on an unchanged project is faster, including repeated global installs on Debian and Ubuntu system Python. (#7128, #7155, #7196)
-- `apm.yml` dependency lists written as a single value are refused with the fix, and `apm audit --ci` flags legacy `<VAR>` MCP placeholders; with `--policy`, org policy discovery is tried at most once per command. (#7176, #7185, #7216)
+- `apm.yml` dependency lists written as a single value are refused with the fix; `apm audit --ci` flags legacy `<VAR>` MCP placeholders, and `apm audit --ci --policy <file>` applies that policy throughout without a policy network request; with `install`/`update --policy`, org discovery is tried at most once per command. (#7176, #7185, #7216)
 - Policy: a relative `extends:` resolves next to the policy file, and unmanaged-files findings show the right action, the parent policy behind them, and when a parent checks directories outside the child's scope -- by @bodapatisaikrishna and @badrisatyam1-ctrl (#7179, #7198, #7200, #7202)
 - `apm compile` resolves context links by file path, keeps their `#section` or `?query`, handles very long fragments and no longer warns about links it resolved -- by @Shashankcodelover (#7158, #7172, #7213)
-- Kiro hooks on Copilot's `userPromptSubmitted` event get the right trigger -- by @Shizoqua (#7135); Claude Code and Copilot warn when a registry MCP server's `env:` value was not written. (#7212)
+- Kiro hooks on Copilot's `userPromptSubmitted` event get the right trigger -- by @Shizoqua (#7135); Claude Code and Copilot warn when a registry MCP server's `env:` value was not written, and the docs correct about 40 claims that were false for 1.0. (#7073, #7212)
 
 ### Security
 
