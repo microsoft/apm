@@ -109,50 +109,58 @@ class TestNullCommandLogger:
     def test_progress_does_not_crash(self):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        nl = NullCommandLogger()
-        nl.progress("test message")  # Should not raise
+        with patch("apm_cli.core.null_logger._rich_info") as mock_info:
+            NullCommandLogger().progress("test message")
+        mock_info.assert_called_once_with("test message", symbol="info")
 
     def test_warning_does_not_crash(self):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        nl = NullCommandLogger()
-        nl.warning("test warning")
+        with patch("apm_cli.core.null_logger._rich_warning") as mock_warning:
+            NullCommandLogger().warning("test warning")
+        mock_warning.assert_called_once_with("test warning", symbol="warning")
 
     def test_error_does_not_crash(self):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        nl = NullCommandLogger()
-        nl.error("test error")
+        with patch("apm_cli.core.null_logger._rich_error") as mock_error:
+            NullCommandLogger().error("test error")
+        mock_error.assert_called_once_with("test error", symbol="error")
 
     def test_success_does_not_crash(self):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        nl = NullCommandLogger()
-        nl.success("test success")
+        with patch("apm_cli.core.null_logger._rich_success") as mock_success:
+            NullCommandLogger().success("test success")
+        mock_success.assert_called_once_with("test success", symbol="sparkles")
 
     def test_verbose_detail_discards(self):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        nl = NullCommandLogger()
-        nl.verbose_detail("this should be discarded")
+        with patch("apm_cli.core.null_logger._rich_info") as mock_info:
+            NullCommandLogger().verbose_detail("this should be discarded")
+        mock_info.assert_not_called()
 
     def test_start_does_not_crash(self):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        nl = NullCommandLogger()
-        nl.start("starting operation")
+        with patch("apm_cli.core.null_logger._rich_info") as mock_info:
+            NullCommandLogger().start("starting operation")
+        mock_info.assert_called_once_with("starting operation", symbol="running")
 
     def test_tree_item_does_not_crash(self):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        nl = NullCommandLogger()
-        nl.tree_item("  item")
+        with patch("apm_cli.core.null_logger._rich_echo") as mock_echo:
+            NullCommandLogger().tree_item("  item")
+        mock_echo.assert_called_once_with("  item", color="green")
 
     def test_package_inline_warning_discards(self):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        nl = NullCommandLogger()
-        nl.package_inline_warning("inline warning")
+        with patch("apm_cli.core.null_logger._rich_warning") as mock_warning:
+            NullCommandLogger().package_inline_warning("inline warning")
+        mock_warning.assert_not_called()
 
 
 class TestLoggerForkPaths:
