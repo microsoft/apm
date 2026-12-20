@@ -76,6 +76,9 @@ def test_bundle_install_lands_only_in_manifest_targets(
         False
     }
     assert not (project / ".claude" / "skills").exists()
+    claude = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = [k for k, on in (claude.get("enabledPlugins") or {}).items() if on is True]
+    assert [k.split("@")[0] for k in enabled] == ["bundler"], claude
     declared = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
     assert declared["targets"] == ["claude", "cursor"], declared
     assert declared["dependencies"]["apm"] == [str(artifact)], declared

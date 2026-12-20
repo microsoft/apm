@@ -93,6 +93,9 @@ def test_packed_bundle_installs_as_bundle_not_source(
     # With a Claude target it loads as a native plugin, which apm.yml declares by path.
     assert (consumer / ".agents" / "plugins" / "bundler" / "skills" / "bs" / "SKILL.md").is_file()
     assert not (consumer / ".claude" / "skills").exists()
+    settings = json.loads((consumer / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = [k for k, on in (settings.get("enabledPlugins") or {}).items() if on is True]
+    assert [k.split("@")[0] for k in enabled] == ["bundler"], settings
     declared = (consumer / "apm.yml").read_bytes()
     expected = yaml.safe_load(manifest_before)
     expected.setdefault("dependencies", {})["apm"] = [str(artifact)]
@@ -260,7 +263,10 @@ def test_multi_target_pack_ships_one_rendering_per_primitive(
     rule = (claude / ".claude" / "rules" / "py.md").read_text()
     assert "paths:" in rule and "**/*.py" in rule and "applyTo" not in rule, rule
     # A Claude consumer loads the bundle as a native plugin; its rule stays loose (#7186).
-    assert [p.name for p in (claude / ".agents" / "plugins").glob("*/agents/rv.md")] == ["rv.md"]
+    (agent,) = (claude / ".agents" / "plugins").glob("*/agents/rv.md")
+    settings = json.loads((claude / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = [k for k, on in (settings.get("enabledPlugins") or {}).items() if on is True]
+    assert [k.split("@")[0] for k in enabled] == [agent.parent.parent.name], settings
     world.apm(claude, "audit", "--ci", "--no-policy")
     settled = tree_bytes(claude)
     world.apm(claude, "install", str(bundle), "--no-policy")
