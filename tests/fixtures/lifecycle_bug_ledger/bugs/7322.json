@@ -1,6 +1,6 @@
 {
   "issue": 7322,
-  "pr": null,
+  "pr": 7327,
   "fixed_in": "Unreleased",
   "summary": "apm compile -g stopped with exit 1 when a user-scope root context file such as ~/.cursor/AGENTS.md was a link that loops: the containment check refused it as an error, and on Python 3.12 naming it re-followed the loop and raised a raw 'Symlink loop from ...'. A dangling link was written through (its missing target created) or refused as outside the root. The user-root owner (compilation/user_root_context._contained_root) now keeps a root link that resolves nowhere as skipped-symlink, so compile -g names it in the existing kept-link warning, compiles every other root and exits 0; the CLI names such a link as itself instead of following it.",
   "failure_modes": [
