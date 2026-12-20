@@ -106,7 +106,6 @@ def refuse_unmanaged_bundle_files(
     from ..core.scope import InstallScope
     from ..deps.lockfile import LockFile
     from .commit_gate import refuse_unmanaged_files
-    from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
     from .local_bundle_handler import _bundle_lock_root, _home_relative_claims
     from .local_bundle_hooks import created_roots
 
@@ -131,19 +130,181 @@ def refuse_unmanaged_bundle_files(
     DeploymentLedgerCodec.record_local_bundle_files(lockfile, files, hashes, scope=scope)
     # The project's own entry carries those claims, as it does once read back.
     lockfile.dependencies["."] = lockfile.project_self_entry()
-    mcp_deps, lsp_deps, runtimes = service_writes
-    projected += mcp_config_files(
-        writing_runtimes(runtimes, mcp_deps, lockfile),
-        project_root=Path(project_root),
-        user_scope=user_scope,
-        materialized_roots=roots,
-    )
-    projected += lsp_config_files(
-        runtimes, list(lsp_deps), project_root=Path(project_root), user_scope=user_scope
-    )
+    projected += _server_config_files(service_writes, project_root, user_scope, roots, lockfile)
     refuse_unmanaged_files(
         logger, policy, project_root, lockfile, dry_run=dry_run, projected_writes=projected
     )
+
+
+def list_bundle_dry_run(
+    logger, paths, *, configs, home: Any, rendered, user_reach: bool, user_scope: bool, services
+) -> None:
+    """A dry run's files and, apart, the config files the install writes, each group
+    counted as listed (each path once: targets can share .agents/skills), the server
+    configs included (#7272), and, under -g, the legacy skill copies the real run
+    would remove (#6254)."""
+    from .skill_path_migration import preview_bundle_legacy_skills
+
+    mcp_deps, lsp_deps, runtimes, wires_mcp, owner = services
+    # The writer's own per-runtime skip decides which configs it writes, and warns here as there.
+    admitted = _admitted_runtimes(runtimes, mcp_deps, home, user_scope, logger.warning)
+    servers = service_config_files(
+        (mcp_deps, lsp_deps, admitted),
+        home,
+        user_scope=user_scope,
+        files=paths,
+        wires_mcp=wires_mcp,
+    )
+    servers += retired_service_config_files(
+        owner, (mcp_deps, lsp_deps, runtimes), home, user_scope=user_scope, wires_mcp=wires_mcp
+    )
+    files = list(dict.fromkeys(paths))
+    edited = [path for path in dict.fromkeys((*configs, *servers)) if path not in files]
+    logger.dry_run_notice(f"Would deploy {len(files)} file(s) from local bundle")
+    for path in files:
+        logger.tree_item(path)
+    if edited:
+        logger.dry_run_notice(f"Would write {len(edited)} config file(s) for its hooks and servers")
+        for path in edited:
+            logger.tree_item(path)
+    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+
+
+def _admitted_runtimes(
+    runtimes: Sequence[str], mcp_deps: Sequence[Any], project_root: Any, user_scope: bool, warn
+) -> list[str]:
+    """*runtimes* less those the MCP writer skips every reaching self-defined server for."""
+    from ..factory import ClientFactory
+    from ..integration.mcp_install_support import render_skipped
+    from ..integration.mcp_integrator import MCPIntegrator
+    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+    from .mcp.native_runtimes import native_runtimes_of
+
+    active = list(runtimes)
+    kept = set(active)
+    for runtime in active:
+        reaching = [dep for dep in mcp_deps if runtime in mcp_dependency_runtimes(dep, active)]
+        judged = [
+            dep
+            for dep in reaching
+            if getattr(dep, "is_self_defined", False) and runtime not in native_runtimes_of(dep)
+        ]
+        if not reaching or len(judged) < len(reaching):
+            continue
+        try:
+            client = ClientFactory.create_client(
+                runtime, project_root=Path(project_root), user_scope=user_scope
+            )
+        except ValueError:
+            continue
+        skipped = [
+            render_skipped(
+                client, dep.name, MCPIntegrator._build_self_defined_info(dep), warn, declaration=dep
+            )
+            for dep in judged
+        ]
+        if all(skipped):
+            kept.discard(runtime)
+    return [runtime for runtime in active if runtime in kept]
+
+
+def retired_service_config_files(
+    owner: str, service_writes: tuple, project_root: Any, *, user_scope: bool, wires_mcp: bool
+) -> list[str]:
+    """The MCP and LSP configs a bundle install edits to retire its owner's old servers (#7272).
+
+    Read from the scope lockfile as the owned reconcilers read it
+    (``run_owned_mcp_integration``, ``run_owned_lsp_integration``): a runtime that
+    recorded one of this bundle's servers the install no longer writes there has
+    that entry removed, so its config is a write even when the runtime is no
+    longer selected or the bundle declares no server any more.
+    """
+    from ..deps.lockfile import LockFile
+    from ..integration.lsp_integrator import LSPIntegrator
+    from ..integration.mcp_config_view import bundle_mcp_owner_token
+    from ..integration.mcp_integrator_install import mcp_servers_for_runtime
+    from .config_writes import lsp_config_label, mcp_config_files
+    from .local_bundle_handler import _bundle_lock_root
+    from .lsp.integration import _bundle_owner_aliases, _target_server_sets
+
+    mcp_deps, lsp_deps, runtimes = service_writes
+    lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
+    token = bundle_mcp_owner_token(owner)
+    owned = {n for n, o in (lockfile.mcp_config_provenance or {}).items() if o == token}
+    mcp_retiring = [
+        runtime
+        for runtime, names in (lockfile.mcp_target_servers or {}).items()
+        if wires_mcp and (set(names) & owned) - mcp_servers_for_runtime(list(mcp_deps), runtime)
+    ]
+    root = Path(project_root)
+    found = list(
+        mcp_config_files(
+            mcp_retiring, project_root=root, user_scope=user_scope, outside_project=True
+        )
+    )
+    # The LSP reconciler keeps an owned server only on a selected runtime that expresses it.
+    aliases = _bundle_owner_aliases(owner)
+    lsp_owned = {n for n, o in (lockfile.lsp_config_provenance or {}).items() if o in aliases}
+    selected = set(LSPIntegrator.supported_target_runtimes(list(runtimes)))
+    for runtime, names in _target_server_sets(lockfile).items():
+        kept = LSPIntegrator.expressible_server_names(list(lsp_deps), runtime)
+        if (names & lsp_owned) - (set(kept) if runtime in selected else set()):
+            label = lsp_config_label(runtime, root, user_scope=user_scope)
+            if label is not None:
+                found.append(label)
+    return found
+
+
+def service_config_files(
+    service_writes: tuple,
+    project_root: Any,
+    *,
+    user_scope: bool,
+    files: Sequence[str],
+    wires_mcp: bool,
+) -> list[str]:
+    """The MCP and LSP config files a bundle install writes its servers to (#4956, #7272).
+
+    *service_writes* is ``(MCP dependencies, LSP dependencies, target names)``;
+    *files* are the bundle files the deploy writes first, which may create a
+    project target root; *wires_mcp* is whether the install runs its MCP stage.
+    A dry run lists these, as the install writes them.
+    """
+    from ..deps.lockfile import LockFile
+    from .local_bundle_handler import _bundle_lock_root
+    from .local_bundle_hooks import created_roots
+
+    roots = () if user_scope else created_roots(list(files))
+    lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
+    return _server_config_files(
+        service_writes, project_root, user_scope, roots, lockfile, wires_mcp=wires_mcp, listing=True
+    )
+
+
+def _server_config_files(
+    service_writes: tuple,
+    project_root: Any,
+    user_scope: bool,
+    roots: Any,
+    lockfile: Any,
+    *,
+    wires_mcp: bool = True,
+    listing: bool = False,
+) -> list[str]:
+    from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
+
+    mcp_deps, lsp_deps, runtimes = service_writes
+    root = Path(project_root)
+    return [
+        *mcp_config_files(
+            writing_runtimes(runtimes, mcp_deps, lockfile) if wires_mcp else [],
+            project_root=root,
+            user_scope=user_scope,
+            materialized_roots=roots,
+            outside_project=listing,  # a dry run names every file it would write
+        ),
+        *lsp_config_files(runtimes, list(lsp_deps), project_root=root, user_scope=user_scope),
+    ]
 
 
 def _hook_config_claims(

@@ -102,6 +102,35 @@ def _validate_registry_servers(
 SKIPPED_SERVERS: builtins.set[str] = builtins.set()
 
 
+def render_skipped(
+    client: Any,
+    name: str,
+    server_info: dict,
+    warn: Any,
+    runtime_vars: dict | None = None,
+    declaration: object = None,
+) -> bool:
+    """Warn once and return True when the writer skips *server_info* for *client*.
+
+    The one admission the MCP stage applies per runtime before it writes: a
+    value the harness refuses, then a remote transport it cannot load. An
+    install and its dry run both ask it, so a dry run lists only what is written.
+    """
+    from apm_cli.adapters.client._remote_shapes import (
+        skip_unsupported_remote,
+        unsupported_remote_transport,
+    )
+    from apm_cli.mcp_env_reference import refuses_render
+
+    if refuses_render(client, server_info, warn, runtime_vars, declaration):
+        return True
+    transport = unsupported_remote_transport(client, server_info)
+    if transport is None:
+        return False
+    skip_unsupported_remote(client, name, transport, warn=warn)
+    return True
+
+
 def _skip_unsupported_remote_transport(
     runtime: str,
     name: str,
@@ -130,10 +159,6 @@ def _skip_unsupported_remote_transport(
     """
     if not isinstance(server_info, dict):
         return False
-    from apm_cli.adapters.client._remote_shapes import (
-        skip_unsupported_remote,
-        unsupported_remote_transport,
-    )
     from apm_cli.factory import ClientFactory
     from apm_cli.install.mcp.native_runtimes import retire_runtime_claim
     from apm_cli.install.mcp.ownership import is_frozen_unrecorded_mcp_pair
@@ -144,19 +169,13 @@ def _skip_unsupported_remote_transport(
         )
     except ValueError:
         return False
-    from apm_cli.mcp_env_reference import refuses_render
-
-    refused = refuses_render(client, server_info, logger.warning, runtime_vars, declaration)
-    transport = None if refused else unsupported_remote_transport(client, server_info)
-    if transport is None and not refused:
+    if not render_skipped(client, name, server_info, logger.warning, runtime_vars, declaration):
         if is_frozen_unrecorded_mcp_pair(name, runtime):
             from apm_cli.install.errors import frozen_unrecorded_reason
             from apm_cli.install.service import frozen_services_error
 
             raise frozen_services_error([frozen_unrecorded_reason("MCP", name, runtime)])
         return False
-    if transport is not None:
-        skip_unsupported_remote(client, name, transport, warn=logger.warning)
     SKIPPED_SERVERS.add(name)
     retire_runtime_claim(
         client,

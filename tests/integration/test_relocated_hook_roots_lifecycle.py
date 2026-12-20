@@ -197,10 +197,10 @@ def test_a_relocated_root_without_user_hooks_installs_as_before(
 
 
 def _listed(stdout: str) -> set[Path]:
-    """The paths a dry run lists under its "Would deploy" line."""
-    lines = stdout.splitlines()
-    start = next(i for i, line in enumerate(lines) if "[dry-run] Would deploy" in line)
-    return {Path(line.strip()) for line in lines[start + 1 :] if line.strip()}
+    """The paths a bundle dry run lists, under "Would deploy" and "Would write" (#7272)."""
+    from tests.integration.test_bundle_dry_run_plan_lifecycle import _plan
+
+    return {Path(path) for path in _plan(stdout)[1]}
 
 
 def _errors(result) -> list[str]:

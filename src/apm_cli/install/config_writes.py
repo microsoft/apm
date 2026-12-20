@@ -44,12 +44,15 @@ def mcp_config_files(
     project_root: Path,
     user_scope: bool,
     materialized_roots: Iterable[str] = (),
+    outside_project: bool = False,
 ) -> tuple[str, ...]:
     """Project-relative MCP config files the install would create or edit for *runtimes*.
 
     A project-scope config in a directory that does not exist yet is skipped
     unless the install materializes that root (*materialized_roots*): those
-    runtimes are opt-in and the install writes nothing there otherwise.
+    runtimes are opt-in and the install writes nothing there otherwise. With
+    *outside_project*, a config the client keeps outside the project (a
+    user-home file a project install also edits) is named by its absolute path.
     """
     from apm_cli.factory import ClientFactory
 
@@ -68,6 +71,8 @@ def mcp_config_files(
             # A client root outside the scope root (CODEX_HOME): named by absolute path,
             # as unmanaged_files judges it (#6734, amendment 0.1.98).
             rel = _client_root_label(config_path)
+        if rel is None and outside_project:
+            rel = config_path.as_posix()
         if rel is None:
             continue
         if rel.startswith("/"):
@@ -79,6 +84,7 @@ def mcp_config_files(
             and not user_scope
             and top not in materialized
             and not (project_root / top).is_dir()
+            and not getattr(client, "creates_config_dir", False)
         ):
             continue
         found[rel] = None
@@ -183,13 +189,21 @@ def lsp_config_files(
     for runtime in LSPIntegrator.supported_target_runtimes(list(runtimes)):
         if not LSPIntegrator.expressible_server_names(lsp_deps, runtime):
             continue
-        path = LSPIntegrator.config_path(runtime, project_root, user_scope=user_scope)
-        rel = _project_relative(path, project_root)
-        if rel is None and user_scope:
-            rel = _client_root_label(path)
+        rel = lsp_config_label(runtime, project_root, user_scope=user_scope)
         if rel is not None:
             found[rel] = None
     return tuple(found)
+
+
+def lsp_config_label(runtime: str, project_root: Path, *, user_scope: bool) -> str | None:
+    """The listed path of *runtime*'s LSP config, or ``None`` when the plan cannot name it."""
+    from apm_cli.integration.lsp_integrator import LSPIntegrator
+
+    path = LSPIntegrator.config_path(runtime, project_root, user_scope=user_scope)
+    rel = _project_relative(path, project_root)
+    if rel is None and user_scope:
+        rel = _client_root_label(path)
+    return rel
 
 
 def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
