@@ -81,15 +81,18 @@ def _world(tmp_path: Path, apm_binary_path: Path, target: str, *, mcp: bool = Tr
 
 
 def _plan(stdout: str) -> tuple[int, list[str]]:
-    lines = stdout.splitlines()
-    (start,) = [i for i, line in enumerate(lines) if "Would deploy" in line]
-    count = int(re.search(r"Would deploy (\d+) file", lines[start]).group(1))
-    listed = []
-    for line in lines[start + 1 :]:
+    """The counts the dry run prints, summed, and every path listed under them."""
+    count, listed, open_group = 0, [], False
+    for line in stdout.splitlines():
+        found = re.search(r"Would (?:deploy|write) (\d+) (?:config )?file", line)
+        if found:
+            count, open_group = count + int(found.group(1)), True
+            continue
         text = line.strip()
-        if not text or text.startswith("["):
-            break
-        listed.append(text)
+        if open_group and text and not text.startswith("["):
+            listed.append(text)
+        elif text.startswith("["):
+            open_group = False
     return count, listed
 
 

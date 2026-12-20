@@ -31,9 +31,10 @@ import click
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
+from .bundle_admission import list_bundle_dry_run
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
-from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
+from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
 from .transaction_journal import deploy_put_back_on_failure
 
@@ -328,11 +329,12 @@ def install_local_bundle(  # noqa: PLR0913
         )
 
         if dry_run:
-            # IM5: list the files in default mode too, so users see WHICH would deploy;
-            # the MCP and LSP configs the servers are written to are files too (#7272).
-            _list_dry_run(
+            # IM5: list the files in default mode too, so users see WHICH would deploy,
+            # then the hook, MCP and LSP config files the install writes (#7272).
+            list_bundle_dry_run(
                 logger,
-                (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
+                (*deployed, *staged_instructions),
+                configs=result.get("hook_config_files", []),
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
@@ -811,26 +813,6 @@ def _bootstrap_project_manifest(logger) -> None:
     project_name = resolve_bootstrap_project_name(manifest_path.parent.name)
     write_minimal_manifest(bootstrap_config(project_name), target_path=manifest_path)
     logger.success(f"Created {APM_YML_FILENAME}")
-
-
-def _list_dry_run(
-    logger, paths, *, home: Path, rendered, user_reach: bool, user_scope: bool, services: tuple
-) -> None:
-    """A dry run's file count and list (each path once: targets can share .agents/skills),
-    the server config files included (#7272), and, under -g, the legacy skill copies the
-    real run would remove (#6254)."""
-    from .bundle_admission import service_config_files
-
-    *writes, wires_mcp = services
-    configs = service_config_files(
-        tuple(writes), home, user_scope=user_scope, files=paths, wires_mcp=wires_mcp
-    )
-    files = (*paths, *configs)
-    listed = list(dict.fromkeys(files))
-    logger.dry_run_notice(f"Would deploy {len(listed)} file(s) from local bundle")
-    for path in listed:
-        logger.tree_item(path)
-    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
 
 
 def _bundle_lock_root(user_scope: bool) -> Path:

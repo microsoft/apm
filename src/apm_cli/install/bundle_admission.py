@@ -136,6 +136,31 @@ def refuse_unmanaged_bundle_files(
     )
 
 
+def list_bundle_dry_run(
+    logger, paths, *, configs, home: Any, rendered, user_reach: bool, user_scope: bool, services
+) -> None:
+    """A dry run's files and, apart, the config files the install writes, each group
+    counted as listed (each path once: targets can share .agents/skills), the server
+    configs included (#7272), and, under -g, the legacy skill copies the real run
+    would remove (#6254)."""
+    from .skill_path_migration import preview_bundle_legacy_skills
+
+    *writes, wires_mcp = services
+    servers = service_config_files(
+        tuple(writes), home, user_scope=user_scope, files=paths, wires_mcp=wires_mcp
+    )
+    files = list(dict.fromkeys(paths))
+    edited = [path for path in dict.fromkeys((*configs, *servers)) if path not in files]
+    logger.dry_run_notice(f"Would deploy {len(files)} file(s) from local bundle")
+    for path in files:
+        logger.tree_item(path)
+    if edited:
+        logger.dry_run_notice(f"Would write {len(edited)} config file(s) for its hooks and servers")
+        for path in edited:
+            logger.tree_item(path)
+    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+
+
 def service_config_files(
     service_writes: tuple,
     project_root: Any,
