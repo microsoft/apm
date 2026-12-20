@@ -749,3 +749,180 @@ def test_single_agents_warns_for_a_bare_suffixed_link_it_leaves_as_written(
     text = re.sub(r"Build ID: [0-9a-f]+", "Build ID: ID", text)
     text = re.sub(r"APM Version: [^ ]+", "APM Version: VERSION", text)
     assert text == _BARE_SUFFIXED_AGENTS, repr(text)
+
+
+_SUFFIXES = ("#intro", "?plain=1", "?plain=1#intro")
+
+
+def _said(result: CommandResult) -> list[str]:
+    return [ln.strip() for ln in (result.stdout + result.stderr).splitlines()]
+
+
+def _suffixed_rules(label: str) -> str:
+    links = ", ".join(f"[s{i}](../context/arch.context.md{s})" for i, s in enumerate(_SUFFIXES))
+    return (
+        f"{label} rules: {links}; [readme](../../README.md#top) and "
+        "[gone](../context/missing.context.md#intro).\n"
+    )
+
+
+# (compile flags, the instruction's applyTo or None for a global one, output file)
+_SUFFIXED_OUTPUTS = [
+    ((), "**", "AGENTS.md"),
+    (("--single-agents",), "**", "AGENTS.md"),
+    (("--single-agents", "-o", "docs/AGENTS.md"), "**", "docs/AGENTS.md"),
+    # A global instruction also renders into copilot-instructions.md (dedup off: install
+    # deployed it to .github/instructions/ too).
+    (("--no-dedup",), None, ".github/copilot-instructions.md"),
+    (("--single-agents", "--no-dedup"), None, ".github/copilot-instructions.md"),
+]
+_SUFFIXED_IDS = [
+    "agents",
+    "single-agents",
+    "single-agents-output",
+    "copilot-global",
+    "single-agents-copilot-global",
+]
+
+
+@pytest.mark.parametrize(("flags", "applies", "output"), _SUFFIXED_OUTPUTS, ids=_SUFFIXED_IDS)
+def test_a_suffixed_relative_context_link_resolves_from_each_output_file(
+    tmp_path: Path, apm_binary_path: Path, flags: tuple, applies: str | None, output: str
+) -> None:
+    """#7219: an instruction's ``../context/arch.context.md#intro`` (or ``?query``) link is
+    written relative to every file compile generates, project and dependency alike, and
+    keeps its suffix; a non-context link and a missing path stay as written, and a second
+    compile changes no byte."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    head = f"---\napplyTo: '{applies}'\n---\n" if applies else "---\ndescription: rules\n---\n"
+    packages.add_instruction(project, "local-rules", head + _suffixed_rules("Local"))
+    _context(project, "arch", "# Local architecture\n\n## intro\n")
+    shared = packages.create("shared")
+    packages.add_instruction(shared, "shared-rules", head + _suffixed_rules("Shared"))
+    _context(shared, "arch", "# Shared architecture\n\n## intro\n")
+    packages.add_relative_dependency(project, shared)
+    installed = runner.run(("install",), cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    result = runner.run(("compile", *flags), cwd=project.root, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    missing = sorted(ln.split(": ", 1)[1] for ln in _said(result) if "not found" in ln)
+    # Validation agrees with the rewrite: only the two unresolvable paths are named.
+    assert missing == sorted(
+        f"Referenced file not found: {path} (in link '{name}')"
+        for path, name in (("../../README.md", "readme"), ("../context/missing.context.md", "gone"))
+        for _ in ("Local", "Shared")
+    ), missing
+    compiled = project.root / output
+    text = compiled.read_text(encoding="utf-8")
+    for label, expected in (
+        ("Local", "/consumer/.apm/context/arch.context.md"),
+        ("Shared", "/shared/.apm/context/arch.context.md"),
+    ):
+        line = next(ln for ln in text.splitlines() if ln.startswith(f"{label} rules: "))
+        for i, suffix in enumerate(_SUFFIXES):
+            found = re.findall(rf"\[s{i}\]\(([^)]*)\)", line)
+            assert len(found) == 1 and found[0].endswith(suffix), (label, suffix, line)
+            target = (compiled.parent / found[0].removesuffix(suffix)).resolve()
+            assert target.is_file(), (label, suffix, found[0], text)
+            assert target.is_relative_to(project.root.resolve()), (label, found[0])
+            assert target.as_posix().endswith(expected), (label, suffix, found[0], text)
+        assert "[readme](../../README.md#top)" in line, line
+        assert "[gone](../context/missing.context.md#intro)" in line, line
+    again = runner.run(("compile", *flags), cwd=project.root, env=env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert compiled.read_text(encoding="utf-8") == text
+
+
+def _compile_world(
+    tmp_path: Path,
+    binary: Path,
+    body: str,
+    flags: tuple,
+    *,
+    applies: str | None = "**",
+    loop: bool = False,
+) -> tuple[Path, CommandResult]:
+    """A project shipping arch.context.md and one instruction holding *body*, compiled."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
+    project = packages.create("consumer", targets=("copilot",))
+    head = f"---\napplyTo: '{applies}'\n---\n" if applies else "---\ndescription: rules\n---\n"
+    packages.add_instruction(project, "local-rules", head + body)
+    _context(project, "arch", "# Local architecture\n\n## intro\n")
+    installed = runner.run(("install",), cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    if loop:  # loop1.context.md -> loop2.context.md -> loop1.context.md, after install
+        context = project.root / ".apm" / "context"
+        (context / "loop1.context.md").symlink_to("loop2.context.md")
+        (context / "loop2.context.md").symlink_to("loop1.context.md")
+    return project.root, runner.run(("compile", *flags), cwd=project.root, env=env)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink loop needs POSIX symlinks")
+@pytest.mark.parametrize("flags", [(), ("--single-agents",)], ids=["default", "single-agents"])
+def test_a_suffixed_link_into_a_symlink_loop_is_reported_missing(
+    tmp_path: Path, apm_binary_path: Path, flags: tuple
+) -> None:
+    """#7219: a suffixed context link whose path is a symlink loop compiles (exit 0), stays
+    as written and is named missing, as main does, instead of failing the compile."""
+    project, result = _compile_world(
+        tmp_path, apm_binary_path, "Rules: [lp](../context/loop1.context.md#x).\n", flags, loop=True
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Referenced file not found: ../context/loop1.context.md (in link 'lp')" in "\n".join(
+        _said(result)
+    ), result.stdout + result.stderr
+    assert "[lp](../context/loop1.context.md#x)" in (project / "AGENTS.md").read_text("utf-8")
+
+
+@pytest.mark.parametrize("flags", [(), ("--single-agents",)], ids=["default", "single-agents"])
+def test_a_suffix_never_changes_how_a_missing_explicit_path_resolves(
+    tmp_path: Path, apm_binary_path: Path, flags: tuple
+) -> None:
+    """#7219: ``../missing-dir/arch.context.md`` names no file; unsuffixed, compile takes the
+    package's registered arch.context.md (as main does), so the suffixed twin takes the
+    same file, keeps its suffix and is not named missing."""
+    project, result = _compile_world(
+        tmp_path,
+        apm_binary_path,
+        "Rules: [m2](../missing-dir/arch.context.md#intro) and "
+        "[m0](../missing-dir/arch.context.md).\n",
+        flags,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not [ln for ln in _said(result) if "missing-dir" in ln], result.stdout + result.stderr
+    text = (project / "AGENTS.md").read_text("utf-8")
+    suffixed = re.findall(r"\[m2\]\(([^)]*)\)", text)
+    assert suffixed == [".apm/context/arch.context.md#intro"], text
+    unsuffixed = re.findall(r"\[m0\]\(([^)]*)\)", text)
+    # Default compile rewrites the twin to the same file; single-file inlines that file.
+    assert unsuffixed == [".apm/context/arch.context.md"] or "**m0**:" in text, text
+
+
+def test_a_bare_suffixed_link_in_a_global_instruction_is_named_missing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7219: copilot-instructions.md keeps a global instruction's bare suffixed link as
+    written, so default compile names it missing, as main does."""
+    project, result = _compile_world(
+        tmp_path,
+        apm_binary_path,
+        "Rules: [bare](arch.context.md#intro).\n",
+        ("--no-dedup",),
+        applies=None,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    said = [ln for ln in _said(result) if "not found" in ln]
+    assert said == [
+        "[!]   .apm/instructions/local-rules.instructions.md: Referenced file not found: "
+        "arch.context.md (in link 'bare')"
+    ], said
+    rendered = (project / ".github" / "copilot-instructions.md").read_text("utf-8")
+    assert "[bare](arch.context.md#intro)" in rendered, rendered
