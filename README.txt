@@ -8,3 +8,4 @@ bin/cloudd-run-b2.sh    cloudd-run-b2.sh <sha> [CELLS]: B2's run-portable.sh as 
                         Ledger: CLOUDD_LEDGER=<file> makes the safe_rm shim log every created/removed run dir.
 HARNESS-MANIFEST.txt    B2's harness files by name + sha256 (CONF marked); their content is NOT here.
 Test convention: APM_BINARY_PATH=<build venv>/bin/apm uv run --extra dev pytest <file> -n 1 -q -rA, as `ver`.
+Prerequisite: the harness driver runs on the system python3 as `ver` and imports yaml: apt-get install python3-yaml (6.0.1 here).
