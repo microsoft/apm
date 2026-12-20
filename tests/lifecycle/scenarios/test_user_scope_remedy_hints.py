@@ -172,3 +172,34 @@ def test_lock_export_at_user_scope_names_the_user_scope_lock(lifecycle_world: Wo
     assert (world.apm_home / "apm.lock.yaml").is_file(), _output(ran)
     again = driver.run(world, export, scope="user")
     assert again.returncode == 0, _output(again)
+
+
+def test_a_user_scope_copilot_app_workflow_names_the_project_install(
+    lifecycle_world: World,
+) -> None:
+    """'apm install -g' of a Copilot App workflow package advises binding it from a
+    project: the remedy stays the project command (it is flagged project-only), and,
+    run as printed in the project, it succeeds. Red on 5eacc14a: the owner turned it
+    into 'apm install -g' next to '(without --global)'."""
+    from tests.utils.copilot_app_db import seed_copilot_app_db
+
+    world = lifecycle_world
+    seed_copilot_app_db(world.home / ".copilot" / "data.db")
+    enabled = driver.run(world, ["experimental", "enable", "copilot-app"])
+    assert enabled.returncode == 0, _output(enabled)
+    package = world.root / "flow"
+    (package / ".apm" / "prompts").mkdir(parents=True)
+    (package / "apm.yml").write_text("name: flow\nversion: 1.0.0\n", encoding="utf-8")
+    (package / ".apm" / "prompts" / "hello.prompt.md").write_text(
+        "---\ndescription: Hi\ninterval: manual\n---\nSay hi.\n", encoding="utf-8"
+    )
+
+    installed = driver.run(
+        world, ["install", str(package), "--target", "copilot-app", "--verbose"], scope="user"
+    )
+    output = _output(installed)
+    advised = re.findall(r"run '(apm [^']*)' to bind the workflows to that project", output)
+    assert advised == ["apm install"], output
+
+    ran = _run_verbatim(world, advised[0], "project")
+    assert ran.returncode == 0, _output(ran)
