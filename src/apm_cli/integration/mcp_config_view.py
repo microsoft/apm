@@ -903,6 +903,15 @@ def _get_server_provenance(dependencies: list[Any] | tuple[Any, ...]) -> dict[st
     return provenance
 
 
+def _explicit_local_bundle(dependency: Any, package_dir: Path) -> bool:
+    """Whether *dependency* is an ``apm install <bundle>`` packed bundle (D6 = B)."""
+    if dependency.source != "local" or (dependency.depth or 1) != 1:
+        return False
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+
+    return detect_local_bundle(package_dir) is not None
+
+
 def _log_skipped_dev_mcp(
     package: APMPackage,
     declarer: str,
@@ -956,12 +965,16 @@ def _package_manifest_path(
 ) -> Path:
     """Resolve a locked package's canonical current manifest path."""
     if dependency.source == "local":
-        package_dir = resolve_local_dep_dir(
-            dependency,
-            lockfile,
-            project_root,
-            parent_index=parent_index,
-            resolved_cache=resolved_cache,
+        from apm_cli.install.local_archive_source import local_source_root
+
+        package_dir = local_source_root(
+            resolve_local_dep_dir(
+                dependency,
+                lockfile,
+                project_root,
+                parent_index=parent_index,
+                resolved_cache=resolved_cache,
+            )
         )
         if package_dir.is_file():
             from tempfile import TemporaryDirectory
@@ -1306,6 +1319,7 @@ def _collect_locked_dependencies(
         plugin_dirs = [manifest_path.parent]
         if dependency.source == "local" and dependency.local_path:
             plugin_dirs.append(project_root / dependency.local_path)
+        local_bundle = _explicit_local_bundle(dependency, manifest_path.parent)
         for mcp_dependency in package.get_mcp_dependencies():
             if _hold_back_removed_placeholder(
                 authored_declarations.get(mcp_dependency.name, mcp_dependency),
@@ -1381,6 +1395,7 @@ def _collect_locked_dependencies(
                     approval_keys=approval_keys,
                     native_runtimes=native_runtimes,
                     declared_depth=dependency.depth or 1,
+                    local_bundle=local_bundle,
                 )
             )
             roots = direct_index.roots(package_key)

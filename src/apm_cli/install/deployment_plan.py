@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 
 # Primitive kinds whose loose files run nothing; a parked plan may keep them.
 _INERT_PRIMITIVES = ("skills", "instructions", "agents", "commands", "prompts")
+# No native plugin format carries these, so a native harness keeps them loose (#7186).
+_UNCARRIED_BY_PLUGINS = frozenset({"instructions"})
 # Plugin binaries and their activation descriptor deploy inside a skill dir;
 # they are executable members, never kept as inert files.
 _EXECUTABLE_SEGMENTS = frozenset({"bin", ".claude-plugin"})
@@ -71,6 +73,20 @@ class PackageDeploymentPlan:
         targets = list(self.target_selection.targets)
         native_target_names = self.claude_native.harnesses if self.claude_native else set()
         return [target for target in targets if target.name not in native_target_names]
+
+    def loose_targets(self, primitive: str) -> list[TargetProfile]:
+        """The targets *primitive* deploys to loose: the loose projection, plus every
+        native Claude harness for a primitive no plugin format carries (instructions:
+        they land as on the loose route beside the registered plugin, #7186)."""
+        projection = self.projection_targets
+        if primitive not in _UNCARRIED_BY_PLUGINS or not self.loose_beside_native:
+            return projection
+        return list(self.target_selection.targets)
+
+    @property
+    def loose_beside_native(self) -> bool:
+        """Whether a registered native Claude plugin still gets loose primitives."""
+        return self.claude_native is not None and not getattr(self.claude_native, "held", False)
 
     def kept_loose_values(
         self,
@@ -117,7 +133,25 @@ class PackageDeploymentPlan:
             if prefixes
             and value.startswith(prefixes)
             and _EXECUTABLE_SEGMENTS.isdisjoint(value.split("/"))
+            and not self._parked_hooked_skill(value, prefixes)
         )
+
+    def _parked_hooked_skill(self, value: str, prefixes: tuple[str, ...]) -> bool:
+        """Whether *value* lies in a loose skill folder whose packed source declares
+        hooks: the gate parks it, so it is never kept (I4, QL 02:51). The packed bytes
+        decide, never the deployed copy; the stale-file owner then retires only what
+        it recorded, and keeps and names an edited file. Cost: one owner call per kept
+        loose skill value, only while the native plugin is parked."""
+        hooks_approved = self.approvals[0]
+        source = self.source_plan.source_root if self.source_plan is not None else None
+        prefix = next((p for p in prefixes if value.startswith(p)), "")
+        if hooks_approved or source is None or "/skills/" not in f"/{prefix}":
+            return False
+        from apm_cli.security.frontmatter_hooks import hooked_skill_folder
+
+        # Any member path below the value: the owner judges every folder above it.
+        rel = f"skills/{value[len(prefix) :].strip('/')}/_"
+        return hooked_skill_folder(Path(source), rel) is not None
 
 
 def _inert_prefixes(targets: Iterable[TargetProfile]) -> tuple[str, ...]:
@@ -349,6 +383,23 @@ def planned_local_skills(
     return names
 
 
+def _withheld_skills(package_info, native_plugin, scope, diagnostics, package_name):
+    """A loose project install of a packed bundle withholds its plugin-root skills."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.bundle_route import withheld_plugin_root_skills
+
+    # A native plugin withholds nothing; nor does an audit replay of the loose install
+    # the lock records (Regent A): it judges that deployment as it is.
+    if native_plugin is not None or getattr(package_info, "replay_route_switch", False):
+        return frozenset()
+    return withheld_plugin_root_skills(
+        package_info,
+        user_scope=scope is InstallScope.USER,
+        diagnostics=diagnostics,
+        package_name=package_name,
+    )
+
+
 def prepare_package_deployment(  # noqa: PLR0913
     package_info: Any,
     project_root: Path,
@@ -371,13 +422,21 @@ def prepare_package_deployment(  # noqa: PLR0913
     native_claude_user_scope: bool = False,
 ) -> PackageDeploymentPlan:
     """Resolve deployment authorization without writing native target content."""
-    from apm_cli.claude_plugins.admission import plan_native_claude_plugin
+    from apm_cli.claude_plugins.admission import (
+        note_marketplace_provenance,
+        plan_native_claude_plugin,
+    )
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install import empty_team
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
     from apm_cli.utils.env_prompt import stdout_is_interactive
 
+    note_marketplace_provenance(
+        package_info,
+        getattr(ctx, "marketplace_provenance", None),
+        getattr(ctx, "existing_lockfile", None),
+    )
     selection = resolve_effective_package_targets(
         targets, dep_target_subset, package_info, diagnostics, package_name
     )
@@ -530,7 +589,8 @@ def prepare_package_deployment(  # noqa: PLR0913
             projection_targets,
             user_scope=native_claude_user_scope or scope is InstallScope.USER,
             ctx=ctx,
-        ),
+        )
+        | _withheld_skills(package_info, native_plugin, scope, diagnostics, package_name),
         native_plugin_root=native_plugin.source_root if native_plugin else None,
         plugin_bin_deployable=plugin_bin_deployable(
             package_info,

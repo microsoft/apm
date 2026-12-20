@@ -249,6 +249,11 @@ def catalog() -> Mapping[str, Remediation]:
 
 
 # -- Lockfile and deployed state (apm audit, apm install) --------------------
+# An audit that judged a bundle's loose 1.0.0 deployment as the lock records it
+# (Regent A, #7186): the next install registers its native plugin.
+NATIVE_PLUGIN_SWITCH = _entry(
+    "native-plugin-switch", "apm install", "switch {bundle} to a native plugin"
+)
 
 LOCKFILE_MISSING = _entry("lockfile-missing", "apm install", "generate apm.lock.yaml")
 DEPLOYED_FILES_MISSING = _entry(

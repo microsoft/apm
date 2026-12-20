@@ -162,7 +162,13 @@ class GateReplay(RowReplay):
         if "witness" in step:
             self._mark_change(tuple(step["witness"]))
         if edit == "revoke":
-            self._edit_store(lambda block: _drop_entries(block, self._identities(key)))
+            dropped: list[str] = []
+            self._edit_store(
+                lambda block: dropped.extend(_drop_entries(block, self._identities(key)))
+            )
+            decided = [kind for kind in self.kinds[key] if (key, kind) in self.model.decisions]
+            # A modelled decision must be found and removed, never a silent no-op.
+            assert dropped or not decided, (key, decided)
             self.model = self.model.revoke(key, self.kinds[key])
         elif edit == "redefine":
             kind = str(step["kind"])
@@ -424,12 +430,15 @@ class GateReplay(RowReplay):
             self.model = requested
 
 
-def _drop_entries(block: dict, identities: tuple[str, ...]) -> None:
+def _drop_entries(block: dict, identities: tuple[str, ...]) -> list[str]:
+    dropped = []
     for store in ("allow", "deny"):
         entries = block.get(store) or {}
         for entry in list(entries):
             if any(entry == i or entry.startswith(i + "#") for i in identities):
                 del entries[entry]
+                dropped.append(entry)
+    return dropped
 
 
 def _append_arg(node: object) -> None:
