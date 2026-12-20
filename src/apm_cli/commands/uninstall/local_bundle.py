@@ -417,12 +417,17 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
             placed.append(str(real))
     if link is None:
         return
-    files = f": {', '.join(placed)}. Delete those files" if placed else ""
-    if folders := _left_empty(placed, Path(os.path.realpath(link)), slug):
-        files += f", then the folders they leave empty: {', '.join(folders)}"
+    top, merged = Path(os.path.realpath(link)), []
     if variable is not None:
-        # The configured root itself (#7355): no command converges yet, so name only the
-        # true steps; the bundle's configs live in that root.
+        # The configured root itself (#7355): every APM write there is named.
+        placed, merged = _root_link_items(top, placed, lock)
+    files = f": {', '.join(placed)}. Delete those files" if placed else ""
+    if folders := _left_empty(placed, top, None if variable else slug):
+        files += f", then the folders they leave empty: {', '.join(folders)}"
+    for config, scripts in merged:
+        files += f". Remove the hook entries that run {', '.join(scripts)} from {config}"
+    if variable is not None:
+        # No command converges there yet (#7366), so only the true steps are named.
         way_out = f"Point {variable} at a regular folder outside the package."
     else:
         remedy = _by_name_remedy(scope)
@@ -471,15 +476,81 @@ def _relocated_root_link(path: Path, targets: Any) -> tuple[Path, str] | None:
     return None
 
 
-def _left_empty(placed: list[str], top: Path, slug: str) -> list[str]:
-    """Folders APM made below *top* for *slug* (at or below its slug segment) that hold
-    only *placed* files and such folders, deepest first; never one the package ships."""
+def _root_link_items(
+    root: Path, placed: list[str], lock: Any
+) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """What APM wrote in a relocated root that is a package (#7355): ``(files to delete,
+    [(package file, scripts its APM hook entries run)])``.
+
+    Created files are the bundle's hook files, every local-bundle row the lock records
+    there, APM's ``apm-hooks.json`` and a harness config holding only APM's entries; a
+    config with anything else is the package's, so only its APM entries are named.
+    """
+    created = list(placed)
+    for value in (getattr(lock, "local_deployed_files", None) or ()) if lock else ():
+        path = Path(value)
+        real = Path(os.path.realpath(path.parent)) / path.name
+        if path.is_absolute() and root in real.parents and str(real) not in created:
+            if real.is_file() and not real.is_symlink():
+                created.append(str(real))
+    if (root / "apm-hooks.json").is_file():
+        created.append(str(root / "apm-hooks.json"))
+    merged: list[tuple[str, list[str]]] = []
+    for name in ("settings.json", "hooks.json"):
+        config = root / name
+        verdict = _apm_hook_entries(config, placed)
+        if verdict is True:
+            created.append(str(config))
+        elif verdict:
+            merged.append((str(config), verdict))
+    return created, merged
+
+
+def _apm_hook_entries(config: Path, scripts: list[str]) -> bool | list[str] | None:
+    """``True`` when *config* holds only hook entries running *scripts*, the scripts it runs
+    when it holds anything else too, or ``None`` when it runs none of them."""
+    import json
+
+    try:
+        data = json.loads(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        return None
+    ran = sorted(script for script in scripts if _runs(hooks, script))
+    if not ran:
+        return None
+    kept = {
+        event: [entry for entry in entries if not any(_runs(entry, s) for s in ran)]
+        for event, entries in hooks.items()
+        if isinstance(entries, list)
+    }
+    others = {key: value for key, value in data.items() if key != "hooks"}
+    return True if not any(kept.values()) and not others else ran
+
+
+def _runs(node: Any, script: str) -> bool:
+    """Whether any string in a parsed hook config *node* names *script*."""
+    if isinstance(node, str):
+        return script in node
+    if isinstance(node, dict):
+        return any(_runs(value, script) for value in node.values())
+    if isinstance(node, list):
+        return any(_runs(value, script) for value in node)
+    return False
+
+
+def _left_empty(placed: list[str], top: Path, slug: str | None) -> list[str]:
+    """Folders APM made below *top* for *slug* (at or below its slug segment; anywhere below
+    *top* without one) that hold only *placed* files and such folders, deepest first;
+    never one the package ships."""
     gone = set(placed)
     folders = {
         parent
         for file in placed
         for parent in Path(file).parents
-        if top in parent.parents and slug in parent.relative_to(top).parts
+        if top in parent.parents and (slug is None or slug in parent.relative_to(top).parts)
     }
     emptied: list[Path] = []
     for folder in sorted(folders, key=lambda d: len(d.parts), reverse=True):

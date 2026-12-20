@@ -2,7 +2,7 @@
   "issue": 7355,
   "pr": 7372,
   "fixed_in": "Unreleased",
-  "summary": "With a relocated harness root (CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME) set to the user's own link whose target later held a package (an apm.yml), apm uninstall -g exited 0 and removed the hook files APM had placed inside that package: hook_bundle._users_link_to followed the root link with an ownership-only check. Every hook cleanup path now asks path_security.owned_link_target, and uninstall's package-link refusal covers the relocated root before any write, printing only true steps.",
+  "summary": "With a relocated harness root (CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME) set to the user's own link whose target later held a package (an apm.yml), apm uninstall -g exited 0 and removed the hook files APM had placed inside that package: hook_bundle._users_link_to followed the root link with an ownership-only check. Every hook cleanup path now asks path_security.owned_link_target, and uninstall's package-link refusal covers the relocated root before any write, naming every APM write there: files it created to delete, and hook entries it merged into the package's own files to take out (never deleting a package file).",
   "failure_modes": [
     "cleanup",
     "outcome"
@@ -14,9 +14,10 @@
   ],
   "regression_tests": [
     "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_relocated_root_link_into_a_package_is_refused_before_any_change[claude]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_relocated_root_link_into_a_package_is_refused_before_any_change[claude-own-settings]",
     "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_relocated_root_link_into_a_package_is_refused_before_any_change[codex]",
     "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_relocated_root_link_into_a_package_is_refused_before_any_change[copilot]"
   ],
   "why_missed": "The relocated-root link cells (#7289) used a target that never held a package, and the package-link cells (#7259) linked a hooks subfolder, never the configured root; the root-link check was ownership-only and no cell made its target a package.",
-  "negative_control": "mutation: uninstall's relocated-root preflight judges ownership only -> [claude],[codex] red (the refused uninstall changed bytes), [copilot] red (no package refusal); mutation: _users_link_to and the preflight both ownership-only (the candidate's check) -> all three red (uninstall exits 0 and removes files inside the package)"
+  "negative_control": "mutation: uninstall's relocated-root preflight judges ownership only -> [claude],[codex] red (the refused uninstall changed bytes), [copilot] red (no package refusal); mutation: _users_link_to and the preflight both ownership-only (the candidate's check) -> all three red (uninstall exits 0 and removes files inside the package); mutation: a harness config holding the package's own settings named for deletion instead of entry removal -> [claude-own-settings] red"
 }
