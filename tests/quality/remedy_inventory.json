@@ -3666,6 +3666,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/drift_render.py::CheckLogger.route_switch | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "native-plugin-switch"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/drift_render.py::_resync_remedy | apm install",
       "command": "apm install",
       "placeholders": [],

@@ -74,7 +74,9 @@ class CheckLogger(CommandLogger):
         self._emit("check", f"Replayed {n} package(s)")
 
     def route_switch(self, name: str) -> None:
-        self._emit("info", f"Run 'apm install' to switch {name} to a native plugin")
+        from apm_cli.core.remediation import NATIVE_PLUGIN_SWITCH
+
+        self._emit("info", NATIVE_PLUGIN_SWITCH.bind(bundle=name).sentence())
 
     def clean(self) -> None:
         self._emit("check", "No drift detected")

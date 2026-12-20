@@ -86,14 +86,12 @@ def install_local_bundle(  # noqa: PLR0913
     from ..core.scope import InstallScope, get_manifest_path, get_source_root, manifest_root
     from ..core.target_detection import (
         EffectiveTargetDecision,
-        resolve_manifest_target_decision,
     )
     from ..deps.lockfile import LockFile, get_lockfile_path
     from ..install.services import (
         enforce_agent_plugin_deployment_boundary,
         integrate_local_bundle,
     )
-    from ..integration.targets import resolve_targets
 
     # One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
     bad = [name for name, value in rejected_flags.items() if value]
@@ -122,19 +120,10 @@ def install_local_bundle(  # noqa: PLR0913
         # the actual deployment set, auto-detected targets included. The bundle never
         # edits apm.yml; its targets still restrict where files land (--target >
         # apm.yml > apm config > auto-detect).
-        explicit = resolve_manifest_target_decision(
-            project_root,
-            manifest_path=get_manifest_path(scope),
-            explicit_target=target or None,
-            user_scope=global_,
-            auto_detect=False,
-            create_config=create_config,
-        ).value
-        targets = resolve_targets(
-            project_root,
-            user_scope=global_,
-            explicit_target=explicit,
-            create_config=create_config,
+        from .bundle_route import bundle_targets
+
+        explicit, targets = bundle_targets(
+            project_root, target=target, global_=global_, create_config=create_config
         )
         from .target_hints import emit_disabled_experimental_target_hint
 
