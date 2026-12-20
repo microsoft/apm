@@ -335,7 +335,7 @@ def install_local_bundle(  # noqa: PLR0913
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
-                mcp=(bundle_mcp_deps, targets),
+                mcp=(bundle_mcp_deps, targets, bundle_policy),
             )
             return
 
@@ -815,7 +815,7 @@ def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp)
     for path in dict.fromkeys(paths):
         logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
-    preview_bundle_mcp(mcp[0], [t.name for t in mcp[1]], logger)
+    preview_bundle_mcp(mcp[0], [t.name for t in mcp[1]], logger, mcp[2])
 
 
 def _bundle_lock_root(user_scope: bool) -> Path:

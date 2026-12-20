@@ -62,7 +62,9 @@ def _mcp_yaml(*, limited: bool) -> str:
     return "dependencies:\n  apm: []\n  mcp:\n" + entries
 
 
-def _world(tmp_path: Path, binary: Path) -> tuple[ApmLifecycleRunner, dict[str, str], Path, Path]:
+def _world(
+    tmp_path: Path, binary: Path, policy_text: str = _POLICY
+) -> tuple[ApmLifecycleRunner, dict[str, str], Path, Path]:
     """Runner, env with a block-mode org policy for project scope, producer and consumer."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     producer = isolated.work_root / "producer"
@@ -70,7 +72,7 @@ def _world(tmp_path: Path, binary: Path) -> tuple[ApmLifecycleRunner, dict[str, 
     producer.mkdir()
     consumer.mkdir()
     policy = isolated.work_root / "org-policy.yml"
-    policy.write_text(_POLICY, encoding="ascii")
+    policy.write_text(policy_text, encoding="ascii")
     env = isolated.subprocess_env()
     env["APM_POLICY_SOURCE"] = str(policy)
     return ApmLifecycleRunner((str(binary),)), env, producer, consumer
@@ -254,3 +256,45 @@ def test_the_apm_yml_route_limits_the_same_server_the_same_way(
     assert _servers(consumer / ".cursor" / "mcp.json") == {"srv-any"}
     lock = yaml.safe_load(consumer.joinpath("apm.lock.yaml").read_text(encoding="utf-8"))
     assert lock["mcp_configs"]["srv-claude"] == _LOCKED_SRV_CLAUDE
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_dry_run_names_no_mcp_write_a_block_policy_refuses(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """Under ``mcp.deny: [srv-claude]`` the real install is refused and writes nothing,
+    so its dry run names the block and plans no MCP configuration at all."""
+    runner, env, producer, consumer = _world(
+        tmp_path, apm_binary_path, _POLICY + "mcp:\n  deny:\n    - srv-claude\n"
+    )
+    bundle, _hint = _pack(runner, producer, env, limited=True)
+    home = Path(env["HOME"])
+    if scope == "project":
+        root, args = consumer, ("install", str(bundle))
+        consumer.joinpath("apm.yml").write_text(
+            "name: consumer\nversion: 1.0.0\n" + _CONSUMER_TARGETS + "dependencies:\n  apm: []\n",
+            encoding="utf-8",
+        )
+        (consumer / ".cursor").mkdir()
+    else:
+        root, args = home, ("install", "-g", str(bundle))
+        for harness in (".claude", ".cursor", ".copilot"):
+            (home / harness).mkdir(exist_ok=True)
+        policy = env["APM_POLICY_SOURCE"]
+        configured = runner.run(("config", "set", "policy-source", policy), cwd=consumer, env=env)
+        assert configured.returncode == 0, configured.stdout + configured.stderr
+
+    before = _tree(root)
+    dry = runner.run((*args, "--dry-run"), cwd=consumer, env=env)
+    dry_output = dry.stdout + dry.stderr
+    assert dry.returncode == 0, dry_output
+    assert dry_output.isascii(), dry_output
+    assert "Would be blocked by policy: srv-claude" in dry_output, dry_output
+    assert "Would configure MCP server" not in dry_output, dry_output
+    assert _tree(root) == before
+
+    real = runner.run(args, cwd=consumer, env=env)
+    output = real.stdout + real.stderr
+    assert real.returncode == 1, output
+    assert "srv-claude" in output and "denied by pattern" in output, output
+    assert _tree(root) == before

@@ -36,11 +36,18 @@ _BUNDLE_METADATA_FILES = frozenset(
 )
 
 
-def preview_bundle_mcp(deps: list[Any], target_names: list[str], logger: Any) -> None:
+def preview_bundle_mcp(
+    deps: list[Any], target_names: list[str], logger: Any, policy: Any = None
+) -> None:
     """Name each bundle MCP server a dry run would configure and its targets, as the
-    real run narrows them (#7332)."""
+    real run narrows them (#7332). A block-mode policy that refuses any of them
+    refuses the whole install, so then none is named."""
     from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+    from ..policy.policy_checks import mcp_policy_checks
 
+    if policy is not None and policy.enforcement == "block" and deps:
+        if not all(check.passed for check in mcp_policy_checks(list(deps), policy)):
+            return
     for dep in deps:
         if runtimes := mcp_dependency_runtimes(dep, target_names):
             logger.dry_run_notice(
