@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -761,10 +762,61 @@ def test_symlinked_evidence_is_rejected_without_touching_referent(
     selected.rename(referent)
     original = referent.read_bytes()
     selected.symlink_to(referent)
-    expected = "outside the allowed base" if outside else "symlinked materialization evidence"
-    with pytest.raises(PathTraversalError, match=expected):
+    # The link itself is named, contained or escaping (#7284).
+    named = f"/{selected.name} -> {referent} is a link. Replace it with a regular file, then retry."
+    with pytest.raises(PathTraversalError, match=re.escape(named)):
         _session(root, lock)
     assert referent.read_bytes() == original
+
+
+def test_a_linked_apm_home_folder_keeps_evidence_through_the_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7284: APM home reached through a link records evidence in the real folder."""
+    root, path, lock = _fixture(tmp_path, monkeypatch)
+    real = tmp_path / "dotfiles" / "apm"
+    real.mkdir(parents=True)
+    (tmp_path / "apm-link").symlink_to(real)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-link"))
+    session = _session(root, lock)
+    session.record({path: compute_file_hash(path)}, [TARGET], "pkg")
+    session.flush()
+
+    assert session.state_path.is_file()
+    assert [p.name for p in (real / "deployment-receipts").glob("*.json")] == [
+        session.state_path.name
+    ]
+
+
+@pytest.mark.parametrize("inside", [True, False], ids=["inside-apm-home", "outside-apm-home"])
+def test_a_linked_receipts_folder_below_the_apm_home_folder_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside: bool
+) -> None:
+    """#7284: only APM home itself may be an alias; a link below it is refused."""
+    from apm_cli.utils.path_security import PathTraversalError
+
+    root, _, lock = _fixture(tmp_path, monkeypatch)
+    real = tmp_path / "home" / "dotfiles" / "apm"
+    real.mkdir(parents=True)
+    (real / "apm.yml").write_text("name: user\n", encoding="utf-8")  # the user manifest
+    (tmp_path / "home" / ".apm").symlink_to(real)
+    # Inside APM home, or outside it as Cloud B's world had it: the link is named.
+    elsewhere = (real if inside else tmp_path / "home") / "elsewhere"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "kept.txt").write_bytes(b"foreign\n")
+    (real / "deployment-receipts").symlink_to(elsewhere)
+    monkeypatch.delenv("APM_HOME", raising=False)
+
+    with pytest.raises(PathTraversalError) as refused:
+        _session(root, lock)
+    message = str(refused.value)
+    assert message.startswith("Refusing symlinked materialization evidence at "), message
+    assert message.endswith(
+        f": deployment-receipts -> {elsewhere} is a link. "
+        "Replace it with a regular directory, then retry."
+    ), message
+    assert "APM package" not in message
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["kept.txt"]
 
 
 @pytest.mark.parametrize("binding", ["identity", "state", "ignore"])
