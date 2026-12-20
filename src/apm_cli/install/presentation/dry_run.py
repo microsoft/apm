@@ -62,6 +62,12 @@ def render_and_exit(
         logger.progress(f"MCP dependencies ({plan.mcp_dependency_count}):")
         for dep in plan.selected_mcp_dependencies:
             logger.progress(f"  - {dep}")
+        if plan.mcp_target_runtimes and project_root is not None:
+            from apm_cli.install.mcp.user_wide_notice import preview_user_wide_mcp
+
+            preview_user_wide_mcp(
+                logger, plan.selected_mcp_dependencies, plan.mcp_target_runtimes, project_root
+            )
 
     if plan.selected_lsp_dependencies:
         logger.progress(f"LSP servers to configure ({plan.lsp_dependency_count}):")

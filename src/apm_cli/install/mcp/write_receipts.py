@@ -158,10 +158,14 @@ def note_mcp_write(
 
 
 @contextmanager
-def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> Iterator[None]:
+def journal_mcp_writes(
+    project_root: Path, *, user_scope: bool, logger: Any, bundle: bool = False
+) -> Iterator[None]:
     """Collect the MCP entries written inside the block and record them on exit.
 
-    Writes made before a failure are recorded too: they are APM's entries.
+    Writes made before a failure are recorded too: they are APM's entries. A
+    project install that wrote a user-wide config (Hermes, Windsurf) says so once,
+    naming the file; for a local *bundle* also how to remove the entries (#7323).
     """
     from apm_cli.install.mcp.adopted_entries import adopt, adoption_journal
 
@@ -188,6 +192,12 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
                 logger.warning(str(exc))  # never silent: the evidence stays unbound (#5649)
             else:
                 _log.debug("MCP write evidence left unchanged", exc_info=True)
+        if not user_scope:
+            from apm_cli.install.mcp.user_wide_notice import user_wide_notice
+
+            written = ((runtime, name) for runtime, name, _hash, _info in writes)
+            if notice := user_wide_notice(written, Path(project_root), bundle=bundle):
+                logger.warning(notice)
 
 
 class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):

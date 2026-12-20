@@ -331,13 +331,13 @@ def install_local_bundle(  # noqa: PLR0913
             logger.dry_run_notice(
                 f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
             )
-            # IM5: list the files in default mode too, so users see WHICH would deploy.
             _list_dry_run(
                 logger,
                 (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
+                mcp=() if global_ else (bundle_mcp_deps, targets),
             )
             return
 
@@ -345,7 +345,7 @@ def install_local_bundle(  # noqa: PLR0913
             from apm_cli.install.mcp.write_receipts import journal_mcp_writes
 
             # The bundle's MCP writes are recorded like any install's (#4801).
-            with journal_mcp_writes(project_root, user_scope=global_, logger=logger):
+            with journal_mcp_writes(project_root, user_scope=global_, logger=logger, bundle=True):
                 _wire_legacy_bundle_mcp_servers(
                     bundle_format=bundle_info.format,
                     targets=targets,
@@ -808,12 +808,14 @@ def _bootstrap_project_manifest(logger) -> None:
     logger.success(f"Created {APM_YML_FILENAME}")
 
 
-def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool) -> None:
-    """A dry run's file list (each path once: targets can share .agents/skills) and,
-    under -g, the legacy skill copies the real run would remove (#6254)."""
+def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp=()) -> None:
+    """IM5 file list, in default mode too; -g legacy skills (#6254); user-wide MCP (#7323)."""
     for path in dict.fromkeys(paths):
         logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+    from apm_cli.install.mcp.user_wide_notice import preview_user_wide_mcp
+
+    preview_user_wide_mcp(logger, *(mcp or ((), ())), home)
 
 
 def _bundle_lock_root(user_scope: bool) -> Path:
