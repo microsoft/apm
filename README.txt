@@ -9,6 +9,11 @@ Seat-F changes vs Cloud D:
                          prints per-test outcome, summary and the FIRST E-line of every failure.
                          VRUN_UMASK=022 runs pytest under that umask (useradd's usergroups give `ver` 0002;
                          tests/unit/install/test_deploy_snapshot.py fails closed on a group-writable APM_HOME at 0002).
+  build.sh               fetches only shas missing locally, so a local commit-tree composition (e.g. merge-tree
+                         --merge-base) can be built.
+  count budgets:         run as Lifecycle Smoke: umask 022, `uv sync --frozen --extra dev --no-editable`,
+                         `uv run --no-editable`, APM_E2E_TESTS=1 APM_REQUIRE_COUNT_BUDGETS=1
+                         (APM_PERF_COUNT_BUDGETS_MEASURE=1 dumps every counter).
   mutations:             patch the worktree, then `uv pip install --reinstall --no-deps ./t` into the build venv so apm carries it;
                          restore with `git checkout [HEAD] -- <file>` (never stash) and reinstall.
   cloudd-run-b2.sh, cloudd-safe_rm.sh: inherited unchanged from Cloud D, not used by seat F.
