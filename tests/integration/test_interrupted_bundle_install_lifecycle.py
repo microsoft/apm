@@ -356,7 +356,10 @@ def test_an_empty_apm_modules_a_user_made_survives_an_install(
     tmp_path: Path, apm_binary_path: Path, declared: bool
 ) -> None:
     """An ``apm_modules`` folder the user made before the install is theirs: an install
-    whose journals each mark the folder (#6383) never removes it as a stopped run's."""
+    whose journals each mark the folder (#6383) never removes it as a stopped run's.
+    A forward guard on the CLI: the owner proof is the unit cell
+    tests/unit/install/test_unfinished_marker.py::
+    test_a_second_mark_in_one_run_keeps_an_apm_modules_the_user_made."""
     world = _World(tmp_path, apm_binary_path, "project", "hooked")
     if declared:
         bundle = world.args[-1]
