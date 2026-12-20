@@ -184,11 +184,14 @@ def _render_mcp_dependencies(logger, plan, project_root: Path | None) -> None:
     for dep in plan.selected_mcp_dependencies:
         logger.progress(f"  - {dep}")
     if plan.mcp_target_runtimes and project_root is not None:
+        from apm_cli.install.local_bundle_paths import mcp_writes_admitted
         from apm_cli.install.mcp.user_wide_notice import preview_user_wide_mcp
 
-        preview_user_wide_mcp(
-            logger, plan.selected_mcp_dependencies, plan.mcp_target_runtimes, project_root
-        )
+        # The bundle route's gate: a block-mode policy refusal writes no MCP config (#7353).
+        if mcp_writes_admitted():
+            preview_user_wide_mcp(
+                logger, plan.selected_mcp_dependencies, plan.mcp_target_runtimes, project_root
+            )
 
 
 def _render_hook_retirements(logger, preview, project_root: Path | None, scope: object) -> None:
