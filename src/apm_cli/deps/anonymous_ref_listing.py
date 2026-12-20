@@ -258,9 +258,8 @@ def _proxy(env: Mapping[str, str]) -> str | None:
         raise _Fallback("proxy port is not a number") from None
     if not host:
         raise _Fallback("proxy has no host")
-    host = f"[{host}]" if ":" in host else host
     # libcurl's default proxy port is 1080; requests would assume the scheme's 80.
-    return f"http://{host}:{port or 1080}"
+    return f"http://{url_authority(host, port or 1080)}"
 
 
 def _verify(env: Mapping[str, str], config: Mapping[str, str]) -> str:

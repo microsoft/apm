@@ -42,7 +42,9 @@ _EXEMPT: dict[tuple[str, str], str] = {
         "src/apm_cli/core/token_manager.py",
         "_format_credential_host",
     ): "git credential helper host field",
-    ("src/apm_cli/deps/anonymous_ref_listing.py", "_proxy"): "proxy setting, not an origin",
+    ("src/apm_cli/deps/anonymous_ref_listing.py", "_proxy"): (
+        "re-wraps the proxy setting as written for parsing"
+    ),
     (
         "src/apm_cli/deps/download_strategies.py",
         "DownloadDelegate._build_unsupported_or_missing_error",
