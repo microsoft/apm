@@ -44,9 +44,30 @@ def plugins_root(deploy_root: Path) -> Path:
 
 def _checked(root: Path, path: Path) -> Path:
     ensure_path_within(path, root)
-    if root.exists() and has_symlink_component(root.parent, path):
+    # A dangling link is no folder either: refused by name, never an errno (#7186).
+    if (root.exists() or root.is_symlink()) and has_symlink_component(root.parent, path):
         raise NativeLayoutError(f"Refusing to change native plugin state through a symlink: {path}")
     return path
+
+
+def refuse_linked_native_state(deploy_root: Path, *, user_scope: bool) -> None:
+    """Refuse, before any write, the native state a Claude install would change when it is
+    reached through a link: the plugins folder (the check :func:`_checked` runs at the
+    write) and, at project scope, Claude's project settings, which the loose hook layer
+    never reads through a link. A user's settings linked into dotfiles is written through.
+    """
+    root = plugins_root(deploy_root)
+    _checked(root, root / CATALOG_RELATIVE)
+    if user_scope:
+        return
+    from .scopes import CLAUDE, settings_path
+
+    project = Path(deploy_root).absolute()
+    settings = settings_path(CLAUDE, user_scope=False, project_root=project)
+    if has_symlink_component(project, settings):
+        raise NativeLayoutError(
+            f"Refusing to change native plugin state through a symlink: {settings}"
+        )
 
 
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
@@ -276,8 +297,13 @@ def attributes_enabled(root: Path) -> bool:
 
 
 def prune_empty(root: Path) -> None:
-    """Remove the catalog directory and plugins root once nothing is left in them."""
-    for empty in (root / ".claude-plugin", root):
+    """Remove the catalog directory and plugins root once nothing is left in them,
+    then the ``.agents`` folder that held them when it is empty too (never a user's
+    non-empty folder): an uninstall leaves no folder APM created."""
+    candidates = [root / ".claude-plugin", root]
+    if root.parent.name == ".agents":
+        candidates.append(root.parent)
+    for empty in candidates:
         if empty.is_dir() and not empty.is_symlink() and not any(empty.iterdir()):
             empty.rmdir()
 
@@ -321,12 +347,15 @@ def deploy_plugin(
     approved_pin: str | None = None,
     pin_of: Fingerprint | None = None,
     keep_only: str | None = None,
+    materialize_manifest: bool = False,
 ) -> Deployment:
     """Make ``root/name`` an exact copy of the approved bytes.
 
     The staged copy must carry *fingerprint* and, when the plugin was admitted
     by a whole-plugin approval, that approval's *approved_pin* as computed by
-    *pin_of*; otherwise nothing at ``root/name`` changes.
+    *pin_of*; otherwise nothing at ``root/name`` changes. With
+    *materialize_manifest*, the checked copy then gets ``.claude-plugin/plugin.json``
+    written from its root ``plugin.json`` (D6 = B), which the fingerprint skips.
     """
     destination = _checked(root, root / name)
     if destination.is_dir() and fingerprint_of(destination) == fingerprint:
@@ -381,6 +410,8 @@ def deploy_plugin(
                 "'apm approve'. Nothing was deployed; review it with 'apm approve --pending' "
                 "and approve it again."
             )
+        if materialize_manifest:
+            _materialize_manifest(staging)
         if destination.exists():
             replaced = _checked(root, root / f"{_STAGING}retiring-{name}-{uuid.uuid4().hex}")
             destination.rename(replaced)
@@ -389,6 +420,17 @@ def deploy_plugin(
         if staging.exists():
             safe_rmtree(staging, root)
     return Deployment(True, replaced)
+
+
+def _materialize_manifest(staging: Path) -> None:
+    """Write ``.claude-plugin/plugin.json`` as a byte copy of the staged root manifest."""
+    from apm_cli.utils.content_hash import MATERIALIZED_MANIFEST_MARKER
+
+    manifest = staging / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes((staging / "plugin.json").read_bytes())
+    (staging / MATERIALIZED_MANIFEST_MARKER).write_bytes(b"")
+    _owner_only(staging)
 
 
 def restore_replaced(root: Path, name: str, replaced: Path) -> None:

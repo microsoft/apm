@@ -492,6 +492,22 @@ def read_merged_hook_config(json_path: Path, project_root: Path, *, user_scope: 
     return user_config.parse_hook_document(raw, json_path, shown)
 
 
+def refuse_special_hook_configs(project_root: Path, targets: list[Any]) -> None:
+    """Raise the merge's named refusal for a hook config that is no regular file (#5561).
+
+    A dry-run cleanup reports such a config only by its resolved path; a
+    caller that must refuse names it as :func:`read_merged_hook_config` does.
+    """
+    from apm_cli.install.deployed_paths import hooks_config_path
+
+    for target in targets:
+        shown = hooks_config_path(target)
+        json_path = project_root / shown if shown else None
+        if json_path is not None and os.path.lexists(json_path) and not json_path.is_file():
+            user_scope = getattr(target, "user_scope", False) is True
+            read_merged_hook_config(json_path, project_root, user_scope=user_scope)
+
+
 def _merged_config_bytes(json_path: Path, *, user_scope: bool) -> bytes:
     """A merged config's bytes; a user-scope link is read in its judged directory."""
     if user_scope and json_path.is_symlink():

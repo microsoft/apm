@@ -1597,11 +1597,16 @@ def test_local_bundle_approval_hint_is_the_catalog_remedy_and_runs(
     from apm_cli.security.trust import approve_command
     from apm_cli.utils.content_hash import compute_file_hash
     from tests.integration._marketplace_pack_kit import MarketplacePackWorld, output
-    from tests.integration.test_local_bundle_hooks_lifecycle import _hook_entries, _packed_bundle
+    from tests.integration.test_local_bundle_hooks_lifecycle import (
+        _BASH,
+        _EVENT,
+        _copilot_entries,
+        _packed_bundle,
+    )
 
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
-    consumer = world.consumer("consumer", targets=("claude",))
+    consumer = world.consumer("consumer", targets=("copilot",))
     manifest = load_yaml(consumer / "apm.yml")
     manifest["executables"] = {}
     dump_yaml(manifest, consumer / "apm.yml")
@@ -1612,14 +1617,14 @@ def test_local_bundle_approval_hint_is_the_catalog_remedy_and_runs(
     ).with_command(approve_command(key))
     expected = f"To {remedy.fixes_promise}, run: {remedy.command} then {remedy.then}."
     assert expected in text, text
-    assert not (consumer / ".claude" / "settings.json").exists()
+    assert not (consumer / ".github" / "hooks").exists()
 
     # Run the printed remedy: the printed 'apm approve' command, then the reinstall.
     printed = re.search(r"run: (apm approve '[^']+') then", text)
     assert printed is not None, text
     world.apm(consumer, *shlex.split(printed.group(1))[1:])
     world.apm(consumer, "install", str(bundle), "--no-policy")
-    assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
+    assert _copilot_entries(consumer) == {_EVENT: [_BASH]}
     lock = load_yaml(consumer / "apm.lock.yaml")
     recorded = lock.get("local_deployed_file_hashes") or {}
     assert recorded, lock

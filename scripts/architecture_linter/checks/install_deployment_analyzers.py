@@ -192,6 +192,14 @@ from scripts.architecture_linter.checks.install_manifest_text_read import (
     GUARD_MANIFEST_TEXT_READ,
     check_manifest_text_read,
 )
+from scripts.architecture_linter.checks.install_native_bundle_admission import (
+    GUARD_NATIVE_BUNDLE_ADMISSION,
+    check_native_bundle_admission,
+)
+from scripts.architecture_linter.checks.install_native_harness_home import (
+    GUARD_NATIVE_HARNESS_HOME,
+    check_native_harness_home,
+)
 from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
@@ -604,6 +612,17 @@ RULES: tuple[Rule, ...] = (
         GUARD_SERVER_NAME_RULE,
         "MCP and LSP server names are validated by models/dependency/server_names.py.",
         check_server_name_rule,
+    ),
+    _rule(
+        GUARD_NATIVE_BUNDLE_ADMISSION,
+        "apm install <bundle> refuses what claude_plugins/admission.py parks, before any write.",
+        check_native_bundle_admission,
+    ),
+    _rule(
+        GUARD_NATIVE_HARNESS_HOME,
+        "A native harness home a variable relocated is resolved and contained by one owner, "
+        "the bundle route's hook_containment_root, before any preview or write.",
+        check_native_harness_home,
     ),
     _rule(
         GUARD_POLICY_FIELD_TYPES,

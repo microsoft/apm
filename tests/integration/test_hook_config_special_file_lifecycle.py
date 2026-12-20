@@ -340,8 +340,12 @@ def test_bundle_install_refuses_a_hook_config_linked_to_a_fifo(
     cwd = world.isolated.work_root if scope == "user" else base
     config = base / ".claude" / "settings.json"
     if provenance == "created":
+        # With a Claude target the bundle registers as a native plugin once approved.
         world.apm(cwd, "install", *flags, str(bundle), "--no-policy")
-        assert "x.sh" in config.read_text(encoding="utf-8"), "the bundle hook did not deploy"
+        world.apm(cwd, "approve", *flags, str(bundle))
+        world.apm(cwd, "install", *flags, str(bundle), "--no-policy")
+        enabled = json.loads(config.read_text(encoding="utf-8")).get("enabledPlugins") or {}
+        assert [k for k in enabled if k.startswith("hookpkg@")], "the plugin did not register"
         config.unlink()
     os.mkfifo(tmp_path / "pipe")
     os.symlink(tmp_path / "pipe", config)
@@ -351,6 +355,13 @@ def test_bundle_install_refuses_a_hook_config_linked_to_a_fifo(
 
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, text
-    assert "Refusing to merge hooks" in text and "settings.json" in text, text
+    # One owner speaks (I9): a project's linked native settings is refused before anything
+    # reads it (#7186); a user's settings link stays the hook merge's to refuse.
+    linked = f"Refusing to change native plugin state through a symlink: {config}"
+    merged = "Refusing to merge hooks"
+    if scope == "user":
+        assert merged in text and "settings.json" in text and linked not in text, text
+    else:
+        assert text.count(linked) == 1 and merged not in text, text
     assert _full_state(base) == before
     assert stat.S_ISFIFO((tmp_path / "pipe").lstat().st_mode)

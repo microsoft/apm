@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 
 # Primitive kinds whose loose files run nothing; a parked plan may keep them.
 _INERT_PRIMITIVES = ("skills", "instructions", "agents", "commands", "prompts")
+# No native plugin format carries these, so a native harness keeps them loose (#7186).
+_UNCARRIED_BY_PLUGINS = frozenset({"instructions"})
 # Plugin binaries and their activation descriptor deploy inside a skill dir;
 # they are executable members, never kept as inert files.
 _EXECUTABLE_SEGMENTS = frozenset({"bin", ".claude-plugin"})
@@ -56,6 +58,14 @@ class PackageDeploymentPlan:
     hook_recheck: Callable[[DeployableSourcePlan], DeployableSourcePlan] | None = field(
         default=None, compare=False
     )
+    # Personal harnesses (the developer's own, outside the team targets): a native
+    # plugin is never turned on for them (overlay_notes.name_native_withheld).
+    personal_harnesses: frozenset[str] = frozenset()
+    # An `apm pack` bundle: its sealed instructions reach team targets only (#7186).
+    packed_bundle: bool = False
+    # Whether the package has instructions to land beside its native plugin: without
+    # any, the native harness runs no instruction pass (the loose projection only).
+    carries_instructions: bool = True
 
     def recheck_hook_pins(self, source: DeployableSourcePlan | None) -> DeployableSourcePlan:
         """*source* with every pinned hook file re-checked just before writing (#6802)."""
@@ -71,6 +81,26 @@ class PackageDeploymentPlan:
         targets = list(self.target_selection.targets)
         native_target_names = self.claude_native.harnesses if self.claude_native else set()
         return [target for target in targets if target.name not in native_target_names]
+
+    def loose_targets(self, primitive: str) -> list[TargetProfile]:
+        """The targets *primitive* deploys to loose: the loose projection, plus every
+        native Claude harness for a primitive no plugin format carries (instructions:
+        they land as on the loose route beside the registered plugin, #7186). A
+        personal harness the plugin is withheld from gets none of them either, nor
+        does any personal harness get a packed bundle's instructions."""
+        projection = self.projection_targets
+        if primitive not in _UNCARRIED_BY_PLUGINS:
+            return projection
+        withheld = self.personal_harnesses if self.packed_bundle else frozenset()
+        if not self.loose_beside_native or not self.carries_instructions:
+            return [t for t in projection if t.name not in withheld]
+        withheld |= self.personal_harnesses & self.claude_native.harnesses
+        return [t for t in self.target_selection.targets if t.name not in withheld]
+
+    @property
+    def loose_beside_native(self) -> bool:
+        """Whether a registered native Claude plugin still gets loose primitives."""
+        return self.claude_native is not None and not getattr(self.claude_native, "held", False)
 
     def kept_loose_values(
         self,
@@ -117,7 +147,25 @@ class PackageDeploymentPlan:
             if prefixes
             and value.startswith(prefixes)
             and _EXECUTABLE_SEGMENTS.isdisjoint(value.split("/"))
+            and not self._parked_hooked_skill(value, prefixes)
         )
+
+    def _parked_hooked_skill(self, value: str, prefixes: tuple[str, ...]) -> bool:
+        """Whether *value* lies in a loose skill folder whose packed source declares
+        hooks: the gate parks it, so it is never kept (I4, QL 02:51). The packed bytes
+        decide, never the deployed copy; the stale-file owner then retires only what
+        it recorded, and keeps and names an edited file. Cost: one owner call per kept
+        loose skill value, only while the native plugin is parked."""
+        hooks_approved = self.approvals[0]
+        source = self.source_plan.source_root if self.source_plan is not None else None
+        prefix = next((p for p in prefixes if value.startswith(p)), "")
+        if hooks_approved or source is None or "/skills/" not in f"/{prefix}":
+            return False
+        from apm_cli.security.frontmatter_hooks import hooked_skill_folder
+
+        # Any member path below the value: the owner judges every folder above it.
+        rel = f"skills/{value[len(prefix) :].strip('/')}/_"
+        return hooked_skill_folder(Path(source), rel) is not None
 
 
 def _inert_prefixes(targets: Iterable[TargetProfile]) -> tuple[str, ...]:
@@ -349,6 +397,45 @@ def planned_local_skills(
     return names
 
 
+def _admitted_or_main_route(native: Any, package_info: Any) -> Any:
+    """*native*, or ``None`` when the package takes 1.0.0's loose route this run.
+
+    A package is a native Claude plugin through its sealed root ``plugin.json``
+    alone only since #7186; until its plugin is admitted it installs as on 1.0.0,
+    loose under the executables gate, and approving it converges it natively.
+    """
+    if native is None or not (native.parked or getattr(native, "held", False)):
+        return native
+    from apm_cli.claude_plugins.admission import materializes_manifest
+
+    return None if materializes_manifest(Path(package_info.install_path)) else native
+
+
+def _withheld_skills(package_info, native_plugin, scope, diagnostics, package_name):
+    """A loose project install of a packed bundle withholds its plugin-root skills."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.models.validation import PackageType
+
+    # A native plugin withholds nothing; nor does an audit replay of the loose install
+    # the lock records (Regent A): it judges that deployment as it is. Only a project
+    # install of a Claude plugin can be such a bundle: nothing else loads the route.
+    if native_plugin is not None or getattr(package_info, "replay_route_switch", False):
+        return frozenset()
+    if (
+        scope is InstallScope.USER
+        or package_info.package_type is not PackageType.MARKETPLACE_PLUGIN
+    ):
+        return frozenset()
+    from apm_cli.install.bundle_route import withheld_plugin_root_skills
+
+    return withheld_plugin_root_skills(
+        package_info,
+        user_scope=scope is InstallScope.USER,
+        diagnostics=diagnostics,
+        package_name=package_name,
+    )
+
+
 def prepare_package_deployment(  # noqa: PLR0913
     package_info: Any,
     project_root: Path,
@@ -371,13 +458,21 @@ def prepare_package_deployment(  # noqa: PLR0913
     native_claude_user_scope: bool = False,
 ) -> PackageDeploymentPlan:
     """Resolve deployment authorization without writing native target content."""
-    from apm_cli.claude_plugins.admission import plan_native_claude_plugin
+    from apm_cli.claude_plugins.admission import (
+        note_marketplace_provenance,
+        plan_native_claude_plugin,
+    )
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install import empty_team
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
     from apm_cli.utils.env_prompt import stdout_is_interactive
 
+    note_marketplace_provenance(
+        package_info,
+        getattr(ctx, "marketplace_provenance", None),
+        getattr(ctx, "existing_lockfile", None),
+    )
     selection = resolve_effective_package_targets(
         targets, dep_target_subset, package_info, diagnostics, package_name
     )
@@ -387,6 +482,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     from apm_cli.native_plugins.scopes import native_skill_selection
 
     native_subset = native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    personal = frozenset(getattr(ctx, "personal_targets", ()) or ())
     if empty_team.declared(ctx):
         native_subset = native_subset or ("*",)  # personal skills deploy loose (req-mf-030 (f))
     from apm_cli.claude_plugins.admission import native_claude_harnesses
@@ -399,6 +495,7 @@ def prepare_package_deployment(  # noqa: PLR0913
             targets=list(selection.targets),
             scope=InstallScope.USER if native_claude_user_scope else scope,
             skill_subset=native_subset,
+            personal=personal,
         )
     )
     from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
@@ -501,8 +598,10 @@ def prepare_package_deployment(  # noqa: PLR0913
             else None,
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
+            personal=personal,
         )
     )
+    native_claude_plugin = _admitted_or_main_route(native_claude_plugin, package_info)
     projection_targets = PackageDeploymentPlan(
         selection, codex_native=codex_native, claude_native=native_claude_plugin
     ).projection_targets
@@ -530,7 +629,8 @@ def prepare_package_deployment(  # noqa: PLR0913
             projection_targets,
             user_scope=native_claude_user_scope or scope is InstallScope.USER,
             ctx=ctx,
-        ),
+        )
+        | _withheld_skills(package_info, native_plugin, scope, diagnostics, package_name),
         native_plugin_root=native_plugin.source_root if native_plugin else None,
         plugin_bin_deployable=plugin_bin_deployable(
             package_info,
@@ -568,8 +668,31 @@ def prepare_package_deployment(  # noqa: PLR0913
         )
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     claude = native_claude_plugin
+    packed = bool(personal) and _is_packed_bundle(package_info)
+    team = {"personal_harnesses": personal, "packed_bundle": packed}
+    if claude is not None and not getattr(claude, "held", False):
+        team["carries_instructions"] = _carries_instructions(package_info)
     return PackageDeploymentPlan(
-        selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck
+        selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck, **team
+    )
+
+
+def _carries_instructions(package_info: Any) -> bool:
+    """Whether the instruction pass has work beside a native plugin: instructions to land
+    (the integrator reads only ``.apm/instructions/``, where normalization maps a packed
+    bundle's). Files a rebuilt bundle no longer ships retire through stale cleanup."""
+    path = getattr(package_info, "install_path", None)
+    return not path or (Path(path) / ".apm" / "instructions").is_dir()
+
+
+def _is_packed_bundle(package_info: Any) -> bool:
+    """Whether *package_info* is a local `apm pack` bundle."""
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+    from apm_cli.claude_plugins.admission import is_local_source
+
+    path = getattr(package_info, "install_path", None)
+    return (
+        bool(path) and is_local_source(package_info) and detect_local_bundle(Path(path)) is not None
     )
 
 

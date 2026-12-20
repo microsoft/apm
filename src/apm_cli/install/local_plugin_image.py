@@ -185,7 +185,7 @@ _STAMP_MAX = 512
 _SKILL_SOURCES = ".apm/.plugin-skill-sources.json"
 # Normalization maps these too; a plugin carrying any of them takes the full path.
 _OTHER_COMPONENTS = frozenset(
-    {"agents", "commands", "hooks", ".mcp.json", ".lsp.json", "settings.json"}
+    {"agents", "commands", "hooks", "instructions", ".mcp.json", ".lsp.json", "settings.json"}
 )
 _COMPONENT_KEYS = frozenset({"agents", "skills", "commands", "hooks", "mcpServers", "lspServers"})
 
@@ -280,8 +280,15 @@ def _source_fingerprint(package: str) -> bytes:
 
 def _skills_only(source: Path, plugin_json: Path | None) -> bool:
     import json
+    import os
 
-    if any((source / name).exists() for name in _OTHER_COMPONENTS):
+    # One listing of the plugin root, not a probe per component name: the re-pass
+    # read set records one folder instead of an absent path per name (#7186).
+    try:
+        names = {name.casefold() for name in os.listdir(source)}
+    except OSError:
+        names = set()
+    if names & _OTHER_COMPONENTS:
         return False
     if plugin_json is None:
         return True

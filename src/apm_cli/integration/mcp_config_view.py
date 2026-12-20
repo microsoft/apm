@@ -818,9 +818,69 @@ def _get_server_configs(dependencies: list[Any] | tuple[Any, ...]) -> dict[str, 
 BUNDLE_MCP_OWNER_PREFIX = "bundle:"
 
 
+def recorded_declaration_fingerprints(
+    lockfile: LockFile, keys: Iterable[str], modules_root: Path, project_root: Path
+) -> frozenset[str]:
+    """The omission fingerprints the collector binds to the locked rows *keys*.
+
+    The same manifest selection and fingerprint the MCP view records parked
+    evidence with, so a caller can tell its own parked servers from another
+    owner's. A row whose manifest cannot be read contributes none.
+    """
+    from apm_cli.utils.yaml_io import load_yaml
+
+    found: set[str] = set()
+    parent_index = build_local_parent_index(lockfile)
+    with ExitStack() as scratch:
+        for key in keys:
+            dependency = lockfile.dependencies.get(key)
+            if dependency is None:
+                continue
+            try:
+                manifest = load_yaml(
+                    _package_manifest_path(
+                        dependency,
+                        lockfile,
+                        modules_root,
+                        project_root,
+                        scratch=scratch,
+                        parent_index=parent_index,
+                        resolved_cache={},
+                    )
+                )
+                declarations = (
+                    _authored_mcp_declarations(manifest) if isinstance(manifest, dict) else {}
+                )
+            except (OSError, ValueError, UnicodeError, yaml.YAMLError):
+                continue
+            found.update(_declaration_fingerprint(dependency, d) for d in declarations.values())
+    return frozenset(found)
+
+
 def bundle_mcp_owner_token(owner: str) -> str:
     """Return the ``mcp_config_provenance`` token for a local bundle's MCP servers."""
     return f"{BUNDLE_MCP_OWNER_PREFIX}{owner}"
+
+
+def _mcp_owner_label(owner: str) -> str:
+    """The package or bundle an ``mcp_config_provenance`` token names, for the user."""
+    if owner == "parked:":
+        return "a dependency whose server is not yet approved"
+    if owner.startswith(BUNDLE_MCP_OWNER_PREFIX):
+        return f"the bundle {owner[len(BUNDLE_MCP_OWNER_PREFIX) :]}"
+    return owner
+
+
+def mcp_conflict_details(held: dict[str, str], declaring: str) -> str:
+    """What follows the MCP server-name refusal: each name with the package that holds it,
+    the bundle that declares it again, and the way out (#7186)."""
+    details = ", ".join(
+        f"{name} (owned by {_mcp_owner_label(held[name])})" for name in sorted(held)
+    )
+    return (
+        f"{details}, declared again by {_mcp_owner_label(declaring)}. Rename the server in "
+        "the bundle or remove the owning package; --force does not transfer ownership."
+    )
 
 
 def _granted_bundle_servers(
@@ -903,6 +963,15 @@ def _get_server_provenance(dependencies: list[Any] | tuple[Any, ...]) -> dict[st
     return provenance
 
 
+def _explicit_local_bundle(dependency: Any, package_dir: Path) -> bool:
+    """Whether *dependency* is an ``apm install <bundle>`` packed bundle (D6 = B)."""
+    if dependency.source != "local" or (dependency.depth or 1) != 1:
+        return False
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+
+    return detect_local_bundle(package_dir) is not None
+
+
 def _log_skipped_dev_mcp(
     package: APMPackage,
     declarer: str,
@@ -963,7 +1032,17 @@ def _package_manifest_path(
             parent_index=parent_index,
             resolved_cache=resolved_cache,
         )
-        if package_dir.is_file():
+        # One stat answers both questions: a bundle archive reads from its extracted root.
+        single_file = package_dir.is_file()
+        if single_file:
+            from apm_cli.install.local_archive_source import (
+                extracted_archive_root,
+                is_local_archive,
+            )
+
+            if is_local_archive(package_dir):
+                package_dir, single_file = extracted_archive_root(package_dir), False
+        if single_file:
             from tempfile import TemporaryDirectory
 
             from apm_cli.config import get_apm_temp_dir
@@ -1306,7 +1385,12 @@ def _collect_locked_dependencies(
         plugin_dirs = [manifest_path.parent]
         if dependency.source == "local" and dependency.local_path:
             plugin_dirs.append(project_root / dependency.local_path)
-        for mcp_dependency in package.get_mcp_dependencies():
+        mcp_dependencies = package.get_mcp_dependencies()
+        # Only a package that declares MCP servers asks whether it is a packed bundle.
+        local_bundle = bool(mcp_dependencies) and _explicit_local_bundle(
+            dependency, manifest_path.parent
+        )
+        for mcp_dependency in mcp_dependencies:
             if _hold_back_removed_placeholder(
                 authored_declarations.get(mcp_dependency.name, mcp_dependency),
                 declarer,
@@ -1321,6 +1405,10 @@ def _collect_locked_dependencies(
             fingerprints.setdefault(mcp_dependency.name, fingerprint)
             approval_keys = locked_dependency_approval_keys(dependency)
             target = _strip_version(approval_keys[0]) if approval_keys else package_key
+            if dependency.source == "local" and dependency.depth == 1:
+                from apm_cli.install.bundle_trust_keys import declared_bundle_content_keys
+
+                approval_keys += declared_bundle_content_keys(dependency.local_path, project_root)
             result.approval_targets.setdefault(mcp_dependency.name, target)
             if mcp_dependency.requires_transitive_trust and dependency.depth > 1:
                 refusable.add(mcp_dependency.name)
@@ -1381,6 +1469,7 @@ def _collect_locked_dependencies(
                     approval_keys=approval_keys,
                     native_runtimes=native_runtimes,
                     declared_depth=dependency.depth or 1,
+                    local_bundle=local_bundle,
                 )
             )
             roots = direct_index.roots(package_key)

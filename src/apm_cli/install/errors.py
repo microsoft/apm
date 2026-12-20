@@ -187,6 +187,7 @@ def reject_manifest_before_write(
     own subdirectory package raises :class:`DirectDependencyError` (#6448),
     except in a *preview*, which reports it as incomplete. A ``--target`` outside apm.yml's
     declared ``targets:`` deploys as a personal harness (install/harness_overlay.py, #5955).
+    A declared local bundle whose server names another owner holds is refused here (#7232).
     """
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
@@ -203,6 +204,9 @@ def reject_manifest_before_write(
         reject_nested_root_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
         raise NoEnabledTargetRequested
+    from apm_cli.install.bundle_route import refuse_declared_bundle_servers
+
+    refuse_declared_bundle_servers(scope or InstallScope.PROJECT, apm_package, cli_target)
 
 
 def _declared_local_refs(data: Any) -> list[Any]:

@@ -980,7 +980,7 @@ class TestExplainCmd:
             assert "project-allow" in result.output
 
 
-def test_approve_clears_a_deny_stored_under_another_spelling() -> None:
+def test_approve_clears_a_deny_stored_under_another_spelling(tmp_path) -> None:
     """A URL-form deny blocks ``acme/hooky``, so approving it must clear that deny."""
     from apm_cli.commands.approve import _same_store_denies
     from apm_cli.security.executables import ExecutableDeclaration
@@ -992,7 +992,7 @@ def test_approve_clears_a_deny_stored_under_another_spelling() -> None:
         "acme/other": {"hooks": True},
     }
 
-    assert sorted(_same_store_denies(deny, decl)) == [
+    assert sorted(_same_store_denies(tmp_path / "apm.yml", deny, decl)) == [
         "Acme/Hooky",
         "https://github.com/acme/hooky.git",
     ]

@@ -161,6 +161,9 @@ class DependencyReference(ProviderCoordinateMixin):
     marketplace_plugin_name: str | None = None
     marketplace_version_spec: str | None = None
     marketplace_manifest: dict[str, object] | None = None
+    # Resolved from a marketplace entry (a local catalog's relative source included).
+    # In-memory only: never identity and never persisted.
+    marketplace_resolved: bool = field(default=False, repr=False, compare=False)
     replacement: "ReplacementBinding | None" = field(default=None, repr=False, compare=False)
     # Every edge that declared this node, set by the resolver's selection merge
     # (#3735). Diagnostics only: never part of identity and never persisted.

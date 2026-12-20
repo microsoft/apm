@@ -45,6 +45,9 @@ class BundleHookResult:
     configs: list[str] = field(default_factory=list)
     # The configs among them whose ownership verifies once written (#5277).
     verified_configs: list[str] = field(default_factory=list)
+    # Bundle-relative paths of the files the hook stage deployed beside a hook, so
+    # their primitive skip is not reported (#6826): exact paths, never a suffix.
+    sources: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -123,7 +126,9 @@ def integrate_local_bundle_hooks(
         if hooks_approved is None:
             from .local_bundle_handler import bundle_denied_hint
 
-            reason = bundle_denied_hint(str(approval_key), "hooks", user_scope=user_scope)
+            reason = bundle_denied_hint(
+                str(approval_key), "hooks", user_scope=user_scope, org=allow_executables
+            )
         else:
             reason = (
                 "hooks are executable and not approved for this exact bundle content. "
@@ -191,7 +196,9 @@ def integrate_local_bundle_hooks(
     user_scope = scope == InstallScope.USER
     managed_files = _prior_bundle_claims(project_root, user_scope=user_scope)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hooks-") as tmp:
-        package_info = _bundle_hook_package(bundle_info, verified_files, Path(tmp) / slug, slug)
+        package_info = _bundle_hook_package(
+            bundle_info, verified_files, Path(tmp) / slug, slug, logger, user_scope=user_scope
+        )
         package_info.local_bundle_approval = approval_key
         integrator = HookIntegrator()
         # Only here may a hook file a refused earlier install left be adopted (#7229).
@@ -249,6 +256,7 @@ def integrate_local_bundle_hooks(
             for path in integrator.take_rendered_writes()
         }
         result.written = [record for record in result.scripts if record in written]
+        result.sources = _bundle_sources(integrator, package_info.install_path)
     if refused_all and not registered and not result.scripts:
         # Antigravity refused every entry (#5551 R63), the only target: retire what an
         # earlier version deployed, as when a bundle stops shipping hooks. A skip that
@@ -480,6 +488,7 @@ def _preview_hook_claims(
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))
         integrator.take_rendered_writes()
+        result.sources = _bundle_sources(integrator, package_info.install_path)
         if planned is not None:
             result.configs = planned
             return
@@ -687,19 +696,30 @@ def _verified_configs(scratch: Path, project_root: Path, configs: list[str]) -> 
     return [rel for rel in configs if rel in verified]
 
 
-def _bundle_hook_package(bundle_info: Any, verified_files: dict[str, str], stage: Path, slug: str):
+def _bundle_hook_package(
+    bundle_info: Any,
+    verified_files: dict[str, str],
+    stage: Path,
+    slug: str,
+    logger: Any = False,
+    *,
+    user_scope: bool = False,
+):
     """Stage integrity-listed bundle bytes and load them as the Claude plugin they are.
 
     Only files in ``pack.bundle_files`` are staged, and the staged copy is
     re-verified, so hooks come only from bytes the approval key covers.
     """
     from ..bundle.local_bundle import verify_bundle_integrity
+    from ..integration.hook_command_paths import PluginRootScan
     from ..models.apm_package import PackageInfo
     from ..models.validation import PackageType, validate_legacy_marketplace_plugin
     from ..utils.helpers import find_plugin_json
+    from ..utils.path_security import read_regular_file
 
     bundle_dir = Path(bundle_info.source_dir)
     stage.mkdir(parents=True)
+    scan = PluginRootScan()
     for rel in verified_files:
         validate_path_segments(rel, context="bundle hook staging path")
         src = bundle_dir / rel
@@ -708,14 +728,30 @@ def _bundle_hook_package(bundle_info: Any, verified_files: dict[str, str], stage
         dest = stage / rel
         ensure_path_within(dest, stage)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest, follow_symlinks=False)
+        # One read per file, as a copy makes, one file in memory at a time (an archive's
+        # members are capped by MAX_ZIP_UNCOMPRESSED); its bytes tell whether any hook
+        # input can name a plugin root (cost: substring scans, no I/O).
+        data = read_regular_file(src)
+        scan.add(rel, data)
+        dest.write_bytes(data)
+        shutil.copystat(src, dest, follow_symlinks=False)
     if errors := verify_bundle_integrity(stage, bundle_info.lockfile):
         raise ValueError(f"Bundle hooks from {slug!r} changed after verification: {errors[0]}")
+    from .bundle_route import folder_route_fix
+    from .local_bundle_hook_roots import skip_unrewritable_hooks
+
+    # A command left with ${CLAUDE_PLUGIN_ROOT} would be written broken (#6823);
+    # logger=False filters silently (the claims preview), None prints.
+    fix = folder_route_fix(archive=bundle_info.is_archive, user_scope=user_scope)
     validation = validate_legacy_marketplace_plugin(stage, find_plugin_json(stage))
     if validation.errors or validation.package is None:
         raise ValueError(
             f"Bundle hooks from {slug!r} could not be read: {'; '.join(validation.errors)}"
         )
+    # After normalization: a descriptor it materialized is filtered too. Normalization
+    # keeps references as authored, so staged bytes naming no root need no filter.
+    if scan.may_name_root:
+        skip_unrewritable_hooks(stage, slug, fix, logger)
     return PackageInfo(
         package=validation.package,
         install_path=stage,
@@ -880,6 +916,21 @@ def _record_per_file_approval(
     write_per_file_bundle_record(
         sidecar, slug, approval_key, hook_files, project_root=project_root, user_scope=user_scope
     )
+
+
+def _bundle_sources(integrator: Any, stage: Path) -> set[str]:
+    """The bundle-relative paths of the hook sources *integrator* deployed (#6826)."""
+    from ..utils.realpath import resolve_path
+
+    # The copy plan reads resolved source paths; resolve_path reuses its proofs.
+    root = resolve_path(Path(stage))
+    found: set[str] = set()
+    for source in integrator.take_hook_sources():
+        try:
+            found.add(resolve_path(Path(source)).relative_to(root).as_posix())
+        except ValueError:
+            continue
+    return found
 
 
 def _record_path(dest: Path, project_root: Path, *, user_scope: bool) -> str:

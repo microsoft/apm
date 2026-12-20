@@ -64,14 +64,20 @@ _VOLATILE = (
 )
 
 # Every named write after which main left the rerun short of a clean install.
+# -g takes the native route (#7186). Its registration (plugin copy, catalog, settings) is
+# not journaled, so it is stopped at its phases; Copilot's loose hook and config by path.
+# The registration runs after the lockfile commit, where one Ctrl+C lets the command
+# finish and exit interrupted (#6519).
+_NATIVE_PHASES = (
+    "apm_cli.native_plugins.layout:deploy_plugin:after",
+    "apm_cli.native_plugins.layout:write_catalog:after",
+    "apm_cli.native_plugins.settings:write_declaration:after",
+)
 _USER_HOOKED = (
-    ".copilot/hooks/nb-hooked-hooks.json",
-    ".copilot/hooks/nb-hooked-hooks.json#2",
-    ".copilot/hooks/scripts/nb-hooked/scripts/start.sh",
-    ".copilot/apm-hooks.json",
-    ".claude.json",
+    *_NATIVE_PHASES,
+    ".copilot/hooks/nb-hooked-1.0.0-hooks.json",
+    ".copilot/hooks/scripts/nb-hooked-1.0.0/scripts/start.sh",
     ".copilot/mcp-config.json",
-    ".apm-local/installation",
     "@commit",
 )
 _PROJECT_HOOKED = (
@@ -82,7 +88,7 @@ _PROJECT_HOOKED = (
     ".apm-local/installation",
     "@commit",
 )
-_USER_MCP = (".claude.json", ".copilot/mcp-config.json", ".apm-local/installation", "@commit")
+_USER_MCP = (*_NATIVE_PHASES, ".copilot/mcp-config.json", "@commit")
 
 
 def _evidence(result: CommandResult | subprocess.CompletedProcess) -> str:
@@ -110,7 +116,7 @@ class _World:
         self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
         self.scope = scope
         self.home = self.isolated.home
-        bundle = self._pack(shape)
+        bundle = self._pack(shape, plain_server=scope == "project")
         if scope == "user":
             _write(
                 self.home / ".apm" / "apm.yml",
@@ -121,14 +127,16 @@ class _World:
             self.args = ("install", "-g", str(bundle))
         else:
             self.cwd = self.isolated.work_root / "project"
-            _write(self.cwd / "apm.yml", "name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+            # No Claude target: the local-bundle route these cells prove (#7186 loads a
+            # Claude-format bundle natively where Claude is targeted).
+            _write(self.cwd / "apm.yml", "name: c\nversion: 1.0.0\ntargets: [copilot]\n")
             self.roots = (self.cwd, self.home)
             self.args = ("install", str(bundle))
         self._seed = self.isolated.root / "seed"
         for index, root in enumerate(self.roots):
             shutil.copytree(root, self._seed / str(index), symlinks=True)
 
-    def _pack(self, shape: str) -> Path:
+    def _pack(self, shape: str, *, plain_server: bool = False) -> Path:
         """Author ``nb-<shape>`` (two skills, an MCP server, hooks if hooked) and pack it."""
         name = f"nb-{shape}"
         src = self.isolated.work_root / f"src-{shape}"
@@ -147,7 +155,8 @@ class _World:
             "registry": False,
             "transport": "stdio",
             "command": "node",
-            "args": [f"{_VAR}/skills/s/server.js"],
+            # The loose route skips a plugin-root server (#7186); a plain one it writes.
+            "args": ["server.js" if plain_server else f"{_VAR}/skills/s/server.js"],
         }
         _write(
             src / "apm.yml",
@@ -239,14 +248,18 @@ def _clean(world: _World) -> tuple[dict[str, str], dict[str, str], bytes]:
 def _assert_interrupt_converges(world: _World, seam: str) -> None:
     before, clean, lock = _clean(world)
 
-    stopped = world.faulted(seam)
+    stopped = world.faulted(seam, phase=seam.startswith("apm_cli."))
 
     # I7: the interrupted command fails and leaves the scope as it found it, put back
-    # once: no restore is reported as failed.
+    # once: no restore is reported as failed. After the commit it finishes first.
     assert stopped.returncode != 0, _evidence(stopped)
     assert "Traceback" not in stopped.stdout, _evidence(stopped)
     assert "Could not put" not in stopped.stdout + stopped.stderr, _evidence(stopped)
-    assert world.state() == before, _evidence(stopped)
+    if seam in _NATIVE_PHASES:
+        assert world.state() == clean, _evidence(stopped)
+        assert world.lockfile() == lock, _evidence(stopped)
+    else:
+        assert world.state() == before, _evidence(stopped)
 
     rerun = world.install()
     assert world.state() == clean, _evidence(rerun)
@@ -264,7 +277,15 @@ def test_an_interrupted_user_scope_hooked_bundle_install_converges_on_one_rerun(
 ) -> None:
     world = _World(tmp_path, apm_binary_path, "user", "hooked")
     _assert_interrupt_converges(world, seam)
-    assert (world.home / ".copilot" / "apm-hooks.json").is_file()
+    # I1: the native route's lock row owns Copilot's loose hook files, with their hashes
+    # (the per-file apm-hooks.json record is the lockless local-bundle route's).
+    row = world.lockfile().decode("utf-8")
+    for hook in (
+        ".copilot/hooks/nb-hooked-1.0.0-hooks.json",
+        ".copilot/hooks/scripts/nb-hooked-1.0.0/scripts/start.sh",
+    ):
+        digest = hashlib.sha256((world.home / hook).read_bytes()).hexdigest()
+        assert f"{hook}: sha256:{digest}" in row, (hook, row)
 
 
 @pytest.mark.parametrize("seam", _PROJECT_HOOKED)
@@ -292,7 +313,10 @@ def test_an_uninterrupted_bundle_without_hooks_installs_once_and_repeats_byte_eq
     world = _World(tmp_path, apm_binary_path, "user", "mcp")
     first = world.install()
     assert "restored" not in first.stdout + first.stderr, _evidence(first)
-    assert "nb-mcp-mcp" in (world.home / ".claude.json").read_text(encoding="utf-8")
+    # Native at -g (#7186): Claude reads the server from the plugin copy, Copilot from its config.
+    plugin_mcp = world.home / ".agents" / "plugins" / "nb-mcp" / ".mcp.json"
+    assert "nb-mcp-mcp" in plugin_mcp.read_text(encoding="utf-8")
+    assert "nb-mcp-mcp" in (world.home / ".copilot" / "mcp-config.json").read_text(encoding="utf-8")
     state, lock = world.state(), world.lockfile()
     world.install()
     assert world.state() == state

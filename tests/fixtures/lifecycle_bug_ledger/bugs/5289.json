@@ -9,6 +9,6 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_withdrawal_retires_hooked_markdown_under_a_relocated_claude_root"
+    "tests/integration/test_local_bundle_frontmatter_hooks_lifecycle.py::test_withdrawal_retires_hooked_markdown_under_a_relocated_copilot_root"
   ]
 }

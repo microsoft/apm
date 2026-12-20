@@ -21,7 +21,7 @@
 # run's own GITHUB_TOKEN (no stored secret). Only the `probe-copilot` job holds
 # `copilot-requests: write`, and that job runs only for schedule and
 # workflow_dispatch on main, inside the `real-harness` environment (deployment
-# branches: main only). Pull requests and dispatches of another branch run the
+# branches: main and release/*). Pull requests and dispatches of another branch run the
 # read-only `probe-copilot-list` job instead, so they never get a Copilot-capable
 # token or spend Copilot requests; their Copilot session cells report BLOCKED. Only the probe step runs code
 # with the token (exported as COPILOT_GITHUB_TOKEN); the summary and staging
@@ -46,7 +46,7 @@ on:
         # and builds the bundle from this run's SHA (no submitted file is installed).
         description: Packed plugin to build with apm pack and load in every harness
         type: choice
-        options: [rh-probe]
+        options: [rh-probe, rh-probe-fm, rh-probe-skills]
         default: rh-probe
   pull_request:
     paths:
@@ -195,9 +195,10 @@ jobs:
             # #5749 (journey J29): v1 -> update v2 -> edit -> rollback, a session per step.
             python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
               --scope project --env upgrade
-            # #5752: the probe plugin packed with apm pack, the exact bundle installed.
+            # #5752: the probe plugin packed with apm pack, the exact bundle installed;
+            # #6823: packed-declared installs it the way apm pack's share line says.
             python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
-              --env packed
+              --env packed --env packed-declared
           fi
           if [ "$HARNESS" = claude ]; then
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \

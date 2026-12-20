@@ -751,7 +751,7 @@ def agent_plugin_exec_types(plugin_root: Path | None) -> tuple[str, ...]:
     return tuple(types)
 
 
-def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
+def native_plugin_exec_types(plugin_root: Path, *, skill_hooks: bool = True) -> tuple[str, ...]:
     """Executable types a natively loaded plugin declares (the native gate's union).
 
     The single source for every native path: install admission, lockfile
@@ -766,14 +766,22 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
 
     memo, key = exec_type_walk_memo(Path(plugin_root))
     if memo is None:
-        return _walk_native_plugin_exec_types(plugin_root)
-    found = memo.get(key)
+        # Without skill_hooks the caller judged no skill frontmatter hook can matter now.
+        return _walk_native_plugin_exec_types(plugin_root, skill_hooks=skill_hooks)
+    # A walk with the skill frontmatter scan also answers a caller that skips it.
+    found = memo.get((key, True))
+    if found is None and not skill_hooks:
+        found = memo.get((key, False))
     if found is None:
-        found = memo[key] = _walk_native_plugin_exec_types(plugin_root)
+        found = memo[(key, skill_hooks)] = _walk_native_plugin_exec_types(
+            plugin_root, skill_hooks=skill_hooks
+        )
     return found
 
 
-def _walk_native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
+def _walk_native_plugin_exec_types(
+    plugin_root: Path, *, skill_hooks: bool = True
+) -> tuple[str, ...]:
     import json
 
     from .executables import scan_package_executables
@@ -795,6 +803,13 @@ def _walk_native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
             found[exec_type] = None
     if _publisher_skill_bins(root):
         found["bin"] = None
+    if skill_hooks and EXEC_TYPE_HOOKS not in found:
+        from .frontmatter_hooks import hooked_skill_files
+
+        # A skill frontmatter hook is a hooks item of the plugin (hook_item_files):
+        # a native plugin carrying one is gated, and parked, like one with hook files.
+        if hooked_skill_files(root):
+            found[EXEC_TYPE_HOOKS] = None
     for name in _PLUGIN_MANIFESTS:
         manifest = root / name
         if not manifest.is_file():
@@ -1291,9 +1306,10 @@ class TypeVerdict:
 
 
 def _type_decision(ctx: ExecTrustContext, package_keys: tuple[str, ...], exec_type: str):
-    """Best decision across the candidate keys (allowed > denied > gated)."""
+    """Decision across the candidate keys (denied > allowed > gated): the keys name
+    the same package bytes, so a deny on any of them wins (``denied_exec_types``)."""
     decisions = [resolve_exec_decision(ctx, key, exec_type) for key in package_keys]
-    for wanted in (lambda d: d.allowed, lambda d: d.trust_state == TRUST_DENIED):
+    for wanted in (lambda d: d.trust_state == TRUST_DENIED, lambda d: d.allowed):
         for decision in decisions:
             if wanted(decision):
                 return decision
@@ -1314,6 +1330,22 @@ def package_denies_type(
     if ctx is None or not package_keys:
         return False
     return _type_decision(ctx, package_keys, exec_type).trust_state == TRUST_DENIED
+
+
+def org_deny_message(allow_map: Any, package_key: str, exec_type: str) -> str | None:
+    """Why an org rule (``executables.deny_all`` or ``executables.deny``) withholds
+    *exec_type* from the package, or ``None`` when no org deny decides it. No approval
+    lifts an org deny, so the reason names the policy and no command (#7186 B5)."""
+    from .executables import LAYER_ORG_DENY, LAYER_ORG_DENY_ALL
+
+    ctx = getattr(allow_map, "trust_context", None)
+    if ctx is None:
+        return None
+    layer = _type_decision(ctx, (package_key,), exec_type).deciding_layer
+    rule = {LAYER_ORG_DENY_ALL: "executables.deny_all", LAYER_ORG_DENY: "executables.deny"}
+    if layer not in rule:
+        return None
+    return f"{exec_type} is denied by your organization's policy ({rule[layer]}); no approval lifts it."
 
 
 def package_type_verdicts(

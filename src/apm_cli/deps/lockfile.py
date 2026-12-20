@@ -996,6 +996,7 @@ class LockedDependency:
             subset_pairings=_replay_pairing(
                 self.skill_subset, self.target_subset, self.subset_pairings
             ),
+            marketplace_resolved=bool(self.discovered_via),
         ).with_derived_provider_coordinates()
         if not effective or self.replacement is None:
             return dep

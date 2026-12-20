@@ -93,6 +93,7 @@ def local_content_reasons(
         build_local_parent_index,
         resolve_local_dep_dir,
     )
+    from apm_cli.install.local_archive_source import local_source_root
     from apm_cli.install.phases.local_content import compute_local_package_hash
     from apm_cli.install.plan import lockfile_satisfies_manifest
     from apm_cli.install.service import InstallService
@@ -124,12 +125,14 @@ def local_content_reasons(
             continue
         dependency = lockfile.get_dependency(key)
         try:
-            source = resolve_local_dep_dir(
-                dependency,
-                lockfile,
-                consumer_root,
-                parent_index=parent_index,
-                resolved_cache=resolved_cache,
+            source = local_source_root(
+                resolve_local_dep_dir(
+                    dependency,
+                    lockfile,
+                    consumer_root,
+                    parent_index=parent_index,
+                    resolved_cache=resolved_cache,
+                )
             )
             selected_source = source
             if source.is_file():

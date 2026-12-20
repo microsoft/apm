@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.native_plugins.scopes import plugin_harnesses
 from tests.integration._install_audit_replay_kit import (
     NO_POLICY,
     ReplayWorld,
@@ -30,6 +31,14 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.promise("P-INV-I5", "P-INV-I7", "P-LAW-ownership.preserve_unowned"),
 ]
+
+
+# At -g a packed bundle loads natively in the harnesses that load plugins (#7186): its hooks
+# stay in the plugin copy, so nothing is written through their hooks folder.
+_NATIVE_AT_USER_SCOPE = plugin_harnesses(agent_plugin=False, user_scope=True)
+_HOOK_TARGETS = ("claude", "copilot")
+_LOOSE = sorted(set(_HOOK_TARGETS) - _NATIVE_AT_USER_SCOPE)
+_NATIVE = sorted(set(_HOOK_TARGETS) & _NATIVE_AT_USER_SCOPE)
 
 
 def _packed_hooks_bundle(world: ReplayWorld, tmp_path: Path) -> Path:
@@ -70,7 +79,7 @@ def _user_state(home: Path) -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("target", ["claude", "copilot"])
+@pytest.mark.parametrize("target", _LOOSE)
 @pytest.mark.parametrize("into", ["bundle-root", "inside-bundle"])
 def test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written(
     tmp_path: Path, apm_binary_path: Path, into: str, target: str
@@ -106,6 +115,31 @@ def test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written(
     assert output.count(f"[x] {expected}") == 1, output
     assert "symlinked path component" not in output, output
     assert "Error installing dependencies" not in output, output
+
+
+@pytest.mark.parametrize("target", _NATIVE)
+@pytest.mark.parametrize("into", ["bundle-root", "inside-bundle"])
+def test_a_native_install_never_writes_through_a_hooks_link_into_the_bundle(
+    tmp_path: Path, apm_binary_path: Path, into: str, target: str
+) -> None:
+    """The native twin: the hooks stay in the plugin copy, so the install succeeds and the
+    bundle, the link and the folder it points at are left byte for byte."""
+    world, bundle, home = _user_world(tmp_path, apm_binary_path, target)
+    pointed = bundle if into == "bundle-root" else bundle / "linked-hooks"
+    pointed.mkdir(exist_ok=True)
+    link = home / f".{target}/hooks"
+    link.symlink_to(pointed)
+    bundle_before = tree_digest(bundle)
+    folders_before = _folders(bundle)
+
+    installed = world.apm("install", "-g", str(bundle), expect=0)
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert (home / ".agents/plugins/hooked/.claude-plugin/plugin.json").is_file(), said
+    assert tree_digest(bundle) == bundle_before, said
+    assert _folders(bundle) == folders_before, said
+    assert link.is_symlink() and os.readlink(link) == str(pointed), said
+    assert "Refusing to write through the link" not in said, said
 
 
 @pytest.mark.parametrize("where", ["outside-home", "under-home"])
