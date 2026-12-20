@@ -962,3 +962,31 @@ def test_an_audit_policy_selection_ends_with_its_command(lifecycle_world: World)
     assert audited.returncode == 1, _output(audited)
     assert installed.returncode == 0, _output(installed)
     assert any(entry["host"] == SSH_HOST for entry in world.services.egress_log())
+
+
+@pytest.mark.parametrize(("org", "local"), [("mcp-deny", "allow"), ("allow", "mcp-deny")])
+def test_audit_policy_judges_like_the_selected_source_whatever_the_org_says(
+    lifecycle_world: World, org: str, local: str
+) -> None:
+    """#7192: the org policy and the local ``--policy`` file disagree on MCP servers;
+    ``audit --ci --policy`` reports exactly what ``APM_POLICY_SOURCE`` set to the same
+    file reports (it replaces discovery), checks and exit code alike."""
+    world = lifecycle_world
+    use_policy(world, org)
+    world.env["APM_POLICY_DISABLE"] = "1"
+    seeded = _run(world, ["install", world.packages[DENIED_PACKAGE].spec, "--trust-bin"])
+    del world.env["APM_POLICY_DISABLE"]
+    assert seeded.returncode == 0, _output(seeded)
+    # A rule keeps the file non-empty: an empty selected policy is skipped.
+    document = {**_ALLOW, "name": "local", "dependencies": {"deny": ["nobody/*"]}}
+    if local == "mcp-deny":
+        document["mcp"] = {"deny": ["*"]}
+    selected = world.root / "local.yml"
+    selected.write_text(yaml.safe_dump(document))
+
+    flagged = _run(world, ["audit", "--ci", "--policy", str(selected), "-f", "json"])
+    _select(world, str(selected))
+    chosen = _run(world, ["audit", "--ci", "-f", "json"])
+
+    assert flagged.returncode == chosen.returncode, (_output(flagged), _output(chosen))
+    assert json.loads(flagged.stdout)["checks"] == json.loads(chosen.stdout)["checks"]
