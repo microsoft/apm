@@ -1,16 +1,18 @@
-"""APMLifecycle: a bundle reinstall beside an unreadable hook record runs one copy (#7320).
+"""APMLifecycle: a bundle reinstall beside an unproven hook record runs one copy (#7320).
 
-PROMISE: P-INV-I7 -- when the ``apm-hooks.json`` record beside a merged hook config
-exists but proves none of a local bundle's earlier entries (corrupt, for example),
-``apm install`` of the bundle's next version keeps those entries, as every
-unproven entry is kept, adds none beside them, records none, and prints one
-``[!]`` line naming the config; removing the old entries and installing again
-converges, and a rerun changes no bytes (source: record
-https://github.com/microsoft/apm/issues/7320#issuecomment-7889580016).
+PROMISE: P-INV-I7 -- when the ``apm-hooks.json`` record beside a merged hook config is
+unreadable (corrupt JSON), or missing while the config already holds entries without
+APM's owner marker that run the bundle's deployed scripts, ``apm install`` of the
+bundle's next version keeps those entries, as every unproven entry is kept, adds no
+entry or script beside them, records none, and prints one ``[!]`` line naming the
+config; removing the old entries and installing again converges, and a rerun changes
+no bytes (source: record
+https://github.com/microsoft/apm/issues/7320#issuecomment-7889873451).
 CELL: OP=install SRC=local-bundle PRIM=hooks SCOPE=user (each merged hook target with
-user-scope hooks, from KNOWN_TARGETS) and SCOPE=project (claude); controls: a readable
-record and a missing one behave as before.
-OWNER: integration/hook_merge_keeps.py ``name_merge_kept_entries``.
+user-scope hooks, from KNOWN_TARGETS) and SCOPE=project (claude), record unreadable or
+missing (twins). Controls: a readable record upgrades to one copy, and a first install
+with no record and no earlier entry installs normally with no warning.
+OWNER: integration/hook_merge_keeps.py ``withhold_beside_unproven_copy``.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, write
 from tests.integration.test_local_bundle_hooks_lifecycle import (
     _allow,
-    _packed_bundle,
+    _hooked_package,
     _repack,
 )
 
@@ -37,6 +39,9 @@ pytestmark = [
 ]
 
 _WITHHELD = "were not added beside them"
+# Targets whose own preflight reads the record strictly and refuses an unreadable one
+# (integration/hook_cursor_preflight.py, run only for Cursor's native hooks).
+_PREFLIGHT_READS_RECORD = frozenset({"cursor"})
 
 
 def _user_merged_targets() -> list[str]:
@@ -55,11 +60,11 @@ def _scope_root(world: MarketplacePackWorld, user: bool) -> Path:
 def _world(tmp_path: Path, apm_binary_path: Path, target: str, user: bool):
     """A packed v1 bundle and its v2 (a second matcher), both approved, *target* selected."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    producer, _bundle, _key = _packed_bundle(world, tmp_path)
+    producer = _hooked_package(world.isolated.work_root / "hookpkg", "hookpkg", "Bash", "hs")
     manifest = (producer / "apm.yml").read_text(encoding="utf-8")
-    write(
-        producer / "apm.yml", manifest.replace("[claude, copilot]", f"[claude, copilot, {target}]")
-    )
+    # The producer builds for *target* alone, before its first install: Cursor refuses
+    # hooks beside a Claude import, and each extra merged target repeats its retire line.
+    write(producer / "apm.yml", manifest.replace("[claude, copilot]", f"[{target}]"))
     hooks = producer / ".apm" / "hooks" / "hooks.json"
     v1, key1 = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v1\n")
     write(hooks, hooks.read_text(encoding="utf-8").replace('"Bash"', '"Read"'))
@@ -92,11 +97,9 @@ def _package_entries(config: Path) -> list[str]:
 
     def walk(node: object, found: list[str]) -> None:
         if isinstance(node, dict):
-            if (
-                "hooks" in node
-                and isinstance(node["hooks"], list)
-                and "hookpkg" in json.dumps(node)
-            ):
+            # A matcher group ({"hooks": [...]}) or a flat Cursor entry ({"command": ...}).
+            entry = isinstance(node.get("hooks"), list) or isinstance(node.get("command"), str)
+            if entry and "hookpkg" in json.dumps(node):
                 found.append(json.dumps(node, sort_keys=True))
                 return
             for value in node.values():
@@ -144,6 +147,18 @@ def test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges(
         record.unlink()
 
     upgraded = _install(world, root, v2, user)
+
+    if record_state == "unreadable" and target in _PREFLIGHT_READS_RECORD:
+        # This target's preflight refuses an unreadable record before any write (I7).
+        # Its printed fix, remove the record and re-run, leads to the missing-record twin.
+        assert upgraded.returncode == 1, evidence(upgraded)
+        assert "Refusing to change" in upgraded.stderr, evidence(upgraded)
+        assert "Fix or remove" in upgraded.stderr and record.name in upgraded.stderr
+        assert _package_entries(config) == old and _scripts(config) == old_scripts
+        assert record.read_text(encoding="utf-8") == "{ not json"
+        record.unlink()
+        record_state = "missing"
+        upgraded = _install(world, root, v2, user)
 
     output = upgraded.stdout + upgraded.stderr
     assert upgraded.returncode == 0, evidence(upgraded)
