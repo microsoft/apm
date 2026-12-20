@@ -1581,7 +1581,8 @@ def instr():
             r2, o2 = run(binary, p, e, "install"); i2, l2, t2 = insfiles(p), lockins(p), outside(p)
             r3, o3 = run(binary, p, e, "install"); t3 = outside(p)
             dd = delta(t1, t2)
-            other = {k: [x for x in v if x not in i1 and x not in i2] for k, v in dd.items()}
+            # parent dirs of the instruction files and the APM-written .gitattributes follow them in and out
+            other = {k: [x for x in v if x not in i1 and x not in i2 and x != ".gitattributes" and not any(i.startswith(x + "/") for i in i1 + i2)] for k, v in dd.items()}
             other_ok = not any(other.values())
             if leg == "REMOVED": ok = r1 == r2 == 0 and bool(i1) and not i2 and not l2 and other_ok and t3 == t2
             else: ok = r1 == r2 == 0 and not i1 and bool(i2) and bool(l2) and other_ok and t3 == t2
