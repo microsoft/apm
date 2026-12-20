@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.security.executables import local_bundle_approval_key
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
@@ -29,6 +31,7 @@ from tests.integration._marketplace_pack_kit import (
 from tests.integration.test_local_bundle_hooks_lifecycle import (
     _assert_lock_matches_disk,
     _hook_entries,
+    _hooked_package,
     _packed_bundle,
     _printed_key,
     _repack,
@@ -79,6 +82,10 @@ def test_approve_all_approves_exactly_what_pending_lists(
     assert _run_hook(world, consumer, "Bash") == "hookpkg\n"
     _assert_lock_matches_disk(world, consumer)
     before = tree_bytes(consumer)
+    rerun = world.apm(consumer, "install", str(bundle))
+    assert rerun.returncode == 0, output(rerun)
+    assert "Approved" not in output(rerun) and "parked" not in output(rerun), output(rerun)
+    assert tree_bytes(consumer) == before  # I2: the converged install changes no byte
     again = output(world.apm(consumer, "approve", "--all"))
     assert "already approved" in again, again
     assert tree_bytes(consumer) == before  # I2
@@ -95,3 +102,68 @@ def test_approve_all_approves_exactly_what_pending_lists(
     world.apm(consumer, "install", str(changed))
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
     assert _run_hook(world, consumer, "Bash") == "v2\n"
+
+
+def _other_bundle(world: MarketplacePackWorld, tmp_path: Path) -> tuple[Path, str]:
+    """A second hooked bundle, so --all has something besides the denied one."""
+    producer = _hooked_package(world.isolated.work_root / "otherpkg", "otherpkg", "Grep", "os")
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "-o", str(tmp_path / "other"))
+    bundle = tmp_path / "other" / "otherpkg-1.0.0"
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    return bundle, key
+
+
+@pytest.mark.parametrize("store", ["project", "user"])
+def test_approve_all_keeps_a_denied_bundle_denied(
+    tmp_path: Path, apm_binary_path: Path, store: str
+) -> None:
+    """#7371 (approve.md: only a named approval lifts a deny): '--all' skips a bundle
+    denied in apm.yml or the --user store, names it, and keeps the deny byte for byte;
+    the other pending bundle is approved. The next install still keeps the denied one
+    out; a named approval then lifts the deny and converges."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    other, other_key = _other_bundle(world, tmp_path)
+    consumer = world.consumer("approve-all-deny-consumer", targets=("claude",))
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+    policy = write(
+        world.isolated.root / "org-policy.yml",
+        'name: org\nversion: "1.0"\nenforcement: block\n'
+        "dependencies:\n  deny:\n    - contoso/forbidden\n",
+    )
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    world.apm(consumer, "install", str(bundle))
+    world.apm(consumer, "install", str(other))
+    flag = ("--user",) if store == "user" else ()
+    world.apm(consumer, "deny", *flag, key)
+    denied_home = tree_bytes(world.isolated.home)
+    denied_section = load_yaml(consumer / "apm.yml")["executables"].get("deny")
+
+    approved = world.apm(consumer, "approve", "--all")
+
+    text = output(approved)
+    assert approved.returncode == 0, text
+    assert text.count("Skipped local bundle 'hookpkg': denied") == 1, text
+    assert "[+] Approved local bundle 'otherpkg': hooks" in text, text
+    executables = load_yaml(consumer / "apm.yml")["executables"]
+    assert executables.get("deny") == denied_section, executables  # the deny stays
+    assert executables["allow"] == {other_key: {"hooks": True}}, executables
+    if store == "user":
+        assert tree_bytes(world.isolated.home) == denied_home  # the --user deny stays
+    world.apm(consumer, "install", str(bundle))
+    world.apm(consumer, "install", str(other))
+    assert _hook_entries(consumer) == {"PreToolUse": ["Grep"]}  # hookpkg stays out
+
+    # Only a named approval lifts the deny; then the bundle deploys and converges.
+    world.apm(consumer, "approve", *flag, key)
+    world.apm(consumer, "install", str(bundle))
+    assert sorted(_hook_entries(consumer)["PreToolUse"]) == ["Bash", "Grep"]
+    before = tree_bytes(consumer)
+    world.apm(consumer, "install", str(bundle))
+    assert tree_bytes(consumer) == before  # I2
