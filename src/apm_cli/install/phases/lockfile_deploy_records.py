@@ -54,17 +54,16 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
     """
     from apm_cli.cache.deploy_store import (
         package_record_key,
-        plain_file_mode,
+        replayable_file_modes,
         stage_record,
         staged_file,
     )
     from apm_cli.policy.outcome_routing import effective_policy_fingerprint
     from apm_cli.version import get_version
 
-    plain_mode = plain_file_mode()
     # Under umask 0002, copy2 preserves the checkout's 0644 while newly
     # created files get 0664. Neither requires an executable replay.
-    replay_modes = (plain_mode, 0o644) if plain_mode == 0o664 else (plain_mode,)
+    replay_modes = replayable_file_modes()
     fetch = getattr(ctx, "policy_fetch", None)
     policy = effective_policy_fingerprint(
         fetch, disabled=fetch is None and bool(getattr(ctx, "no_policy", False))
