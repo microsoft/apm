@@ -424,7 +424,16 @@ def replayable_file_modes() -> frozenset[int]:
     return frozenset({0o644 & ~mask, 0o666 & ~mask})
 
 
-def replay_restores_files() -> bool:
+def posix_file_modes() -> bool:
+    """Whether this platform keeps a file's POSIX permission bits (not Windows).
+
+    Windows keeps only a read-only flag, so every mode a replay writes there is
+    the mode the full run gives the file.
+    """
+    return os.name != "nt"
+
+
+def replay_restores_files(*, posix: bool | None = None) -> bool:
     """Whether a replay may restore a missing deployed file from the store (#7351).
 
     A restore writes :func:`plain_file_mode`, which is the mode the full run gives
@@ -432,8 +441,12 @@ def replay_restores_files() -> bool:
     mode (umask 0022). Under umask 0002 a copied file deploys ``0o644`` and a
     rendered one ``0o664``, and a record does not say which a missing file was, so
     such a record serves only the no-op path: the full run restores the file.
+    Without POSIX modes (*posix*, default :func:`posix_file_modes`) a restore
+    always matches the full run.
     """
-    return len(replayable_file_modes()) == 1
+    if posix is None:
+        posix = posix_file_modes()
+    return not posix or len(replayable_file_modes()) == 1
 
 
 def package_record_key(

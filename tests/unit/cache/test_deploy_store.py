@@ -113,6 +113,27 @@ def test_a_record_holds_only_under_the_mode_policy_it_was_written_with() -> None
         process_umask.cache_clear()
 
 
+@pytest.mark.parametrize(
+    ("umask", "posix", "restores"),
+    [(0o022, True, True), (0o002, True, False), (0o002, False, True), (0o022, False, True)],
+    ids=["posix-0022", "posix-0002", "no-posix-modes-0002", "no-posix-modes-0022"],
+)
+def test_a_replay_restores_a_file_only_where_it_reproduces_the_full_runs_mode(
+    umask: int, posix: bool, restores: bool
+) -> None:
+    """#7351: under 0002 a record cannot say if a missing file was copied (0o644) or
+    rendered (0o664); without POSIX modes (Windows) every restore matches the full run."""
+    from apm_cli.cache.deploy_store import process_umask, replay_restores_files
+
+    previous = os.umask(umask)
+    try:
+        process_umask.cache_clear()
+        assert replay_restores_files(posix=posix) is restores
+    finally:
+        os.umask(previous)
+        process_umask.cache_clear()
+
+
 def test_the_umask_is_read_at_most_once_and_before_the_install_starts_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
