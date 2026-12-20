@@ -327,12 +327,13 @@ def _refuse_unreachable_user_links(
 
     if not slugs or not is_user_scope(scope):
         return
+    # A link into a package's folder, on a row's route or as its relocated root (#7259,
+    # #7355): name what APM placed there and the way out.
+    for slug in slugs:
+        _refuse_files_placed_in_a_package(bundle_scope, slug, scope, logger)
     root, owned = bundle_scope.root, _owned(bundle_scope)
     paths = [root / _relative_value(value, root) for slug in slugs for value in owned[slug]]
     if refusal := pin_user_links_before_changes(paths):
-        # A link into a package's folder: name what APM placed there and the way out (#7259).
-        for slug in slugs:
-            _refuse_files_placed_in_a_package(bundle_scope, slug, scope, logger)
         logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")
         sys.exit(1)
 
@@ -401,14 +402,14 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
 
     lock = LockFile.read(get_lockfile_path(bundle_scope.lock_dir))
     hashes = (lock.local_deployed_file_hashes if lock else None) or {}
-    placed, link, package = [], None, None
+    placed, link, package, variable = [], None, None, None
     for rel in bundle_hook_paths(
         bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
     ):
-        reached = _package_link_reached(bundle_scope.root / rel)
+        reached = _package_link_reached(bundle_scope.root / rel, bundle_scope.targets)
         if reached is None:
             continue
-        link, package = reached
+        link, package, variable = reached
         spelled = bundle_scope.root / rel
         # The folder resolved, never the file: a link in its place is not APM's file.
         real = Path(os.path.realpath(spelled.parent)) / spelled.name
@@ -419,23 +420,55 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     files = f": {', '.join(placed)}. Delete those files" if placed else ""
     if folders := _left_empty(placed, Path(os.path.realpath(link)), slug):
         files += f", then the folders they leave empty: {', '.join(folders)}"
-    remedy = _by_name_remedy(scope)
-    remedy = remedy.with_command(remedy.command.replace("<installed-name>", slug))
+    if variable is not None:
+        # The configured root itself (#7355): no command converges yet, so name only the
+        # true steps; the bundle's configs live in that root.
+        way_out = f"Point {variable} at a regular folder outside the package."
+    else:
+        remedy = _by_name_remedy(scope)
+        remedy = remedy.with_command(remedy.command.replace("<installed-name>", slug))
+        way_out = f"Replace {link} with a regular directory, then {remedy.clause()}."
     logger.error(
         f"Local bundle '{slug}' placed files inside the package at {package} through "
-        f"the link {link}{files}. Replace {link} with a regular directory, then "
-        f"{remedy.clause()}. No APM writes were made."
+        f"the link {link}{files}. {way_out} No APM writes were made."
     )
     sys.exit(1)
 
 
-def _package_link_reached(path: Path) -> tuple[Path, Path] | None:
-    """``(link, package file)`` when a ``-g`` link on *path* resolves into a package (#7259)."""
+def _package_link_reached(path: Path, targets: Any = ()) -> tuple[Path, Path, str | None] | None:
+    """``(link, package file, root variable)`` when a ``-g`` link on *path* resolves into a
+    package (#7259); the variable is set when the link is the configured relocated root a
+    row was recorded under (#7355)."""
     from ...utils.path_security import foreign_user_link, package_source_reached
 
-    link = foreign_user_link(path)
+    link, variable = foreign_user_link(path), None
+    if link is None:
+        link, variable = _relocated_root_link(path, targets) or (None, None)
     found = package_source_reached(str(link)) if link is not None else None
-    return (link, found) if found is not None and found.name != "apm_modules" else None
+    if found is None or found.name == "apm_modules":
+        return None
+    return link, found, variable
+
+
+def _relocated_root_link(path: Path, targets: Any) -> tuple[Path, str] | None:
+    """``(root, variable)`` for the configured relocated root (``CLAUDE_CONFIG_DIR``,
+    ``CODEX_HOME``, ``COPILOT_HOME``) that is a link the ``-g`` policy refuses and that
+    *path* was recorded below (#7355)."""
+    from ...integration.user_root_paths import USER_ROOT_VARIABLES, configured_user_root
+    from ...utils.path_security import PathTraversalError, owned_link_target
+
+    real = os.path.realpath(path)
+    for target in targets or ():
+        try:
+            configured = configured_user_root(target.name)
+        except PathTraversalError:
+            continue
+        if configured is None or not configured.is_symlink():
+            continue
+        below = real.startswith(os.path.realpath(configured) + os.sep)
+        if below and owned_link_target(configured) is None:
+            return configured, USER_ROOT_VARIABLES[target.name].env_var
+    return None
 
 
 def _left_empty(placed: list[str], top: Path, slug: str) -> list[str]:

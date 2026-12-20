@@ -429,3 +429,62 @@ def test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_
     if kept_target == "claude":
         assert kept_script.as_posix() in (roots["claude"] / "settings.json").read_text()
     assert (result.stdout + result.stderr).isascii()
+
+
+# APM's own writes the printed steps leave in that root (the deferred forget path's scope).
+_ROOT_CONFIGS = {
+    "claude": {"apm-hooks.json", "settings.json", "skills/s/SKILL.md"},
+    "codex": {"apm-hooks.json", "hooks.json"},
+    "copilot": {"apm-hooks.json"},
+}
+_ROOT_PLACED = re.compile(
+    r"placed files inside the package at (\S+) through the link (\S+): (.+?)\. Delete those "
+    r"files(?:, then the folders they leave empty: (.+?))?\. Point (\w+) at a regular "
+    r"folder outside the package\. No APM writes were made\."
+)
+
+
+@pytest.mark.parametrize("target", sorted(_VARIABLE))
+def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#7355: the configured root is a link the -g policy refuses once its target holds a
+    package (an apm.yml). Uninstall removes nothing there, names the link, the files APM
+    placed and only true steps; run as printed, they leave the package as it was."""
+    world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, target, "symroot")
+    real = Path(os.path.realpath(root))
+    pristine = tree_digest(real)
+    world.apm("install", "-g", "--target", target, str(bundle))
+    placed = sorted(p for p in real.rglob("*") if p.is_file() and _NAME in p.as_posix())
+    assert placed, "the install placed nothing under the relocated root"
+    write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    output = " ".join((refused.stdout + refused.stderr).split())
+    found = _ROOT_PLACED.search(output)
+    assert found, output
+    package, link, files, folders, variable = found.groups()
+    assert (Path(package), Path(link), variable) == (real / "apm.yml", root, _VARIABLE[target])
+    assert {Path(name) for name in files.split(", ")} <= set(placed)
+    assert "apm uninstall" not in output, "a command that cannot converge was promised"
+    # The steps, as printed.
+    for name in files.split(", "):
+        Path(name).unlink()
+    for name in folders.split(", ") if folders else ():
+        Path(name).rmdir()
+    fresh = tmp_path / f"{target}-config"
+    fresh.mkdir()
+    world.env[variable] = str(fresh)
+    # No false success: the next uninstall names the bundle as not installed, changes nothing.
+    lock = (home / ".apm/apm.lock.yaml").read_bytes()
+    after = world.apm("uninstall", "-g", _NAME, expect=1)
+    assert f"{_NAME} is not installed" in after.stdout + after.stderr
+    assert (home / ".apm/apm.lock.yaml").read_bytes() == lock
+    left = tree_digest(real)
+    assert {k: left.get(k) for k in pristine} == pristine, "a package file changed"
+    assert not any(_NAME in k for k in left), sorted(left)
+    # What the follow-up forget path (#7355 record) must clean: APM's hook configs there.
+    assert set(left) - set(pristine) - {"apm.yml"} == _ROOT_CONFIGS[target], sorted(left)
