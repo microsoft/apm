@@ -475,9 +475,7 @@ class TestInstallSplitsTheLinkBeforeAnyNameLookup:
     def test_a_suffix_never_selects_a_file(self, tmp_path: Path, link: str) -> None:
         assert self._install(tmp_path, link) == f"See [it]({link})."
 
-    def test_a_link_without_a_suffix_still_takes_the_registered_file(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_link_without_a_suffix_still_takes_the_registered_file(self, tmp_path: Path) -> None:
         rendered = self._install(tmp_path, "../context/missing/other.context.md")
         assert rendered == "See [it](../../shared/.apm/context/other.context.md)."
 

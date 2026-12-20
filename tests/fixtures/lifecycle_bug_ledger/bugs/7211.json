@@ -1,0 +1,17 @@
+{
+  "issue": 7211,
+  "fixed_in": "Unreleased",
+  "summary": "A project or dependency instruction linking arch.context.md#<about 290 characters>.context.md failed apm install (exit 1, 'File name too long', Errno 63 on macOS and 36 on Linux; the transaction rolled back). Install classified a link as a context link by the whole target, fragment included, so the fragment's .context.md ending sent the link to the by-name lookup, which asked the filesystem whether a 300-character name existed. UnifiedLinkResolver._is_context_link now classifies the link by its path part through _split_link_target, the split compile uses (#7162), and a suffixed link never takes install's by-name lookup: the in-package asset pass resolves the path part and keeps the fragment, or leaves the link as written. Links without a suffix resolve as before.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_context_reference_lifecycle.py::test_install_continues_past_a_long_fragment_that_ends_in_a_context_file_name",
+    "tests/unit/compilation/test_link_resolver_resolution.py::TestInstallSplitsTheLinkBeforeAnyNameLookup::test_a_suffix_never_selects_a_file"
+  ],
+  "why_missed": "#7162 and #7172 fixed the same fragment-classification shape for apm compile and deliberately left install unchanged; every install cell used a suffix that does not itself end in .context.md (#intro, ?v=1), so install's whole-link classification was never reached with a fragment and no cell installed a link whose name the filesystem cannot hold.",
+  "negative_control": "Mutation: UnifiedLinkResolver._is_context_link returns self._is_context_file(link_path) for install (main's whole-link classification) -> test_install_continues_past_a_long_fragment_that_ends_in_a_context_file_name[bare] and [path] fail on install exit 1 ('[Errno 63] File name too long'), and test_a_suffix_never_selects_a_file[long-fragment] raises OSError."
+}

@@ -951,7 +951,9 @@ def _deployed_copies(project: Path, name: str) -> dict[str, str]:
 # A fragment that ends like a context file name and that no filesystem can hold (#7211).
 _LONG_FRAGMENT = "a" * 290 + ".context.md"
 # Captured from main edcf0b0b: what install deploys for the links without a suffix.
-_PLAIN_PROJECT_RULES = "---\napplyTo: '**'\n---\nSee [b](arch.context.md) and [p](../context/arch.context.md) now.\n"
+_PLAIN_PROJECT_RULES = (
+    "---\napplyTo: '**'\n---\nSee [b](arch.context.md) and [p](../context/arch.context.md) now.\n"
+)
 _PLAIN_PROJECT_DEPLOYED_ON_MAIN = (
     "---\napplyTo: '**'\n---\n"
     "See [b](../../.apm/context/arch.context.md) and [p](../../.apm/context/arch.context.md) now.\n"
@@ -981,7 +983,9 @@ def test_install_continues_past_a_long_fragment_that_ends_in_a_context_file_name
     packages, env = _world(tmp_path)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     project = packages.create("consumer", targets=("copilot",))
-    packages.add_instruction(project, "long-rules", f"---\napplyTo: '**'\n---\nSee [x]({link}) now.\n")
+    packages.add_instruction(
+        project, "long-rules", f"---\napplyTo: '**'\n---\nSee [x]({link}) now.\n"
+    )
     packages.add_instruction(project, "plain-rules", _PLAIN_PROJECT_RULES)
     _context(project, "arch", "# Architecture\n")
 
@@ -1008,7 +1012,9 @@ def test_install_continues_past_a_long_fragment_that_ends_in_a_context_file_name
 
 # Every target that deploys instructions as files (derived, never hardcoded).
 _INSTRUCTION_TARGETS = tuple(
-    sorted(name for name, profile in KNOWN_TARGETS.items() if profile.primitives.get("instructions"))
+    sorted(
+        name for name, profile in KNOWN_TARGETS.items() if profile.primitives.get("instructions")
+    )
 )
 _FRAGMENT_RULES = (
     "---\ndescription: rules\napplyTo: '**'\n---\n"
@@ -1064,7 +1070,7 @@ def test_install_never_lets_a_fragment_select_a_context_file(
     plain_copies = _deployed_copies(project.root, "plain-rules")
     assert len(fragment_copies) == len(plain_copies) == len(_INSTRUCTION_TARGETS), fragment_copies
     lock = (project.root / "apm.lock.yaml").read_text(encoding="utf-8")
-    for path, text in {**fragment_copies, **plain_copies}.items():
+    for path in {**fragment_copies, **plain_copies}:
         assert path in lock, path
     for path, text in fragment_copies.items():
         assert text.endswith(_FRAGMENT_DEPLOYED), (path, text)
