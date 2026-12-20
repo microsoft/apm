@@ -646,12 +646,20 @@ def native_claude_harnesses(
         and reference.is_virtual
         and has_normalized_plugin_skill_sources_receipt(root)
     )
+    if package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual:
+        return set()
+    if user_scope:
+        return harnesses
     # At project scope a Claude plugin with a manifest goes native (an `apm pack`
     # bundle's sealed root plugin.json counts, D6 = B); a skills: selection,
     # which a whole-plugin load cannot honor, deploys loose.
-    if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
-        not user_scope and (not loads_whole_at_project(root) or has_skill_selection(skill_subset))
-    ):
+    manifest = claude_manifest_path(root)
+    if manifest is None or has_skill_selection(skill_subset):
+        return set()
+    if manifest == root / "plugin.json" and package_info.replay_recorded_loose:
+        # Audit judges the deployment the lock records (Regent A): a bundle 1.0.0
+        # installed loose replays loose until the next install switches it.
+        package_info.replay_route_switch = True
         return set()
     return harnesses
 

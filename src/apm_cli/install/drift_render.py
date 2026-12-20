@@ -73,6 +73,9 @@ class CheckLogger(CommandLogger):
     def replay_complete(self, n: int) -> None:
         self._emit("check", f"Replayed {n} package(s)")
 
+    def route_switch(self, name: str) -> None:
+        self._emit("info", f"Run 'apm install' to switch {name} to a native plugin")
+
     def clean(self) -> None:
         self._emit("check", "No drift detected")
 

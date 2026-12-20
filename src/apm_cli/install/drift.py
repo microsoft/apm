@@ -695,6 +695,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         )
                     package_info.deployment_frame = deployment_frame
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
+                    package_info.replay_recorded_loose = lock_dep.native_plugin is None
                     # Replay deploys the locked selection, as uninstall does (#3760, #5990).
                     selection = effective_dependency_selection(package_info.dependency_ref)
                     prepared.append((lock_dep, install_path, package_info, selection))
@@ -746,6 +747,8 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         )
                     except AgentPluginTargetExcludedError:
                         continue
+                    if package_info.replay_route_switch:
+                        logger.route_switch(lock_dep.local_path or dep_key)
                     finish_replayed_package(
                         result,
                         lock_dep,
