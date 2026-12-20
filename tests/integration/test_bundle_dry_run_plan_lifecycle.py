@@ -316,9 +316,11 @@ def test_only_a_writer_that_declares_it_creates_its_missing_project_config_folde
             : next((i for i, line in enumerate(group) if line.lstrip().startswith("[")), len(group))
         ]
     ]
-    rel = folder.relative_to(world.isolated.work_root).as_posix()
-    if any(path == rel or path.startswith(f"{rel}/") for path in deployed):
-        pytest.skip(f"the bundle's own files create {rel}/ for {target}")
+    # A writer that needs its target root (Kiro writes .kiro/settings/ once .kiro/
+    # exists) is judged only where the bundle's own files do not create that root.
+    top = folder.relative_to(world.isolated.work_root).parts[0]
+    if any(path == top or path.startswith(f"{top}/") for path in deployed):
+        pytest.skip(f"the bundle's own files create {top}/ for {target}")
 
     installed = _apm(world, "install", str(bundle), expect=None)
 
