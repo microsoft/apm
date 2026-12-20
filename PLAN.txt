@@ -1,0 +1,23 @@
+# Cloud seat F (VER repo-pytest seat 2) plan / standing rules
+
+## Standing rules
+- S138 (Regent, 2026-12-20 22:20): NO ROOT SHELL for test, inspection or cleanup work.
+  Run everything as the non-root test user `ver` (asver). Root only for an explicitly needed
+  system step (package install, user creation, mknod, git push with the host credential), as a
+  single reviewed command, never with inline redirect or cleanup fragments. Every removal goes
+  through the gated verrm/dropbuild only (owner marker checked). Cause: a stray root `rm`
+  deleted /dev/null on Cloud D.
+- r0.3.6 deletes: never rm -rf on an env var, glob, $HOME or /home/*; mktemp + owner marker.
+- Disk: >= 6 GB free before a build, hard stop 4 GB, at most 3 builds.
+- Hints: printed argv byte-identical (shlex only); B5 if it cannot reach the outcome.
+- SIGINT cells: SigIgn check + landed assert.
+- Train-top smoke: rows' files + neighbours, install-verb import COUNT (cap 291),
+  tests/unit/install/test_architecture_invariants.py + wc -l install/mcp/write_receipts.py,
+  perf count budgets Smoke-style (umask 022, --no-editable, APM_E2E_TESTS=1,
+  APM_REQUIRE_COUNT_BUDGETS=1).
+
+## Queue
+- NOW: #7186 C3 half A on pgm-t6/7186 c61993ec (50 modules, runner /tmp/cloudF-c3a.*;
+  STOP file at a module boundary if #7389 final lands; results to Cloud D 693107c9 + VER).
+- NEXT/PRIORITY: #7389 final head (lane a7dfaf99): R/G, C on T5 fb73dd8b, X1-X3 xver,
+  umask control order, Linux test_diff_apply, overlay stat count.
