@@ -452,15 +452,21 @@ def _preview_hook_claims(
                 if reached is not None and not _under_roots(record, reached):
                     continue  # unreached under HOME
                 live = project_root / real
+                # The scratch decides at project scope, but an unreadable file was seeded
+                # empty there, so the install's own verdict decides it, as under HOME.
                 verdict = (
                     HookIntegrator.collision_verdict(live, real, managed_files, force)
-                    if reached is not None
+                    if reached is not None or (live.is_file() and not os.access(live, os.R_OK))
                     else "write"
                 )
                 if verdict == "refuse":
                     # A link is never seeded: the collision owner refuses it here, as in
                     # the install, with the same error and remedy.
                     HookIntegrator.check_collision(live, real, managed_files, force)
+                if force and live.is_file():
+                    # --force replaces the file and backs it up first: one APM may not
+                    # read fails the install there, so the preview reads it alike.
+                    live.resolve().read_bytes()  # sealed-source-exempt: the user's file
                 if verdict == "skip" and live.is_file():
                     try:
                         kept = live.read_bytes()  # sealed-source-exempt: the user's deployed file
