@@ -39,6 +39,7 @@ from typing import Any
 from ...core.deployment_reanchor import (
     modules_path,
     move_materializations,
+    moved_copy_settled,
     rekey_requests,
     rekey_rows,
     rename_ledger_owners,
@@ -194,12 +195,15 @@ def _respelled_descendants(
         ):
             continue
         copy = row.to_dependency_ref().get_install_path(modules_dir)
+        spelled = replace(row.to_dependency_ref(), local_path=via[1], repo_url=declared)
+        target = spelled.get_install_path(modules_dir)
+        if moved_copy_settled(row, copy, target):
+            copy = target
         _require_copy(copy, key, label, modules_dir)
         # A copy that moves like a root takes the fresh-copy path for stale excluded
         # files; one that stays put (an alias names its path) gets no refresh, so its
         # excluded files must match too.
-        spelled = replace(row.to_dependency_ref(), local_path=via[1], repo_url=declared)
-        stays = os.fspath(spelled.get_install_path(modules_dir)) == os.fspath(copy)
+        stays = os.fspath(target) == os.fspath(copy)
         _require_fresh_copy(row, real_dir, copy, key, label, modules_dir, unhashed=stays)
         respelled[key] = (via[1], parent, real_dir, declared)
     return respelled
@@ -578,8 +582,11 @@ def _materialization_moves(lockfile, nodes, modules_dir: Path, label):
     """
     moves = []
     for key, node in nodes.items():
-        current = lockfile.get_dependency(key).to_dependency_ref().get_install_path(modules_dir)
+        row = lockfile.get_dependency(key)
+        current = row.to_dependency_ref().get_install_path(modules_dir)
         target = node.get_install_path(modules_dir)
+        if moved_copy_settled(row, current, target):
+            continue  # an interrupted run already moved it; the lock commit remains
         _require_copy(current, key, label, modules_dir)
         # Compared as spelled: a case-insensitive Path equality hides a case-only rename.
         if os.fspath(current) == os.fspath(target):
