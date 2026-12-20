@@ -133,13 +133,13 @@ def _claude_enabled(scope: _Scope) -> list[str]:
 
 
 def _approve(scope: _Scope, bundle: Path, native: bool) -> None:
-    """Approve the bundle as the CLI says: by path for a native plugin, else by key."""
-    if native:
-        approved = scope.apm("approve", *scope.flags, str(bundle))
-    else:
-        pending = scope.apm("approve", *scope.flags, "--pending")
-        (key,) = re.findall(r"apm approve (?:-g )?'([^']+)'", pending.stdout)
-        approved = scope.apm("approve", *scope.flags, key)
+    """Approve the bundle as the CLI says: the exact-content key ``approve --pending``
+    prints. A bundle held at its first install took 1.0.0's local-bundle route, with
+    a Claude target too (#7186), so that key is the one that admits it (*native*: the
+    next install of the bundle then loads it natively)."""
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    (key,) = re.findall(r"apm approve (?:-g )?'([^']+)'", pending.stdout)
+    approved = scope.apm("approve", *scope.flags, key)
     assert approved.returncode == 0, output(approved)
 
 
@@ -150,13 +150,14 @@ _CELLS = pytest.mark.parametrize(
 
 
 @_CELLS
-def test_a_waiting_bundle_deploys_none_of_its_files(
+def test_a_waiting_bundle_deploys_none_of_its_executables(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, targets: str
 ) -> None:
     """(a) Parked: no file of the hooked skill's folder lands anywhere outside APM's
-    stores, its script included. On the loose route each withheld file is named once
-    and the skill without hooks deploys whole, byte for byte; a native plugin waits
-    whole, named once and registered nowhere."""
+    stores, its script included, and no plugin is registered or loaded. A bundle held
+    at its first install takes 1.0.0's local-bundle route with a Claude target too
+    (#7186): each withheld file is named once and the skill without hooks deploys
+    whole, byte for byte."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle = _bundle(world, tmp_path)
     scope = _Scope(world, scope_name, _TARGETS[targets])
@@ -166,16 +167,9 @@ def test_a_waiting_bundle_deploys_none_of_its_files(
     text = output(result)
     assert result.returncode == 0, text
     assert _deployed(scope, "hs") == {}, text
-    if _native(targets):
-        assert text.count("Parked native plugin") == 1, text
-        assert "Skipped packed bundle" not in text, text
-        assert _claude_enabled(scope) == [], text
-        assert not (scope.root / ".agents" / "plugins" / "fmpkg").exists(), text
-        # Copilot may still load the plain skill loose (with -g); never the hooked one.
-        for member, copies in _deployed(scope, "ps").items():
-            for copy in copies:
-                assert copy.read_bytes() == (bundle / "skills" / "ps" / member).read_bytes()
-        return
+    assert _claude_enabled(scope) == [], text
+    assert not (scope.root / ".agents" / "plugins" / "fmpkg").exists(), text
+    assert "Parked native plugin" not in text, text
     assert text.count("Skipped packed bundle hooks file 'skills/hs/SKILL.md'") == 1, text
     for member in ("run.sh", "ref/notes.md"):
         assert text.count(f"'skills/hs/{member}'") == 1, text
