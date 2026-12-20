@@ -119,7 +119,11 @@ def test_user_bundle_hooks_install_and_uninstall_under_a_copilot_home_outside_ho
     after = _state(world)
     changed = _changed(before, after)
     p, home = _rel(world, profile), _rel(world, world.isolated.home)
-    apm_state = (f"{home}/.apm/", f"{home}/.apm-local/", f"{_rel(world, world.isolated.config_root)}/")
+    apm_state = (
+        f"{home}/.apm/",
+        f"{home}/.apm-local/",
+        f"{_rel(world, world.isolated.config_root)}/",
+    )
     assert {f"{p}/{_HOOK_FILE}", f"{p}/{_SCRIPT}", f"{p}/{_SIDECAR}"} <= changed, changed
     # I5: the hooks land under COPILOT_HOME only; HOME gets the skill and APM's own state.
     allowed = (f"{p}/", f"{home}/.agents/", *apm_state)
@@ -163,7 +167,9 @@ def test_user_bundle_hooks_install_and_uninstall_under_a_copilot_home_outside_ho
     assert all(_under(c, (f"{p}/", *apm_state)) for c in left), sorted(left)
 
 
-def _linked_hooks_outcome(tmp_path: Path, apm_binary_path: Path, relocated: bool) -> dict:
+def _linked_hooks_outcome(
+    tmp_path: Path, apm_binary_path: Path, relocated: bool
+) -> tuple[dict, Path]:
     """Install then uninstall with ``<copilot root>/hooks`` linking to a folder the user owns."""
     world, bundle = _user_world(tmp_path, apm_binary_path)
     if relocated:
@@ -186,17 +192,20 @@ def _linked_hooks_outcome(tmp_path: Path, apm_binary_path: Path, relocated: bool
         "deployed": deployed,
         "sidecar": sidecar,
         "uninstall": (removed.returncode, _REMOVED in output(removed)),
-        "left": sorted(p.relative_to(shared).as_posix() for p in shared.rglob("*") if p.is_file()),
         "kept_link": (root / "hooks").is_symlink(),
-    }
+    }, shared
 
 
 @_needs_links
 def test_a_relocated_copilot_home_installs_like_the_default_root_for_the_same_layout(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    default = _linked_hooks_outcome(tmp_path / "default", apm_binary_path, relocated=False)
-    relocated = _linked_hooks_outcome(tmp_path / "relocated", apm_binary_path, relocated=True)
+    default, default_folder = _linked_hooks_outcome(
+        tmp_path / "default", apm_binary_path, relocated=False
+    )
+    relocated, relocated_folder = _linked_hooks_outcome(
+        tmp_path / "relocated", apm_binary_path, relocated=True
+    )
 
     assert relocated == default
     assert default == {
@@ -204,9 +213,11 @@ def test_a_relocated_copilot_home_installs_like_the_default_root_for_the_same_la
         "deployed": ["hookpkg-hooks.json", "scripts/hookpkg/hooks/scripts/x.sh"],
         "sidecar": True,
         "uninstall": (0, True),
-        "left": [],
         "kept_link": True,
     }
+    # Uninstall removed every file it wrote in the linked folder, in both roots.
+    for folder in (default_folder, relocated_folder):
+        assert not [p for p in folder.rglob("*") if p.is_file()], folder
 
 
 @_needs_links

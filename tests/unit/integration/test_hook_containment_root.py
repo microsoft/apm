@@ -1,4 +1,4 @@
-"""The containment-root decision for Claude hook bundles (#4772)."""
+"""The containment-root decision for Claude and Copilot hook bundles (#4772, #7229)."""
 
 from __future__ import annotations
 
@@ -19,11 +19,25 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
         ("claude", None, False),
         ("claude", "/", False),
         ("claude", "home-parent", False),
+        ("copilot", "outside", True),
+        ("copilot", None, False),
+        ("copilot", "/", False),
+        ("copilot", "home-parent", False),
         ("codex", "outside", False),
     ],
-    ids=["claude-outside-home", "claude-default", "filesystem-root", "home-parent", "other"],
+    ids=[
+        "claude-outside-home",
+        "claude-default",
+        "filesystem-root",
+        "home-parent",
+        "copilot-outside-home",
+        "copilot-default",
+        "copilot-filesystem-root",
+        "copilot-home-parent",
+        "other",
+    ],
 )
-def test_containment_root_is_an_absolute_claude_root_outside_home_only(
+def test_containment_root_is_an_absolute_relocated_root_outside_home_only(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     name: str,
