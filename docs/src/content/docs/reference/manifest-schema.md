@@ -7,6 +7,10 @@ sidebar:
 
 > **Contract:** this page states the `apm.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
+## APM 1.x filenames
+
+APM uses the exact filenames `apm.yml` for the project manifest and `apm-policy.yml` for the project policy, while the lockfile is named `apm.lock.yaml`. The `.yml` and `.yaml` suffixes are both valid YAML extensions; they do not represent different YAML formats. These names are the fixed filenames defined by the APM 1.x contract and are not interchangeable.
+
 <dl>
 <dt>Status</dt><dd>Stable for APM 1.x</dd>
 <dt>Editors</dt><dd>Daniel Meppiel (Microsoft)</dd>
