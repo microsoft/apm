@@ -34,7 +34,6 @@ from ..deps.lockfile_write_authority import (
     lockfile_writer,
     remove_lockfile,
 )
-from ..install.deploy_replay_state import report_deploy_restore
 from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle_unless
 from ..install.orphans import (
@@ -928,15 +927,21 @@ def prune(ctx, dry_run):
         )
 
     except ApplyRestoreIncomplete as e:
-        # A failed prune could not put every deployed file back: name each one and
-        # where its pre-command copy is kept, never only the summary (#7250).
-        report_deploy_restore(logger, e.issues)
-        sys.exit(1)
+        _exit_unrestored(logger, e)
     except Exception as e:
         logger.error(f"Error pruning packages: {e}")
         sys.exit(1)
     finally:
         _retire_native_registration(registration_token)
+
+
+def _exit_unrestored(logger, error) -> None:
+    """A failed prune could not put every deployed file back: name each one and where
+    its pre-command copy is kept, never only the summary, then exit 1 (#7250)."""
+    from ..install.deploy_replay_state import report_deploy_restore
+
+    report_deploy_restore(logger, error.issues)
+    sys.exit(1)
 
 
 def _without_settled_copies(orphaned: list[str], lockfile, decision, declared_deps, project_root):
