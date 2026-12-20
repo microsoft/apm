@@ -13,6 +13,7 @@ access, and every parse of an ``ssh://host:port`` source notes its origin here.
 from __future__ import annotations
 
 import atexit
+import os
 import shutil
 import tempfile
 import threading
@@ -23,14 +24,37 @@ _LOCK = threading.Lock()
 _EMPTY_HOME: list[str] = []
 
 
+# The default HTTPS port names an HTTPS origin whatever an ssh:// URL says.
+_HTTPS_DEFAULT_PORT = 443
+
+
+def _canonical_host(host: str) -> str:
+    """One spelling of *host* for noting and lookup: case, IDNA, brackets, trailing dot."""
+    text = host.strip().strip("[]").rstrip(".").lower()
+    try:
+        return text.encode("idna").decode("ascii")
+    except UnicodeError:
+        return text
+
+
 def _key(host: str | None, port: int | None) -> tuple[str, int] | None:
     if not host or port is None:
         return None
-    return host.strip().lower().rstrip("."), int(port)
+    try:
+        number = int(port)
+    except (TypeError, ValueError):
+        return None
+    canonical = _canonical_host(host)
+    if not canonical or number == _HTTPS_DEFAULT_PORT:
+        return None
+    return canonical, number
 
 
 def note_ssh_origin(host: str | None, port: int | None) -> None:
-    """Record that ``host:port`` was declared as an SSH origin."""
+    """Record that ``host:port`` was declared as an SSH origin.
+
+    Port 443 is never recorded: it is the HTTPS origin's own port.
+    """
     key = _key(host, port)
     if key is not None:
         with _LOCK:
@@ -48,22 +72,25 @@ def is_ssh_origin(url: str | None) -> bool:
         return False
     if parts.scheme.lower() not in {"http", "https"}:
         return False
-    key = _key(parts.hostname, port)
-    with _LOCK:
-        return key is not None and key in _ORIGINS
+    return is_ssh_host_port(parts.hostname, port)
 
 
 def is_ssh_host_port(host: str | None, port: int | None) -> bool:
     """Whether ``host:port`` was declared as an SSH origin."""
     key = _key(host, port)
+    if key is None:
+        return False
     with _LOCK:
-        return key is not None and key in _ORIGINS
+        return key in _ORIGINS
 
 
 def isolate_home(env: dict[str, str]) -> None:
-    """Point HOME (and USERPROFILE) of a Git child at one empty directory.
+    """Point every home a Git-over-HTTPS child reads at one empty directory.
 
-    libcurl reads ``~/.netrc`` on its own; an anonymous request must not.
+    libcurl reads ``~/.netrc`` (``$NETRC``, ``$CURL_HOME``, and on Windows
+    ``%HOMEDRIVE%%HOMEPATH%`` when HOME is unset) and Git reads
+    ``$XDG_CONFIG_HOME/git/config``; an anonymous request reads none of them.
+    Only HTTPS children get this env; an SSH child keeps the user's home.
     """
     with _LOCK:
         if not _EMPTY_HOME:
@@ -71,5 +98,11 @@ def isolate_home(env: dict[str, str]) -> None:
             atexit.register(shutil.rmtree, path, True)
             _EMPTY_HOME.append(path)
         home = _EMPTY_HOME[0]
+    drive, rest = os.path.splitdrive(home)
     env["HOME"] = home
     env["USERPROFILE"] = home
+    env["HOMEDRIVE"] = drive
+    env["HOMEPATH"] = rest
+    env["XDG_CONFIG_HOME"] = home
+    env.pop("NETRC", None)
+    env.pop("CURL_HOME", None)
