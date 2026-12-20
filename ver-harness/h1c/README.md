@@ -21,7 +21,11 @@ absent: they reproduce embargoed credential findings and are held privately.
 ## Seat move notes (Cloud A fallback/primary)
 
 - Paths: `F=` in each runner points at the seat's session `files/h5`; adjust it once.
-- Disk guards (VER 16:50Z): start 6.6G (6758M), watchdog 6.3G (6451M), hard stop 6.0G.
+- Disk guards (VER 16:50Z): start 6.6G (6758M), watchdog 6.3G (6451M), hard stop 6.0G. These heavy-job
+  guards apply to run_final, the CONF fence and anything multi-module.
+- Light-job guards (VER 22:31Z ruling), one-module pytest chains with a peak <= 0.6G only:
+  start 6.0G (6144M), watchdog 5.6G (5734M), stop 5.4G; `LIGHT=1 pyt3.sh ...`.
+  Each build is released via `safe_rm.sh` as soon as it is scored.
 - Needs: `uv`, `git`, Python 3.12, a `vscode` user, `/tmp/h1c-rel/apm-linux-x86_64/apm` (v1.0.0 release binary) for controls.
 - Staging: runners copy `$F/d9` -> `/tmp/h1c-d9` and `$F/d9q` -> `/tmp/h1c-d9q`; `safe_rm.sh` -> `/tmp/h1c-safe_rm.sh`; `build.sh`/`pyt2.sh` -> `/tmp/h1c-*.sh`.
 - Typical: `MERGEBASE=<main> run_final.sh <pr-head>` (~15 min), fence: `ENGINE=1 OVERLAY="<sha>:<path>" OUTF=<file> pyt2.sh <sha> <sha> fence <tests...> -n 2 -rA`.
@@ -40,3 +44,7 @@ absent: they reproduce embargoed credential findings and are held privately.
 - Migration of these runners: the root parts (`git archive`, `chown`) move to a
   single reviewed export step (`git archive <sha> -o <vscode-owned dir>/src.tar`);
   build, test, inspection and cleanup then run entirely under `su vscode`.
+- `pyt3.sh` (root: one `git archive -o` into a vscode-owned safe_rm dir, one cp of the result) +
+  `pyt3v.sh` (vscode: build, pytest with --basetemp in the marked dir, watchdog, safe_rm cleanup).
+  Before the migrated harness gives a binding verdict, a parity control on main reproduces the
+  pre-migration verdicts exactly (VER 22:19Z).
