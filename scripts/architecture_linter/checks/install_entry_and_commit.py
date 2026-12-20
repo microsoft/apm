@@ -255,7 +255,14 @@ def _deploy_snapshot_violations(provider: FactsProvider, loaded: dict) -> list[V
         provider,
         rule_id,
         _JOURNAL_CREATE,
-        frozenset({_TRANSACTION, "src/apm_cli/install/deploy_snapshot.py"}),
+        # transaction_journal.py holds the transaction's journal helpers (journaled_apply).
+        frozenset(
+            {
+                _TRANSACTION,
+                "src/apm_cli/install/deploy_snapshot.py",
+                "src/apm_cli/install/transaction_journal.py",
+            }
+        ),
         "only InstallTransaction opens the deploy journal",
         skip_def="DeployJournal",
     )
