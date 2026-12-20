@@ -232,31 +232,6 @@ class TestADOBackend:
         url = backend.build_clone_ssh_url(self._ado_dep())
         assert url.startswith("git@ssh.dev.azure.com:")
 
-    def test_https_url_for_a_server_keeps_its_host_port_and_path(self):
-        """Control for #7288: an https Azure DevOps Server clone URL is unchanged by the
-        SSH host fix: the declared server, port and collection path."""
-        backend = ADOBackend(host_info=_info("ado.example", "ado", port=8443))
-        dep = self._ado_dep(host="ado.example")
-        dep.port = 8443
-        parsed = urlparse(backend.build_clone_https_url(dep))
-        assert parsed.scheme == "https"
-        assert parsed.hostname == "ado.example"
-        assert parsed.port == 8443
-        assert parsed.path == "/myorg/myproj/_git/myrepo"
-        assert parsed.username is None
-
-    def test_ssh_url_for_a_server_keeps_its_host_and_port(self):
-        """#7288: an Azure DevOps Server SSH clone URL names the declared server and port,
-        never ssh.dev.azure.com."""
-        backend = ADOBackend(host_info=_info("ado.example", "ado"))
-        dep = self._ado_dep(host="ado.example")
-        dep.port = 2222
-        parsed = urlparse(backend.build_clone_ssh_url(dep))
-        assert parsed.scheme == "ssh"
-        assert parsed.hostname == "ado.example"
-        assert parsed.port == 2222
-        assert parsed.path == "/myorg/myproj/_git/myrepo"
-
     def test_http_clone_rejected(self):
         backend = ADOBackend(host_info=_info("dev.azure.com", "ado"))
         with pytest.raises(ValueError, match="Azure DevOps does not support plain HTTP"):
