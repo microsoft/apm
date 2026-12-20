@@ -344,6 +344,39 @@ def decides(choice: Choice) -> bool:
 _DECIDED_FORMS = frozenset(c.form for c in CHOICES if decides(c))
 
 
+# The keys main writes for a declared local plugin row with its native record
+# (declared_license only for a licensed package): an explicit bundle adds no key.
+_LOCAL_NATIVE_ROW_KEYS = frozenset(
+    {
+        "content_hash",
+        "declared_license",
+        "local_path",
+        "name",
+        "native_declared",
+        "native_plugin",
+        "package_type",
+        "repo_url",
+        "source",
+        "version",
+    }
+)
+
+
+def _assert_explicit_bundle_row(lock, spec: str) -> None:
+    """D6 = B (QL 03:15): a natively installed explicit bundle is declared by its
+    path, so its one lock row is exactly ``_local/<archive>``, with main's keys."""
+    name = Path(spec).name
+    rows = [
+        row
+        for row in (lock.get_package_dependencies() if lock else ())
+        if (row.repo_url or "").startswith("_local/") and row.native_plugin is not None
+    ]
+    for row in rows:
+        assert row.repo_url == f"_local/{name}", (row.repo_url, name)
+        keys = set(row.to_dict())
+        assert keys <= _LOCAL_NATIVE_ROW_KEYS, sorted(keys - _LOCAL_NATIVE_ROW_KEYS)
+
+
 def applies(op: str, form: str) -> bool:
     """Whether *op* acts on a dependency of *form* (see the module docstring)."""
     if op == "marketplace":
@@ -764,10 +797,13 @@ class SourceMachine(MachineBase):
         if hostid is None:
             return None
         lock = observation.lock
+        # Rule (e), D6 = B (QL 03:15): an explicit bundle install declares the bundle,
+        # so its `_local/<archive>` row is another form's; only this form's rows count.
         rows = [
             row
             for row in (lock.get_package_dependencies() if lock else ())
             if package_name(row.repo_url or "") == choice.package
+            and not (row.repo_url or "").startswith("_local/")
         ]
         assert len(rows) == 1, f"{choice.package}: lock rows {[r.repo_url for r in rows]}"
         row = rows[0]
@@ -1117,8 +1153,12 @@ class SourceMachine(MachineBase):
             if had is None:
                 self.slots.pop(choice.slot)
             return
+        if choice.form == "bundle":
+            _assert_explicit_bundle_row(step.after.lock, args[0])
         added = [entry for entry in self._apm_entries() if entry not in before]
-        if choice.form == "plugin-at-mkt" and added:
+        # Rule (e), D6 = B: a native explicit bundle install declares its path, as a
+        # plugin-at-mkt install declares its entry; undeclaring the slot removes it.
+        if choice.form in ("plugin-at-mkt", "bundle") and added:
             self.entries[choice.slot] = added[0]
 
     def _apm_entries(self) -> list:
