@@ -706,6 +706,7 @@ install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-stat-token-racy
+install-deployment-filesystem-locality
 install-deployment-personal-instruction-writer
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
@@ -753,6 +754,7 @@ install-deployment-policy-mcp-transport-projection
 install-deployment-policy-opened-files
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
+install-deployment-policy-rule-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
 install-deployment-pre-install-deferral

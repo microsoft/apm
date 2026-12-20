@@ -953,6 +953,9 @@ def integrate_local_bundle(
     # link-resolution logic with the dependency-resolver pipeline.
     # TODO(#1098-v0.13): unify with integrate_package_primitives if/when
     # the bundle format grows primitive-typed transforms.
+    from .local_bundle_hooks import decide_hook_folders  # before any write (#7229)
+
+    decide_hook_folders(pack_files, targets, project_root, str(slug), _hooks_approved_bundle)
     for target in targets:
         _allowed_deploy_prefixes = _target_bundle_prefixes(target)
         default_deploy_root, _primitive_roots = _target_deploy_roots(target, project_root)

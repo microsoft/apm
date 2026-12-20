@@ -455,6 +455,8 @@ flags on `apm install` give per-invocation consent:
   even if the project policy allows it.
 - Default (neither flag) -- deploy bin/ but emit a prominent warning
   advising the user to pass `--trust-bin` for explicit consent.
+- `apm audit --ci` replays bin/ files the lockfile records for a package
+  (deployed by `--trust-bin`), so they are not reported as orphaned.
 
 ## Canvas extension trust (experimental)
 
