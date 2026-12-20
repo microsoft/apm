@@ -1,0 +1,13 @@
+#!/bin/bash
+# parity7186.sh <composed-full-sha> [main-control-full-sha]  -- #7186 EXIT GATE native-vs-loose parity matrix (VER 23:46).
+# Non-root (S138). Builds both (prep.sh), runs the matrix with the main control as the pre-existing reference.
+set -e
+S=$1; S8=${S:0:8}; M=${2:-c398a101d271fa783a0707f39a6db8a81dcd5b8b}; M8=${M:0:8}; E=/opt/ver/evidence; TS=$(date +%H%M)
+[ "$(id -u)" != 0 ] || { echo "S138: run as the test user"; exit 2; }
+OUT=$E/parity7186-$S8-vs-$M8-$TS.tsv; export VER_LEDGER=$E/worlds-parity7186-$S8-$TS.log; : > $VER_LEDGER
+/opt/ver/prep.sh $M | head -1; /opt/ver/prep.sh $S | head -1
+/opt/ver/hv/bin/python -c "import sys; sys.path.insert(0, '/opt/ver'); import lib; print('preflight:', lib.SIGINT_CHILD_CHECK)"
+cd /tmp; T0=$(date +%s)
+/opt/ver/hv/bin/python /opt/ver/parity7186.py $S8,$M8 > $OUT
+echo "$(tail -1 $OUT)  ledger: $(grep -c ^created $VER_LEDGER)/$(grep -c ^removed $VER_LEDGER)  wall: $(( $(date +%s) - T0 ))s  tsv: $OUT"
+awk -F'\t' 'NR>1 && $9 ~ /^FAIL / {print "FAIL | "$1" | "$2" | "$3" | "$4" | rc="$5" main="$10" | "substr($9,6,180)}' $OUT

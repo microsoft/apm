@@ -19,3 +19,7 @@ Hint rule (#7324): printed commands run byte-identical (shlex only, nothing adde
 Disk: keep >= 6 GiB free before a job, hard-stop at 4 GiB; at most 3 build venvs; drop candidates after report.
 OPS 20:58 DO-NOT-TOUCH: ~/.local/state/{advisor-platform,alsace-invest,saverne-deal-scout},
 ~/.agents/skills/saverne-deal-scout, ~/Library/LaunchAgents/com.alsace-invest.*, ~/Library/Caches/ms-playwright.
+
+S140 (Regent, 2026-12-20 ~23:5xZ): a finding may be called "verified in vX" (v1.0.0, main, a head) ONLY with a black-box
+repro on that version's binary, carrying the exact command and its output. A finding from reading code or tests is
+labelled "suspected". Applies to every report from now on.
