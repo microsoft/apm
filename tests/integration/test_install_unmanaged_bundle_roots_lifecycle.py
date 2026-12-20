@@ -572,7 +572,8 @@ def test_unmanaged_files_policy_names_each_withheld_skill_file_once(
 ) -> None:
     """The ``unmanaged_files`` preview runs the bundle deploy silently first; each file
     of a parked hooked skill's folder is still named exactly once by the real install,
-    and none of it is written."""
+    and none of it is written. Copilot loads the bundle loose (a Claude target loads it
+    as a native plugin, #7186)."""
     world = lifecycle_world
     use_policy(world, "unmanaged-deny")
     manifest = world.project / "apm.yml"
@@ -592,10 +593,10 @@ def test_unmanaged_files_policy_names_each_withheld_skill_file_once(
     (package.root / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
     bundle = _pack_bundle(package.root, world.root / "bundle-hsk", world.env).as_posix()
 
-    result = _ok(world, "install", "--target", "claude", bundle)
+    result = _ok(world, "install", "--target", "copilot", bundle)
 
     text = _text(result)
     for member in ("SKILL.md", "run.sh", "ref/notes.md"):
         assert text.count(f"'skills/hs/{member}'") == 1, text
-    assert not (world.project / ".claude" / "skills" / "hs").exists(), text
-    assert (world.project / ".claude" / "skills" / "ps" / "SKILL.md").is_file(), text
+    assert not (world.project / ".agents" / "skills" / "hs").exists(), text
+    assert (world.project / ".agents" / "skills" / "ps" / "SKILL.md").is_file(), text
