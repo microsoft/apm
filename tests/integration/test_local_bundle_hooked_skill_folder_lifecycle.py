@@ -5,7 +5,7 @@ With the executables gate on, a packed skill whose ``SKILL.md`` frontmatter decl
 folder deploys (its scripts included) until the exact-content key is approved, at
 project scope and with ``-g``, for every target. Approval deploys the whole folder;
 a later change to any of its bytes parks it again and keeps the approved bytes.
-A skill without hooks deploys as before.
+A skill without hooks deploys as usual.
 """
 
 from __future__ import annotations
