@@ -4,6 +4,17 @@ import sys
 
 
 def main() -> None:
+    """Run the CLI; an interrupt anywhere ends as click's own does (#7235)."""
+    try:
+        _main()
+    except KeyboardInterrupt:
+        # Before click takes over (imports, the record replay) nothing prints
+        # "Aborted!"; end exactly as click does: a newline, "Aborted!", exit 1.
+        sys.stderr.write("\nAborted!\n")
+        sys.exit(1)
+
+
+def _main() -> None:
     """Report a standalone version without importing Git-dependent commands."""
     import gc
 

@@ -564,6 +564,28 @@ def _stage_metadata(fd: int, tmp_name: str, mode: int | None, times: os.stat_res
         os.chmod(tmp_name, mode)
 
 
+def discard_staging_leftovers(folder: Path) -> list[str]:
+    """Remove the staging files an interrupted atomic write left in *folder* (#7223).
+
+    Only regular files whose whole name is a staging name (:data:`STAGING_NAME`)
+    go; links, directories and every other name stay. Callers hold the
+    deployment-root lock, so no APM write is in flight there.
+    """
+    removed: list[str] = []
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return removed
+    for entry in entries:
+        if not STAGING_NAME.fullmatch(entry.name):
+            continue
+        with contextlib.suppress(OSError):
+            if entry.is_file(follow_symlinks=False):
+                _discard_staging(entry.path)
+                removed.append(entry.name)
+    return removed
+
+
 def _discard_staging(tmp_name: str) -> None:
     """Remove a staging file, even a read-only one on Windows."""
     with contextlib.suppress(OSError):
