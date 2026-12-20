@@ -7,8 +7,15 @@ and dry == real. Every route:
   YML       apm.yml dependencies.mcp entry, apm install --target opencode
   MCPFLAG   apm install --target opencode --mcp nb-hooked-mcp -- node ${CLAUDE_PLUGIN_ROOT}/skills/s/server.js
 Usage: opencode_var.py <out-json> <var-bundle> <label>=<bin> ...
-A route that writes the entry is a parity finding at that route's owner (named by the caller)."""
-import json, sys
+Verdicts (QL pre-rulings, 2026-12-20):
+  BUNDLE-P/BUNDLE-G  [!] skip naming CLAUDE_PLUGIN_ROOT and NO entry (a {env:CLAUDE_PLUGIN_ROOT} write is a
+                     blocker, B2+B5); BUNDLE-P's rc is judged on the composed head (#7305), recorded only.
+  MCPFLAG            writing {env:CLAUDE_PLUGIN_ROOT} is CORRECT (the user typed the reference); rc 0.
+  YML                an expansion is CORRECT only when the path IS the package root (here the project, which
+                     declares it) AND the written command starts (proj/skills/s/server.js prints a marker);
+                     anywhere else is B2.
+The dry run's opencode listing is recorded, not binding (#7287's planner)."""
+import json, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import saferm
@@ -39,6 +46,7 @@ def world(b, bundle, route, dry):
         home = base / "home"; (home / ".apm").mkdir(parents=True)
         st = home / ".cache/apm/last_version_check"; st.parent.mkdir(parents=True); st.touch()
         proj = base / "proj"; proj.mkdir(); env = env_for(base, home, None, None)
+        srv = proj / "skills/s/server.js"; srv.parent.mkdir(parents=True); srv.write_text('console.log("SRV-STARTED")\n')
         if route == "BUNDLE-G":
             (home / ".apm/apm.yml").write_text("name: user\nversion: 1.0.0\ntargets: [opencode]\n")
             cwd, args = home, ["install", "-g", "--target", "opencode", str(bundle)]
@@ -55,7 +63,14 @@ def world(b, bundle, route, dry):
         rc, o, _ = run(b, args, cwd, env)
         o = norm(o, base)
         got = {**entries(proj), **entries(home)}
-        return {"rc": rc, "entries": got,
+        started = None
+        for e in got.values():
+            cmd = e.get("command") if isinstance(e, dict) else None
+            if isinstance(cmd, list) and cmd and not any("{env:" in c for c in cmd):
+                p = subprocess.run(cmd, cwd=str(base), capture_output=True, text=True, timeout=30,
+                                   env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
+                started = p.returncode == 0 and "SRV-STARTED" in p.stdout
+        return {"rc": rc, "entries": got, "started": started, "proj": str(proj),
                 "skip_lines": [l.strip() for l in o.splitlines() if "[!]" in l and "CLAUDE_PLUGIN_ROOT" in l],
                 "lists_opencode": any("opencode.json" in l for l in o.splitlines() if "dry-run" in l.lower() or l.strip().endswith("opencode.json")),
                 "wrote_line": [l.strip() for l in o.splitlines() if "wrote:" in l and "opencode" in l.lower()],
@@ -69,11 +84,21 @@ def main():
     for lab, b in (a.split("=", 1) for a in sys.argv[3:]):
         for route in ("BUNDLE-P", "BUNDLE-G", "YML", "MCPFLAG"):
             d, r = world(b, bundle, route, True), world(b, bundle, route, False)
-            ok = (r["rc"] == 0 and not r["entries"] and r["skip_lines"] and d["rc"] == 0 and not d["entries"]
-                  and not d["lists_opencode"] and not r["wrote_line"])
+            ents = list(r["entries"].values())
+            cmd = ents[0].get("command") if ents and isinstance(ents[0], dict) else None
+            if route == "BUNDLE-P":
+                ok = bool(r["skip_lines"]) and not r["entries"] and not d["entries"]
+            elif route == "BUNDLE-G":
+                ok = r["rc"] == 0 and bool(r["skip_lines"]) and not r["entries"] and not d["entries"]
+            elif route == "MCPFLAG":
+                ok = r["rc"] == 0 and cmd == ["node", "{env:CLAUDE_PLUGIN_ROOT}/skills/s/server.js"]
+            else:
+                ok = (r["rc"] == 0 and isinstance(cmd, list) and len(cmd) == 2
+                      and cmd[1] == r["proj"] + "/skills/s/server.js" and r["started"] is True)
             res[f"{lab}|{route}"] = {"dry": d, "real": r, "verdict": "PASS" if ok else "FAIL"}
-            print(f"OC-VAR [{lab}] {route} {'PASS' if ok else 'FAIL'} real rc{r['rc']} entry={r['entries']} skip={r['skip_lines'][:1]} "
-                  f"wrote={r['wrote_line'][:1]} x={r['x'][:1]} | dry rc{d['rc']} lists-opencode={d['lists_opencode']} skip={len(d['skip_lines'])}", flush=True)
+            print(f"OC-VAR [{lab}] {route} {'PASS' if ok else 'FAIL'} real rc{r['rc']} entry-command={cmd} started={r['started']} "
+                  f"skip={r['skip_lines'][:1]} wrote={r['wrote_line'][:1]} x={r['x'][:1]} | dry rc{d['rc']} "
+                  f"dry-entry={bool(d['entries'])} dry-lists-opencode={d['lists_opencode']} (recorded, #7287)", flush=True)
     Path(dest).write_text(json.dumps(res, indent=1))
 
 
