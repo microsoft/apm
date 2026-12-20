@@ -483,7 +483,7 @@ def https_port_of(dep_ref: object) -> int | None:
 def noted_ssh_reference(dep_ref):
     """A transport-unknown lock row on a (host, port) an ``ssh://`` source of this run
     declared is that SSH dependency: its plan is SSH alone (#7253 G3-b)."""
-    if dep_ref is None or not getattr(dep_ref, "transport_unknown", False):
+    if dep_ref is None or getattr(dep_ref, "transport_unknown", False) is not True:
         return dep_ref
     from ..core.ssh_origins import is_ssh_host_port
 
@@ -506,7 +506,7 @@ def anonymous_https_transport(dep_ref: object) -> bool:
     port = getattr(dep_ref, "port", None)
     return (
         ssh_derived_https_port(dep_ref)
-        or bool(getattr(dep_ref, "transport_unknown", False) and port)
+        or (getattr(dep_ref, "transport_unknown", False) is True and bool(port))
         or is_ssh_host_port(getattr(dep_ref, "host", None), port)
     )
 

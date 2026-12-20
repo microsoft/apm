@@ -7,7 +7,6 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, ClassVar
 
 from ...cache.url_normalize import SCP_LIKE_RE
-from ...core.ssh_origins import note_ssh_origin
 from ...utils.github_host import (
     default_host,
     is_artifactory_path,
@@ -1799,6 +1798,8 @@ class DependencyReference(ProviderCoordinateMixin):
         if ssh_proto_result:
             host, port, repo_url, reference, alias, ssh_user = ssh_proto_result
             explicit_scheme = "ssh"
+            from ...core.ssh_origins import note_ssh_origin
+
             note_ssh_origin(host, port)  # nothing HTTPS is sent there with access (#7253)
         else:
             scp_result = cls._parse_ssh_url(dependency_str)
