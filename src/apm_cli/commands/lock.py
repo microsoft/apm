@@ -164,6 +164,9 @@ def lock(
         apm lock --verbose       # Show resolution details
         apm lock export --format cyclonedx > sbom.json
     """
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     # Subcommands (e.g. ``export``) own their own behavior; only the bare
     # ``apm lock`` invocation runs the resolve-and-write flow.
     if ctx.invoked_subcommand is not None:
@@ -321,10 +324,12 @@ def lock_export(fmt: str, output: str | None, global_: bool, timestamp: str | No
     the lockfile recorded (purls, hashes, declared licenses) and never
     re-resolves, re-hashes, or touches the network.
     """
+    from apm_cli.core.remediation import bind_remedy_scope
     from apm_cli.core.scope import InstallScope, get_apm_dir
     from apm_cli.deps.lockfile import LockFile, resolve_lockfile_path_for_read
     from apm_cli.export.sbom import export_sbom
 
+    bind_remedy_scope(user_scope=global_)  # export owns its -g, not the lock group (#7365)
     if global_:
         project_root = get_apm_dir(InstallScope.USER)
     else:
