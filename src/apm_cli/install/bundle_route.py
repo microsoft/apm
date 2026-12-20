@@ -175,12 +175,27 @@ def refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: Any
     """Refuse, before the command writes anything, a declared local bundle whose server
     names another owner holds: the named route's check (#7232), so the scope's hook
     re-check never writes ahead of the integrate-time refusal."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("install.bundle_route.declared_server_preflight")
+    local = tuple(
+        sorted(
+            str(dependency.local_path)
+            for dependency in apm_package.get_apm_dependencies()
+            if getattr(dependency, "is_local", False) and dependency.local_path
+        )
+    )
+    key = (str(scope), str(getattr(apm_package, "package_path", "")), local, repr(cli_target))
+    if memo is not None and key in memo:
+        return  # this command already checked the same declarations
     try:
         _refuse_declared_bundle_servers(scope, apm_package, cli_target)
     except ValueError as exc:
         import click
 
         raise click.ClickException(str(exc)) from exc
+    if memo is not None:
+        memo[key] = True
 
 
 def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: Any) -> None:
