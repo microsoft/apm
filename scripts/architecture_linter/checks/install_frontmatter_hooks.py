@@ -39,7 +39,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "def hooked_skill_folder(",
     ),
     "src/apm_cli/install/local_bundle_paths.py": (
-        "if hooked_skill_folder(bundle_root, \"/\".join(parts)) is not None:",
+        'if hooked_skill_folder(bundle_root, "/".join(parts)) is not None:',
     ),
     "src/apm_cli/install/deployable_source_plan.py": (
         "if not skill_declares_hooks(skill_file):",
