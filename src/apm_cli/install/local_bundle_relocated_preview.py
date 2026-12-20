@@ -18,13 +18,18 @@ from typing import Any
 _STAND_IN = ".apm-relocated-root-{index}"
 
 
-def relocated_stand_ins(project_root: Path, hook_targets: Any) -> dict[str, tuple[str, Any]]:
+def relocated_stand_ins(
+    project_root: Path, hook_targets: Any, planned: Any = ()
+) -> dict[str, tuple[str, Any]]:
     """``{stand-in root: (relocated root, stand-in target)}`` for each admitted relocated root.
 
     Only a root :func:`hook_containment_root` contains by itself is planned; a
     refused one (the filesystem root, an ancestor of HOME) is refused before
-    the preview runs.
+    the preview runs. Only a root the hook writer reaches (a config *planned*
+    under it) gets a stand-in: one it skips, as it skips a missing Codex root,
+    plans nothing.
     """
+    reached = {str(config).rsplit("/", 1)[0] for config in planned or ()}
     from apm_cli.integration.hook_bundle import hook_containment_root, relocatable_hook_targets
 
     stand_ins: dict[str, tuple[str, Any]] = {}
@@ -33,6 +38,8 @@ def relocated_stand_ins(project_root: Path, hook_targets: Any) -> dict[str, tupl
         if target.name not in relocatable_hook_targets() or not root.is_absolute():
             continue
         if hook_containment_root(target, project_root) != target.managed_deploy_root:
+            continue
+        if root.as_posix().rstrip("/") not in reached:
             continue
         key = _STAND_IN.format(index=len(stand_ins))
         stand_ins[key] = (root.as_posix(), replace(target, root_dir=key))
@@ -79,3 +86,18 @@ def relocated_record(record: str, stand_ins: dict[str, tuple[str, Any]]) -> str:
         if path.is_relative_to(key):
             return (PurePosixPath(root) / path.relative_to(key)).as_posix()
     return record
+
+
+def stand_in_claims(managed: set[str], stand_ins: dict[str, tuple[str, Any]]) -> set[str]:
+    """*managed* plus each claim under a relocated root keyed as its stand-in path.
+
+    The scratch run judges stand-in paths, so a file the bundle already owns
+    there is its own on a reinstall, as the install judges the real path.
+    """
+    keyed = set(managed)
+    for claim in managed:
+        path = PurePosixPath(claim.replace("\\", "/"))
+        for key, (root, _target) in stand_ins.items():
+            if path.is_relative_to(root):
+                keyed.add((PurePosixPath(key) / path.relative_to(root)).as_posix())
+    return keyed

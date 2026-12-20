@@ -21,7 +21,12 @@ from typing import Any
 
 from ..utils.path_security import ensure_path_within, validate_path_segments
 from .local_bundle_paths import is_plugin_hook_path
-from .local_bundle_relocated_preview import relocated_record, relocated_stand_ins, seed_stand_ins
+from .local_bundle_relocated_preview import (
+    relocated_record,
+    relocated_stand_ins,
+    seed_stand_ins,
+    stand_in_claims,
+)
 
 
 @dataclass
@@ -382,7 +387,8 @@ def _preview_hook_claims(
     planned = _planned_user_hook_configs(project_root, hook_targets, materialized) if user else None
     reached = None if planned is None else _scratch_roots(planned)
     # A relocated root outside HOME is planned through a stand-in (#7267).
-    stand_ins = relocated_stand_ins(project_root, hook_targets) if user else {}
+    # Only a root the writer reaches (planned above) gets a stand-in.
+    stand_ins = relocated_stand_ins(project_root, hook_targets, planned) if user else {}
     if reached is not None:
         hook_targets = [t for t in hook_targets if _target_root(t) in reached]
         hook_targets += [target for _root, target in stand_ins.values()]
@@ -391,6 +397,8 @@ def _preview_hook_claims(
             result.configs = planned
             return
     managed_files = _prior_bundle_claims(project_root, user_scope=user)
+    # The scratch run judges stand-in paths; the live check below keeps the real claims.
+    scratch_claims = stand_in_claims(managed_files, stand_ins)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hook-preview-") as tmp:
         scratch = Path(tmp) / "project"
         scratch.mkdir()
@@ -430,7 +438,7 @@ def _preview_hook_claims(
                     approval_key,
                     False,
                     force=force,
-                    managed_files=managed_files,
+                    managed_files=scratch_claims,
                     scope=scope,
                 )
             )
@@ -439,15 +447,17 @@ def _preview_hook_claims(
                 record = portable_relpath(Path(target_path), scratch)
                 scripts.add(record)
                 real = relocated_record(record, stand_ins)
-                if reached is not None and (
-                    not _under_roots(record, reached)
-                    # A link is never seeded; the install refuses to write through it.
-                    or HookIntegrator.collision_verdict(
-                        project_root / real, real, managed_files, force
-                    )
+                if reached is not None and not _under_roots(record, reached):
+                    continue  # unreached under HOME
+                live = project_root / real
+                if (
+                    reached is not None
+                    and HookIntegrator.collision_verdict(live, real, managed_files, force)
                     == "refuse"
                 ):
-                    continue  # unreached under HOME, or the real install refuses it
+                    # A link is never seeded: the collision owner refuses it here, as in
+                    # the install, with the same error and remedy.
+                    HookIntegrator.check_collision(live, real, managed_files, force)
                 record = real
                 if record not in result.script_hashes:
                     result.scripts.append(record)
