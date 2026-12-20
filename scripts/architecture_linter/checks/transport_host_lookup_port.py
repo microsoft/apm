@@ -80,7 +80,8 @@ _DECLARED_PORT_READS: dict[tuple[str, str], int] = {
     # Clone URLs keep the declared port on every scheme (the documented
     # --allow-protocol-fallback); ssh_derived_https_port keeps them anonymous.
     ("src/apm_cli/deps/host_backends.py", "build_clone_https_url"): 4,
-    ("src/apm_cli/deps/host_backends.py", "build_clone_ssh_url"): 3,
+    # An Azure DevOps Server SSH clone keeps its declared SSH port too (#7302).
+    ("src/apm_cli/deps/host_backends.py", "build_clone_ssh_url"): 4,
     ("src/apm_cli/deps/host_backends.py", "build_clone_http_url"): 3,
     # The origin owners themselves.
     ("src/apm_cli/deps/host_backends.py", "https_api_reference"): 1,
