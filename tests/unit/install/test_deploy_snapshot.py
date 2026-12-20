@@ -4135,3 +4135,46 @@ def test_a_rollback_restores_only_inside_the_resolved_root(
     captured = capsys.readouterr()
     shown = " ".join((captured.out + captured.err).split())
     assert str(profile / "hooks" / "kept.json") in shown, shown
+
+
+def test_an_abandoned_bundle_install_puts_a_raising_deploy_back_once(
+    tmp_path: Path, apm_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#7283 review: a local-bundle deploy that raises is put back by #7229's
+    restore, which discards the journal's copies; the abandoned install's own
+    put-back then finds nothing left and restores nothing a second time."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.install.transaction_journal import (
+        bind_bundle_journal,
+        deploy_put_back_on_failure,
+        local_bundle_deploy_journal,
+    )
+
+    workspace = tmp_path / "project"
+    skill = workspace / ".claude" / "skills" / "s" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("v1\n", encoding="utf-8")
+    journal = DeployJournal(apm_home / "install-snapshots")
+
+    def seam(path, contents, expected=None, size=None):
+        journal.record(path, contents=contents, expected=expected, size=size)
+
+    write_seam.listen(seam, journal.after_write)
+    try:
+        with (
+            pytest.raises(OSError, match="injected"),
+            local_bundle_deploy_journal(journal, workspace, seam),
+            deploy_put_back_on_failure(),
+        ):
+            write_seam.atomic_write_text(skill, "v2\n")
+            raise OSError(5, "injected deploy failure")
+    finally:
+        write_seam.stop_listening(seam)
+    restored = capsys.readouterr()
+
+    bind_bundle_journal(journal, lambda: None, abandoned=True)
+
+    again = capsys.readouterr()
+    assert skill.read_text(encoding="utf-8") == "v1\n"
+    assert "Could not put" not in again.out + again.err, again
+    assert "Could not put" not in restored.out + restored.err, restored

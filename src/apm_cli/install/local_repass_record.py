@@ -48,12 +48,24 @@ RECORD_VERSION = 1
 _PREFIX = "repass-"
 _SUFFIX = ".rec"
 _GLOBAL = ("-g", "--global")
+_GLOBAL_SCOPE = frozenset(_GLOBAL)
 _TARGET = ("-t", "--target")
 # Shell bookkeeping that never reaches an install verdict; the binding keys the cwd itself.
 _VOLATILE_ENV = frozenset({*vr.SHELL_BOOKKEEPING_ENV, "PWD"})
 # command_logger.install_summary: the engine found nothing to install, update or clean.
 _NOOP_SUMMARY = "No changes -- install state already up to date in "
 _ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
+
+
+def clear_user_staging(argv: list[str]) -> None:
+    """An ``apm install -g`` clears the staging files an interrupted write left in APM
+    home before any verified-state record lists it (#7223): before the record's
+    baseline, so the record judges a folder no longer changing under it."""
+    if argv[:1] == ["install"] and _GLOBAL_SCOPE.intersection(argv):
+        from apm_cli.core.scope import get_apm_home
+        from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+        discard_staging_leftovers(get_apm_home())
 
 
 def parse(argv: list[str]) -> tuple[str | None, list[str]] | None:
@@ -227,6 +239,10 @@ def replay(argv: list[str]) -> bool:
         stdout_text, stderr_text = str(record["stdout"]), str(record["stderr"])
         for stream, text in ((sys.stdout, stdout_text), (sys.stderr, stderr_text)):
             text.encode(getattr(stream, "encoding", None) or "utf-8")
+        if not _GLOBAL_SCOPE.intersection(argv):  # the project root, never -g's cwd (#7223)
+            from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+            discard_staging_leftovers(Path.cwd())
     except Exception as exc:
         if lock is not None:
             lock.release()
