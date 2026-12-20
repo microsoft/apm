@@ -149,8 +149,8 @@ def test_a_package_with_an_executable_file_stays_on_the_full_run(
     apm_binary_path: Path, tmp_path: Path
 ) -> None:
     """An executable skill script is recorded with its mode (#7352), so its package has
-    a record; a replay never writes an executable file, so deleting the package's
-    files takes the full run, which restores the script executable."""
+    a record; a replay never writes an executable file, so deleting it takes the full
+    run, which restores the script executable."""
     tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "fixture")
     name = tree.roots[0]
     script = tree.packages[name] / "skills" / f"{name}-skill-0" / "scripts" / "run.sh"
@@ -172,12 +172,17 @@ def test_a_package_with_an_executable_file_stays_on_the_full_run(
         )
         assert _records(world.cache_dir) == len(deployed)
 
-        owner = next(rels for rels in deployed.values() if executable[0] in rels)
-        for rel in owner:
-            (project / rel).unlink()
+        (project / executable[0]).unlink()
         decision = _install(apm_binary_path, project, world.env, "0002")
 
         assert decision == "full run (missing executable file)", decision
         assert stat.S_IMODE((project / executable[0]).stat().st_mode) & 0o111, (
             "the script stays executable"
         )
+        # A missing plain file under 0002 takes the full run too (#7351).
+        owner = next(rels for rels in deployed.values() if executable[0] in rels)
+        plain = next(rel for rel in owner if rel != executable[0])
+        (project / plain).unlink()
+        decision = _install(apm_binary_path, project, world.env, "0002")
+        assert decision == "full run (restored mode not reproducible)", decision
+        assert (project / plain).is_file()

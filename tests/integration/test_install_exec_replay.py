@@ -43,10 +43,6 @@ def _world(tmp_path: Path):
     return tree
 
 
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
-
 def _record_naming(cache: Path, rel: str) -> Path:
     (found,) = [
         path
@@ -104,6 +100,7 @@ def test_an_unchanged_install_with_an_executable_file_replays(
 
         assert decision == "no-op (desired state already deployed)", decision
         assert _state(project, paths) == full
+        assert stat.S_IMODE((project / executable).stat().st_mode) == 0o755 & ~mask
 
 
 @pytest.mark.parametrize("change", ["executable-made-plain", "plain-made-executable"])
@@ -127,6 +124,7 @@ def test_a_mode_the_user_changed_takes_the_full_run(
         assert decision == "full run (deployed file mode)", decision
         # The full run keeps the user's file as it is, bytes and mode.
         assert _state(project, paths) == before
+        assert stat.S_IMODE((project / target).stat().st_mode) == mode
 
 
 @pytest.mark.parametrize("deleted", [False, True], ids=["present", "deleted"])
@@ -157,7 +155,9 @@ def test_a_record_claiming_an_executable_mode_never_grants_it(
 
         expected = "missing executable file" if deleted else "deployed file mode"
         assert decision == f"full run ({expected})", decision
-        assert _mode(project / plain) == 0o644, oct(_mode(project / plain))
+        assert stat.S_IMODE((project / plain).stat().st_mode) == 0o644, oct(
+            stat.S_IMODE((project / plain).stat().st_mode)
+        )
 
 
 @pytest.mark.parametrize("claimed", [0o4755, 0o777, 0o644])
@@ -187,7 +187,7 @@ def test_a_record_naming_any_other_mode_is_not_trusted(
         decision = _install(apm_binary_path, project, world.env, "0022")
 
         assert decision.startswith("full run"), decision
-        assert _mode(project / executable) == 0o755
+        assert stat.S_IMODE((project / executable).stat().st_mode) == 0o755
         after = _state(project, [p for p in paths if p != executable])
         assert {rel: mode for rel, (_data, mode) in after.items()} == before
 
@@ -215,4 +215,6 @@ def test_a_v1_record_never_yields_an_executable_bit(apm_binary_path: Path, tmp_p
         decision = _install(apm_binary_path, project, world.env, "0022")
 
         assert decision == f"applied a verified diff ({len(owner)} files)", decision
-        assert not _mode(project / executable) & 0o111, oct(_mode(project / executable))
+        assert not stat.S_IMODE((project / executable).stat().st_mode) & 0o111, oct(
+            stat.S_IMODE((project / executable).stat().st_mode)
+        )

@@ -201,18 +201,24 @@ def _plan_files(
     for owner, dep in lock.dependencies.items():
         for rel, digest in (getattr(dep, "deployed_file_hashes", None) or {}).items():
             path = _within(project_root, rel, prefixes)
-            if path.is_symlink():
-                raise Decline("symlinked deployed file")
             record = records.get(owner) or {}
-            if path.exists():
-                data = path.read_bytes() if path.is_file() else b""
-                if not path.is_file() or f"sha256:{canonical_digest(data)}" != digest:
+            # One lstat per file: link, presence, file type and mode (#7352).
+            try:
+                info = os.lstat(path)
+            except OSError:
+                info = None
+            if info is not None and stat.S_ISLNK(info.st_mode):
+                raise Decline("symlinked deployed file")
+            if info is not None:
+                regular = stat.S_ISREG(info.st_mode)
+                data = path.read_bytes() if regular else b""
+                if not regular or f"sha256:{canonical_digest(data)}" != digest:
                     # The full run keeps bytes that differ from the lock as a
                     # local edit (it reports them), so only the full run decides.
                     raise Decline("edited deployed file")
                 if receipted(path) != digest:
                     raise Decline("deployed file without a receipt")
-                if not replay_mode_matches(record, rel, stat.S_IMODE(path.stat().st_mode)):
+                if not replay_mode_matches(record, rel, stat.S_IMODE(info.st_mode)):
                     raise Decline("deployed file mode")  # a mode the user changed (#7352)
             else:
                 if not replay_writes(record, rel):
