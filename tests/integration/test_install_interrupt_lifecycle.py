@@ -354,11 +354,21 @@ def test_a_no_op_install_also_removes_a_staging_file_an_interrupted_write_left(
     assert tree_digest(project) == converged
 
 
+# Where the dropped interrupt lands: before the install's safe points (raised again at
+# the next one), or after the last one (raised again only as the CLI closes).
+_DROPPED_AT = {
+    "before-safe-points": "callback:apm_cli.install.transaction:InstallTransaction.__init__",
+    "after-the-last-safe-point": "callback:apm_cli.cli:_raise_deferred_termination",
+}
+
+
+@pytest.mark.parametrize("point", sorted(_DROPPED_AT))
 def test_an_interrupt_python_drops_inside_a_callback_still_aborts_the_install(
-    tmp_path: Path, apm_engine_command: tuple[str, ...]
+    tmp_path: Path, apm_engine_command: tuple[str, ...], point: str
 ) -> None:
     """#7235: Ctrl+C whose handler runs inside a weakref callback is not lost: the
-    install stops at its next safe point with "Aborted!", and a rerun converges."""
+    install ends "Aborted!" with a non-zero exit, at its next safe point or, with none
+    left, as the CLI closes; a rerun converges."""
     manifest = "name: proj\nversion: 1.0.0\ntargets: [copilot]\n"
     control, package = _user_world(tmp_path / "control", apm_engine_command)
     write(control.project / "apm.yml", manifest)
@@ -366,7 +376,7 @@ def test_an_interrupt_python_drops_inside_a_callback_still_aborts_the_install(
     converged = _project_state(control.project, tmp_path / "control")
     world, package = _user_world(tmp_path / "interrupted", apm_engine_command)
     write(world.project / "apm.yml", manifest)
-    spec = "callback:apm_cli.install.transaction:InstallTransaction.__init__"
+    spec = _DROPPED_AT[point]
     log = _interrupting(world, tmp_path, spec)
 
     interrupted = world.apm("install", package, expect=None)
