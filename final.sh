@@ -11,6 +11,15 @@ S8=${S:0:8}; TS=$(date +%H%M); E=/opt/ver/evidence
 OUT=$E/final-$S8-$TS.txt
 export VER_LEDGER=$E/worlds-final-$S8-$TS.log; : > $VER_LEDGER
 /opt/ver/prep.sh $S | tee $OUT
+# Harness validity (VER, B2/Cloud D): a driver started with & from a non-interactive shell inherits SIGINT ignored,
+# and bash cannot reset a signal ignored on entry. lib.py restores SIG_DFL in Python and aborts unless a child
+# (spawned the way World.run spawns apm) shows the SIGINT bit clear. Preflight it here and record the hex.
+echo "preflight: shell SigIgn=$(awk '/SigIgn/{print $2}' /proc/$$/status)" | tee -a $OUT
+/opt/ver/hv/bin/python -c "
+import sys, subprocess; sys.path.insert(0, '/opt/ver'); import lib
+o = subprocess.run(['grep', 'SigIgn', '/proc/self/status'], user='vscode', group='vscode', extra_groups=[], start_new_session=True, capture_output=True, text=True).stdout.split()[1]
+print('preflight: apm-child SigIgn=' + o + (' SIGINT-IGNORED' if int(o, 16) & 2 else ' SIGINT-default'))
+sys.exit(3 if int(o, 16) & 2 else 0)" | tee -a $OUT || { echo "ABORT: children would ignore SIGINT; timed-SIGINT cells would pass vacuously" | tee -a $OUT; exit 3; }
 cd /tmp
 T0=$(date +%s)
 VER_EVID=$E/7235 /opt/ver/hv/bin/python /opt/ver/run_cells.py $S8 --no-control --main-control 2>&1 | grep --line-buffered -v "^  " | tee -a $OUT
