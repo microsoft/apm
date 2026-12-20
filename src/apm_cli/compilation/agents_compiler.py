@@ -826,7 +826,7 @@ class AgentsCompiler:
             CompilationResult: Result of single-file compilation.
         """
         # Validate primitives
-        validation_errors = self.validate_primitives(primitives)
+        validation_errors = self.validate_primitives(primitives, single_file=True)
         if validation_errors:
             self.errors.extend(validation_errors)
 
@@ -1360,7 +1360,9 @@ class AgentsCompiler:
             has_critical_security=any(r.has_critical_security for r in results),
         )
 
-    def validate_primitives(self, primitives: PrimitiveCollection) -> list[str]:
+    def validate_primitives(
+        self, primitives: PrimitiveCollection, *, single_file: bool = False
+    ) -> list[str]:
         """Validate primitives for compilation.
 
         Args:
@@ -1396,6 +1398,7 @@ class AgentsCompiler:
                     primitive_dir,
                     resolver=resolver,
                     source_file=primitive.file_path,
+                    single_file=single_file,
                 )
                 if link_errors:
                     file_path = portable_relpath(primitive.file_path, self.source_dir)
