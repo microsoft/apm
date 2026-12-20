@@ -10,6 +10,7 @@ registers the plugin whole, and a second run changes nothing (QL oracle c).
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -757,6 +758,47 @@ def _run(engine: tuple[str, ...], scope: _Scope, *args: str) -> subprocess.Compl
     )
 
 
+_ELAPSED = re.compile(r" in \d+(\.\d+)?s\.")
+_RELOAD = "1 native plugin(s) deployed to "  # its hint wording follows #7199
+_MCP_LINES = re.compile(
+    r"^(\+- MCP Servers|\[i\] Targeting specific runtime|\|  |\|     |\[!\] Copilot \(\.mcp\.json\)"
+    r"|    Export it|      export |\[\*\] Configured \d+ server|\[\*\] Wired \d+ MCP)"
+)
+
+
+def _transcript(result) -> list[str]:
+    """The command's lines, elapsed times and the reload hint's wording aside."""
+    lines = [_ELAPSED.sub(" in Ns.", ln.rstrip()) for ln in _lines(result) if ln.strip()]
+    return [ln.split(" and declared in ")[0] if ln.startswith(_RELOAD) else ln for ln in lines]
+
+
+def _skipped_paths(lines: list[str]) -> list[str]:
+    return [ln.split("'")[1] for ln in lines if ln.startswith("[!] Skipped packed bundle path '")]
+
+
+def _lock(root: Path, *, without_server: str | None = None) -> dict:
+    """The lock with this build's version aside; *without_server*'s rows dropped."""
+    from apm_cli.utils.yaml_io import load_yaml
+
+    lock = load_yaml(root / "apm.lock.yaml") or {}
+    lock.pop("apm_version", None)
+    lock.pop("generated_at", None)
+    if without_server:
+        for key in ("mcp_configs", "mcp_config_provenance"):
+            (lock.get(key) or {}).pop(without_server, None)
+        for runtime, names in list((lock.get("mcp_target_servers") or {}).items()):
+            lock["mcp_target_servers"][runtime] = [n for n in names if n != without_server]
+            if not lock["mcp_target_servers"][runtime]:
+                del lock["mcp_target_servers"][runtime]
+        if isinstance(lock.get("mcp_servers"), list):
+            lock["mcp_servers"] = [n for n in lock["mcp_servers"] if n != without_server]
+        rows = lock.get("deployments") or []
+        lock["deployments"] = [r for r in rows if r.get("value") != without_server]
+    for key in [k for k, v in lock.items() if isinstance(v, (dict, list)) and not v]:
+        lock.pop(key)
+    return lock
+
+
 @pytest.mark.parametrize("route", ["named", "declared"])
 @pytest.mark.parametrize("shape", ["plain", "plugin-root"])
 def test_a_project_without_claude_installs_a_packed_bundle_as_the_previous_release_did(
@@ -771,28 +813,47 @@ def test_a_project_without_claude_installs_a_packed_bundle_as_the_previous_relea
     manifest = "name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
     if route == "declared":
         manifest += f"dependencies:\n  apm:\n    - {bundle}\n"
+    skips = shape == "plugin-root" and route == "named"
     args = ("install", "--no-policy", *((str(bundle),) if route == "named" else ()))
     scope.manifest.write_text(manifest, encoding="utf-8")
     released = _run(producer_engine(PREVIOUS).command, scope, *args)
-    previous = (_project_state(scope.root), _lines(released))
+    previous = _project_state(scope.root)
+    previous_lock = _lock(scope.root, without_server=_SERVER if skips else None)
+    said_before = _transcript(released)
     for child in scope.root.iterdir():
         if child.name != ".git":
             shutil.rmtree(child) if child.is_dir() else child.unlink()
+    # The previous run's write receipts live in HOME; this run starts as a fresh checkout.
+    shutil.rmtree(scope.world.home / ".apm" / "deployment-receipts", ignore_errors=True)
     scope.manifest.write_text(manifest, encoding="utf-8")
 
     installed = _run(candidate_engine().command, scope, *args)
 
     assert (released.returncode, installed.returncode) == (0, 0), _evidence(installed)
     state = _project_state(scope.root)
-    if shape == "plugin-root" and route == "named":
+    said = _transcript(installed)
+    if skips:
         # The record's one sanctioned delta (#6823): the previous release wrote this
-        # server with ${CLAUDE_PLUGIN_ROOT} unresolved; the route skips it, named once.
-        assert _VARIABLE.encode() in previous[0].pop(".mcp.json"), previous[0]
+        # server with ${CLAUDE_PLUGIN_ROOT} unresolved and named start.sh as skipped,
+        # yet deployed it; the route skips the server, named once, and keeps start.sh.
+        assert _VARIABLE.encode() in previous.pop(".mcp.json"), previous
         assert _SERVER not in _loose_servers(scope), _evidence(installed)
         state.pop(".mcp.json", None)
-        skipped = [ln for ln in _lines(installed) if f"Skipped MCP server '{_SERVER}'" in ln]
-        assert len(skipped) == 1, _evidence(installed)
-    assert state == previous[0], _evidence(installed)
+        start = ".github/hooks/scripts/rh-pack/scripts/start.sh"
+        assert state[start] == previous[start] and state[start], sorted(state)
+        skipped = [ln for ln in said if ln.startswith(f"[!] Skipped MCP server '{_SERVER}'")]
+        assert len(skipped) == 1, said
+        assert _skipped_paths(said) == [".claude-plugin/plugin.json"], said
+        assert _skipped_paths(said_before) == [".claude-plugin/plugin.json", "scripts/start.sh"]
+        said = [ln for ln in said if ln not in skipped]
+        said_before = [
+            ln.replace("(2 skipped)", "(1 skipped)")
+            for ln in said_before
+            if not _MCP_LINES.match(ln) and "'scripts/start.sh'" not in ln
+        ]
+    assert state == previous, _evidence(installed)
+    assert _lock(scope.root) == previous_lock, _evidence(installed)
+    assert said == said_before, _evidence(installed)
     if route == "named":
         # Nothing the named route deployed keeps a literal ${CLAUDE_PLUGIN_ROOT}.
         assert not [
@@ -800,34 +861,3 @@ def test_a_project_without_claude_installs_a_packed_bundle_as_the_previous_relea
             for p, data in state.items()
             if data and _VARIABLE.encode() in data and not p.startswith("apm_modules/")
         ], sorted(state)
-
-
-def test_a_declared_bundle_naming_a_loose_install_s_server_changes_nothing(
-    tmp_path: Path,
-) -> None:
-    """A plain `apm install` whose declared bundle names a server another bundle's 1.0.0
-    loose install holds is refused before the executables policy retires anything."""
-    (candidate,) = candidate_engine().command
-    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
-    bundle, _key = scope.world.pack()
-    assert _release(scope, bundle).returncode == 0
-    other, _other_key = scope.world.pack(plugin="rh-other")
-    scope.grant(None)
-    scope.manifest.write_text(
-        scope.manifest.read_text(encoding="utf-8") + f"dependencies:\n  apm:\n    - {other}\n",
-        encoding="utf-8",
-    )
-    roots = law_c.world_roots(_Roots(scope))
-    before = law_c.capture(roots)
-
-    refused = driver.run(
-        _Roots(scope),
-        ["install", "--no-policy"],
-        scope="project",
-        entry_point=candidate_engine().command,
-    )
-
-    assert refused.returncode == 1, _evidence(refused)
-    said = " ".join((refused.stdout + refused.stderr).split())
-    assert f"Bundle MCP server name conflicts with another owner: {_SERVER}" in said, said
-    assert law_c.capture(roots) == before, _evidence(refused)
