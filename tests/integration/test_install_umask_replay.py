@@ -137,8 +137,8 @@ def test_deleted_deployed_files_return_with_the_full_run_modes_under_either_umas
             # Under 0002 a record cannot tell a copied 0o644 file from a rendered
             # 0o664 one, so it serves only the no-op path: the full run restores.
             assert decision == "full run (restored mode not reproducible)", decision
-        for rel, (_data, mode) in restored.items():
-            assert not mode & 0o111, rel
+        for rel in paths:
+            assert not stat.S_IMODE((project / rel).stat().st_mode) & 0o111, rel
 
         assert _install(apm_binary_path, project, world.env, umask).startswith("no-op")
         assert _state(project, paths) == restored
