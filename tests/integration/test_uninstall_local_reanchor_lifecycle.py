@@ -1521,6 +1521,15 @@ def test_a_changed_legacy_plugin_survivor_still_refuses_a_reanchor(
     _assert_refused_before_any_write(world, "changed since it was installed")
 
 
+def _bytes_below(root: Path) -> dict[str, bytes]:
+    """Every file under *root* (``tree_digest`` leaves ``apm_modules`` out)."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
 def _doc_world(tmp_path: Path, apm_binary_path: Path) -> ReplayWorld:
     """Local p and p2 both declare ../c; doc ships one instruction (#7241)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
@@ -1569,7 +1578,8 @@ def test_an_uninstall_cleanup_cannot_prove_is_refused_before_anything_is_removed
     """
     world = _doc_world(tmp_path, apm_binary_path)
     _strand_the_child_row(world, trigger)
-    assert (world.project / "apm_modules/_local/doc/apm.yml").is_file()
+    modules = _bytes_below(world.project / "apm_modules")
+    assert "_local/doc/apm.yml" in modules, sorted(modules)
     before, receipts = tree_digest(world.project), _receipts(world)
 
     refused = world.apm("uninstall", "./vendor/doc", expect=1)
@@ -1581,6 +1591,7 @@ def test_an_uninstall_cleanup_cannot_prove_is_refused_before_anything_is_removed
     assert "Package directories may already have been removed" not in output, output
     assert "Traceback" not in output, output
     assert tree_digest(world.project) == before
+    assert _bytes_below(world.project / "apm_modules") == modules
     assert _receipts(world) == receipts
 
 
@@ -1612,4 +1623,91 @@ def test_an_uninstall_cleanup_can_prove_removes_the_package_as_before(
     )
     assert not (world.project / "apm_modules/_local/doc").exists()
     assert not (world.project / ".claude/rules/doc.md").exists()
+    world.audit_clean()
+
+
+def _main_output(result) -> tuple[str, str]:
+    return result.stdout, result.stderr
+
+
+# main 970ee2ed's output for an uninstall that keeps files and completes (#7241 controls).
+_KEPT_FILE_UNINSTALL = _SHARED_PATH_UNINSTALL = (
+    "[>] Uninstalling 1 package...\n"
+    "[+] ./vendor/doc - found in apm.yml\n"
+    "[i] Removed ./vendor/doc from apm_modules/\n"
+    "[i] Removed ./vendor/doc from dependencies.apm in apm.yml\n"
+    "[*] Updated apm.yml\n"
+    "  [!] Lockfile entry ../c has no resolvable source folder (its parent is missing or "
+    "inconsistent), so cleanup keeps any path it cannot prove lies outside a local source. "
+    "Run 'apm install' to re-resolve the lockfile's local dependencies.\n"
+    "[*] Uninstall complete: removed 1 package\n",
+    "",
+)
+
+
+def test_an_edited_deployed_file_the_lockfile_flag_keeps_does_not_refuse_the_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7241 control: the preflight waives what the lockfile flag keeps, as cleanup does.
+
+    With an unlocatable entry, an edited deployed file kept by --trust-lockfile
+    does not refuse the uninstall; the output is main's.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "c", "c")
+    _skill_package(vendor / "p", "p", ("../c",))
+    _skill_package(vendor / "doc", "doc")
+    _manifest(world, ["./vendor/p", "./vendor/doc"], [])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    _strand_the_child_row(world, "recorded-parent-edited")
+    shutil.rmtree(world.isolated.home / ".apm" / "deployment-receipts")
+    write(world.project / ".claude/skills/doc-skill/SKILL.md", "edited\n")
+
+    result = world.apm("uninstall", "./vendor/doc", "--trust-lockfile")
+
+    assert _main_output(result) == _KEPT_FILE_UNINSTALL, _main_output(result)
+    assert not (world.project / "apm_modules/_local/doc").exists()
+    assert (world.project / ".claude/skills/doc-skill/SKILL.md").read_text() == "edited\n"
+
+
+def test_a_path_a_local_claim_shares_does_not_refuse_the_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7241 control: a path the lock also records as a project-local claim is kept,
+    never refused, with an unlocatable entry present; the output is main's."""
+    world = _doc_world(tmp_path, apm_binary_path)
+    _strand_the_child_row(world, "recorded-parent-edited")
+    lock = load_yaml(world.project / "apm.lock.yaml")
+    lock["local_deployed_files"] = [".claude/rules/doc.md"]
+    dump_yaml(lock, world.project / "apm.lock.yaml")
+
+    result = world.apm("uninstall", "./vendor/doc")
+
+    assert _main_output(result) == _SHARED_PATH_UNINSTALL, _main_output(result)
+    assert (world.project / ".claude/rules/doc.md").is_file()
+
+
+def test_a_reanchored_child_is_shown_audited_and_removed_truthfully(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Pins the user-visible outcome after a re-anchor (1.1 card on the recorded
+    declaring parent): deps tree shows the child under the surviving parent,
+    audit is clean, and uninstalling that parent removes the child too."""
+    world = _doc_world(tmp_path, apm_binary_path)
+    world.apm("uninstall", "./vendor/p")
+    assert _rows(world)["_local/c"]["resolved_by"] == "_local/p2"
+
+    tree = world.apm("deps", "tree").stdout
+    assert "./vendor/p2@1.0.0" in tree and "../c@1.0.0" in tree, tree
+    assert tree.index("../c@1.0.0") > tree.index("./vendor/p2@1.0.0"), tree
+    assert "./vendor/p@" not in tree, tree
+    world.audit_clean()
+
+    world.apm("uninstall", "./vendor/p2")
+
+    assert "_local/c" not in _rows(world)
+    assert not (world.project / "apm_modules/_local/c").exists()
+    assert not (world.project / ".claude/skills/c-skill").exists()
     world.audit_clean()
