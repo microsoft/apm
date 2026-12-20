@@ -5489,15 +5489,11 @@ def test_hook_write_helpers_distinguish_empty_ownership():
     empty = (Counter(), frozenset())
     owned = (Counter({("Stop", ""): 1}), frozenset())
 
-    assert empty_hook_write_suppressed(0, empty, None, "hooks", False)
-    assert not empty_hook_write_suppressed(1, empty, None, "hooks", False)
-    assert not empty_hook_write_suppressed(0, owned, None, "hooks", False)
+    assert empty_hook_write_suppressed(0, empty, False)
+    assert not empty_hook_write_suppressed(1, empty, False)
+    assert not empty_hook_write_suppressed(0, owned, False)
     # A stale sidecar keeps the cleanup write path.
-    assert not empty_hook_write_suppressed(0, empty, None, "hooks", True)
-    # Antigravity's own empty reserved container on disk keeps the settle write path.
-    assert not empty_hook_write_suppressed(0, empty, {"apm": {}}, "apm", False)
-    assert not empty_hook_write_suppressed(0, empty, {"apm": {"Stop": []}}, "apm", False)
-    assert empty_hook_write_suppressed(0, empty, {"apm": {"Stop": [{"hooks": []}]}}, "apm", False)
+    assert not empty_hook_write_suppressed(0, empty, True)
     log = MagicMock()
     target: dict = {}
     assert inject_defaults(target, "hooks.json", {"version": 1}, log) == ["version"]
@@ -5544,13 +5540,14 @@ def test_unsupported_hook_event_still_reports_copied_scripts(tmp_path):
     assert result.target_paths
 
 
-def test_empty_hook_document_still_settles_antigravity_reserved_container(tmp_path):
-    """An empty reserved container already on disk keeps the old settle-and-write path (#7190, #5551)."""
+def test_empty_hook_document_keeps_antigravity_reserved_container_byte_identical(tmp_path):
+    """An empty reserved container already on disk stays byte-identical (#7190, #5551)."""
     project = tmp_path / "project"
     agents = project / ".agents"
     agents.mkdir(parents=True)
     hooks_json = agents / "hooks.json"
-    hooks_json.write_text(json.dumps({"apm": {}}))
+    hooks_json.write_text(json.dumps({"apm": {}, "mine": {"Stop": []}}, indent=4))
+    before = hooks_json.read_bytes()
     pkg_dir = tmp_path / "empty-hooks"
     (pkg_dir / "hooks").mkdir(parents=True)
     (pkg_dir / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {}}))
@@ -5559,7 +5556,7 @@ def test_empty_hook_document_still_settles_antigravity_reserved_container(tmp_pa
         KNOWN_TARGETS["antigravity"], _make_package_info(pkg_dir, "empty-hooks"), project
     )
 
-    assert json.loads(hooks_json.read_text()) == {}
+    assert hooks_json.read_bytes() == before
 
 
 def test_empty_hook_document_still_removes_a_stale_sidecar(tmp_path):

@@ -185,26 +185,16 @@ def clean_source_entries(
 def empty_hook_write_suppressed(
     hooks_integrated: int,
     owned_before: OwnedHooks,
-    disk_config: dict[str, Any] | None,
-    container: str,
     sidecar_present: bool,
 ) -> bool:
     """Whether a merge contributed and owned nothing, so its config write must be skipped (#7190).
 
     A package whose hook files contribute zero entries for a target must leave that
-    target's settings file alone instead of materializing an empty hooks container.
-    Antigravity's reserved container that is already on disk in an empty shape, and a
-    stale ownership sidecar, keep the old settle/cleanup write path (#5551).
+    target's settings file alone instead of materializing or rewriting an empty hooks
+    container; an existing reserved empty container is left byte-identical too. A stale
+    ownership sidecar keeps the old cleanup write path (#5551).
     """
-    if hooks_integrated or owned_before[0] or sidecar_present:
-        return False
-    if disk_config is not None:
-        reserves = disk_config.get(container)
-        if isinstance(reserves, dict) and (
-            not reserves or any(entries == [] for entries in reserves.values())
-        ):
-            return False
-    return True
+    return not (hooks_integrated or owned_before[0] or sidecar_present)
 
 
 def suppressed_hook_result(

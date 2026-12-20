@@ -1561,9 +1561,7 @@ class HookIntegrator(BaseIntegrator):
         )  # fmt: skip
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
-        if empty_hook_write_suppressed(
-            hooks_integrated, owned_before, disk_config, container, sidecar_path.exists()
-        ):
+        if empty_hook_write_suppressed(hooks_integrated, owned_before, sidecar_path.exists()):
             return suppressed_hook_result(target_paths, scripts_copied, scripts_adopted)
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
