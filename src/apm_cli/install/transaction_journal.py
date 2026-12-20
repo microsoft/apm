@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -95,6 +95,32 @@ def restore_unrecorded_deploy(journal: DeployJournal, workspace: Path, seam) -> 
     _put_back(journal)
     # Copies kept after a partial restore stay for the user: settling never removes them.
     journal.store = None
+
+
+def bind_bundle_journal(
+    journal: DeployJournal, settle: Callable[[], None], *, abandoned: bool = False
+) -> None:
+    """Settle a local-bundle install's deploy journal with its lockfile (#5046, #7262).
+
+    An *abandoned* install (an interrupt or a check refusal, which commit nothing)
+    puts every journaled write back now, as the install transaction's rollback
+    does, so one rerun is a clean install. A staged lockfile that never reaches
+    disk puts them back too; one that commits settles the journal.
+    """
+    from apm_cli.deps import lockfile_write_authority as authority
+
+    def put_back_once() -> None:
+        # A journal put back or settled already (#7229's restore of a raising deploy
+        # discards its store) has nothing left to restore: never restore it twice.
+        if journal.store is not None:
+            _put_back(journal)
+
+    if abandoned:
+        put_back_once()
+        return
+    authority.unless_lockfile_commits(put_back_once)
+    authority.before_lockfile_write(journal._note_intent)
+    authority.after_lockfile_commit(settle, first=True)
 
 
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
