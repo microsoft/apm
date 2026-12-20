@@ -46,6 +46,19 @@ def relocated_stand_ins(
     return stand_ins
 
 
+def seed_hook_file(src: str, dst: str) -> str:
+    """Seed one deployed hooks file into the preview scratch.
+
+    A file APM may not read is seeded empty: it still exists, so the scratch
+    install finds a user file there and keeps it, as the install does.
+    """
+    try:
+        return shutil.copy2(src, dst)  # sealed-source-exempt: deployed hook file
+    except PermissionError:
+        Path(dst).touch()
+        return dst
+
+
 def seed_stand_ins(scratch: Path, stand_ins: dict[str, tuple[str, Any]], seedable) -> None:
     """Copy into each stand-in only what the hook writers read: hooks/ and the named configs.
 
@@ -69,6 +82,7 @@ def seed_stand_ins(scratch: Path, stand_ins: dict[str, tuple[str, Any]], seedabl
                 ignore=lambda folder, names: [
                     name for name in names if not seedable(Path(folder) / name)
                 ],
+                copy_function=seed_hook_file,
             )
         for rel in named:
             path = PurePosixPath(rel)
