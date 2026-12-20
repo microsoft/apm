@@ -1673,7 +1673,7 @@ def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
     assert descriptors, sorted(hooks_dir.iterdir())
     (consumer / ".kiro" / "apm-hooks.json").unlink()
 
-    result = world.apm(consumer, "uninstall", str(bundle), expect=None)
+    result = world.apm(consumer, "uninstall", "hookpkg", expect=None)
     text = output(result)
 
     assert "Traceback" not in text, text
@@ -1698,7 +1698,7 @@ def test_uninstall_bundle_keeps_kiro_scripts_beside_an_unreadable_hook_file(
     assert kiro_scripts, _claims(world, consumer)
     write(consumer / ".kiro" / "hooks" / "stray.json", "{not json\n")
 
-    text = output(world.apm(consumer, "uninstall", str(bundle), expect=1))
+    text = output(world.apm(consumer, "uninstall", "hookpkg", expect=1))
 
     assert ".kiro/hooks/stray.json" in text, text
     assert "Removed hooks from local bundle 'hookpkg'" not in text, text
