@@ -569,7 +569,10 @@ apm install ./my-bundle.zip --as custom-name
 apm install ./my-bundle --target opencode
 ```
 
-Bundle files are copied into each target's layout, except agents for Codex:
+For a Claude target, a bundle made by `apm pack --format claude-plugin` (without
+`--as`) installs as a declared dependency and a native plugin instead; see
+[Install local paths and bundles](../../../consumer/install-packages/#install-local-paths-and-bundles).
+Otherwise bundle files are copied into each target's layout, except agents for Codex:
 those are rendered to TOML in `.codex/agents/` (with `-g`, `~/.codex/agents/`
 or `$CODEX_HOME/agents/`), and the lockfile records the rendered hash. An agent
 without a description gets one from its leading Markdown heading, else its

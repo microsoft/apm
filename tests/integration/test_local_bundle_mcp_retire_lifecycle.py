@@ -3,6 +3,9 @@
 A reinstall of the bundle whose MCP servers are no longer approved, are
 denied, or are no longer shipped must remove the servers the bundle wired
 earlier and clear their ``bundle:<owner>`` lock provenance.
+
+D6 = B (#7186): Claude targets take the native route; the loose route's contract is
+proven on Copilot, whose CLI reads the same project .mcp.json.
 """
 
 from __future__ import annotations
@@ -88,7 +91,7 @@ def test_bundle_mcp_retires_on_revoke_deny_and_repack(
     out = tmp_path / "out"
     bundle = _pack(world, producer, out, "1.0.0", mcp=True)
     key = _approval_key(bundle)
-    consumer = world.consumer("bundle-consumer", targets=("claude",))
+    consumer = world.consumer("bundle-consumer", targets=("copilot",))
     approved = {"allow": {key: {"mcp": True}}}
 
     _set_executables(consumer, approved)

@@ -1667,9 +1667,12 @@ def _is_native_plugin(package_type: str | None, package_dir: Path) -> bool:
         return True
     if (package_dir / ".codex-plugin" / "plugin.json").is_file():
         return True
+    from ..claude_plugins.admission import claude_manifest_path
+
+    # The manifest the install's admission parked by, packed root plugin.json included.
     return (
         package_type in (None, "marketplace_plugin")
-        and (package_dir / ".claude-plugin" / "plugin.json").is_file()
+        and claude_manifest_path(package_dir) is not None
     )
 
 

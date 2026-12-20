@@ -98,6 +98,7 @@ _RECONSTRUCTED_LOCK_FIELDS = {
     "target_subset",
     "subset_pairings",
     "replacement",
+    "discovered_via",
 }
 
 _REFERENCE_TO_LOCK_FIELD = {
@@ -195,6 +196,7 @@ def test_reconstruction_declares_and_preserves_every_consumed_lock_field() -> No
         allow_insecure=True,
         skill_subset=["beta", "alpha"],
         target_subset=["copilot"],
+        discovered_via="consume-market",
     )
 
     reconstructed = dependency.to_dependency_ref()
@@ -217,6 +219,8 @@ def test_reconstruction_declares_and_preserves_every_consumed_lock_field() -> No
     assert reconstructed.allow_insecure is dependency.allow_insecure
     assert reconstructed.skill_subset == ["alpha", "beta"]
     assert reconstructed.target_subset == ["copilot"]
+    # A marketplace-resolved local row is never read as the user's own local source.
+    assert reconstructed.marketplace_resolved is True
 
 
 def test_ado_coordinates_are_derived_after_generic_lock_round_trip() -> None:

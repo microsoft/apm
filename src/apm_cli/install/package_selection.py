@@ -218,8 +218,11 @@ def previous_selected_subtree_keys(
     dropped with its unreached descendants unless the complete graph still
     reaches it through another package, then rescued.
     """
+    from apm_cli.install.bundle_route import superseded_bundle_keys
     from apm_cli.install.orphans import OrphanOperation, decide_orphan_removal
 
+    # A local bundle's earlier path that this command's new path replaces retires too.
+    retired = (*retired, *superseded_bundle_keys())
     retired_roots = frozenset(key for key in retired if key in lockfile.dependencies)
     # The orphan owner decides the retired roots with their descendants, so its
     # replacement veto keeps a root whose descendant it keeps (#5676 review).

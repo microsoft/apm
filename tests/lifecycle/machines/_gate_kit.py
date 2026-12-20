@@ -623,14 +623,18 @@ class GateMachine(RuleBasedStateMachine):
         self.converged = False
         path = str(self.world.packages[surface])
         if verdict == "revoke":
+            dropped: list[str] = []
 
             def revoke(block: dict) -> None:
                 for store in ("allow", "deny"):
                     entries = block.get(store) or {}
                     for key in [k for k in entries if k == path or k.startswith(path + "#")]:
                         del entries[key]
+                        dropped.append(key)
 
             self._edit("revoke", (surface,), lambda: self.world.edit_store(revoke), tightening=True)
+            # A modelled decision must be found and removed, never a silent no-op.
+            assert dropped or surface not in self.store_state, (surface, self.store_state)
             self.store_state.pop(surface, None)
             return None
         user = ("--user",) if self.scope == "user" else ()

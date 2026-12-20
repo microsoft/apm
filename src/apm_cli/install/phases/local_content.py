@@ -173,8 +173,10 @@ def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
     *framed* is the lock row's stream (``content_hash_framed``).
     """
     from apm_cli.config import get_apm_temp_dir
+    from apm_cli.install.local_archive_source import local_source_root
     from apm_cli.utils.content_hash import compute_package_hash
 
+    source = local_source_root(source)
     with tempfile.TemporaryDirectory(prefix="apm-local-snapshot-", dir=get_apm_temp_dir()) as stage:
         snapshot = Path(stage) / "package"
         if source.is_dir():
@@ -277,6 +279,13 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
                 f"Local single-file dependency is a symlink: {dep_ref.local_path}. "
                 "Select a real file or use a directory package with in-package symlinks."
             )
+        from apm_cli.install.local_archive_source import extracted_archive_root, is_local_archive
+
+        if is_local_archive(local):  # an `apm pack` bundle archive (#6823)
+            try:
+                return LocalPackageSource(extracted_archive_root(local))
+            except ValueError as exc:
+                raise LocalPackageError(str(exc)) from exc
         try:
             subdirectory = virtual_file_subdirectory(selected.name)
         except ValueError as exc:
