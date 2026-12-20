@@ -49,11 +49,24 @@ def _checked(root: Path, path: Path) -> Path:
     return path
 
 
-def refuse_linked_plugins_root(deploy_root: Path) -> None:
-    """Refuse, before any write, the plugins folder a native install would change
-    when it is reached through a link: the check :func:`_checked` runs at the write."""
+def refuse_linked_native_state(deploy_root: Path, *, user_scope: bool) -> None:
+    """Refuse, before any write, the native state a Claude install would change when it is
+    reached through a link: the plugins folder (the check :func:`_checked` runs at the
+    write) and, at project scope, Claude's project settings, which the loose hook layer
+    never reads through a link. A user's settings linked into dotfiles is written through.
+    """
     root = plugins_root(deploy_root)
     _checked(root, root / CATALOG_RELATIVE)
+    if user_scope:
+        return
+    from .scopes import CLAUDE, settings_path
+
+    project = Path(deploy_root).absolute()
+    settings = settings_path(CLAUDE, user_scope=False, project_root=project)
+    if has_symlink_component(project, settings):
+        raise NativeLayoutError(
+            f"Refusing to change native plugin state through a symlink: {settings}"
+        )
 
 
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:

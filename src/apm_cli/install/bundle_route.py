@@ -223,7 +223,7 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
         return
     bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]
     if bundles:
-        _refuse_linked_plugins_root(scope)
+        _refuse_linked_native_state(scope)
     global_ = is_user_scope(scope)
     for path in bundles:
         info = _declared_bundle(path)
@@ -238,16 +238,16 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
                 shutil.rmtree(info.temp_dir, ignore_errors=True)
 
 
-def _refuse_linked_plugins_root(scope: Any) -> None:
-    """A native install refuses a linked plugins folder before any lock, .gitignore or
+def _refuse_linked_native_state(scope: Any) -> None:
+    """A native install refuses linked native state before any lock, .gitignore or
     primitive write (I7), with the declaration's own refusal (native_plugins/layout)."""
     import click
 
-    from ..core.scope import get_deploy_root
-    from ..native_plugins.layout import NativeLayoutError, refuse_linked_plugins_root
+    from ..core.scope import get_deploy_root, is_user_scope
+    from ..native_plugins.layout import NativeLayoutError, refuse_linked_native_state
 
     try:
-        refuse_linked_plugins_root(get_deploy_root(scope))
+        refuse_linked_native_state(get_deploy_root(scope), user_scope=is_user_scope(scope))
     except NativeLayoutError as exc:
         raise click.ClickException(f"Native plugin declaration failed: {exc}") from exc
 

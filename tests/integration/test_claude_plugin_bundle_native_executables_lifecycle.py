@@ -272,6 +272,44 @@ def test_native_registration_touches_nothing_outside_its_plugin_copy_and_setting
     assert all(stat.S_ISFIFO(sentinel.lstat().st_mode) for sentinel in sentinels)
 
 
+@pytest.mark.parametrize("where", ["under-home", "outside-home"])
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_linked_claude_settings_file_is_refused_in_a_project_and_followed_for_a_user(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, where: str
+) -> None:
+    """I7 (#7186): a project's .claude/settings.json reached through a link is refused
+    before any write, naming the link once (never as unreadable settings); a user's
+    ~/.claude/settings.json linked into dotfiles is written through, keeping its keys."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = scope.world.pack()[0]
+    scope.manifest.write_text("name: c\nversion: 1.0.0\ntargets: [claude]\n", "utf-8")
+    dotfiles = scope.world.home / "dotfiles" if where == "under-home" else tmp_path / "dotfiles"
+    dotfiles.mkdir(parents=True)
+    real = dotfiles / "settings.json"
+    real.write_text('{"theme": "dark"}\n', "utf-8")
+    link = scope.root / ".claude" / "settings.json"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real)
+    before = _regular_files(scope.root, scope.world.home, dotfiles)
+
+    result = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+
+    said = " ".join((result.stdout + result.stderr).split())
+    assert link.is_symlink() and os.readlink(link) == str(real), said
+    if not scope.user:
+        assert result.returncode == 1, _evidence(result)
+        refusal = f"Refusing to change native plugin state through a symlink: {link}"
+        assert said.count(refusal) == 1, said
+        assert "unreadable" not in said, said
+        assert _regular_files(scope.root, scope.world.home, dotfiles) == before, said
+        return
+    assert result.returncode == 0, _evidence(result)
+    written = json.loads(real.read_text(encoding="utf-8"))
+    assert written["theme"] == "dark", written
+    assert any(key.startswith("rh-pack@") for key in written["enabledPlugins"]), written
+    assert str(real) in said or "~/dotfiles/settings.json" in said, said
+
+
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_linked_native_plugins_folder_is_refused_before_anything_is_written(
     tmp_path: Path, apm_binary_path: Path, scope_name: str
