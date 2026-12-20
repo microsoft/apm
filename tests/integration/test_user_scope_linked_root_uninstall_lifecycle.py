@@ -31,7 +31,7 @@ pytestmark = [
     pytest.mark.promise("P-INV-I1", "P-INV-I7", "P-INV-I8", "P-LAW-outcome.status_matches_state"),
 ]
 
-_VARIABLE = {"claude": "CLAUDE_CONFIG_DIR", "copilot": "COPILOT_HOME"}
+_VARIABLE = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "copilot": "COPILOT_HOME"}
 _NAME = "nb-hooked"
 
 
