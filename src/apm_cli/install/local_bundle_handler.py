@@ -836,40 +836,43 @@ def _wire_legacy_bundle_mcp_servers(
         return 0
 
     target_names = [t.name for t in targets]
-    if owner is None:
-        from apm_cli.integration.mcp_integrator import MCPIntegrator
+    from apm_cli.install.mcp.write_receipts import journaled_mcp_names
+    from apm_cli.models.dependency.mcp import warn_pack_redacted
 
-        count = MCPIntegrator.install(
-            deps,
-            verbose=verbose,
-            apm_config={"targets": target_names, "scripts": {}},
-            project_root=project_root,
-            user_scope=user_scope,
-            explicit_target=target_names,
-            logger=logger,
-            fail_on_write_error=True,
-        )
-    else:
-        from apm_cli.deps.lockfile import get_lockfile_path
-        from apm_cli.install.mcp.integration import run_owned_mcp_integration
+    try:
+        if owner is None:
+            from apm_cli.integration.mcp_integrator import MCPIntegrator
 
-        count = run_owned_mcp_integration(
-            dependencies=deps,
-            owner=owner,
-            lock_path=get_lockfile_path(_bundle_lock_root(user_scope)),
-            target_runtimes=target_names,
-            verbose=verbose,
-            project_root=project_root,
-            user_scope=user_scope,
-            logger=logger,
-        )
+            count = MCPIntegrator.install(
+                deps,
+                verbose=verbose,
+                apm_config={"targets": target_names, "scripts": {}},
+                project_root=project_root,
+                user_scope=user_scope,
+                explicit_target=target_names,
+                logger=logger,
+                fail_on_write_error=True,
+            )
+        else:
+            from apm_cli.deps.lockfile import get_lockfile_path
+            from apm_cli.install.mcp.integration import run_owned_mcp_integration
+
+            count = run_owned_mcp_integration(
+                dependencies=deps,
+                owner=owner,
+                lock_path=get_lockfile_path(_bundle_lock_root(user_scope)),
+                target_runtimes=target_names,
+                verbose=verbose,
+                project_root=project_root,
+                user_scope=user_scope,
+                logger=logger,
+            )
+    finally:
+        # Only servers this run wrote: never a skipped or unchanged one (#7335), and
+        # also when a later write failed after earlier ones landed (#7356).
+        warn_pack_redacted([d for d in deps if d.name in journaled_mcp_names()], logger)
 
     if count:
-        from apm_cli.install.mcp.write_receipts import journaled_mcp_names
-        from apm_cli.models.dependency.mcp import warn_pack_redacted
-
-        # Only servers this run wrote: never a skipped or unchanged one (#7335).
-        warn_pack_redacted([d for d in deps if d.name in journaled_mcp_names()], logger)
         joined = ", ".join(target_names)
         logger.success(f"Wired {count} MCP server(s) from bundle .mcp.json (target(s): {joined})")
     elif deps:  # none applied (all gated out or already configured): a paper trail
