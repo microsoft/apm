@@ -395,3 +395,108 @@ def test_a_broken_claude_hooks_link_never_blocks_another_bundle(
     assert f"Refusing to remove through the link {link} -> hooks" in " ".join(
         (refused.stdout + refused.stderr).split()
     )
+
+
+# --- review folds on #7326 (traced against pgm-t3/7285 6548fcfb) ------------------------
+
+
+def _command_only_claude_bundle(world: ReplayWorld, name: str) -> Path:
+    """A claude-plugin bundle whose one hook runs a bare command: no script, no hooks folder."""
+    source = world.isolated.package_root / name
+    write(source / ".apm" / "skills" / "s" / "SKILL.md", "---\nname: s\ndescription: d\n---\nS.\n")
+    hook = {"type": "command", "command": "echo guard"}
+    write(
+        source / ".apm" / "hooks" / "guard.json",
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}) + "\n",
+    )
+    write(
+        source / "apm.yml",
+        f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    world.apm("install", "--no-policy", cwd=source)
+    world.apm("pack", "--format", "claude-plugin", "-o", "dist", cwd=source)
+    return source / "dist" / f"{name}-1.0.0"
+
+
+def test_uninstall_g_of_a_bundle_named_twice_removes_it_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The same bundle path given twice selects one bundle: the same result as once."""
+    world, bundle = _world(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    (home / ".copilot").mkdir()
+    world.apm("install", "-g", str(bundle), cwd=home)
+
+    removed = world.apm("uninstall", "-g", str(bundle), str(bundle), cwd=home, expect=None)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert said.count(_REMOVED) == 1, said
+    assert "cannot be uninstalled with other packages" not in said, said
+    lock = (world.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "nb-hooked" not in lock, lock
+
+
+def test_uninstall_g_of_a_command_only_bundle_ignores_a_broken_hooks_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A Claude bundle whose hooks only run commands never writes through ~/.claude/hooks:
+    a dangling link there does not stop its uninstall, and the link is left alone."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    (home / ".claude").mkdir()
+    bundle = _command_only_claude_bundle(world, "nb-cmd")
+    world.apm("install", "-g", "--target", "claude", str(bundle), cwd=home)
+    settings = home / ".claude" / "settings.json"
+    assert "echo guard" in settings.read_text(encoding="utf-8")
+    link = home / ".claude" / "hooks"
+    os.symlink(home / "dotfiles" / "gone", link)
+
+    removed = world.apm("uninstall", "-g", "nb-cmd", cwd=home, expect=None)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert "Refusing to remove through the link" not in said, said
+    assert "Removed hooks from local bundle 'nb-cmd'" in said, said
+    assert not settings.exists() or "echo guard" not in settings.read_text(encoding="utf-8")
+    assert link.is_symlink() and os.readlink(link) == str(home / "dotfiles" / "gone")
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="chmod 000 binds non-root")
+def test_uninstall_g_never_reports_success_with_hooks_left_behind_an_unsearchable_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A bundle with Claude and Copilot hooks, ~/.claude unsearchable: the uninstall
+    refuses before any change and names the root, never "Removed" with Claude's hooks
+    still in place (I7); the lock still matches disk (I1)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude", "copilot"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    claude = home / ".claude"
+    claude.mkdir()
+    (home / ".copilot").mkdir()
+    bundle = _claude_plugin_bundle(world, "nb-two")
+    world.apm("install", "-g", "--target", "claude,copilot", str(bundle), cwd=home)
+    assert "start.sh" in (claude / "settings.json").read_text(encoding="utf-8")
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    before = _state(home)
+    claude.chmod(0)
+    try:
+        refused = world.apm("uninstall", "-g", "nb-two", cwd=home, expect=None)
+    finally:
+        claude.chmod(0o755)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, said
+    assert "Removed hooks from local bundle 'nb-two'" not in said, said
+    assert str(claude) in said and "No APM writes were made." in said, said
+    assert _state(home) == before
+    assert "nb-two" in lock.read_text(encoding="utf-8")
