@@ -451,14 +451,21 @@ def _preview_hook_claims(
                 if reached is not None and not _under_roots(record, reached):
                     continue  # unreached under HOME
                 live = project_root / real
-                if (
-                    reached is not None
-                    and HookIntegrator.collision_verdict(live, real, managed_files, force)
-                    == "refuse"
-                ):
+                verdict = (
+                    HookIntegrator.collision_verdict(live, real, managed_files, force)
+                    if reached is not None
+                    else "write"
+                )
+                if verdict == "refuse":
                     # A link is never seeded: the collision owner refuses it here, as in
                     # the install, with the same error and remedy.
                     HookIntegrator.check_collision(live, real, managed_files, force)
+                if (
+                    verdict == "skip"
+                    and live.is_file()
+                    and live.read_bytes() != Path(target_path).read_bytes()
+                ):
+                    continue  # a differing unseeded user file: the install keeps it
                 record = real
                 if record not in result.script_hashes:
                     result.scripts.append(record)

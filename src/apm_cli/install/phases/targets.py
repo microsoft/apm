@@ -175,8 +175,10 @@ def deploy_with_selected_roots(
     """
     from ..transaction_journal import deploy_put_back_on_failure
 
-    created = [] if dry_run else _create_target_dirs(targets, project_root, explicit, logger)
+    created: list[Path] = []
     try:
+        if not dry_run:  # each root is recorded as it is made, so a partial run rolls back
+            _create_target_dirs(targets, project_root, explicit, logger, created=created)
         return deploy_put_back_on_failure()(deploy)(
             dry_run=dry_run, logger=logger, create_config=create_config
         )

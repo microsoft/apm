@@ -357,3 +357,31 @@ def test_a_dry_run_reports_the_refusal_the_install_reports_for_a_linked_hook_fil
     _apm(world, "install", "-g", str(bundle), expect=0)
     apm_state = _apm_state(world)
     assert not {c for c in _changed(converged, _state(world)) if not _under(c, apm_state)}
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+def test_a_user_file_behind_a_linked_hooks_folder_is_planned_as_the_install_keeps_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A differing script the user keeps under a linked hooks/ folder is not listed as a write."""
+    world, bundle = _world(tmp_path, apm_binary_path, "codex")
+    profile = world.isolated.root / "codex-profile"
+    profile.mkdir()
+    world.env["CODEX_HOME"] = str(profile)
+    kept = world.isolated.root / "dotfiles" / "codex-hooks"
+    mine = write(kept / "hookpkg" / "hooks" / "scripts" / "x.sh", "#!/bin/sh\necho mine\n")
+    try:
+        os.symlink(kept, profile / "hooks")
+    except OSError:
+        pytest.skip("this platform does not create links here")
+    before = _state(world)
+
+    planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=None)
+    assert _state(world) == before, evidence(planned)
+    installed = _apm(world, "install", "-g", str(bundle), expect=None)
+
+    assert planned.returncode == installed.returncode, evidence(installed)
+    assert mine.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    if installed.returncode == 0:
+        script = profile / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
+        assert script not in _listed(planned.stdout), evidence(planned)
