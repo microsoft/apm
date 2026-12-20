@@ -187,16 +187,27 @@ def test_uninstall_g_never_says_removed_for_a_script_the_user_edited(
         p for top in (real, home / "dotfiles") if top.is_dir() for p in top.rglob("start.sh")
     ]
     script.write_text("#!/bin/sh\necho mine\n")
+    before_dry = _snapshot(home, real)
     dry = world.apm("uninstall", "-g", "--dry-run", _NAME, expect=None)
+    assert _snapshot(home, real) == before_dry  # the dry run writes nothing
 
     result = world.apm("uninstall", "-g", _NAME, expect=None)
 
     said = " ".join((result.stdout + result.stderr).split())
-    # The dry run says what the real run does: no removal claimed for what it keeps.
-    assert "Would remove hooks from local bundle" not in dry.stdout + dry.stderr, said
-    assert dry.returncode == result.returncode, (dry.stdout + dry.stderr, said)
     assert script.read_text() == "#!/bin/sh\necho mine\n", said
     assert f"Removed hooks from local bundle '{_NAME}'" not in said, said
+    # The dry run says what the real run does (uninstall.md: "--dry-run reports the same
+    # refusal"): no removal claimed, the same kept line and exit code.
+    previewed = " ".join((dry.stdout + dry.stderr).split())
+    assert "Would remove hooks from local bundle" not in previewed, previewed
+    kept = [line for line in said.split("[x] ") if "could not all be removed" in line]
+    assert kept and all(line.strip() in previewed for line in kept), (previewed, said)
+    assert dry.returncode == result.returncode == 1, (previewed, said)
+
+    # The printed remedy: remove the edited file, then retry. It converges.
+    script.unlink()
+    world.apm("uninstall", "-g", _NAME)
+    assert _bundle_traces(home, root) == []
 
 
 def test_a_harness_outside_the_relocatable_three_uninstalls_as_before(

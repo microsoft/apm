@@ -503,8 +503,15 @@ def uninstall_local_bundles(
         sys.exit(1)
     if dry_run:
         # A user-edited script keeps the bundle's hooks (R94b): said as the real run says it.
-        held = [slug for slug in slugs if slug in deployed and _held(bundle_scope, slug)]
-        for slug in held:
+        held = {
+            slug: kept for slug in slugs if slug in deployed and (kept := _held(bundle_scope, slug))
+        }
+        from ...install.local_bundle_hook_scripts import note_kept_script
+        from ...install.local_bundle_hook_trust import _relative_value
+
+        for slug, kept in held.items():
+            for value, why in sorted(kept.items()):
+                note_kept_script(_relative_value(value, root), slug, logger, None, why)
             _report_kept_hooks(logger, slug, ", ".join(deployed[slug]))
         for slug in (s for s in slugs if s not in held):
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")

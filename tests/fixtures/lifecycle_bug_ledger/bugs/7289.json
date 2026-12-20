@@ -28,5 +28,5 @@
     "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_harness_outside_the_relocatable_three_uninstalls_as_before"
   ],
   "why_missed": "The relocated-root cells (#7229, #7251) used a plain absolute root and the link cells (#5578, D9-7276) a default root or a hooks-only bundle; no cell combined a relocated root with a user link and a bundle shipping scripts/.",
-  "negative_control": "mutation: hook_cleanup_root ignores _users_link_to -> [symroot-*] red (uninstall exits 1, 'could not all be removed'); mutation: script_row_slug drops its resolved fallback -> [linkhooks-*] red (scripts/.../start.sh and its lock rows stay)"
+  "negative_control": "mutation: hook_cleanup_root ignores _users_link_to -> [symroot-*] red (uninstall exits 1, 'could not all be removed'); mutation: script_row_slug drops its resolved fallback -> [linkhooks-*] red (scripts/.../start.sh and its lock rows stay); mutation: the uninstall dry-run branch skips _held -> test_uninstall_g_never_says_removed_for_a_script_the_user_edited[*] red (the dry run claims 'Would remove hooks' and exits 0 while the real run keeps the script and exits 1)"
 }
