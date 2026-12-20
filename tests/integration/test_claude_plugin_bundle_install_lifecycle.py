@@ -280,6 +280,9 @@ def test_the_declared_route_writes_or_names_a_root_mcp_json_server(
         assert "pack-mcp" in json.loads(plugin_mcp.read_text(encoding="utf-8"))["mcpServers"]
         assert "Parked native plugin" not in said, _evidence(result)
     else:  # loose: written to the project config, variable rewritten
+        # The skills: ["*"] spec took the loose route: nothing registered or copied.
+        assert _enabled(root / ".claude" / "settings.json") == [], _evidence(result)
+        assert not (root / ".agents" / "plugins").exists(), _evidence(result)
         servers = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         assert "pack-mcp" in servers, _evidence(result)
         assert _VARIABLE not in json.dumps(servers["pack-mcp"]), servers
