@@ -208,19 +208,19 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     from ..core.scope import is_user_scope
 
     base = getattr(apm_package, "package_path", None)
-    if base is None or not _reaches_claude(scope, apm_package, cli_target):
+    if base is None:
         return
     from .bundle_trust_keys import declared_bundle_shape
 
-    bundles = [
-        path.resolve()
-        for path in (
-            _declared_path(base, dependency.local_path)
-            for dependency in apm_package.get_apm_dependencies()
-            if getattr(dependency, "is_local", False) and dependency.local_path
-        )
-        if declared_bundle_shape(path)
+    declared = [
+        _declared_path(base, dependency.local_path)
+        for dependency in apm_package.get_apm_dependencies()
+        if getattr(dependency, "is_local", False) and dependency.local_path
     ]
+    # No local dependency, no Claude: nothing to probe, no target resolution either.
+    if not declared or not _reaches_claude(scope, apm_package, cli_target):
+        return
+    bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]
     global_ = is_user_scope(scope)
     for path in bundles:
         info = _declared_bundle(path)
