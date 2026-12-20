@@ -1,10 +1,10 @@
 {
   "issue": 7349,
-  "pr": null,
+  "pr": 7384,
   "fixed_in": "Unreleased",
   "summary": "For a package holding a nested package, a changed copy under a lock written before 1.0.1 was refused with 'run apm cache clean --yes, then retry', which never converged: the outer package was fetched again and checked before the nested one was materialized. The printed recovery for such a package is now to remove its folder under apm_modules and run apm install, which fetches both again.",
   "failure_modes": [
-    "remediation",
+    "cache",
     "outcome"
   ],
   "properties": [

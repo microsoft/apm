@@ -1,10 +1,11 @@
 {
   "issue": 7330,
-  "pr": null,
+  "pr": 7384,
   "fixed_in": "Unreleased",
   "summary": "A remote package declaring a dependency on its own subfolder (`- path: ./plugins/sub`) materializes that package inside its own directory; the nested package's .apm-pin and APM-written files then changed the outer package's content hash, so audit --ci reported drift and every later install -g failed with 'Content hash mismatch'. The outer hash now leaves out the whole directory of each nested row the lockfile records (that row's own hash covers it), at record and verify time, in the copy-proof owner too; locks written before the fix still verify and are re-recorded once.",
   "failure_modes": [
-    "integrity",
+    "cache",
+    "idempotency",
     "outcome"
   ],
   "properties": [
