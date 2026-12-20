@@ -330,7 +330,9 @@ def test_a_target_the_user_did_not_select_gets_no_root(
 
 
 def _project_mcp_root_targets() -> list[str]:
-    """Targets whose project MCP config sits directly in their own root folder."""
+    """Targets whose project MCP config sits in their own root folder, or at the project
+    root for a target whose root the install must create (OpenCode writes only once
+    .opencode/ exists, #7319)."""
     from apm_cli.factory import ClientFactory
 
     names = []
@@ -341,7 +343,8 @@ def _project_mcp_root_targets() -> list[str]:
             folder = Path(client.peek_config_path()).parent
         except (ValueError, OSError, TypeError):
             continue
-        if folder == project / profile.root_dir and profile.root_dir != ".agents":
+        in_root = folder == project / profile.root_dir and profile.root_dir != ".agents"
+        if in_root or (folder == project and not profile.auto_create):
             names.append(name)
     return sorted(names)
 
