@@ -425,37 +425,24 @@ def without_personal(project_root: Path, files: dict) -> dict:
     return {rel: path for rel, path in files.items() if rel not in personal} if personal else files
 
 
-def _bin_tails(paths) -> set[str]:
-    """``bin/<rest>`` for each path with a ``bin`` folder, from its last one."""
-    tails = set()
-    for path in paths:
-        parts = str(path).replace("\\", "/").split("/")
-        if "bin" in parts[:-1]:
-            last = len(parts) - 1 - parts[::-1].index("bin")
-            tails.add("/".join(parts[last:]))
-    return tails
-
-
 def recorded_bin_posture(lock_dep, install_path: Path) -> bool | None:
     """The bin/ posture the lock records for *lock_dep*: ``True`` when it records them.
 
     An install deploys a package's ``bin/`` files only when its run trusts
     them (``--trust-bin``), and the lock then records them as deployed. The
-    replay takes that posture from the lock, so those files are replayed, and
-    still compared with the package source, rather than reported as orphaned
+    replay takes that posture from the lock row, so those files are replayed
+    from the package source and compared, rather than reported as orphaned
     (#7286). ``None`` leaves the run's default posture, as before.
+
+    Cost: one pass over the row's recorded paths, no filesystem access. A row
+    naming a ``bin`` folder the install did not get from ``bin/`` only makes
+    the replay deploy more, which the diff reports, so it can never hide drift.
     """
+    del install_path  # the replay deploys from the locked source; the row decides
     if getattr(lock_dep, "local_path", None) == ".":
         return None  # the project's own content is always trusted
-    recorded = _bin_tails([*lock_dep.deployed_files, *(lock_dep.deployed_file_hashes or {})])
-    if not recorded or not Path(install_path).is_dir():
-        return None
-    root = Path(install_path)
-    source = _bin_tails(
-        path.relative_to(root).as_posix()
-        for folder in root.rglob("bin")
-        if folder.is_dir() and not folder.is_symlink()
-        for path in folder.rglob("*")
-        if path.is_file()
-    )
-    return True if recorded & source else None
+    recorded = (*lock_dep.deployed_files, *(lock_dep.deployed_file_hashes or {}))
+    for path in recorded:
+        if "bin" in str(path).replace("\\", "/").split("/")[:-1]:
+            return True
+    return None
