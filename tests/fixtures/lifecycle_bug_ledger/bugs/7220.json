@@ -1,5 +1,6 @@
 {
   "issue": 7220,
+  "pr": 7249,
   "fixed_in": "Unreleased",
   "summary": "A dependency instruction linking ../context/missing.context.md#sub/other.context.md, with no missing.context.md but a registered other.context.md, was deployed by apm install as a link to other.context.md with the fragment dropped, for every target that deploys instructions; compile then followed or inlined the wrong file. ../context/other.context.md#sub/other.context.md also lost its fragment. Install classified the whole link, so the fragment's file name reached the by-name registry lookup. UnifiedLinkResolver._is_context_link now classifies by the path part through _split_link_target, the owner compile uses since #7162; a suffixed link never takes install's by-name lookup, so the first link stays as written and the second resolves by its path and keeps its fragment, matching apm compile. Links without a suffix, including the same-name registered file rule (#7208), deploy byte-equal to main.",
   "failure_modes": [

@@ -1,5 +1,6 @@
 {
   "issue": 7211,
+  "pr": 7249,
   "fixed_in": "Unreleased",
   "summary": "A project or dependency instruction linking arch.context.md#<about 290 characters>.context.md failed apm install (exit 1, 'File name too long', Errno 63 on macOS and 36 on Linux; the transaction rolled back). Install classified a link as a context link by the whole target, fragment included, so the fragment's .context.md ending sent the link to the by-name lookup, which asked the filesystem whether a 300-character name existed. UnifiedLinkResolver._is_context_link now classifies the link by its path part through _split_link_target, the split compile uses (#7162), and a suffixed link never takes install's by-name lookup: the in-package asset pass resolves the path part and keeps the fragment, or leaves the link as written. Links without a suffix resolve as before.",
   "failure_modes": [
