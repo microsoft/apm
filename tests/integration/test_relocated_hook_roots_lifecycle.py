@@ -496,8 +496,9 @@ def test_a_native_dry_run_lists_what_the_install_writes(
 def test_a_native_dry_run_reports_the_link_refusal_the_install_reports(
     tmp_path: Path, apm_binary_path: Path, scope: str
 ) -> None:
-    """A deployed plugin file replaced by a link pointing elsewhere fails the dry run and
-    the install alike, with the same line; its remedy then converges."""
+    """A deployed plugin file replaced by a link pointing elsewhere: the install refuses
+    (rc 1, one [x] cause) and its dry run reports the same cause once as "[!] Would fail:"
+    with rc 0 (#7294's preview contract), both changing nothing; the remedy converges."""
     world, bundle, root, cwd, flags = _native_world(tmp_path, apm_binary_path, scope)
     first = _native(world, cwd, flags, bundle)
     assert first.returncode == 0, _said(first)
@@ -511,9 +512,11 @@ def test_a_native_dry_run_reports_the_link_refusal_the_install_reports(
     planned = _native(world, cwd, flags, bundle, "--dry-run")
     refused = _native(world, cwd, flags, bundle)
 
-    assert (planned.returncode, refused.returncode) == (1, 1), _said(planned) + _said(refused)
-    assert _failures(planned)[:1] == _failures(refused)[:1] != [], _said(planned)
-    assert str(script) in _said(refused), _said(refused)
+    assert (planned.returncode, refused.returncode) == (0, 1), _said(planned) + _said(refused)
+    cause = _failures(refused)[0].removeprefix("[x] ")
+    assert str(script) in cause, _said(refused)
+    assert _said(planned).count("Would fail:") == 1, _said(planned)
+    assert f"[!] Would fail: {cause}" in _said(planned), _said(planned)
     assert _native_state(world) == before
     assert elsewhere.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
     script.unlink()  # the remedy: remove the link, then retry

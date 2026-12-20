@@ -162,6 +162,34 @@ def _machine_hash(root: Path) -> str:
         raise ClaudeNativePluginError(f"Cannot fingerprint native plugin {root}: {exc}") from exc
 
 
+def preview_native_refusal(
+    *, scope: Any, deploy_root: Path | None, lockfile: Any, keys: Collection[str] | None
+) -> str | None:
+    """The refusal the install's native declaration raises on a deployed root, for a dry run.
+
+    The install fingerprints each deployed copy it converges (``deploy_plugin`` with
+    :func:`_machine_hash`); a copy holding a link or a file it cannot hash refuses
+    there. The dry run asks this same owner, for the locked plugins of *keys*, and
+    reports the same cause; ``None`` when the install would not refuse here.
+    """
+    if lockfile is None:
+        return None
+    if is_user_scope(scope):
+        deploy_root = get_deploy_root(InstallScope.USER) if deploy_root is None else deploy_root
+    if deploy_root is None:
+        return None
+    root = plugins_root(Path(deploy_root).absolute())
+    for key, own in native_ownership(lockfile).items():
+        destination = root / own.record.name
+        if (keys is not None and key not in keys) or not destination.is_dir():
+            continue
+        try:
+            _machine_hash(destination)
+        except ClaudeNativePluginError as exc:
+            return str(exc)
+    return None
+
+
 def _source_pin(locked: Any) -> str:
     revision = (
         locked.local_path
