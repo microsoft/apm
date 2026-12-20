@@ -14,6 +14,7 @@ from reloc import env_for, run, norm
 URLS = {"srv-claude": "https://claude.example.test/mcp", "srv-any": "https://any.example.test/mcp"}
 ALLOW = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
 DENY = "name: org\nversion: '1.0'\nenforcement: block\nmcp:\n  deny:\n    - srv-claude\n"
+WARN = DENY.replace("enforcement: block", "enforcement: warn")
 
 
 def producer_yml():
@@ -41,7 +42,7 @@ def one(b, scope, policy):
         home = base / "home"; (home / ".apm").mkdir(parents=True)
         st = home / ".cache/apm/last_version_check"; st.parent.mkdir(parents=True); st.touch()
         env = env_for(base, home, None, None)
-        pol = base / "org-policy.yml"; pol.write_text(DENY if policy == "deny" else ALLOW)
+        pol = base / "org-policy.yml"; pol.write_text({"deny": DENY, "warn": WARN}.get(policy, ALLOW))
         prod = base / "producer"; (prod / "skills/hi").mkdir(parents=True)
         (prod / "apm.yml").write_text(producer_yml()); (prod / "skills/hi/SKILL.md").write_text("---\nname: hi\ndescription: hi\n---\n# hi\n")
         penv = dict(env, APM_POLICY_SOURCE=str(base / "allow.yml")); (base / "allow.yml").write_text(ALLOW)
@@ -83,11 +84,14 @@ def one(b, scope, policy):
         rec.update(dry_rc=rcd, dry_unchanged=dry_unchanged, would_configure=[l.strip() for l in od.splitlines() if "Would configure MCP server" in l],
                    real_rc=rcr, real_x=[l.strip() for l in norm(orl, base).splitlines() if l.strip().startswith("[x]")][:3],
                    dry_x=[l.strip() for l in norm(od, base).splitlines() if l.strip().startswith(("[x]", "[!] Would fail"))][:3],
+                   would_blocked=[l.strip() for l in od.splitlines() if "Would be blocked by policy" in l],
                    claude=servers(claude), cursor=servers(cursor), copilot=servers(copilot))
         if policy == "deny":
             changed = sorted(k for k in set(t0) | set(t1) if t0.get(k) != t1.get(k))
             rec["changed_by_real"] = changed
-            rec["verdict"] = "PASS" if (rcr == 1 and not changed and dry_unchanged) else "FAIL"
+            no_cfg = not any("srv-claude" in l for l in rec["would_configure"])
+            blocked = any("Would be blocked by policy: srv-claude " in l + " " for l in rec["would_blocked"])
+            rec["verdict"] = "PASS" if (rcr == 1 and not changed and dry_unchanged and no_cfg and blocked) else "FAIL"
             return rec
         import yaml
         lock = yaml.safe_load(lockp.read_text()) if lockp.is_file() else {}
@@ -113,7 +117,7 @@ def main():
     dest = sys.argv[1]; res = {}
     for lab, b in (a.split("=", 1) for a in sys.argv[2:]):
         for scope in ("project", "user"):
-            for policy in ("allow", "deny"):
+            for policy in ("allow", "deny", "warn"):
                 r = one(b, scope, policy); res[f"{lab}|{scope}|{policy}"] = r
                 print(f"B7340 [{lab}] {scope} policy={policy} {r['verdict']} " + json.dumps({k: v for k, v in r.items() if k != "verdict"})[:1500], flush=True)
     Path(dest).write_text(json.dumps(res, indent=1))
