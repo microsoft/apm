@@ -405,7 +405,9 @@ class BaseIntegrator:
             # Name the link itself, absolute, and where it points: the user replaces the link.
             link = os.path.abspath(target_path)
             pointed = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
-            raise PathTraversalError(
+            from apm_cli.utils.path_security import LinkedDestinationError
+
+            raise LinkedDestinationError(
                 f"Refusing deployment through a symlinked destination: {link} -> {pointed}. "
                 "Replace the symlink with a regular file or remove it, then retry."
             )

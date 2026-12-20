@@ -340,7 +340,10 @@ def test_a_dry_run_reports_the_refusal_the_install_reports_for_a_linked_hook_fil
     assert _refusals(planned) == _refusals(installed) != [], evidence(installed)
     # One line from one owner, naming the link to replace and where it points.
     (line,) = _refusals(installed)
-    assert f": {script} -> {elsewhere}. " in line, line
+    assert line == (
+        f"[x] Refusing deployment through a symlinked destination: {script} -> {elsewhere}. "
+        "Replace the symlink with a regular file or remove it, then retry."
+    ), line
     assert _state(world) == before
     assert elsewhere.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
     # The printed remedy: remove the link, then retry.

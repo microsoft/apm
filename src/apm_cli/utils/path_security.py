@@ -1374,6 +1374,10 @@ class SymlinkedDeployError(PathTraversalError):
         self.link = link
 
 
+class LinkedDestinationError(PathTraversalError):
+    """A deploy destination is itself a link; the message names it and its target."""
+
+
 def decode_url_path_segments(
     raw_path: str,
     *,
