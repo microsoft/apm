@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
@@ -88,16 +89,21 @@ def test_packed_bundle_installs_as_bundle_not_source(
     consumer = world.consumer("bundle-consumer", targets=("claude",))
     manifest_before = (consumer / "apm.yml").read_bytes()
     world.apm(consumer, "install", str(artifact), "--no-policy")
-    assert (consumer / ".claude" / "skills" / "bs" / "SKILL.md").is_file()
-    # #3604: real pack output must still install as a bundle, never be recorded
-    # as a local source dependency in apm.yml.
-    assert (consumer / "apm.yml").read_bytes() == manifest_before
+    # #3604 with #7186: real pack output installs as the bundle, never as its source.
+    # With a Claude target it loads as a native plugin, which apm.yml declares by path.
+    assert (consumer / ".agents" / "plugins" / "bundler" / "skills" / "bs" / "SKILL.md").is_file()
+    assert not (consumer / ".claude" / "skills").exists()
+    declared = (consumer / "apm.yml").read_bytes()
+    expected = yaml.safe_load(manifest_before)
+    expected.setdefault("dependencies", {})["apm"] = [str(artifact)]
+    assert yaml.safe_load(declared) == expected, declared
     lock_text = (consumer / "apm.lock.yaml").read_text()
-    assert "bundler-1.0.3" not in re.findall(r"local_path: (.*)", lock_text)
+    assert re.findall(r"local_path: (.*)", lock_text) == [str(artifact)], lock_text
+    assert "native_plugin:" in lock_text, lock_text
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     second = world.apm(consumer, "install", str(artifact), "--no-policy")
-    assert (consumer / "apm.yml").read_bytes() == manifest_before
+    assert (consumer / "apm.yml").read_bytes() == declared
     assert "error" not in output(second).lower()
 
 
@@ -253,7 +259,8 @@ def test_multi_target_pack_ships_one_rendering_per_primitive(
     assert "different content" not in installed, installed
     rule = (claude / ".claude" / "rules" / "py.md").read_text()
     assert "paths:" in rule and "**/*.py" in rule and "applyTo" not in rule, rule
-    assert (claude / ".claude" / "agents" / "rv.md").is_file()
+    # A Claude consumer loads the bundle as a native plugin; its rule stays loose (#7186).
+    assert [p.name for p in (claude / ".agents" / "plugins").glob("*/agents/rv.md")] == ["rv.md"]
     world.apm(claude, "audit", "--ci", "--no-policy")
     settled = tree_bytes(claude)
     world.apm(claude, "install", str(bundle), "--no-policy")

@@ -1,7 +1,8 @@
 """``apm install <bundle>`` honours the consumer's ``apm.yml`` targets (#3649).
 
-A local bundle install never edits ``apm.yml``, but the manifest's declared
-targets still restrict where files land, exactly like a declarative install:
+The manifest's declared targets restrict where a local bundle's files land, exactly
+like a declarative install (with a Claude target the bundle loads as a native plugin
+and ``apm.yml`` declares it, #7186):
 ``--target`` > ``apm.yml`` targets > ``apm config target`` > auto-detect.
 The chain then proves the bundle deployment is stable for ``audit --ci``,
 re-install, ``install --frozen`` and a cold clone.
@@ -9,9 +10,11 @@ re-install, ``install --frozen`` and a cold clone.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.integration._install_audit_replay_kit import (
     NO_POLICY,
@@ -24,7 +27,11 @@ from tests.integration._install_audit_replay_kit import (
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary, pytest.mark.e2e]
 
-_DECLARED = (".claude/rules/glob.md", ".cursor/rules/glob.mdc", ".claude/skills/helper/SKILL.md")
+_DECLARED = (
+    ".claude/rules/glob.md",
+    ".cursor/rules/glob.mdc",
+    ".agents/plugins/bundler/skills/helper/SKILL.md",
+)
 _UNDECLARED_ROOTS = (".github", ".codex", ".opencode", ".gemini")
 
 
@@ -57,9 +64,22 @@ def test_bundle_install_lands_only_in_manifest_targets(
     world.apm("install", str(artifact), NO_POLICY)
     for path in _DECLARED:
         assert (project / path).is_file(), path
-    for root in _UNDECLARED_ROOTS:
+    for root in _UNDECLARED_ROOTS[1:]:
         assert not (project / root).exists(), root
-    assert (project / "apm.yml").read_bytes() == manifest
+    # Copilot also reads .claude/settings.json: its own settings keep the plugin off.
+    copilot = project / ".github" / "copilot" / "settings.json"
+    assert sorted(p.relative_to(project).as_posix() for p in (project / ".github").rglob("*")) == [
+        ".github/copilot",
+        ".github/copilot/settings.json",
+    ]
+    assert set(json.loads(copilot.read_text(encoding="utf-8"))["enabledPlugins"].values()) == {
+        False
+    }
+    assert not (project / ".claude" / "skills").exists()
+    declared = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
+    assert declared["targets"] == ["claude", "cursor"], declared
+    assert declared["dependencies"]["apm"] == [str(artifact)], declared
+    assert (project / "apm.yml").read_bytes().startswith(manifest)
     world.audit_clean()
 
     lock = lock_bytes(project)
@@ -110,7 +130,11 @@ def test_dropping_a_declared_target_after_an_explicit_target_install_is_refused(
     assert (project / ".claude/rules/glob.md").is_file()
     assert (project / ".github/agents/rev.agent.md").is_file()
 
-    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [cursor]\n")
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace("[claude, cursor]", "[cursor]"),
+        encoding="utf-8",
+    )
     lock = lock_bytes(project)
     tree = tree_digest(project)
 
