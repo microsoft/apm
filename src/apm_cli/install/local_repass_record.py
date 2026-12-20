@@ -57,6 +57,17 @@ _NOOP_SUMMARY = "No changes -- install state already up to date in "
 _ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
 
 
+def clear_user_staging(argv: list[str]) -> None:
+    """An ``apm install -g`` clears the staging files an interrupted write left in APM
+    home before any verified-state record lists it (#7223): before the record's
+    baseline, so the record judges a folder no longer changing under it."""
+    if argv[:1] == ["install"] and _GLOBAL_SCOPE.intersection(argv):
+        from apm_cli.core.scope import get_apm_home
+        from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+        discard_staging_leftovers(get_apm_home())
+
+
 def parse(argv: list[str]) -> tuple[str | None, list[str]] | None:
     """``(target, local dirs)`` of a served argv, else None."""
     if os.name != "posix" or argv[:1] != ["install"]:

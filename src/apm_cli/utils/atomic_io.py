@@ -589,9 +589,10 @@ def discard_staging_leftovers(folder: Path, *, unless: Path | None = None) -> li
         names = [name for name in os.listdir(folder) if STAGING_NAME.fullmatch(name)]
     except OSError:
         return removed
-    if not names or not _local_clock(folder):
+    from apm_cli.utils.stat_token import filesystem_is_local, stamp_of, written_at
+
+    if not names or not filesystem_is_local(folder):
         return removed
-    from apm_cli.utils.stat_token import stamp_of, written_at
 
     oldest = time.time_ns() - int(STAGING_ABANDONED_AFTER * 1_000_000_000)
     for name in names:
@@ -613,22 +614,6 @@ def _staging_shaped(info: os.stat_result) -> bool:
         attributes = getattr(info, "st_file_attributes", 0)
         return not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
     return not info.st_mode & 0o077
-
-
-def _local_clock(folder: Path) -> bool:
-    """Whether this host's clock stamps *folder*'s filesystem: a local drive on Windows."""
-    if os.name != "nt":
-        from apm_cli.utils.stat_token import clock_is_host
-
-        return clock_is_host(folder)
-    try:
-        import ctypes
-
-        root = os.path.splitdrive(os.path.abspath(folder))[0] + "\\"
-        # DRIVE_FIXED (3) or DRIVE_RAMDISK (6); network, removable and UNC are not.
-        return ctypes.windll.kernel32.GetDriveTypeW(root) in (3, 6)
-    except (AttributeError, OSError, ValueError):
-        return False
 
 
 def _discard_staging(tmp_name: str) -> None:

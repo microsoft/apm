@@ -120,7 +120,7 @@
         "src/apm_cli/install/helpers/gitattributes.py",
         "src/apm_cli/install/helpers/gitattributes_claims.py"
       ],
-      "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history", "install-deployment-stat-token-racy", "registry-delegation-deny-refusal-owner", "registry-delegation-skill-copy-collision"]
+      "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history", "install-deployment-stat-token-racy", "install-deployment-filesystem-locality", "registry-delegation-deny-refusal-owner", "registry-delegation-skill-copy-collision"]
     },
     {
       "id": "target-scoped-deployed-file-contraction",

@@ -78,6 +78,38 @@ def _arm():
             return original(*args, **kwargs)
 
         setattr(owner, name, interrupted)
+    elif kind == "callback":
+        # A real Ctrl+C whose handler runs inside a weakref callback, where Python
+        # cannot raise it ("Exception ignored in ..."), right before the call.
+        import signal
+        import weakref
+
+        module, qualname = rest.rsplit(":", 1)
+        owner = importlib.import_module(module)
+        *path, name = qualname.split(".")
+        for part in path:
+            owner = getattr(owner, part)
+        original = getattr(owner, name)
+
+        class _Box:
+            pass
+
+        def _in_callback(_ref):
+            os.kill(os.getpid(), signal.SIGINT)
+            for _ in range(100000):
+                pass
+
+        def dropped(*args, **kwargs):
+            if not _FIRED[0]:
+                _FIRED[0] = True
+                with open(os.environ["APM_TEST_INTERRUPT_LOG"], "a", encoding="ascii") as log:
+                    log.write(_SPEC + "\n")
+                box = _Box()
+                ref = weakref.ref(box, _in_callback)
+                del box
+            return original(*args, **kwargs)
+
+        setattr(owner, name, dropped)
     elif kind == "staging":
         # Right after an atomic write creates its staging file in *rest*, before
         # the write's own cleanup is armed: either staging creator.
@@ -322,22 +354,63 @@ def test_a_no_op_install_also_removes_a_staging_file_an_interrupted_write_left(
     assert tree_digest(project) == converged
 
 
-def test_a_user_scope_install_leaves_staging_shaped_files_where_main_does(
+def test_an_interrupt_python_drops_inside_a_callback_still_aborts_the_install(
     tmp_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
-    """The cleanup is the project root's only: -g touches neither APM home nor the
-    directory it runs from, as on main (a recorded -g no-op never lists APM home)."""
+    """#7235: Ctrl+C whose handler runs inside a weakref callback is not lost: the
+    install stops at its next safe point with "Aborted!", and a rerun converges."""
+    manifest = "name: proj\nversion: 1.0.0\ntargets: [copilot]\n"
+    control, package = _user_world(tmp_path / "control", apm_engine_command)
+    write(control.project / "apm.yml", manifest)
+    control.apm("install", package)
+    converged = _project_state(control.project, tmp_path / "control")
+    world, package = _user_world(tmp_path / "interrupted", apm_engine_command)
+    write(world.project / "apm.yml", manifest)
+    spec = "callback:apm_cli.install.transaction:InstallTransaction.__init__"
+    log = _interrupting(world, tmp_path, spec)
+
+    interrupted = world.apm("install", package, expect=None)
+
+    _assert_aborted(interrupted, log, spec)
+    assert "Exception ignored" not in interrupted.stderr, interrupted.stderr
+    _disarm(world)
+    world.apm("install", package)
+    assert _project_state(world.project, tmp_path / "interrupted") == converged
+
+
+@pytest.mark.parametrize("apm_home", ["default", "linked-home", "relative"])
+def test_a_user_scope_install_clears_apm_homes_staging_leftovers(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], apm_home: str
+) -> None:
+    """#7223 at user scope: a later `apm install -g` removes APM home's abandoned staging
+    file before any verified-state record reads it, however APM home is spelled; a
+    user-permission lookalike and a fresh staging file stay, and so does anything in the
+    directory it runs from."""
     world, package = _user_world(tmp_path, apm_engine_command)
-    home_apm = Path(world.env["HOME"]) / ".apm"
     cwd = world.sources / "elsewhere"
-    left = [
-        write(home_apm / "apm-atomic-h0me0001", "pending\n"),
+    cwd.mkdir(parents=True)
+    home_apm = Path(world.env["HOME"]) / ".apm"
+    if apm_home == "linked-home":
+        link = tmp_path / "home-link"
+        link.symlink_to(world.env["HOME"])
+        world.env = {**world.env, "HOME": str(link)}
+    elif apm_home == "relative":
+        world.env = {**world.env, "APM_HOME": "rel-apm-home"}
+        home_apm = cwd / "rel-apm-home"
+    stray = write(home_apm / "apm-atomic-h0me0001", "pending\n")
+    stray.chmod(0o600)
+    kept = [
+        write(home_apm / "apm-atomic-settings", "the user's settings\n"),
         write(cwd / "apm-atomic-cwd00001", "pending\n"),
     ]
-    for path in left:
-        path.chmod(0o600)
+    kept[1].chmod(0o600)
     _outlive_in_flight_writes()
+    fresh = write(home_apm / "apm-atomic-inflight", "being written\n")
+    fresh.chmod(0o600)
+    kept.append(fresh)
+    before = [path.read_text(encoding="ascii") for path in kept]
 
     world.apm("install", "-g", package, cwd=cwd)
 
-    assert [path.read_text(encoding="ascii") for path in left] == ["pending\n"] * 2
+    assert not stray.exists()
+    assert [path.read_text(encoding="ascii") for path in kept] == before

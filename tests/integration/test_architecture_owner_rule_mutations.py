@@ -3601,6 +3601,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The explicit --policy source becomes the parent and can loosen org policy.",
     ),
     MutationCase(
+        guard_id="install-deployment-filesystem-locality",
+        rule_id="install-deployment-filesystem-locality",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="    if not names or not filesystem_is_local(folder):\n",
+        new="    if not names or not ctypes.windll.kernel32.GetDriveTypeW(str(folder)):\n",
+        intent="The staging cleanup decides filesystem locality itself instead of asking stat_token.",
+    ),
+    MutationCase(
         guard_id="install-deployment-frontmatter-hooks-owner",
         rule_id="install-deployment-frontmatter-hooks-owner",
         path="src/apm_cli/install/deployable_source_plan.py",

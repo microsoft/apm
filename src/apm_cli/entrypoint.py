@@ -51,6 +51,7 @@ def _main() -> None:
     from apm_cli.install import local_repass_record, verdict_record
 
     argv = sys.argv[1:]
+    local_repass_record.clear_user_staging(argv)
     if verdict_record.replay(argv) or local_repass_record.replay(argv):
         return
     with verdict_record.recording(argv), local_repass_record.recording(argv):
