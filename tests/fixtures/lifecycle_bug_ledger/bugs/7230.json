@@ -13,8 +13,9 @@
     "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_audit_names_the_single_file_setting_after_a_single_file_compile",
     "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_a_stale_nested_agents_md_does_not_veto_a_single_file_root",
     "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_a_stale_default_compile_keeps_the_compile_remedy",
-    "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_a_policy_enforcing_distributed_keeps_the_compile_remedy"
+    "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_a_policy_enforcing_distributed_keeps_the_compile_remedy",
+    "tests/lifecycle/scenarios/test_audit_ci_remedies.py::test_compile_check_keeps_main_output_after_a_single_file_compile"
   ],
   "why_missed": "agents-md-current cells only compiled with the default strategy; printed_remedy_converges was never crossed with --single-agents, a Spec Kit constitution, a stale nested AGENTS.md or a strategy-enforcing policy, so following the remedy after a single-file compile was never executed.",
-  "negative_control": "On main edcf0b0b the single-file cells (with and without a constitution) and the stale-nested cell fail (the finding says 'Run apm compile'); on the first fix d5bb1fdb the constitution, stale-nested and enforce-distributed cells fail. The stale-default-compile and enforce-distributed cells pass on main and the fix with main's agents-md-current JSON row byte for byte."
+  "negative_control": "On main edcf0b0b the single-file cells (with and without a constitution) and the stale-nested cell fail (the finding says 'Run apm compile'); on the first fix d5bb1fdb the constitution, stale-nested and enforce-distributed cells fail. The stale-default-compile and enforce-distributed cells pass on main and the fix with main's agents-md-current JSON row byte for byte. apm compile --check resolves no policy and keeps main's stdout and stderr byte for byte (control passes on main and this fix, with and without a distributed-enforcing policy; it fails on ea5d1836, which offered the setting there)."
 }
