@@ -53,7 +53,7 @@ first failure to skip expensive I/O.
 | `hook-approval-pins` | block | `ci_checks.py` | yes |
 | `includes-consent` | advisory | `ci_checks.py` | yes (advisory; promotable by policy) |
 | `drift` | block | `_check_drift` in `ci_checks.py`, invoked from `commands/audit.py` | yes, unless `--no-drift` |
-| `agents-md-current` | block (`apm audit --ci` only) | `compilation/agents_md_check.py` | only when a team target reads `AGENTS.md`; fails when the APM-owned content (a generated file or its managed section) differs from what `apm compile` writes; a hand-written `AGENTS.md` is never judged; when the file holds a single-file compile (`apm compile --single-agents`), the finding names `compilation: {strategy: single-file}` in `apm.yml` instead of `apm compile`; cost: one dry-run compile, two when it fails |
+| `agents-md-current` | block (`apm audit --ci` only) | `compilation/agents_md_check.py` | only when a team target reads `AGENTS.md`; fails when the APM-owned content (a generated file or its managed section) differs from what `apm compile` writes; a hand-written `AGENTS.md` is never judged; when the root `AGENTS.md` holds a single-file compile (`apm compile --single-agents`), the finding names `compilation: {strategy: single-file}` in `apm.yml` instead of `apm compile`, unless the org policy enforces another strategy; cost: one dry-run compile, two when it fails |
 
 Policy checks (`dependency-allowlist`, `dependency-denylist`,
 `required-packages`, `required-packages-deployed`,
@@ -82,7 +82,7 @@ the [policy schema](../policy-schema/).
 
 - **What it verifies.** That the current directory holds the `apm.yml` to audit. APM does not search parent directories.
 - **Fails when.** In `--ci` mode, `apm.yml` is absent: from a subdirectory or a wrong checkout path the gate would otherwise pass without auditing anything. Without `--ci` it is an advisory warning, shown only when `.apm/`, `apm.lock.yaml` or `apm.lock` suggests a deleted manifest.
-- **Remediation.** Run `apm audit --ci` from the project root that contains `apm.yml`, or restore the deleted manifest. In your home folder, where `apm install -g` keeps user-scope state, the finding says `apm audit` checks a project and does not cover user-scope installs.
+- **Remediation.** Run `apm audit --ci` from the project root that contains `apm.yml`, or restore the deleted manifest. In your home directory, where `apm install -g` keeps user-scope state, the finding says `apm audit` checks a project and does not cover user-scope installs.
 
 ### `lockfile-exists`
 

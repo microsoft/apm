@@ -164,7 +164,9 @@ def drift_messages(project_root: Path, drifts: list[Drift]) -> list[str]:
     return [f"{_relative(project_root, d.path)} is out of date" for d in drifts]
 
 
-def agents_md_check(project_root: Path, targets: Iterable[object], *, policy: object | None = None):
+def agents_md_check(
+    project_root: Path, targets: Iterable[object], *, policy: object | None = None
+):
     """``apm audit --ci``'s ``agents-md-current`` result, or ``None`` when no team
     target reads AGENTS.md. Judges only APM-owned content (see the module docstring).
 
@@ -220,5 +222,7 @@ def append_agents_md_check(result, project_root: Path, *, policy: object | None 
     except Exception:
         return  # an unreadable lock is lockfile-exists' finding
     _root, user_scope, targets = resolve_audit_scope(project_root, lock)
-    if not user_scope and (check := agents_md_check(project_root, targets, policy=policy)) is not None:
+    if user_scope:
+        return
+    if (check := agents_md_check(project_root, targets, policy=policy)) is not None:
         result.checks.append(check)
