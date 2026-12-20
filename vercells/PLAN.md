@@ -19,3 +19,8 @@ Ruling: VER 2026-12-20 21:31Z, applying the Regent rule that the start floor is 
 - Use root only for an explicitly needed system step (package install, user creation, mknod, and on this seat reading git objects from the root-owned repo to export a tree). Each is a single reviewed command, with no inline redirect or cleanup fragments.
 - Every removal goes through /opt/vercells/bin/safe_rm.sh (gated, owner-marked scratch only), run as vscode.
 - Cause: a stray root `rm` on another seat deleted /dev/null.
+
+## S140 (Regent): verified vs suspected
+
+- A finding may be called "verified in vX" (vX = v1.0.0, main, a PR head) ONLY with a black-box repro on that version's binary, quoting the exact command and its output.
+- A finding from reading code or tests, or from a pytest-only red, is labelled "suspected" in every report.
