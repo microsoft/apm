@@ -51,24 +51,24 @@ class _Roots:
         self.env = scope.world.env
 
 
-def _install_args(scope: _Scope, bundle: Path) -> list[str]:
-    return ["install", *scope.flags, "--no-policy", "--target", "claude", str(bundle)]
+def _install_args(scope: _Scope, bundle: Path, targets: str = "claude") -> list[str]:
+    return ["install", *scope.flags, "--no-policy", "--target", targets, str(bundle)]
 
 
-def _candidate(scope: _Scope, bundle: Path):
+def _candidate(scope: _Scope, bundle: Path, targets: str = "claude"):
     """The candidate's ``apm install <bundle>``, judged by the driver's laws."""
     return driver.run(
         _Roots(scope),
-        _install_args(scope, bundle),
+        _install_args(scope, bundle, targets),
         scope="user" if scope.user else "project",
         entry_point=candidate_engine().command,
     )
 
 
-def _release(scope: _Scope, bundle: Path) -> subprocess.CompletedProcess:
+def _release(scope: _Scope, bundle: Path, targets: str = "claude") -> subprocess.CompletedProcess:
     """The previous release's install: the state the candidate starts from."""
     return subprocess.run(
-        [*producer_engine(PREVIOUS).command, *_install_args(scope, bundle)],
+        [*producer_engine(PREVIOUS).command, *_install_args(scope, bundle, targets)],
         cwd=scope.cwd,
         env=scope.world.env,
         capture_output=True,
@@ -135,6 +135,35 @@ def test_a_previous_loose_install_converges_to_the_whole_native_plugin(
     assert again.returncode == 0, _evidence(again)
     assert law_c.capture(roots) == before, _evidence(again)
     assert not [ln for ln in _lines(again) if "loose install" in ln], _evidence(again)
+
+
+def test_a_user_loose_install_for_claude_and_copilot_converges_in_one_run(
+    tmp_path: Path,
+) -> None:
+    """1.0.0 installed the bundle loose at user scope for Claude Code and Copilot. The
+    candidate's first install converges: its second run changes no byte, ~/.apm
+    included, and no run keeps files for another local bundle, since only the remaining
+    Copilot target uses them (#7273)."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "user")
+    bundle, _key = scope.world.pack()
+    previous = _release(scope, bundle, "claude,copilot")
+    assert previous.returncode == 0, _evidence(previous)
+
+    upgraded = _candidate(scope, bundle, "claude,copilot")
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    roots = law_c.world_roots(_Roots(scope))
+    before = law_c.capture(roots)
+    again = _candidate(scope, bundle, "claude,copilot")
+    assert again.returncode == 0, _evidence(again)
+    assert law_c.capture(roots) == before, _evidence(again)
+    kept = [
+        ln
+        for ln in _lines(upgraded) + _lines(again)
+        if ln.strip().startswith("[!]") and "another local bundle" in ln
+    ]
+    assert kept == [], _evidence(upgraded)
 
 
 _RETIRED = (
@@ -244,10 +273,14 @@ def test_a_parked_plugin_retires_nothing_of_the_loose_install(
     assert not [ln for ln in _lines(parked) if "loose install" in ln], _evidence(parked)
 
 
-# The user-scope frontmatter-hook case converges through #7273's skill-folder claim.
 @pytest.mark.parametrize(
     ("scope_name", "shape"),
-    [("project", "hooked"), ("project", "frontmatter-hook"), ("user", "hooked")],
+    [
+        ("project", "hooked"),
+        ("project", "frontmatter-hook"),
+        ("user", "hooked"),
+        ("user", "frontmatter-hook"),  # Copilot's loose skill folder: #7273's claim
+    ],
 )
 def test_an_approved_loose_install_registers_and_frozen_agrees(
     tmp_path: Path, scope_name: str, shape: str
@@ -256,7 +289,7 @@ def test_an_approved_loose_install_registers_and_frozen_agrees(
     installs the bundle loose and parks its hooks; after approving the exact-content
     key it prints, the candidate install registers the plugin and ``install --frozen``
     agrees with it (I3), writing nothing: it judges by the same keys, the content key
-    included. (The converged rerun's byte identity is #7273's cell.)"""
+    included. A rerun of the converged install changes no byte either (#7273)."""
     from apm_cli.utils.yaml_io import dump_yaml, load_yaml
     from tests.integration.test_claude_plugin_bundle_whole_native_lifecycle import (
         _frontmatter_hooked_beside_plain,
@@ -300,6 +333,9 @@ def test_an_approved_loose_install_registers_and_frozen_agrees(
     for root_id, snapshot in before.items():
         diff = snapshot.diff(after[root_id])
         assert not (diff.added | diff.removed | diff.changed), (root_id, diff, _evidence(frozen))
+    rerun = scope.apm(*install)
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert law_c.capture(roots) == before, _evidence(rerun)
 
 
 def test_a_failed_registration_retires_nothing_of_the_loose_install(tmp_path: Path) -> None:
