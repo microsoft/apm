@@ -93,7 +93,8 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def _assert_clean_output(text: str) -> None:
     assert text.isascii(), text
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    # Status lines once each (I9); per-server tree receipts may legitimately repeat.
+    lines = [line.strip() for line in text.splitlines() if line.startswith("[")]
     assert len(lines) == len(set(lines)), text
 
 
