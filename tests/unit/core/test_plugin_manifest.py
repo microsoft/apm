@@ -640,6 +640,54 @@ class TestPureReferencesSurvivePack:
                 id="inline-expression-joined-to-literal",
             ),
             pytest.param(
+                {
+                    "command": "node",
+                    "args": [
+                        "--token=${MY_TOKEN} literal",
+                        "--key ${MY_KEY} literal",
+                        "TOKEN=${env:MY_TOKEN} literal",
+                        "--token=${MY_TOKEN}abc",
+                        "--secret",
+                        "${MY_TOKEN} literal",
+                    ],
+                },
+                {
+                    "command": "node",
+                    "args": [
+                        f"--token={_SENTINEL}",
+                        f"--key {_SENTINEL}",
+                        f"TOKEN={_SENTINEL}",
+                        f"--token={_SENTINEL}",
+                        "--secret",
+                        _SENTINEL,
+                    ],
+                },
+                ["srv.args[0]", "srv.args[1]", "srv.args[2]", "srv.args[3]", "srv.args[5]"],
+                id="reference-then-literal-withheld-whole",
+            ),
+            pytest.param(
+                {
+                    "command": "node",
+                    "args": [
+                        "--token=${MY_TOKEN}",
+                        "--key ${env:MY_KEY}",
+                        "--secret",
+                        "${MY_TOKEN}",
+                    ],
+                },
+                {
+                    "command": "node",
+                    "args": [
+                        "--token=${MY_TOKEN}",
+                        "--key ${env:MY_KEY}",
+                        "--secret",
+                        "${MY_TOKEN}",
+                    ],
+                },
+                [],
+                id="whole-value-reference-kept",
+            ),
+            pytest.param(
                 {"command": "node", "args": ["--token", _LITERAL_PAT]},
                 {"command": "node", "args": ["--token", _SENTINEL]},
                 ["srv.args[1]"],

@@ -168,3 +168,70 @@ def test_installing_a_bundle_that_deploys_the_sentinel_warns_once(
     assert again.returncode == 0, _evidence(again)
     assert _WARNING not in _words(again), _evidence(again)
     assert _server(world.consumer / ".mcp.json")["args"] == ["--token", "${MY_TOKEN}"]
+
+
+def _hand_bundle(root: Path, servers: dict[str, dict]) -> Path:
+    """A plugin folder (no APM lock) whose ``.mcp.json`` declares *servers* as written."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "plugin.json").write_text(json.dumps({"name": "hb", "version": "1.0.0"}), "utf-8")
+    (root / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    return root
+
+
+def _http(host: str, **extra: object) -> dict:
+    return {"type": "http", "url": f"https://{host}.example.test/mcp", **extra}
+
+
+_RED_HEADER = {"X-Api-Key": _SENTINEL}
+
+
+def test_the_sentinel_warning_skips_a_server_the_install_does_not_write(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7335: ``srv-skip`` carries the sentinel but is limited to copilot, so a Claude
+    install never writes it: no warning (candidate: named as deployed). Only
+    ``srv-ok`` is written."""
+    world = _World(tmp_path, apm_binary_path)
+    (world.consumer / ".claude").mkdir()
+    bundle = _hand_bundle(
+        world.consumer.parent / "hb",
+        {
+            "srv-ok": _http("ok"),
+            "srv-skip": _http("skip", headers=_RED_HEADER, targets=["copilot"]),
+        },
+    )
+
+    result = world.install(bundle)
+
+    assert result.returncode == 0, _evidence(result)
+    assert (result.stdout + result.stderr).isascii(), _evidence(result)
+    assert _WARNING not in _words(result), _evidence(result)
+    deployed = json.loads((world.consumer / ".mcp.json").read_text(encoding="utf-8"))
+    assert set(deployed["mcpServers"]) == {"srv-ok"}
+    assert _SENTINEL not in json.dumps(deployed)
+
+
+def test_the_sentinel_warning_skips_an_unchanged_server_on_reinstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7335: the first install writes both servers and warns once, naming only
+    ``srv-red.headers.X-Api-Key``. A reinstall that changes only ``srv-ok`` leaves
+    ``srv-red`` unchanged, so it says nothing about it (candidate: warned again)."""
+    world = _World(tmp_path, apm_binary_path)
+    (world.consumer / ".claude").mkdir()
+    root = world.consumer.parent / "hb"
+    red = _http("red", headers=_RED_HEADER)
+    first = world.install(_hand_bundle(root, {"srv-ok": _http("ok"), "srv-red": red}))
+    assert first.returncode == 0, _evidence(first)
+    output = _words(first)
+    assert output.count(_WARNING) == 1, _evidence(first)
+    named = output.split(_WARNING, 1)[1].split(" Re-pack", 1)[0]
+    assert named.endswith("that text: srv-red.headers.X-Api-Key."), output
+
+    second = world.install(_hand_bundle(root, {"srv-ok": _http("ok2"), "srv-red": red}))
+
+    assert second.returncode == 0, _evidence(second)
+    assert _WARNING not in _words(second), _evidence(second)
+    servers = json.loads((world.consumer / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    assert servers["srv-ok"]["url"] == "https://ok2.example.test/mcp"
+    assert servers["srv-red"]["headers"] == _RED_HEADER

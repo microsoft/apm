@@ -153,13 +153,14 @@ _SENSITIVE_MCP_KEY_SUBSTRINGS: tuple[str, ...] = (
 # ``ENV=secret`` prefixes, ``Authorization: Bearer ...`` headers, and bare
 # provider tokens passed as positional args. Each surviving string is scrubbed
 # against all of these so a positional or split secret cannot slip through.
-# A value runs to the next space; a ``${{ ... }}`` expression may hold spaces. In an
-# ``args`` item (one argument, one value) the expression's value runs to the end of
-# the item and is kept only when it is exactly one pure reference. In any other
-# string (a ``command`` line) it ends at the first space after ``}}``, so the
-# launcher words after ``TOKEN=${{ ... }}`` survive.
+# In an ``args`` item (one argument, one value) a value runs to the end of the item
+# and is kept only when that WHOLE value is exactly one pure reference, so
+# ``--token=${VAR} literal`` is withheld whole. In any other string (a ``command``
+# line) a value runs to the next space (a ``${{ ... }}`` expression may hold spaces
+# and ends at the first space after ``}}``), so the launcher words after
+# ``TOKEN=${{ ... }}`` survive.
 _WORD_VALUE = r"(\$\{\{[^}]*\}\}\S*|\S+)"
-_ITEM_VALUE = r"(\$\{\{[^}]*\}\}.*|\S+)"
+_ITEM_VALUE = r"([\s\S]+)"
 _INLINE_FLAG_PATTERN = r"(--?[\w.-]*(?:token|secret|password|credential|apikey|key)[\w.-]*=)"
 _INLINE_SECRET_ARG_RE = re.compile(_INLINE_FLAG_PATTERN + _WORD_VALUE, re.IGNORECASE)
 # Space-separated ``--token VALUE`` carried inside ONE string, e.g. a whole
@@ -228,7 +229,7 @@ def _is_sensitive_mcp_key(key: str) -> bool:
 
 def _redact_unless_reference(match: re.Match[str]) -> str:
     """A flag's or assignment's value, redacted unless it is a pure ``${VAR}`` reference."""
-    if is_pure_reference(match.group(2).rstrip()):
+    if is_pure_reference(match.group(2)):
         return match.group(0)
     return f"{match.group(1)}{_REDACTED}"
 

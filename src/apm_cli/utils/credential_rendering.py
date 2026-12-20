@@ -48,7 +48,7 @@ PURE_REFERENCE_RE = re.compile(
 
 def is_pure_reference(value: object) -> bool:
     """Whether *value* is, as written, only a reference to a value held elsewhere."""
-    return isinstance(value, str) and PURE_REFERENCE_RE.match(value) is not None
+    return isinstance(value, str) and PURE_REFERENCE_RE.fullmatch(value) is not None
 
 
 INVALID_URL_PLACEHOLDER = "<redacted-url>"
