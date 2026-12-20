@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage (root): train.sh <sha> <label> -- one build (dev extra): #7298 file at -n 1 records default + APM_AUDIT_RECORDS=1, then run_101 + canary. r0.3.6 dirs.
 F=/root/.copilot/session-state/ce938747683c429eacbb67bfdb0cf066/files/h5; SRM=/tmp/h1c-safe_rm.sh; ID=${H1C_ID:-ce938747683c429eacbb67bfdb0cf066}; SHA=$1; L=$2
-freeM() { df -BM --output=avail / | tail -1 | tr -dc 0-9; }; [ "$(freeM)" -lt 7066 ] && { echo "START REFUSED $(freeM)M"; exit 3; }
+freeM() { df -BM --output=avail / | tail -1 | tr -dc 0-9; }; [ "$(freeM)" -lt 6758 ] && { echo "START REFUSED $(freeM)M"; exit 3; }
 cd /root/.copilot/workspaces/copilot-worktrees/apm/danielmeppiel-fuzzy-pancake && git fetch -q origin $SHA 2>/dev/null
 P=$($SRM new --owner $ID --dir); U=$($SRM new --owner $ID --dir); OD=$($SRM new --owner $ID --dir); for d in "$P" "$U" "$OD"; do [ -n "$d" ] && [ -d "$d" ] || exit 2; done
 echo "### $SHA tree $(git rev-parse $SHA^{tree})"; chmod 755 $P; chmod 777 $OD; chown vscode:vscode $U

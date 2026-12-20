@@ -16,3 +16,11 @@ commands run as the unprivileged `vscode` user in throwaway worlds.
 
 Private cell payloads (`d9/`, `d9q/`, `expected_red.txt`) are intentionally
 absent: they reproduce embargoed credential findings and are held privately.
+
+## Seat move notes (Cloud A fallback/primary)
+
+- Paths: `F=` in each runner points at the seat's session `files/h5`; adjust it once.
+- Disk guards (VER 16:50Z): start 6.6G (6758M), watchdog 6.3G (6451M), hard stop 6.0G.
+- Needs: `uv`, `git`, Python 3.12, a `vscode` user, `/tmp/h1c-rel/apm-linux-x86_64/apm` (v1.0.0 release binary) for controls.
+- Staging: runners copy `$F/d9` -> `/tmp/h1c-d9` and `$F/d9q` -> `/tmp/h1c-d9q`; `safe_rm.sh` -> `/tmp/h1c-safe_rm.sh`; `build.sh`/`pyt2.sh` -> `/tmp/h1c-*.sh`.
+- Typical: `MERGEBASE=<main> run_final.sh <pr-head>` (~15 min), fence: `ENGINE=1 OVERLAY="<sha>:<path>" OUTF=<file> pyt2.sh <sha> <sha> fence <tests...> -n 2 -rA`.

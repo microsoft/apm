@@ -4,7 +4,7 @@
 SRC=$1; TF=$2; L=$3; TEST=$4; shift 4; EXTRA="$(printf "%q " "$@")"
 SRM=/tmp/h1c-safe_rm.sh; ID=${H1C_ID:-ce938747683c429eacbb67bfdb0cf066}
 freeM() { df -BM --output=avail / | tail -1 | tr -dc 0-9; }
-[ "$(freeM)" -lt 7066 ] && { echo "START REFUSED $(freeM)M"; exit 3; }
+[ "$(freeM)" -lt 6758 ] && { echo "START REFUSED $(freeM)M"; exit 3; }
 cd /root/.copilot/workspaces/copilot-worktrees/apm/danielmeppiel-fuzzy-pancake && git fetch -q origin $SRC $TF 2>/dev/null
 P=$($SRM new --owner $ID --dir); UVC=$($SRM new --owner $ID --dir); OD=$($SRM new --owner $ID --dir); chmod 755 $P; chmod 777 $OD; chown vscode:vscode $UVC
 git archive $SRC | tar -x -C $P && if [ "$TF" != "$SRC" ]; then mv $P/tests $OD/tests.src-$L && git archive $TF tests | tar -x -C $P; fi
