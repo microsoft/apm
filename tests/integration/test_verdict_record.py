@@ -726,20 +726,23 @@ def _select_catalog_plugin(project: Path) -> Path:
     return modules / "o" / "p"
 
 
-def _counted_replay() -> tuple[bool, dict[str, int]]:
-    """One replay, counting filesystem calls at the ``os`` boundary."""
+def _counted_replay() -> tuple[bool, dict[str, int], set[str]]:
+    """One replay, counting filesystem calls at the ``os`` boundary and naming their paths."""
     counts = dict.fromkeys(("stat", "lstat", "scandir", "open"), 0)
+    paths: set[str] = set()
     with pytest.MonkeyPatch.context() as patch:
         for name in counts:
             real = getattr(os, name)
 
             def counted(*args, _name=name, _real=real, **kwargs):
                 counts[_name] += 1
+                if args and isinstance(args[0], (str, bytes, os.PathLike)):
+                    paths.add(os.path.abspath(os.fsdecode(args[0])))
                 return _real(*args, **kwargs)
 
             patch.setattr(os, name, counted)
         hit = verdict_record.replay(["install"])
-    return hit, counts
+    return hit, counts, paths
 
 
 def _grow_cached_catalog(project: Path, plugins: int) -> None:
@@ -759,20 +762,33 @@ def _grow_cached_catalog(project: Path, plugins: int) -> None:
 def test_a_catalog_plugin_hit_reads_its_own_folder_never_the_catalog(project: Path, capsys) -> None:
     """#6332 item 5 count trap: a hit verifies the selected plugin folder and its
     deployed files only, so growing the cached catalog 1 -> 30 plugins leaves every
-    filesystem count unchanged (counted at the ``os`` boundary)."""
+    filesystem count unchanged (counted at the ``os`` boundary) and no counted call
+    names a catalog path. An uncounted replay warms the process-wide path memos first
+    (#7119: other work in the same worker can evict them after the record)."""
     _select_catalog_plugin(project)
     _grow_cached_catalog(project, 1)
     _record()
+    assert verdict_record.replay(["install"]) is True
     capsys.readouterr()
-    first_hit, first = _counted_replay()
+    first_hit, first, first_paths = _counted_replay()
     _grow_cached_catalog(project, 30)
 
-    second_hit, second = _counted_replay()
+    second_hit, second, second_paths = _counted_replay()
 
     out = capsys.readouterr().out
     assert first_hit is True and second_hit is True, out
     assert out.count("up to date in ") == 2, out
     assert second == first, f"catalog growth reached the hit: {first} -> {second}"
+    catalog = (
+        os.path.abspath(_home(project) / "cache" / "marketplace"),
+        os.path.abspath(project.parent / "cache" / "git" / "checkouts_v1" / "o-p"),
+    )
+    reached = sorted(
+        path
+        for path in first_paths | second_paths
+        if any(path == root or path.startswith(root + os.sep) for root in catalog)
+    )
+    assert reached == [], f"the hit read the catalog: {reached}"
 
 
 _POSIX_MODES = pytest.mark.skipif(
