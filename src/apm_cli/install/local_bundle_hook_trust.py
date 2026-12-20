@@ -366,10 +366,15 @@ def _retire_per_file(
         write_per_file_bundle_record,
     )
 
-    prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in _per_file_targets(targets))
+    per_file = _per_file_targets(targets)
+    prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in per_file)
     kept: set[str] = set()
     for value in item.hook_files:
         hook_file = contained_bundle_path(project_root, value, prefixes)
+        if hook_file is None and Path(value).is_absolute():
+            # A root relocated outside HOME (COPILOT_HOME) records absolute rows (#7229).
+            found = _script_path(project_root, value, per_file)
+            hook_file = found[0] if found else None
         if hook_file is not None and hook_file.is_file():
             # A failed removal leaves the file on disk; it is retained below.
             with contextlib.suppress(OSError):
@@ -685,11 +690,12 @@ def _per_file_configs_running(
 
 
 def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Path] | None:
-    """Return ``(path, root)`` for a bundle script row, or ``None`` when it is refused.
+    """Return ``(path, root)`` for a bundle script or hook file row, or ``None`` when refused.
 
-    A Claude root relocated outside the deploy root (``CLAUDE_CONFIG_DIR``)
-    records absolute rows; they resolve under that target's hook cleanup root,
-    as install contained them, and nowhere else.
+    A Claude or Copilot root relocated outside the deploy root
+    (``CLAUDE_CONFIG_DIR``, ``COPILOT_HOME``) records absolute rows; they resolve
+    under that target's hook cleanup root, as install contained them, and
+    nowhere else.
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
 

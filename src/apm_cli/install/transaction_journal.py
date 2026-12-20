@@ -7,6 +7,7 @@ one completion and rollback owner.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -23,24 +24,77 @@ def _defer_to_lockfile_commit(journal: DeployJournal) -> bool:
         unless_lockfile_commits,
     )
 
-    def put_back() -> None:
-        # restore() discards the journal once every path is back, and otherwise keeps
-        # the pre-command copies in a recovery folder: never delete that folder here.
-        issues = journal.restore()
-        if issues:  # never let a failed commit read as "nothing changed"
-            from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
-            from apm_cli.utils.console import _rich_error, _rich_warning
-
-            for path, why in issues:
-                if why == RETAINED_COPIES_REASON:
-                    _rich_warning(f"The pre-command copies are kept in {path}.")
-                else:
-                    _rich_error(f"Could not put {path} back after the failed command: {why}")
-
-    if not unless_lockfile_commits(put_back):
+    if not unless_lockfile_commits(lambda: _put_back(journal)):
         return False
     after_lockfile_commit(journal.discard)
     return True
+
+
+def _put_back(journal: DeployJournal) -> None:
+    """Restore every path *journal* recorded, naming each one that could not be."""
+    # restore() discards the journal once every path is back, and otherwise keeps
+    # the pre-command copies in a recovery folder: never delete that folder here.
+    issues = journal.restore()
+    if issues:  # never let a failed commit read as "nothing changed"
+        from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+        from apm_cli.utils.console import _rich_error, _rich_warning
+
+        for path, why in issues:
+            if why == RETAINED_COPIES_REASON:
+                _rich_warning(f"The pre-command copies are kept in {path}.")
+            else:
+                _rich_error(f"Could not put {path} back after the failed command: {why}")
+
+
+# The journal of the local-bundle install running now, with its workspace and seam.
+_BUNDLE_JOURNAL: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
+    "apm_local_bundle_journal", default=None
+)
+
+
+@contextlib.contextmanager
+def local_bundle_deploy_journal(journal: DeployJournal, workspace: Path, seam) -> Iterator[None]:
+    """Make *journal* the one :func:`deploy_put_back_on_failure` restores from."""
+    token = _BUNDLE_JOURNAL.set((journal, workspace, seam))
+    try:
+        yield
+    finally:
+        _BUNDLE_JOURNAL.reset(token)
+
+
+@contextlib.contextmanager
+def deploy_put_back_on_failure() -> Iterator[None]:
+    """Put back the local-bundle deploy this block wrote when it raises (#7229).
+
+    Wraps only the deploy itself: a refused deploy leaves every path as it
+    found it. A failure after the deploy (MCP wiring, a kept LSP entry, an
+    unproven legacy skill) keeps what it wrote, as before.
+    """
+    active = _BUNDLE_JOURNAL.get()
+    try:
+        yield
+    except BaseException:
+        if active is not None:
+            restore_unrecorded_deploy(*active)
+        raise
+
+
+def restore_unrecorded_deploy(journal: DeployJournal, workspace: Path, seam) -> None:
+    """Put back a local-bundle deploy that failed before its lockfile was staged (#7229).
+
+    A staged lockfile write or removal means the command recorded its deploy:
+    nothing is put back then.
+    """
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_write_authority import has_staged_lockfile
+    from apm_cli.integration import write_seam
+
+    write_seam.stop_listening(seam)
+    if has_staged_lockfile(get_lockfile_path(workspace)) is not None:
+        return  # a staged write or removal: the command recorded its deploy
+    _put_back(journal)
+    # Copies kept after a partial restore stay for the user: settling never removes them.
+    journal.store = None
 
 
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
