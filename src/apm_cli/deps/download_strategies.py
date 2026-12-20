@@ -56,7 +56,7 @@ from .git_file_transport import (
     GitSparseFileTransport,
 )
 from .github_rate_limit import GitHubThrottleError, github_throttle_error
-from .host_backends import backend_for
+from .host_backends import backend_for, https_api_reference
 from .transport_selection import fallback_port_warning, initial_transport_scheme
 
 # ---------------------------------------------------------------------------
@@ -1347,7 +1347,7 @@ class DownloadDelegate:
                     file_path,
                     candidate_ref,
                     is_github_host=True,
-                    port=dep_ref.port,
+                    port=dep_ref.https_port,
                 )[0]
                 response = self._host._resilient_get(
                     api_url,
@@ -1377,7 +1377,7 @@ class DownloadDelegate:
                 host,
                 _contents_request,
                 org=owner,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 unauth_first=True,
@@ -1392,7 +1392,7 @@ class DownloadDelegate:
                     host,
                     "download",
                     org=owner,
-                    port=dep_ref.port,
+                    port=dep_ref.https_port,
                     dep_url=dep_ref.repo_url,
                 )
                 raise RuntimeError(
@@ -1414,7 +1414,7 @@ class DownloadDelegate:
                             file_path,
                             ref,
                             is_github_host=True,
-                            port=dep_ref.port,
+                            port=dep_ref.https_port,
                         ),
                         is_github_host=True,
                         fallback_ref=refs[-1] if len(refs) > 1 else None,
@@ -1472,7 +1472,7 @@ class DownloadDelegate:
         if (
             self._host.auth_resolver.uses_public_github_anonymous_first(
                 host,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 host_type=dep_ref.host_type,
             )
             is True
@@ -1494,7 +1494,8 @@ class DownloadDelegate:
         # Resolve auth once through the same per-dependency boundary used by
         # clone URLs. Generic hosts intentionally return None here so APM
         # does not attach managed PATs to ad-hoc HTTP requests.
-        file_ctx = self._host._resolve_dep_auth_ctx(dep_ref)
+        # The API origin's port, never an SSH dependency's SSH port (#7253).
+        file_ctx = self._host._resolve_dep_auth_ctx(https_api_reference(dep_ref))
         token = file_ctx.token if file_ctx else None
 
         # --- CDN fast-path for github.com without a token ---
@@ -1548,7 +1549,13 @@ class DownloadDelegate:
         # --- Contents API path (authenticated, enterprise, or raw fallback) ---
         # Build API URL candidates - format differs by host type
         api_url_candidates = self._build_contents_api_urls(
-            host, owner, repo, file_path, ref, is_github_host=is_github_host, port=dep_ref.port
+            host,
+            owner,
+            repo,
+            file_path,
+            ref,
+            is_github_host=is_github_host,
+            port=dep_ref.https_port,
         )
         api_url = api_url_candidates[0]
 
@@ -1634,7 +1641,7 @@ class DownloadDelegate:
                     file_path,
                     fallback_ref,
                     is_github_host=is_github_host,
-                    port=dep_ref.port,
+                    port=dep_ref.https_port,
                 )
 
                 for fallback_url in fallback_url_candidates:
@@ -1712,7 +1719,7 @@ class DownloadDelegate:
                             host,
                             "download",
                             org=owner,
-                            port=dep_ref.port if dep_ref else None,
+                            port=dep_ref.https_port if dep_ref else None,
                             dep_url=dep_ref.repo_url if dep_ref else None,
                         )
                     else:

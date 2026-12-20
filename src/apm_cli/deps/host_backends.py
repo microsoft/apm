@@ -473,6 +473,16 @@ def _host_type_for_backend_dispatch(dep_ref: DependencyReference | None) -> str 
     return getattr(dep_ref, "host_type", None)
 
 
+def https_api_reference(dep_ref: DependencyReference) -> DependencyReference:
+    """*dep_ref* as its HTTPS API origin sees it: an SSH dependency's port is an SSH
+    port and never names an HTTPS one, so the API keeps the default port (#7253)."""
+    if getattr(dep_ref, "explicit_scheme", None) != "ssh" or getattr(dep_ref, "port", None) is None:
+        return dep_ref
+    from dataclasses import replace
+
+    return replace(dep_ref, port=None)
+
+
 def backend_for(
     dep_ref: DependencyReference | None,
     auth_resolver: AuthResolver,
@@ -501,7 +511,8 @@ def backend_for(
     host_type = _host_type_for_backend_dispatch(dep_ref)
     if dep_ref is not None and dep_ref.host:
         host = dep_ref.host
-        port = getattr(dep_ref, "port", None)
+        # The API origin: an SSH dependency's port is never an HTTPS port (#7253).
+        port = getattr(dep_ref, "https_port", getattr(dep_ref, "port", None))
     else:
         host = fallback_host or default_host()
         port = None
