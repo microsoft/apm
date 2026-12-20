@@ -27,11 +27,22 @@ from tests.integration._marketplace_pack_kit import (
 
 pytestmark = [
     pytest.mark.integration,
+    pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-LAW-outcome.status_matches_state", "P-INV-I7"),
 ]
 
 _SERVER = "kept-server"
+# The bundle's one skill: the other file its uninstall leaves installed.
+_KEPT_FILES = 1
+# What a hook retirement rewrites besides the hook files themselves.
+_HOOK_BOOKKEEPING = (
+    "settings.json",
+    "apm-hooks.json",
+    "apm.lock.yaml",
+    ".local-bundle-pending.json",
+)
 # On whitespace-collapsed output: what stays, named once.
 _STAYS = re.compile(r"\[i\] ([^\[]*?) from local bundles stay installed: ")
 
@@ -87,6 +98,42 @@ def _run(world: MarketplacePackWorld, scope: str, root: Path, *args: str):
     return world.apm(cwd, *args)
 
 
+def _without_hooks(lock: dict) -> dict:
+    """*lock* without its hook claims and ledger records, its write time and its format
+    version (the writer picks the version for the content that remains)."""
+    kept = {k: v for k, v in lock.items() if k not in ("generated_at", "lockfile_version")}
+    kept["local_deployed_files"] = [
+        p for p in lock.get("local_deployed_files") or [] if not _hook_owned(p)
+    ]
+    kept["local_deployed_file_hashes"] = {
+        p: h
+        for p, h in (lock.get("local_deployed_file_hashes") or {}).items()
+        if not _hook_owned(p)
+    }
+    kept["deployments"] = [
+        record
+        for record in lock.get("deployments") or []
+        if not any(isinstance(v, str) and _hook_owned(v) for v in record.values())
+    ]
+    return kept
+
+
+def _hook_owned(path: str) -> bool:
+    """A hook file, a hook config, its receipt or the hook bookkeeping APM keeps."""
+    return (
+        "/hooks/" in path
+        or path.endswith(_HOOK_BOOKKEEPING)
+        or "/deployment-receipts/config-files/" in path
+    )
+
+
+def _changes(before: dict[str, bytes], after: dict[str, bytes]) -> tuple[set, set, set]:
+    removed = set(before) - set(after)
+    added = set(after) - set(before)
+    modified = {p for p in set(before) & set(after) if before[p] != after[p]}
+    return removed, added, modified
+
+
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_uninstalling_a_bundle_names_the_mcp_servers_and_files_that_stay(
     tmp_path: Path, apm_binary_path: Path, scope: str
@@ -103,30 +150,39 @@ def test_uninstalling_a_bundle_names_the_mcp_servers_and_files_that_stay(
     assert removed.returncode == 0, text
     assert removed.stdout.isascii() and removed.stderr.isascii(), text
     assert "Removed hooks from local bundle 'keptpkg'" in text, text
-    lock_after = load_yaml(apm_dir / "apm.lock.yaml")
-    kept = len(lock_after.get("local_deployed_files") or [])
-    assert kept >= 1, lock_after
-    assert _STAYS.findall(text) == [f"MCP server(s) {_SERVER} and {kept} other file(s)"], text
-    # Nothing else changes: the server and the other files stay as they were.
-    assert lock_after["mcp_config_provenance"] == lock_before["mcp_config_provenance"]
+    expected = f"MCP server(s) {_SERVER} and {_KEPT_FILES} other file(s)"
+    assert _STAYS.findall(text) == [expected], text
+    # Nothing else changes: only the hooks and their bookkeeping leave or change.
     after = tree_bytes(root)
-    mcp_files = [p for p in before if p.endswith((".mcp.json", ".claude.json"))]
-    assert mcp_files, sorted(before)
-    assert all(after.get(p) == before[p] for p in mcp_files), mcp_files
+    gone, added, modified = _changes(before, after)
+    assert gone and all(_hook_owned(p) for p in gone), sorted(gone)
+    # A user-scope write keeps its rollback copy of the manifest and lockfile.
+    assert all(p.startswith(".apm/previous/") for p in added), sorted(added)
+    assert all(_hook_owned(p) for p in modified), sorted(modified)
+    assert _without_hooks(load_yaml(apm_dir / "apm.lock.yaml")) == _without_hooks(lock_before)
     skills = [p for p in before if p.endswith("skills/ks/SKILL.md")]
-    assert skills and all(after.get(p) == before[p] for p in skills), skills
+    assert len(skills) == _KEPT_FILES and all(after.get(p) == before[p] for p in skills), skills
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_uninstalling_a_hooks_only_bundle_says_nothing_stays(
     tmp_path: Path, apm_binary_path: Path, scope: str
 ) -> None:
-    world, bundle, root, _apm_dir, flag = _world(tmp_path, apm_binary_path, scope, extras=False)
+    world, bundle, root, apm_dir, flag = _world(tmp_path, apm_binary_path, scope, extras=False)
     _run(world, scope, root, "install", *flag, str(bundle))
+    lock_before = load_yaml(apm_dir / "apm.lock.yaml")
+    before = tree_bytes(root)
 
     removed = _run(world, scope, root, "uninstall", *flag, str(bundle))
 
     text = output(removed)
     assert removed.returncode == 0, text
+    assert removed.stdout.isascii() and removed.stderr.isascii(), text
     assert "Removed hooks from local bundle 'keptpkg'" in text, text
     assert _STAYS.findall(text) == [], text
+    gone, added, modified = _changes(before, tree_bytes(root))
+    assert gone and all(_hook_owned(p) for p in gone), sorted(gone)
+    # A user-scope write keeps its rollback copy of the manifest and lockfile.
+    assert all(p.startswith(".apm/previous/") for p in added), sorted(added)
+    assert all(_hook_owned(p) for p in modified), sorted(modified)
+    assert _without_hooks(load_yaml(apm_dir / "apm.lock.yaml")) == _without_hooks(lock_before)
