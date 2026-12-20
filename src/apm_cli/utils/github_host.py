@@ -1141,7 +1141,9 @@ def _archive_url_candidates(
     scheme: str, host: str, prefix: str, owner: str, repo: str, ref: str
 ) -> tuple:
     """Return the archive URLs to try for one exact ``owner``/``repo`` casing."""
-    base = f"{scheme}://{host}/{prefix}/{owner}/{repo}"
+    from apm_cli.core.host_providers import url_authority
+
+    base = f"{scheme}://{url_authority(host)}/{prefix}/{owner}/{repo}"
     # GitLab archive filenames use only the project basename, even when the
     # project sits inside a subgroup (e.g. ``group/sub/pkg`` becomes
     # ``pkg-{ref}.zip``).  ``rsplit`` keeps the flat case unchanged.

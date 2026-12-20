@@ -86,7 +86,9 @@ def _ado_coordinates_from_owner_repo(
     except ValueError as exc:
         if "/_git/" in owner_repo:
             try:
-                dep_ref = DependencyReference.parse(f"https://{host}/{owner_repo}")
+                from ..core.host_providers import url_authority
+
+                dep_ref = DependencyReference.parse(f"https://{url_authority(host)}/{owner_repo}")
                 return DependencyReference.canonical_ado_coordinates(
                     dep_ref.host,
                     dep_ref.repo_url,

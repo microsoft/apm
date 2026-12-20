@@ -23,6 +23,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+from ..core.host_providers import url_authority
 from ..core.remediation import PROTOCOL_FALLBACK_DISALLOWED
 
 if TYPE_CHECKING:
@@ -486,7 +487,7 @@ class TransportSelector:
                 builder()
                 if callable(builder)
                 else (
-                    f"https://{getattr(dep_ref, 'host', None) or 'github.com'}/"
+                    f"https://{url_authority(getattr(dep_ref, 'host', None) or 'github.com')}/"
                     f"{getattr(dep_ref, 'repo_url', '')}"
                 )
             )

@@ -483,7 +483,9 @@ def _marketplace_https_git_url(source: MarketplaceSource) -> str:
     # Legacy synth from owner/repo/host
     segments = [p for p in f"{source.owner}/{source.repo}".split("/") if p]
     encoded = "/".join(quote(seg, safe="") for seg in segments)
-    return f"https://{source.host}/{encoded}.git"
+    from ..core.host_providers import url_authority
+
+    return f"https://{url_authority(source.host)}/{encoded}.git"
 
 
 def _extract_in_repo_path_and_ref(

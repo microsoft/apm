@@ -890,3 +890,55 @@ def test_an_ipv6_host_with_a_port_builds_a_bracketed_url(built, expected: str) -
     assert url.split("?", 1)[0] == expected
     parsed = urlparse(url)
     assert (parsed.hostname, parsed.port) == ("::1", 8443 if "ssh" not in url else 2222)
+
+
+@pytest.mark.parametrize(
+    ("built", "expected"),
+    [
+        (
+            lambda: github_host.build_https_clone_url("GHES.Example.COM", "Owner/Repo"),
+            "https://GHES.Example.COM/Owner/Repo.git",
+        ),
+        (
+            lambda: github_host.build_https_clone_url("GHES.Example.COM", "Owner/Repo", 8443),
+            "https://GHES.Example.COM:8443/Owner/Repo.git",
+        ),
+        (
+            lambda: github_host.build_ssh_url("GHES.Example.COM", "Owner/Repo"),
+            "git@GHES.Example.COM:Owner/Repo.git",
+        ),
+        (
+            lambda: github_host.build_ssh_url("GHES.Example.COM", "Owner/Repo", 2222),
+            "ssh://git@GHES.Example.COM:2222/Owner/Repo.git",
+        ),
+        (
+            lambda: github_host.build_ado_https_clone_url(
+                "org", "proj", "repo", "ADO.Example.COM", 8443
+            ),
+            "https://ADO.Example.COM:8443/org/proj/_git/repo",
+        ),
+    ],
+    ids=["https-clone", "https-clone-port", "scp-clone", "ssh-clone-port", "ado-clone"],
+)
+def test_a_host_written_in_capitals_keeps_its_case_in_clone_urls(built, expected: str) -> None:
+    """The authority owner keeps the host as written: clone URLs feed lock rows, cache
+    keys and git credential-helper matching (bytes pinned to main e029bc00)."""
+    assert built() == expected
+
+
+def test_a_host_written_in_capitals_writes_the_same_lock_row_as_before() -> None:
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    dep = DependencyReference.parse("https://GHES.Example.COM:8443/Owner/Repo.git")
+    row = LockedDependency.from_dependency_ref(
+        dep, resolved_commit="a" * 40, depth=1, resolved_by=None
+    ).to_dict()
+
+    assert dep.to_github_url() == "https://ghes.example.com:8443/Owner/Repo"
+    assert row == {
+        "repo_url": "Owner/Repo",
+        "host": "ghes.example.com",
+        "port": 8443,
+        "resolved_commit": "a" * 40,
+    }
