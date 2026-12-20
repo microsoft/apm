@@ -118,3 +118,63 @@ def test_an_ipv6_policy_ref_reads_a_bracketed_api_url(ref: str, api_base: str) -
     assert github_api_base(host, port) == api_base
     origin = github_policy_origin(host, port)
     assert github_policy_repo(f"{origin}/{owner}/{repo}")[:2] == (host, port)
+
+
+_MAIN_REF = "ghes.example.com/acme/.github"  # the ref main c398a101 builds for this remote
+_MAIN_KEY = "024904b292fe6814"  # its cache file key on main c398a101
+
+
+def _discovered_ref(remote_url: str, port: int | None) -> str:
+    origin = github_policy_host(remote_url, "ghes.example.com", port)
+    return github_policy_refs("acme", origin, (".github",))[0]
+
+
+@pytest.mark.parametrize(
+    ("remote_url", "port"),
+    [
+        ("https://ghes.example.com/acme/app.git", None),
+        ("https://ghes.example.com:443/acme/app.git", 443),
+        ("ssh://git@ghes.example.com:2222/acme/app.git", 2222),
+    ],
+    ids=["no-port", "default-port", "ssh-port"],
+)
+def test_a_default_port_policy_ref_keeps_mains_cache_key(remote_url: str, port: int | None) -> None:
+    """Upgrading never moves a cached policy: a ref with no HTTPS port, or the default
+    one, is keyed byte for byte as on main (#7236)."""
+    from apm_cli.policy.discovery_support import _cache_key
+
+    ref = _discovered_ref(remote_url, port)
+    assert ref == _MAIN_REF
+    assert _cache_key(ref) == _MAIN_KEY
+
+
+def test_a_non_default_port_keys_its_policy_apart() -> None:
+    """A policy read on :8443 is never served from the :443 entry, or the reverse."""
+    from apm_cli.policy.discovery_support import _cache_key
+
+    ported = _discovered_ref("https://ghes.example.com:8443/acme/app.git", 8443)
+    assert ported == "ghes.example.com:8443/acme/.github"
+    assert _cache_key(ported) != _MAIN_KEY
+
+
+def test_a_policy_cached_by_main_is_reused_offline_after_upgrade(tmp_path, monkeypatch) -> None:
+    """An entry main wrote is read by this build with no fetch (cache only)."""
+    from apm_cli.policy.discovery import _fetch_from_repo, _write_cache
+    from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
+
+    monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("APM_NO_CACHE", raising=False)
+    project = tmp_path / "project"
+    project.mkdir()
+    policy = ApmPolicy(
+        name="org", enforcement="block", dependencies=DependencyPolicy(deny=("x/y",))
+    )
+    _write_cache(_MAIN_REF, policy, project)
+    assert (tmp_path / "cache" / "policy_v1").is_dir()
+
+    ref = _discovered_ref("https://ghes.example.com/acme/app.git", None)
+    result = _fetch_from_repo(ref, project, cache_only=True)
+
+    assert result.cached is True
+    assert result.policy is not None
+    assert result.policy.dependencies.deny == ("x/y",)
