@@ -185,8 +185,8 @@ def test_a_parked_plugin_retires_nothing_of_the_loose_install(
     """QL (3)(e): with the executables gate on the plugin parks, unregistered, so
     the loose skill stays as 1.0.0 left it (the gate itself withdraws the loose
     hooks, as on any install that turns it on). Narrowed under rule (e) (I4, QL
-    02:51): this skill declares no frontmatter hooks; a hooked skill folder the gate
-    parks retires instead (test_a_parked_plugin_retires_the_hooked_skill_folders_the_gate_parks)."""
+    02:51): this bundle's skill is one the executables policy allows
+    (test_a_parked_plugin_keeps_only_the_loose_files_the_policy_allows)."""
     (candidate,) = candidate_engine().command
     scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
     bundle, _key = scope.world.pack()
@@ -547,13 +547,12 @@ def test_an_edited_loose_file_of_a_previous_declared_bundle_still_fails_the_audi
     assert ".claude/skills/s/SKILL.md" in audited.stdout + audited.stderr, _evidence(audited)
 
 
-def test_the_audit_never_calls_a_gated_hooked_skill_in_sync_whatever_the_lock_records(
+def test_the_audit_applies_the_executables_policy_whatever_the_lock_records(
     tmp_path: Path,
 ) -> None:
-    """Regent A, gates untouched: judging the deployment the lock records never
-    bypasses the executables gate. A hooked skill 1.0.0 deployed loose under a manifest
-    that approves nothing is pending approval now, so the audit fails and names it,
-    and changes nothing."""
+    """Regent A: judging the deployment the lock records never overrides the
+    executables policy. A file 1.0.0 deployed under a manifest that approves nothing,
+    which this release holds back, fails the audit, and the audit changes nothing."""
     scope, _bundle = _previous_declared(tmp_path, "frontmatter-hook-command", gated=True)
     loose = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
     assert loose.is_file()
@@ -595,14 +594,13 @@ _REAPPROVE = "Re-approve: "
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["untouched", "edited"])
-def test_a_parked_plugin_retires_the_hooked_skill_folders_the_gate_parks(
+def test_a_parked_plugin_keeps_only_the_loose_files_the_policy_allows(
     tmp_path: Path, edited: bool
 ) -> None:
-    """I4 (QL 02:51): 1.0.0 installed a declared bundle loose, its hooked skill included,
-    under a manifest that approves nothing. The next install parks the native plugin
-    and keeps the plain loose skill, but the hooked skill folder the gate parks
-    retires: nothing unapproved stays deployed. A file the user edited is kept and
-    named instead. After approval the plugin loads natively, once."""
+    """I4 (QL 02:51): 1.0.0 installed a declared bundle loose under a manifest that
+    approves nothing. The next install holds the native plugin back and keeps the
+    loose files the executables policy allows; the rest retire, and a file the user
+    edited is kept and named instead. After approval the plugin loads natively, once."""
     (candidate,) = candidate_engine().command
     scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
     bundle = _pack_hooked_and_plain(scope.world)
