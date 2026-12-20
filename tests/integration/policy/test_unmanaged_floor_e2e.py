@@ -324,7 +324,7 @@ _FLAGGED = (
     "2 unmanaged file(s) in governance directories: .github/instructions/rogue.instructions.md "
     "[type: instruction] -- not tracked in apm.lock.yaml, secrets/key.txt -- not tracked in "
     "apm.lock.yaml, Next: run 'apm install <ref>' to track a flagged file, or add a glob to "
-    "unmanaged_files.exclude{remedy} to suppress it{tail}. Move or delete each listed file, or ask "
+    "unmanaged_files.exclude{remedy} to suppress it{tail} Move or delete each listed file, or ask "
     "your policy admin to exclude it."
 )
 _MAIN_FLAGGED = _FLAGGED.format(remedy="", tail=".")
@@ -396,3 +396,33 @@ def test_an_mcp_install_refusal_names_the_parent_policy(
         "  Blocked by org policy at file:<W>/org.yml (unmanaged-files). Nothing was changed. "
         "Contact your policy admin to allow it. Run `apm policy status` to see the active policy."
     ], blocked
+
+
+@pytest.mark.parametrize("narrowing", ["directories", "exclude"])
+def test_install_explains_why_the_parent_still_checks_a_file(
+    tmp_path: Path, apm_binary_path: Path, narrowing: str
+) -> None:
+    """#7100: the same refusal needs different advice for each child rule."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    env = {**isolated.subprocess_env(), "CI": "true"}
+    project, repo = _refusal_world(tmp_path, env, "d2")
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text().replace("[copilot]", "[claude]"))
+    (project / "docs/rogue.md").write_text("rogue\n", encoding="utf-8")
+    if narrowing == "exclude":
+        repo.write_text(repo.read_text().replace("directories: [docs]", "exclude: ['.claude/**']"))
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    result = runner.run(("install", "--policy", str(repo)), cwd=project, env=env)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert ".claude/rules/rogue.md" in output, output
+    if narrowing == "directories":
+        assert "2 unmanaged file(s)" in output, output
+        assert "docs/rogue.md" in output, output
+        assert "unmanaged_files.directories" in output, output
+        assert "unmanaged_files.exclude" not in output, output
+    else:
+        assert "1 unmanaged file(s)" in output, output
+        assert "an exclusion only narrows its own policy" in output, output
+        assert "unmanaged_files.directories" not in output, output
