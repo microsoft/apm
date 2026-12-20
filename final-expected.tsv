@@ -3,3 +3,5 @@
 ^OVL-VERDICT RC targets=\[claude, copilot\]	EXPECTED-RED	open item #7273 (user-scope two-run converge + false 'Kept' line)
 ^UPG RC .* user -g	EXPECTED-RED	open item #7273 (QL 14:18: user -g rerun not byte-identical)
 ^N3GG-HINT-VERDICT RC (fm|hooked) user	FAIL-PRE	QL 20:15: a -g printed remedy names a project command (`apm install`, `apm install --no-frozen`, rc 1 at user scope); #7365 class, widened; binds when #7365 lands
+^APALL-VERDICT RC 	FAIL-PRE	QL 20:31: #7371 target (approve --all approves exactly the --pending set, bundle keys included); binds when #7371 lands
+^D9-7261-VERDICT RC (same|upgrade)/copilot	FAIL-PRE	QL 20:36 (correction): the #7261 case; a replaced bundle's path must name the slot's bundle and remove NOTHING (uninstall <A> removes B's Copilot hooks today, main c398a101 identical); fix PR #7277 (289620cd, open); binds when #7277 lands

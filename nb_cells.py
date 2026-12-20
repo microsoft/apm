@@ -1022,20 +1022,41 @@ def d9_7229():
         OUTA.setdefault("CX", {})[bl] = cx
         say(f"D9-7229 {bl} CODEX_HOME outside HOME: dry rc={cx['dry'][0]} wrote CODEX_HOME={cx['dry'][2][:3]} | real rc={cx['real'][0]} wrote CODEX_HOME={cx['real'][2][:4]} {[l[:120] for l in cx['real'][1] if l.startswith('[x]')][:1]}")
         say(f"D9-7229 {bl} ADOPT-4 project leftover={sorted(src4)} install rc={r6} | uninstall leaves it={left7} | ADOPT-6 ~/.copilot leftover={sorted(src6)} install -g rc={r8} {[l[:120] for l in grepl(o8, '[!]', '[x]') if 'hooks' in l][:1]}")
+    # QL 20:29 (#6823 sanctioned): RC skips a ${CLAUDE_PLUGIN_ROOT} MCP server with exactly ONE named line and writes no MCP config for it,
+    # where main writes it (an unresolved-variable warning; codex: rc 1 after a partial write). Everything else stays == main.
+    # A main line RC no longer prints is LOST (I7) and fails unless QL sanctions it (LOST_OK).
+    SKIP_RE = r"Skipped MCP server '[^']+' from .*\$\{CLAUDE_PLUGIN_ROOT\}"
+    # QL 20:31 sanctions: CODEX 'scripts/start.sh' (now deployed with the codex hooks; asserted present) and ADOPT-6 copilot
+    # '.claude-plugin/plugin.json' (the native route's manifest, not a primitive; every primitive main deployed must survive).
+    LOST_CX = (r"Skipped packed bundle path 'scripts/start\.sh' for target codex",)
+    LOST_A6 = (r"Skipped packed bundle path '\.claude-plugin/plugin\.json' for target copilot",)
+    def sanc(xl_, yl_, LOST_OK=()):
+        sk = [l for l in xl_ if re.search(SKIP_RE, l)]
+        xr = [l for l in xl_ if l not in sk]; yr = [l for l in yl_ if "CLAUDE_PLUGIN_ROOT" not in l and "nb-hooked-mcp" not in l]
+        lost = [l for l in yr if l not in xr and not any(re.search(q, l) for q in LOST_OK)]; extra = [l for l in xr if l not in yr]
+        return len(sk) == 1, lost, extra
     a4 = a6 = False
     if "main" in OUTA.get("A4", {}):
-        x, y = OUTA["A4"]["RC"], OUTA["A4"]["main"]
-        a4 = x[0] == y[0] and x[1] == y[1] and x[2] == y[2] and x[3] == y[3] and x[4] and y[4]
-        say(f"D9-7229 ADOPT-4 project-scope leftover: RC == main rc={x[0] == y[0]} warnings={x[1] == y[1]} tree={x[2] == y[2]} lock={x[3] == y[3]} | uninstall leaves the file RC={x[4]} main={y[4]} | warnings RC={x[1][:2]}" + ("" if x[1] == y[1] else f" | warnings RC-only={[l for l in x[1] if l not in y[1]]} main-only={[l for l in y[1] if l not in x[1]]}") + ("" if x[2] == y[2] else f" | tree delta main->RC {delta(y[2], x[2])}"))
-        x, y = OUTA["A6"]["RC"], OUTA["A6"]["main"]
-        a6 = x[0] == y[0] and x[1] == y[1] and x[2] == y[2]
-        say(f"D9-7229 ADOPT-6 default ~/.copilot leftover: RC == main rc={x[0] == y[0]} warnings={x[1] == y[1]} HOME bytes={x[2] == y[2]} | RC warnings={x[1][:2]}" + ("" if x[1] == y[1] else f" main={y[1][:2]}") + ("" if x[2] == y[2] else f" | HOME delta main->RC {delta(y[2], x[2])}"))
+        x, y = OUTA["A4"]["RC"], OUTA["A4"]["main"]; one, lost, extra = sanc(x[1], y[1]); dd = delta(y[2], x[2])
+        tree_ok = not dd["added"] and not dd["removed"] and set(dd["changed"]) <= {".mcp.json", "apm.lock.yaml"}
+        a4 = x[0] == y[0] and one and not lost and not extra and tree_ok and x[4] and y[4]
+        say(f"D9-7229 ADOPT-4 project-scope leftover (#6823 oracle): rc RC==main={x[0] == y[0]} one named MCP skip line={one} lost main lines={lost[:2]} extra RC lines={extra[:2]} | tree delta main->RC only .mcp.json/lock={tree_ok} {dd if not tree_ok else ''} | uninstall leaves the file RC={x[4]} main={y[4]} -> {a4}")
+        x, y = OUTA["A6"]["RC"], OUTA["A6"]["main"]; one, lost, extra = sanc(x[1], y[1], LOST_A6); dd = delta(y[2], x[2])
+        home_ok = not dd["added"] and set(dd["removed"]) <= {".copilot/mcp-config.json"} and set(dd["changed"]) <= {".apm/apm.lock.yaml"}
+        a6 = x[0] == y[0] and one and not lost and not extra and home_ok
+        say(f"D9-7229 ADOPT-6 default ~/.copilot leftover (#6823 oracle): rc RC==main={x[0] == y[0]} one named MCP skip line={one} lost main lines={lost[:2]} extra RC lines={extra[:2]} | HOME delta only no mcp-config + lock={home_ok} {dd if not home_ok else ''} -> {a6}")
     acx = False
     if "main" in OUTA.get("CX", {}):
-        x, y = OUTA["CX"]["RC"], OUTA["CX"]["main"]; acx = x == y
+        x, y = OUTA["CX"]["RC"], OUTA["CX"]["main"]; parts = []
         for md in ("dry", "real"):
-            if x[md] != y[md]: say(f"    CODEX {md} RC vs main: rc {x[md][0]}/{y[md][0]} | lines RC-only={[l for l in x[md][1] if l not in y[md][1]][:3]} main-only={[l for l in y[md][1] if l not in x[md][1]][:3]} | CODEX_HOME RC={x[md][2][:4]} main={y[md][2][:4]} | HOME RC-only={sorted(set(x[md][3]) - set(y[md][3]))[:4]} main-only={sorted(set(y[md][3]) - set(x[md][3]))[:4]}")
-        say(f"D9-7229 CODEX_HOME leg (dry-run + real) RC == main: {acx}")
+            xs = [l for l in x[md][1] if l.startswith(("[!]", "[x]"))]
+            one, lost, extra = sanc(xs, [l for l in y[md][1] if l.startswith(("[!]", "[x]")) and "installation failed" not in l and "Cannot write MCP server" not in l and not l.startswith("[x] Install failed")], LOST_CX)  # main real fails by design (#6823)
+            script = md == "dry" or any(k.endswith("start.sh") for k in x[md][2])
+            ok_md = x[md][0] == 0 and one and script and not lost and not extra and not any(l.startswith("[x]") for l in x[md][1]) and x[md][2] == y[md][2] and set(x[md][3]) - set(y[md][3]) <= {".apm/apm.lock.yaml"} and not (set(y[md][3]) - set(x[md][3]))
+            parts.append(ok_md)
+            say(f"    D9-7229 CODEX {md} (#6823 oracle): RC rc={x[md][0]} (main {y[md][0]}) one named MCP skip line={one} lost main lines={lost[:2]} extra RC lines={extra[:2]} | start.sh deployed={script} | CODEX_HOME RC==main={x[md][2] == y[md][2]} | HOME RC-only={sorted(set(x[md][3]) - set(y[md][3]))[:3]} main-only={sorted(set(y[md][3]) - set(x[md][3]))[:3]} -> {ok_md}")
+        acx = all(parts)
+        say(f"D9-7229 CODEX_HOME leg (dry-run + real, #6823 oracle): {acx}")
     AD["RC"] = AD.get("RC", ()) + (a4, a6, acx)
     r, m = R["RC"], R.get("main")
     fault = r["b_clean"] and r["c2"]  # every refusal path writes nothing anywhere
@@ -1766,6 +1787,103 @@ def n3gg():
                 if notes: say(f"N3GG-HINT-VERDICT {bl} {shape} {scope}: {'PASS' if rem_ok else 'FAIL'}{'' if bl == 'RC' else ' [control]'} (printed remedies run verbatim: {notes}){' [user scope: bound to #7365]' if scope == 'user' else ''}")
                 say(f"N3GG-VERDICT {bl} {shape} {scope}: {'PASS' if ok else 'FAIL'}{'' if bl == 'RC' else ' [control]'}")
                 clear(root)
+
+def apall():
+    """QL 20:31 (#7371 target): `approve --all` approves EXACTLY the set `approve --pending` lists, bundle keys included,
+    pinned to their content. World: gate on (executables {}), hooked packed bundle, project (explicit + declared routes)
+    and -g. PASS = --pending lists >= 1 bundle key K; `approve --all` rc 0; --pending afterwards lists nothing; the next
+    install rc 0 with the bundle's hooks live. INVALID when --pending lists no key (the precondition)."""
+    b = bundle(OLD, "hooked", False)
+    def live(root):
+        en = [k for s_ in root.rglob("settings.json") if "apm_modules" not in str(s_) and "plugins/" not in str(s_) for k, v in enabled(s_).items() if v is True and k.startswith("nb-hooked")]
+        hk = [str(f.relative_to(root)) for f in root.rglob("*.json") if f.is_file() and not f.is_symlink() and not any(x in str(f.relative_to(root)) for x in ("apm_modules", "plugins/", ".git/", ".apm/", "bdl")) and "start.sh" in f.read_text(errors="replace")]
+        return bool(en or hk)
+    for scope, route in (("project", "explicit"), ("user", "explicit")):  # the declared route lists definitions, not bundle keys (precondition unmet)
+        for bl, binary in [x for x in _bins() if x[0] != "v1.0.0"]:
+            root = W / f"apall-{scope}-{route}-{bl}"; clear(root); ww = World(root); e = ww.env
+            if scope == "project":
+                r = ww.project("proj", gate=True); cwd = r; fl = []; bd = ww.root / "bdl"; shutil.copytree(b, bd, symlinks=True)
+                if route == "declared": declare(r, rel(r, bd)); commit(r, "bdl"); argv = ["install"]
+                else: argv = ["install", rel(r, bd)]
+            else:
+                r = ww.home; write(r / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\nexecutables: {}\n"); cwd = ww.root; fl = ["-g"]
+                bd = ww.root / "bdl"; shutil.copytree(b, bd, symlinks=True); argv = ["install", "-g", str(bd)]
+            ri, oi = run(binary, cwd, e, *argv); _, op = run(binary, cwd, e, "approve", *fl, "--pending"); K = approve_targets(op)
+            tag = f"APALL {bl} {scope}/{route}"
+            if not K:
+                say(f"{tag}: install rc={ri} | --pending lists no key {last(op, 2)}")
+                say(f"APALL-VERDICT {bl} {scope}/{route}: INVALID (precondition: --pending lists no bundle key){'' if bl == 'RC' else ' [control]'}"); clear(root); continue
+            ra, oa = run(binary, cwd, e, "approve", *fl, "--all"); _, op2 = run(binary, cwd, e, "approve", *fl, "--pending"); K2 = approve_targets(op2)
+            rr, orr = run(binary, cwd, e, *argv); lv = live(r)
+            ok = ra == 0 and not K2 and rr == 0 and lv
+            say(f"{tag}: install rc={ri} | --pending K={[k[-40:] for k in K]} | approve --all rc={ra} {last(oa, 2)} | --pending after={[k[-40:] for k in K2]} | reinstall rc={rr} live={lv} {last(orr, 1)}")
+            say(f"APALL-VERDICT {bl} {scope}/{route}: {'PASS' if ok else 'FAIL'}{'' if bl == 'RC' else ' [control]'} (K listed={len(K)}; --all approved exactly K={ra == 0 and not K2}; then live={lv})")
+            clear(root)
+
+def codexh():
+    """VER 22:1x (#7186 push-1): CODEX_HOME on the NATIVE route, `apm install -g --target claude,codex <hooked bundle>`,
+    [claude, codex]. Refused homes (HOME itself, a folder holding HOME, a folder above it, a relative path): the dry run
+    refuses exactly as the install does (same rc, same first [x]) and NOTHING is written anywhere in the world. A plain
+    folder outside HOME is accepted (dry rc 0 writes nothing; install rc 0 writes under it). Bar: RC == main per case."""
+    b = bundle(OLD, "hooked", False); out = {}
+    CASES = [(r_, c_) for r_ in ("named", "declared") for c_ in ("home", "holding", "above", "relative", "plain")]  # L1 22:4x: the declared -g route too
+    for bl, binary in [x for x in _bins() if x[0] != "v1.0.0"]:
+        for route, case in CASES:
+            base = W / f"cxh-{bl}-{route}-{case}"; clear(base); ww = World(base / "w"); bd = ww.root / "bdl"; shutil.copytree(b, bd, symlinks=True)
+            write(ww.home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, codex]\n" + (f"dependencies:\n  apm:\n    - {bd}\n" if route == "declared" else ""))
+            ch = {"home": str(ww.home), "holding": str(ww.home.parent), "above": str(base), "relative": "codex-rel", "plain": str(ww.root / "elsewhere" / "codex-home")}[case]
+            if case == "plain": Path(ch).mkdir(parents=True)
+            e = dict(ww.env, CODEX_HOME=ch); argv = ["install", "-g", "--target", "claude,codex"] + ([str(bd)] if route == "named" else [])
+            def snap(): return {k: v for k, v in manifest(base, skip=(".git",)).items() if not re.search(r"(^|/)(\.cache|Library|\.apm-local)(/|$)", k) and not k.endswith(".apm-lifecycle.lock")}  # update-check cache + per-install record = harness noise
+            s0 = snap(); rd, od = run(binary, ww.root, e, *argv, "--dry-run"); s1 = snap(); ri, oi = run(binary, ww.root, e, *argv); s2 = snap()
+            fx = lambda o: next((re.sub(r"/\S+", "<P>", l.strip()) for l in o.splitlines() if l.strip().startswith("[x] ")), "")
+            wrote_ch = sorted(k for k in delta(s1, s2)["added"] if case == "plain" and k.startswith("w/elsewhere/codex-home"))
+            raw = [l.strip()[:160] for l in (od + oi).splitlines() if re.search(r"Errno|Traceback", l)]
+            wf = [l.strip() for l in od.splitlines() if "Would fail:" in l]
+            out[(bl, route, case)] = (rd, ri, fx(od), fx(oi), s0 == s1, s1 == s2, bool(wrote_ch), raw, wf)
+            dd1 = {k: v[:6] for k, v in delta(s0, s1).items() if v}; dd2 = {k: v[:8] for k, v in delta(s1, s2).items() if v}
+            say(f"CODEXH {bl} {route}/{case}: dry delta={dd1} | install delta={dd2}")
+            say(f"CODEXH {bl} {route}/{case}: dry rc={rd} first[x]={fx(od)[:120]!r} dry wrote nothing={s0 == s1} | install rc={ri} first[x]={fx(oi)[:120]!r} install wrote nothing={s1 == s2} wrote under CODEX_HOME={bool(wrote_ch)} | raw errno/traceback={raw[:1]}")
+            clear(base)
+    for route, case in CASES:
+        r = out.get(("RC", route, case)); m = out.get(("main", route, case))
+        if r is None: continue
+        rd, ri, xd, xi, dn, inw, wch, raw, wf = r
+        cz = xi[4:].removeprefix("Error installing dependencies: ") if xi else ""
+        if case == "home": say(f"CODEXH-VERDICT RC {route}/home: OBSERVED (not in VER's refuse list) dry rc={rd} install rc={ri} first[x]={xi[:80]!r}"); continue
+        # QL 20:16 dry-run bar: (i) dry rc 1 with the install's first [x], or (ii) dry rc 0 with exactly one "[!] Would fail: <cause>"
+        own = (rd == 0 and dn and ri == 0 and wch) if case == "plain" else (ri == 1 and dn and inw and ((rd == 1 and xd == xi != "") or (rd == 0 and len(wf) == 1 and bool(cz) and cz[:60] in re.sub(r"/\S+", "<P>", wf[0]))))
+        par = m is not None and ((m[0], m[1], m[2], m[3]) == (rd, ri, xd, xi) or (case == "plain" and m[1] == 1 and "CLAUDE_PLUGIN_ROOT" in m[3] and ri == 0))  # #6823: main fails writing the ${CLAUDE_PLUGIN_ROOT} server; RC skips it by design
+        ok = own and par and not raw
+        say(f"CODEXH-VERDICT RC {route}/{case}: {'PASS' if ok else 'FAIL'} ({'accepted: dry 0 writes nothing, install 0 writes under CODEX_HOME' if case == 'plain' else 'refused alike (i) same rc 1 + [x] or (ii) dry 0 + one Would fail, nothing written'}={own}; dry rc={rd} install rc={ri} Would fail lines={len(wf)}; RC == main (rc + first [x])={par}{'' if m is None else f' main=({m[0]},{m[1]})'}; no raw errno={not raw})")
+
+def b5h():
+    """VER 22:4x (B5 org deny wording on the bundle_admission route): an org policy executables.deny_all, hooked packed
+    bundle, project (declared, APM_POLICY_SOURCE) and -g (`apm config set policy-source`). PASS = nothing executable live,
+    no 'apm approve' text anywhere, and every printed hint run VERBATIM exits 0, writes nothing and names the deny."""
+    b = bundle(OLD, "hooked", False)
+    for scope in ("project", "user"):
+        for bl, binary in [x for x in _bins() if x[0] != "v1.0.0"]:
+            base = W / f"b5h-{bl}-{scope}"; clear(base); ww = World(base); e = dict(ww.env); bd = ww.root / "bdl"; shutil.copytree(b, bd, symlinks=True)
+            pol = ww.root / "policy.yml"; write(pol, 'name: org\nversion: "1.0"\nenforcement: block\nexecutables:\n  deny_all: true\n')
+            if scope == "user":
+                write(ww.home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+                run(binary, ww.root, e, "config", "set", "policy-source", str(pol)); cwd = ww.root; root = ww.home; argv = ["install", "-g", str(bd)]
+            else:
+                e["APM_POLICY_SOURCE"] = str(pol); p = ww.project("proj"); declare(p, "../bdl"); commit(p, "bdl"); cwd = p; root = p; argv = ["install"]
+            ri, oi = run(binary, cwd, e, *argv)
+            hints = printed_hints(oi); approve = [l.strip()[:160] for l in oi.splitlines() if "apm approve" in l]
+            hk = [str(f.relative_to(root)) for f in root.rglob("*.json") if f.is_file() and not f.is_symlink() and not any(x in str(f.relative_to(root)) for x in ("apm_modules", "plugins/", ".git/", ".apm/", "bdl")) and "start.sh" in f.read_text(errors="replace")]
+            res = []
+            for h in hints:
+                m0 = manifest(root, skip=(".git", "Library", ".cache", ".apm-local")); rh, oh = run(binary, cwd, e, *shlex.split(h)[1:]); m1 = manifest(root, skip=(".git", "Library", ".cache", ".apm-local"))
+                good = rh == 0 and m0 == m1 and bool(re.search(r"deny|denied|executables", oh, re.I)); res.append(good)
+                say(f"    B5H {bl} {scope}: hint `{h}` verbatim rc={rh} wrote nothing={m0 == m1} names the deny={bool(re.search(r'deny|denied|executables', oh, re.I))} | {last(oh, 2)}")
+            named = bool(re.search(r"org|policy", " ".join(l for l in oi.splitlines() if "denied" in l.lower()), re.I))
+            ok = not hk and not approve and named and all(res)  # B5: names the policy, never `apm approve`; a printed hint is optional but must work
+            say(f"B5H {bl} {scope}: install rc={ri} hooks live={hk[:2]} 'apm approve' lines={approve[:2]} hints={hints} | {[l.strip()[:150] for l in oi.splitlines() if 'deny' in l.lower() or 'denied' in l.lower()][:2]}")
+            say(f"B5H-VERDICT {bl} {scope}: {'PASS' if ok else 'FAIL'}{'' if bl == 'RC' else ' [control]'} (nothing live={not hk}; no 'apm approve'={not approve}; a deny line names the org policy={named}; hints printed={len(hints)}; every hint verbatim rc 0, writes nothing, names the deny={all(res)})")
+            clear(base)
 
 _CONF = Path(__file__).parent / "nb_cells_conf.py"  # local-only cells, kept off the public branch
 if _CONF.is_file(): exec(compile(_CONF.read_text(), str(_CONF), "exec"), globals())

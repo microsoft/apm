@@ -32,7 +32,7 @@ echo "provenance: installed apm_cli IDENTICAL to git archive $SHA (build $B)"
 if grep -n "def declared_route_targets\|def admit_declared_bundle" $SP/install/bundle_route.py $SP/install/bundle_admission.py 2>/dev/null && [ -f $SP/install/bundle_supersede.py ]; then echo "#7186: PRESENT"; else echo "#7186: ABSENT -> baseline-only cells (N3/N6/N7 as 1.0.0 behaviour); N8 waits for #7186's land head"; [ -z "${2:-}" ] && CELLS=N3,N3B,N3C,N9,N10; fi
 env -u PYTHONPATH $V/bin/apm --version
 MB=""
-if echo ",$CELLS," | grep -qE ",(N(1[1234]|3G)|D9_[0-9]+|P7151|P7151R|N4S|RELOC|ISMOKE|OVL|CUTS|INSTR|UPG|N3GG${CONF_MAIN_RE:+|$CONF_MAIN_RE}),"; then MS=${MAIN_SHA:-e670c195}; MS=$(git -C $F/wt-lawc rev-parse "$MS^{commit}")
+if echo ",$CELLS," | grep -qE ",(N(1[1234]|3G)|D9_[0-9]+|P7151|P7151R|N4S|RELOC|ISMOKE|OVL|CUTS|INSTR|UPG|N3GG|CODEXH|APALL|B5H${CONF_MAIN_RE:+|$CONF_MAIN_RE}),"; then MS=${MAIN_SHA:-e670c195}; MS=$(git -C $F/wt-lawc rev-parse "$MS^{commit}")
   MB=$(build $MS) || exit 3; echo "main control build $MS (provenance IDENTICAL, build $MB)"; export NB_MAIN_APM=$MB/v/bin/apm; fi
 RUNW=$($SR new --owner $ME --dir); [ -n "$RUNW" ] || exit 5; cd "$RUNW"; OC=$O/cells-$TAG.txt
 PPID_=""; type conf_probe_start >/dev/null 2>&1 && conf_probe_start
