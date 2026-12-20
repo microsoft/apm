@@ -365,6 +365,14 @@ def test_a_previous_loose_skill_bundle_converges_to_its_native_plugin_at_project
 
     assert audited.returncode == 0, _evidence(audited)
     assert law_c.capture(roots) == released, _evidence(audited)
+    # The bundle is not declared in apm.yml: a plain install leaves 1.0.0's state as is,
+    # and only re-running `apm install <bundle>` converges it.
+    plain = _plain_install(scope)
+    assert plain.returncode == 0, _evidence(plain)
+    said = [ln.strip() for ln in _lines(plain) if "No changes" in ln]
+    assert len(said) == 1 and said[0].startswith(_NO_CHANGES), _evidence(plain)
+    assert law_c.capture(roots) == released, _evidence(plain)
+    assert _audit_ci(scope).returncode == 0
 
     upgraded = _candidate(scope, bundle)
 
@@ -384,6 +392,76 @@ def test_a_previous_loose_skill_bundle_converges_to_its_native_plugin_at_project
     assert again.returncode == 0, _evidence(again)
     assert law_c.capture(roots) == converged, _evidence(again)
     assert not [ln for ln in _lines(again) if "loose install" in ln], _evidence(again)
+
+
+_NO_CHANGES = "[i] No changes -- install state already up to date in"
+
+
+def _plain_install(scope: _Scope):
+    """The candidate's plain ``apm install`` (apm.yml only), judged by the driver's laws."""
+    return driver.run(
+        _Roots(scope),
+        ["install", "--no-policy"],
+        scope="project",
+        entry_point=candidate_engine().command,
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(_KINDS))
+def test_a_previous_loose_declared_bundle_converges_on_the_next_plain_install(
+    tmp_path: Path, kind: str
+) -> None:
+    """A root-plugin.json bundle declared in apm.yml that 1.0.0 installed loose. While
+    the lock and apm.yml are unchanged, the candidate's audit --ci judges the deployment
+    the lock records: it passes, changes nothing and names the switch once. The next
+    plain ``apm install`` then loads the plugin natively and cleans the loose copy (one
+    load, never two), audit --ci passes, and a second install changes nothing."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), "project")
+    bundle = _pack_skills(scope.world, kind)
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8") + f"dependencies:\n  apm:\n    - {bundle}\n",
+        encoding="utf-8",
+    )
+    previous = subprocess.run(
+        [*producer_engine(PREVIOUS).command, "install", "--no-policy"],
+        cwd=scope.cwd,
+        env=scope.world.env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+    assert previous.returncode == 0, _evidence(previous)
+    loose = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    assert loose.is_file(), _evidence(previous)
+    roots = law_c.world_roots(_Roots(scope))
+    released = law_c.capture(roots)
+
+    audited = _audit_ci(scope)
+
+    assert audited.returncode == 0, _evidence(audited)
+    assert law_c.capture(roots) == released, _evidence(audited)
+    switch = [ln for ln in _lines(audited) if "to switch" in ln and "native plugin" in ln]
+    assert len(switch) == 1, _evidence(audited)
+    assert switch[0].strip().startswith("[i] Run 'apm install' to switch "), switch
+
+    upgraded = _plain_install(scope)
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    plugin = _registered(scope.settings)
+    assert plugin == (scope.root / ".agents" / "plugins" / _PLUGIN).resolve(), _evidence(upgraded)
+    assert (plugin / "skills" / "s" / "SKILL.md").is_file(), _evidence(upgraded)
+    assert not (scope.root / ".claude" / "skills").exists(), _evidence(upgraded)
+    cleaned = [ln.strip() for ln in _lines(upgraded) if "stale deployed path" in ln]
+    assert cleaned == [f"[i] Cleaned 1 stale deployed path for _local/{bundle.name}:"], cleaned
+    assert _unresolved(scope.root) == [], _evidence(upgraded)
+    assert _audit_ci(scope).returncode == 0
+    converged = law_c.capture(roots)
+    again = _plain_install(scope)
+    assert again.returncode == 0, _evidence(again)
+    assert law_c.capture(roots) == converged, _evidence(again)
 
 
 _RETIRED_ONE = (
