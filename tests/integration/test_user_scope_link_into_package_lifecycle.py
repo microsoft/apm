@@ -45,34 +45,41 @@ def _packed_hooks_bundle(world: ReplayWorld, tmp_path: Path) -> Path:
     return bundle
 
 
-def _user_world(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path, Path]:
+def _user_world(
+    tmp_path: Path, apm_binary_path: Path, target: str = "copilot"
+) -> tuple[ReplayWorld, Path, Path]:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     bundle = _packed_hooks_bundle(world, tmp_path)
     home = Path(world.env["HOME"])
-    write(home / ".apm/apm.yml", "name: me\nversion: 1.0.0\ntargets: [copilot]\n")
-    (home / ".copilot").mkdir(parents=True, exist_ok=True)
+    write(home / ".apm/apm.yml", f"name: me\nversion: 1.0.0\ntargets: [{target}]\n")
+    (home / f".{target}").mkdir(parents=True, exist_ok=True)
     return world, bundle, home
+
+
+def _folders(root: Path) -> list[str]:
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir())
 
 
 def _user_state(home: Path) -> dict[str, bytes]:
     return {
         f"{root}/{rel}": data
-        for root in (".apm", ".copilot")
+        for root in (".apm", ".copilot", ".claude")
         for rel, data in tree_digest(home / root).items()
         if rel.split("/")[0] not in ("logs", "cache", "deployment-receipts")
     }
 
 
+@pytest.mark.parametrize("target", ["claude", "copilot"])
 @pytest.mark.parametrize("into", ["bundle-root", "inside-bundle"])
 def test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written(
-    tmp_path: Path, apm_binary_path: Path, into: str
+    tmp_path: Path, apm_binary_path: Path, into: str, target: str
 ) -> None:
-    world, bundle, home = _user_world(tmp_path, apm_binary_path)
-    target = bundle if into == "bundle-root" else bundle / "linked-hooks"
-    target.mkdir(exist_ok=True)
-    (home / ".copilot/hooks").symlink_to(target)
+    world, bundle, home = _user_world(tmp_path, apm_binary_path, target)
+    pointed = bundle if into == "bundle-root" else bundle / "linked-hooks"
+    pointed.mkdir(exist_ok=True)
+    link = home / f".{target}/hooks"
+    link.symlink_to(pointed)
     bundle_before, user_before = tree_digest(bundle), _user_state(home)
-
     lock = home / ".apm/apm.lock.yaml"
     lock_before = lock.read_bytes() if lock.exists() else None
 
@@ -83,13 +90,14 @@ def test_a_link_into_a_packed_bundle_is_refused_before_anything_is_written(
     assert _user_state(home) == user_before
     assert (lock.read_bytes() if lock.exists() else None) == lock_before
     output = " ".join((refused.stdout + refused.stderr).split())
-    assert str(home / ".copilot/hooks") in output, output
-    assert f"It resolves into the APM package at {bundle.resolve() / 'plugin.json'}" in output, (
-        output
+    # One message, from one owner, for every target (#7259).
+    expected = (
+        f"Refusing to write through the link {link} -> {pointed}. It resolves into the APM "
+        f"package at {bundle.resolve() / 'plugin.json'}: point {link} at a directory without "
+        "a plugin.json, or install at project scope (without -g)."
     )
-    assert "at a directory without an plugin.json, or install at project scope" in output, output
-    assert tree_digest(bundle) == bundle_before
-    assert _user_state(home) == user_before
+    assert output.count(expected) == 1, output
+    assert "symlinked path component" not in output, output
 
 
 @pytest.mark.parametrize("where", ["outside-home", "under-home"])
@@ -121,7 +129,7 @@ def test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that
     this build: install through a plain folder, move what it placed into the bundle,
     then link the folder to the bundle, as 1.0.0 left it."""
     world, bundle, home = _user_world(tmp_path, apm_binary_path)
-    pristine = tree_digest(bundle)
+    pristine, pristine_folders = tree_digest(bundle), _folders(bundle)
     hooks = home / ".copilot/hooks"
     world.apm("install", "-g", str(bundle))
     placed = sorted(p.relative_to(hooks).as_posix() for p in hooks.rglob("*") if p.is_file())
@@ -142,28 +150,37 @@ def test_files_an_older_install_placed_in_a_bundle_are_named_with_a_way_out_that
     assert lock.read_bytes() == lock_before
     output = " ".join((refused.stdout + refused.stderr).split())
     real = bundle.resolve()
-    for rel in placed:
-        assert str(real / rel) in output, output
-    # Never the bundle's own files: its hooks.json is not APM's to delete.
-    assert str(real / "hooks.json") not in output, output
-    assert ".copilot/hooks/hooks.json" not in output, output
-    assert f"replace {hooks} with a regular directory" in output, output
-    assert "then run 'apm uninstall -g <installed-name>'" in output, output
-    assert "Local bundle 'hooked'" in output, output
-    assert tree_digest(bundle) == with_placed
-    # The printed way out: delete the named files, replace the link, run uninstall again.
+    made = sorted(set(_folders(bundle)) - set(pristine_folders), key=lambda d: -d.count("/"))
+    assert made, "the install made no folder inside the bundle"
+    expected = (
+        f"Local bundle 'hooked' placed files inside the package at {real / 'plugin.json'} "
+        f"through the link {hooks}: {', '.join(str(real / rel) for rel in placed)}. Delete "
+        f"those files, then the folders they leave empty: "
+        f"{', '.join(str(real / d) for d in made)}. Replace {hooks} with a regular directory, "
+        "then run 'apm uninstall -g hooked' to remove one installed local bundle's hooks. "
+        "No APM writes were made."
+    )
+    assert output.count(expected) == 1, output
+    # Never the bundle's own files or folders: its hooks.json is not APM's to delete.
+    assert "hooks.json" not in output.replace("hooked-hooks.json", ""), output
+    for folder in pristine_folders:
+        assert f"{real / folder}," not in output and f"{real / folder}." not in output, output
+    # The printed way out, step by step: the files, the folders, then the link.
     for rel in placed:
         (real / rel).unlink()
+    for folder in made:
+        (real / folder).rmdir()
+    assert (tree_digest(bundle), _folders(bundle)) == (pristine, pristine_folders)
     # Files gone but the link kept: still refused, now only the link to replace, and
     # never the bundle's own hooks.json as a hook config to repair.
     again = world.apm("uninstall", "-g", "hooked", expect=1)
     assert lock.read_bytes() == lock_before
     again_output = " ".join((again.stdout + again.stderr).split())
-    assert f"Replace {hooks} with a regular directory" in again_output, again_output
+    assert f"through the link {hooks}. Replace {hooks} with a regular directory" in again_output
     assert "hooks.json" not in again_output.replace("hooked-hooks.json", ""), again_output
-    assert tree_digest(bundle) == pristine
     hooks.unlink()
     hooks.mkdir()
     world.apm("uninstall", "-g", "hooked")
-    assert tree_digest(bundle) == pristine
+    assert (tree_digest(bundle), _folders(bundle)) == (pristine, pristine_folders)
     assert not (home / ".copilot/hooks/hooked-hooks.json").exists()
+    assert "hooked" not in lock.read_text()

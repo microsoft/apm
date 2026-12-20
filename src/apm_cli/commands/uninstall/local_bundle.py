@@ -415,13 +415,28 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
             placed.append(str(real))
     if link is None:
         return
-    files = f": {', '.join(placed)}. Delete those files, replace" if placed else ". Replace"
+    files = f": {', '.join(placed)}. Delete those files" if placed else ""
+    if folders := _left_empty(placed, Path(os.path.realpath(link))):
+        files += f", then the folders they leave empty: {', '.join(folders)}"
+    remedy = _by_name_remedy(scope)
+    remedy = remedy.with_command(remedy.command.replace("<installed-name>", slug))
     logger.error(
         f"Local bundle '{slug}' placed files inside the package at {package} through "
-        f"the link {link}{files} {link} with a regular directory, then "
-        f"{_by_name_remedy(scope).clause()}. No APM writes were made."
+        f"the link {link}{files}. Replace {link} with a regular directory, then "
+        f"{remedy.clause()}. No APM writes were made."
     )
     sys.exit(1)
+
+
+def _left_empty(placed: list[str], top: Path) -> list[str]:
+    """Folders below *top* that hold only *placed* files, deepest first: the ones APM made."""
+    gone = set(placed)
+    folders = {parent for f in placed for parent in Path(f).parents if top in parent.parents}
+    return [
+        str(d)
+        for d in sorted(folders, key=lambda d: len(d.parts), reverse=True)
+        if all(str(f) in gone for f in d.rglob("*") if not f.is_dir())
+    ]
 
 
 def uninstall_local_bundles(

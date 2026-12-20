@@ -1118,15 +1118,13 @@ def foreign_link_refusal(paths: Iterable[Path]) -> str | None:
 def _foreign_link_refusal(link: Path) -> str:
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    found = package_source_reached(str(link))
+    if found is not None and found.name != "apm_modules":
+        return _package_link_refusal(link, found)
     try:
         shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
     except OSError:
         shown = printable_ascii_text(str(link))
-    found = package_source_reached(str(link))
-    if found is not None and found.name != "apm_modules":
-        return (
-            f"Refusing to write through the link {shown}. {_package_link_remedy(str(link), found)}"
-        )
     return (
         f"Refusing to write through the link {shown}: -g writes through only links "
         "you own whose target and directory are yours. Replace the link, then retry."
@@ -1354,17 +1352,24 @@ def symlinked_deploy_refusal(link: str, root: Path | None = None) -> str:
             "It is a symlink loop: point it at a real directory or file, or remove it, then retry."
         )
     elif found is not None and found.name != "apm_modules":  # R153: a package manifest
-        remedy = _package_link_remedy(shown, found)
+        return _package_link_refusal(Path(root) / link, found)
     return f"Refusing deployment through a symlinked path component: {shown_with_target}. {remedy}"
 
 
-def _package_link_remedy(shown: str, found: Path) -> str:
-    """Name the package a ``-g`` link reaches and the way out (#5648, R153, #7259)."""
+def _package_link_refusal(link: Path, found: Path) -> str:
+    """The one refusal for a ``-g`` link into a package, whichever guard meets it first
+    (#5648, R153, #7259): the link and its target in full, the package, the way out."""
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    try:
+        shown = printable_ascii_text(f"{link} -> {os.readlink(link)}")
+    except OSError:
+        shown = printable_ascii_text(str(link))
+    article = "an" if found.name[:1] in "aeiou" else "a"
     return (
-        f"It resolves into the APM package at {printable_ascii_text(str(found))}: point "
-        f"{shown} at a directory without an {found.name}, or install at project scope (without -g)."
+        f"Refusing to write through the link {shown}. It resolves into the APM package at "
+        f"{printable_ascii_text(str(found))}: point {printable_ascii_text(str(link))} at a "
+        f"directory without {article} {found.name}, or install at project scope (without -g)."
     )
 
 
