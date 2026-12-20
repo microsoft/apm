@@ -188,7 +188,11 @@ def _plan_files(
     vouches for its locked digest; a raw receipt of the same bytes under
     another owner or claim (after a branch switch) does not.
     """
-    from apm_cli.cache.deploy_store import replay_mode_matches, replay_writes
+    from apm_cli.cache.deploy_store import (
+        replay_mode_matches,
+        replay_restores_files,
+        replay_writes,
+    )
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.utils.content_hash import canonical_digest
 
@@ -213,6 +217,8 @@ def _plan_files(
             else:
                 if not replay_writes(record, rel):
                     raise Decline("missing executable file")  # never grant an exec bit
+                if not replay_restores_files():
+                    raise Decline("restored mode not reproducible")
                 hexd, raw = record["files"][rel]
                 data = deploy.get(hexd, raw_sha256=raw)
                 if data is None:

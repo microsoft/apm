@@ -420,11 +420,22 @@ def replayable_file_modes() -> frozenset[int]:
     A file copied from the git cache keeps the ``0o644`` the cache wrote it with;
     a file APM renders is a new file, ``0o666``; the umask applies to both. Under
     umask 0022 they agree; under 0002 one package deploys both. A deploy record
-    binds only files with one of these modes, and its replay writes
-    :func:`plain_file_mode`, so it never adds an exec bit.
+    binds only files with one of these modes; see :func:`replay_restores_files`.
     """
     mask = process_umask()
     return frozenset({0o644 & ~mask, 0o666 & ~mask})
+
+
+def replay_restores_files() -> bool:
+    """Whether a replay may restore a missing deployed file from the store (#7351).
+
+    A restore writes :func:`plain_file_mode`, which is the mode the full run gives
+    every non-executable file only while :func:`replayable_file_modes` holds one
+    mode (umask 0022). Under umask 0002 a copied file deploys ``0o644`` and a
+    rendered one ``0o664``, and a record does not say which a missing file was, so
+    such a record serves only the no-op path: the full run restores the file.
+    """
+    return len(replayable_file_modes()) == 1
 
 
 def executable_file_mode() -> int:
