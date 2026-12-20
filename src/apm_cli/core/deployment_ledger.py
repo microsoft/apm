@@ -607,17 +607,32 @@ class DeploymentMaterializationSession:
     def requires_target_write(
         self, path: Path, targets: Sequence[TargetProfile], owner: str
     ) -> bool:
-        """Require a real guarded write when a valid same-writer receipt changes target."""
+        """Require a real guarded write when a valid receipt changes target or is handed over.
+
+        A same-writer receipt for another target, or one only the loose bundle route
+        wrote for a file *owner* now deploys (:meth:`hands_over_loose_receipt`).
+        """
         locator = self._locator(path, targets)
         key = self._physical_keys.get(resolve_path(path).as_posix())
         record = self._records.get(key)
         return (
             locator is not None
             and record is not None
-            and record.active_owner == owner
-            and record.locator.target != locator.target
+            and (
+                (record.active_owner == owner and record.locator.target != locator.target)
+                or self.hands_over_loose_receipt(path, owner)
+            )
             and self.baseline(path, targets) is not None
         )
+
+    def hands_over_loose_receipt(self, path: Path, owner: str) -> bool:
+        """Whether *owner* now deploys a file only the loose bundle route receipted (#7273).
+
+        The install that supersedes a loose bundle meets its files unchanged; recording
+        them under *owner* in that run settles the receipt, instead of the next run.
+        """
+        record = self._records.get(self._physical_keys.get(resolve_path(path).as_posix(), ""))
+        return record is not None and record.active_owner == _LOCAL_BUNDLE_OWNER != owner
 
     def record(
         self,
