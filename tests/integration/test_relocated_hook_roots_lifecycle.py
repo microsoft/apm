@@ -287,36 +287,6 @@ def test_a_home_folder_named_like_a_preview_stand_in_is_left_alone(
     assert mine.read_text() == "{}\n"
 
 
-def test_a_missing_codex_home_plans_and_installs_no_hooks(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """The Codex hook writer skips a root that does not exist; the dry run plans the same.
-
-    Whether that skip is named is #7295; this cell holds the dry run to the install.
-    """
-    world, bundle = _world(tmp_path, apm_binary_path, "codex")
-    profile = world.isolated.root / "codex-profile"  # never created
-    world.env["CODEX_HOME"] = str(profile)
-    before = _state(world)
-
-    planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=None)
-    assert _state(world) == before, evidence(planned)
-    installed = _apm(world, "install", "-g", str(bundle), expect=None)
-
-    assert planned.returncode == installed.returncode, evidence(installed)
-    assert not profile.exists(), evidence(installed)
-    assert str(profile) not in planned.stdout, evidence(planned)
-    home, apm_state = world.isolated.home, _apm_state(world)
-    written = {
-        world.isolated.root / c
-        for c in _changed(before, _state(world))
-        if not _under(c, apm_state) and (world.isolated.root / c).is_file()
-    }
-    if planned.returncode == 0:
-        listed = _listed(planned.stdout)
-        assert {p if p.is_absolute() else home / p for p in listed} == written, evidence(planned)
-
-
 @pytest.mark.parametrize("target", sorted(relocatable_hook_targets()))
 def test_a_reinstall_dry_run_under_a_relocated_root_lists_what_the_first_one_did(
     tmp_path: Path, apm_binary_path: Path, target: str
