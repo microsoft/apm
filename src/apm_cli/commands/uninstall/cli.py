@@ -829,6 +829,22 @@ def _retain_failed_claims(
     return True
 
 
+def _consent_kept_claims(consent_kept, blocking=frozenset()) -> tuple[set[str], set[str]]:
+    """The claims ``--trust-lockfile`` keeps, one spelling each, and every ancestor
+    directory holding one (#4295). A *blocking* (failed or rejected) path is never
+    waived. Shared by uninstall's preflight and its post-removal stop."""
+    from ...integration.cleanup import _claim_key
+
+    kept = {_claim_key(path) for path in consent_kept} - set(blocking)
+    # Every ancestor directory of a kept file, built once: lookups stay O(1).
+    dirs = {
+        "/".join(parts[:index])
+        for parts in (path.split("/") for path in kept)
+        for index in range(1, len(parts))
+    }
+    return kept, dirs
+
+
 def _abort_if_retained_target_cleanup_paths(
     outcome: Any,
     lockfile: Any,
@@ -854,14 +870,7 @@ def _abort_if_retained_target_cleanup_paths(
     rejected = getattr(outcome, "rejected_paths", {})
     # Only evidence-based retention is waived; a failed or rejected path stays.
     blocking = {_claim_key(path) for path in (*getattr(outcome, "failed_paths", ()), *rejected)}
-    # One spelling per file, as consent records it (#4295).
-    consent_kept = {_claim_key(kept) for kept in consent_kept} - blocking
-    # Every ancestor directory of a kept file, built once: lookups stay O(1).
-    kept_dirs = {
-        "/".join(parts[:index])
-        for parts in (kept.split("/") for kept in consent_kept)
-        for index in range(1, len(parts))
-    }
+    consent_kept, kept_dirs = _consent_kept_claims(consent_kept, blocking)
     outcome.retained_paths -= {
         path
         for path in outcome.retained_paths
@@ -1029,7 +1038,45 @@ def _uninstall_evidence_preflight(
         trust_lockfile=trust_lockfile,
         packages=packages,
     )
+    _refuse_unproven_cleanup(
+        lockfile, cleanup_keys, (shrunk, preserved_values), consent_kept | evidence.kept_under_consent(),
+        deploy_root, logger, staged=(staged_refreshes, modules_dir), user_scope=user_scope,
+    )  # fmt: skip
     return evidence, consent_kept
+
+
+def _refuse_unproven_cleanup(
+    lockfile, cleanup_keys, selection, consent_kept, deploy_root, logger: CommandLogger, *,
+    staged, user_scope: bool,
+) -> None:  # fmt: skip
+    """Refuse before any change when cleanup could only keep a file it would retire (I7).
+
+    The files are the ones uninstall deletes (:func:`uninstall_deletion_candidates`),
+    less what ``--trust-lockfile`` keeps (:func:`_consent_kept_claims`); the verdict
+    is cleanup's own (:func:`protected_sources.unproven_paths`).
+    """
+    from ...integration.cleanup import _claim_key
+    from ...integration.protected_sources import unproven_paths
+    from .selection_shrink import uninstall_deletion_candidates
+
+    shrunk, preserved = selection
+    candidates = uninstall_deletion_candidates(
+        lockfile, cleanup_keys, shrunk=shrunk, preserved=preserved
+    )
+    kept, kept_dirs = _consent_kept_claims(consent_kept)
+    retiring = [path for path in candidates if _claim_key(path) not in kept | kept_dirs]
+    unproven = unproven_paths(deploy_root, retiring, user_scope, logger.diagnostics)
+    if not unproven:
+        return
+    _cleanup_staged_local_refreshes(*staged)
+    logger.render_summary()
+    logger.error(
+        "Uninstall refused: cleanup cannot prove these tracked files lie outside a local "
+        "source. Nothing was removed; apm.yml and apm.lock.yaml were not changed."
+    )
+    for path in unproven:
+        logger.error(f"  - {path}")
+    sys.exit(1)
 
 
 def _report_package_removal_failure(
