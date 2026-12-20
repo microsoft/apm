@@ -76,7 +76,7 @@ def _merge_packages_into_yml(
     dep_label = "devDependencies" if dev else "apm.yml"
     from apm_cli.install.bundle_route import drop_superseded_declarations
 
-    current_deps[:] = drop_superseded_declarations(current_deps)
+    drop_superseded_declarations(current_deps)
     for package in validated_packages:
         current_deps.append(apm_yml_entries.get(package, package))
         if logger:

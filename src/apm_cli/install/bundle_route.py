@@ -58,15 +58,18 @@ def route_bundle(
 _SUPERSEDED = "apm.bundle_route.superseded_declarations"
 
 
-def drop_superseded_declarations(current_deps: list) -> list:
-    """*current_deps* without the earlier paths of the bundle this command declares.
+def drop_superseded_declarations(current_deps: list) -> None:
+    """Remove from *current_deps*, in place, the earlier paths of the bundle this command
+    declares, keeping the manifest's comments and layout.
 
     A new version of a local packed bundle, named by a new path, replaces the
     declaration of the same bundle (the same package and plugin name) as 1.0.0's
     install replaced it; a same-named plugin from any other source stays refused.
     """
     earlier = set(_superseded().values())
-    return [dep for dep in current_deps if not (isinstance(dep, str) and dep in earlier)]
+    for index in reversed(range(len(current_deps))):
+        if isinstance(current_deps[index], str) and current_deps[index] in earlier:
+            del current_deps[index]
 
 
 def superseded_bundle_keys() -> frozenset[str]:
