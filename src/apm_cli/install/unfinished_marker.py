@@ -16,6 +16,7 @@ import errno
 import json
 import os
 import stat
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -77,6 +78,22 @@ def _linked_modules(workspace: Path) -> bool:
 # The ``apm_modules`` folders this process created for a marker: clear() removes such
 # a folder again once it is empty, so a project that had none keeps none.
 _CREATED: set[Path] = set()
+# The markers this process wrote: any other marker clear() finds is a stopped run's.
+_MARKED: set[Path] = set()
+
+
+def _holds_only_marker(folder: Path) -> bool:
+    """Whether *folder* (an existing ``apm_modules``) holds nothing but its marker.
+
+    A run stopped between making the folder for its marker and removing it again
+    leaves it so; the next install removes it as its own (#7262).
+    """
+    from apm_cli.utils.path_security import entries_named
+
+    try:
+        return [entry.name for entry in entries_named(folder, "")] == [MARKER]
+    except OSError:
+        return False
 
 
 # Markers this process could not remove and already named (one [x] per marker).
@@ -99,28 +116,51 @@ def mark(workspace: Path, record: Path | None = None) -> None:
     every folder this call creates (``apm_modules``), then the file, then its entry
     in ``apm_modules``. A crash therefore never keeps a journal and loses its marker,
     and a flush that fails stops the journal from being written. Cost: one directory
-    flush more per folder created (the first install), plus one per marker.
+    flush more per folder created (the first install), plus one per marker. A folder
+    a stopped run left holding only its marker is this run's to remove (#7262); it is
+    read once, and only when a marker was already there.
     """
     from apm_cli.install import read_set
-    from apm_cli.utils.path_security import folder_without_links, status_or_none
+    from apm_cli.utils.path_security import status_or_none
 
     if _linked_modules(workspace):
         return  # never written through a link: a linked apm_modules counts as marked
     path = marker_path(workspace)
+    stale = _state(workspace) is True  # a marker an earlier, stopped run left (#7262)
     _note(workspace, True)  # from here on a reader must take the full check
     known = _known(workspace) or {}
     missing, folder = [], path.parent
     while not known.get(f"folder:{path.parent.parent}") and status_or_none(folder) is None:
         missing.append(folder)
         folder = folder.parent
-    if missing:
-        read_set.creates(path.parent)  # clear() removes it again: the run leaves nothing
-        path.parent.mkdir(parents=True)
-        _CREATED.add(path.parent)
-        for created in reversed(missing):  # each new folder's entry in its parent
-            _fsync_dir(created.parent)
-    else:  # resolution may have made apm_modules earlier in this run, unflushed
-        _fsync_dir(path.parent.parent)
+    try:
+        if missing:
+            read_set.creates(path.parent)  # clear() removes it again: the run leaves nothing
+            path.parent.mkdir(parents=True)
+            _CREATED.add(path.parent)
+            for created in reversed(missing):  # each new folder's entry in its parent
+                _fsync_dir(created.parent)
+        else:  # resolution may have made apm_modules earlier in this run, unflushed
+            if stale and _holds_only_marker(path.parent):  # the stopped run's folder
+                _CREATED.add(path.parent)
+            _fsync_dir(path.parent.parent)
+        _MARKED.add(path)
+        _write_marker(path, record)
+    except BaseException:  # stopped (or failed) before the marker is durable (#7262)
+        if missing:  # the folder this call made goes again; it holds nothing else yet
+            _CREATED.discard(path.parent)
+            with contextlib.suppress(OSError):
+                _unlink_marker(path)
+            with contextlib.suppress(OSError):
+                path.parent.rmdir()
+        raise
+
+
+def _write_marker(path: Path, record: Path | None) -> None:
+    """Append this install's lines to the marker at *path*, durably (see :func:`mark`)."""
+    from apm_cli.install import read_set
+    from apm_cli.utils.path_security import folder_without_links
+
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
     read_set.creates(path)  # a no-op re-pass marks and clears: it leaves nothing (#6649)
@@ -336,25 +376,39 @@ def clear(workspace: Path, journals_left: Callable[[], bool]) -> None:
             return  # nothing was written through the link (#6649)
     except OSError:
         return  # apm_modules cannot be inspected: never act on it
-    path = marker_path(workspace)
-    try:
-        if _other_homes_kept(path):
-            return  # another APM home's journals may be left: its readers stay gated
-        _unlink_marker(path)
-        _note(workspace, False)
-    except FileNotFoundError:
-        _note(workspace, False)
-    except OSError as exc:  # through a link it is another folder's marker (#6649)
-        from apm_cli.utils.console import _rich_error
+    from apm_cli.utils.path_security import present
 
-        if path not in _LEFT:  # both journals of one install settle here: named once
-            _LEFT.add(path)
-            _rich_error(f"APM left the install marker {path} in place: {exc}", symbol="error")
-        return
-    if path.parent in _CREATED:
-        _CREATED.discard(path.parent)
-        with contextlib.suppress(OSError):
-            path.parent.rmdir()  # only when empty; never a folder this run did not create
+    path = marker_path(workspace)
+    # A marker no run of this process wrote is a stopped run's (#7262): a folder
+    # holding only it is that run's, which it would have removed.
+    created = path.parent in _CREATED or (path not in _MARKED and _holds_only_marker(path.parent))
+    gone = False
+    try:
+        try:
+            if _other_homes_kept(path):
+                return  # another APM home's journals may be left: its readers stay gated
+            _unlink_marker(path)
+            gone = True
+            _note(workspace, False)
+        except FileNotFoundError:
+            gone = True
+            _note(workspace, False)
+        except OSError as exc:  # through a link it is another folder's marker (#6649)
+            from apm_cli.utils.console import _rich_error
+
+            if path not in _LEFT:  # both journals of one install settle here: named once
+                _LEFT.add(path)
+                _rich_error(f"APM left the install marker {path} in place: {exc}", symbol="error")
+            return
+    finally:
+        # Stopped between the unlink and here, the folder still goes (#7262).
+        if created and (gone or (sys.exc_info()[0] is not None and not present(path))):
+            _CREATED.discard(path.parent)
+            with contextlib.suppress(OSError):
+                path.parent.rmdir()  # only when empty; never a folder no run of APM made
+                memo = _known(workspace)
+                if memo is not None:  # a later mark() makes the folder again
+                    memo.pop(f"folder:{os.path.abspath(workspace)}", None)
 
 
 def settle(workspace: Path, manifest: Path, referent: str | None = None) -> None:
