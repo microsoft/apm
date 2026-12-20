@@ -1306,9 +1306,10 @@ class TypeVerdict:
 
 
 def _type_decision(ctx: ExecTrustContext, package_keys: tuple[str, ...], exec_type: str):
-    """Best decision across the candidate keys (allowed > denied > gated)."""
+    """Decision across the candidate keys (denied > allowed > gated): the keys name
+    the same package bytes, so a deny on any of them wins (``denied_exec_types``)."""
     decisions = [resolve_exec_decision(ctx, key, exec_type) for key in package_keys]
-    for wanted in (lambda d: d.allowed, lambda d: d.trust_state == TRUST_DENIED):
+    for wanted in (lambda d: d.trust_state == TRUST_DENIED, lambda d: d.allowed):
         for decision in decisions:
             if wanted(decision):
                 return decision

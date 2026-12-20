@@ -356,3 +356,42 @@ def test_a_declared_bundle_not_yet_approved_installs_as_on_1_0_0_then_converges(
     assert not (project / ".claude/skills/helper").exists()
     assert (project / ".claude/rules/glob.md").is_file()
     world.audit_clean()
+
+
+@pytest.mark.parametrize("targets", ["claude", "claude, copilot"], ids=["claude", "claude-copilot"])
+def test_a_native_bundle_rebuilt_without_instructions_retires_the_ones_it_landed(
+    tmp_path: Path, apm_binary_path: Path, targets: str
+) -> None:
+    """A bundle that loads natively lands its instructions beside the plugin; rebuilt
+    without them, the next install removes the ones it landed and their lock rows, and
+    changes nothing else but the bundle's own copies (I1, I4)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    artifact = _packed_bundle(world, tmp_path, archive=False)
+    project = world.project
+    write(project / "apm.yml", f"name: proj\nversion: 1.0.0\ntargets: [{targets}]\n")
+    write(project / ".gitignore", "apm_modules/\n")
+    world.apm("install", str(artifact), NO_POLICY)
+    landed = _rules(project)
+    assert ".claude/rules/glob.md" in landed, sorted(landed)
+    before = _installed(project)
+    producer = world.sources / "bundler"
+    shutil.rmtree(producer / ".apm" / "instructions")
+    shutil.rmtree(tmp_path / "out")
+    world.apm("install", NO_POLICY, "--target", "claude", cwd=producer)
+    world.apm("pack", "-o", str(tmp_path / "out"), cwd=producer)
+
+    world.apm("install", str(artifact), NO_POLICY)
+
+    assert _rules(project) == {}
+    lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert not [path for path in landed if path in lock], lock
+    after = _installed(project)
+    changed = {
+        path
+        for path in before["files"].keys() | after["files"].keys()
+        if before["files"].get(path) != after["files"].get(path)
+    }
+    assert changed - set(landed) == {
+        path for path in changed if path.startswith((".agents/plugins/", "apm_modules/"))
+    }, sorted(changed)
+    world.audit_clean()

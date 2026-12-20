@@ -200,19 +200,17 @@ def refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: Any
 
 def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: Any) -> None:
     """The named route's owner preflight for each packed bundle apm.yml declares, where
-    the bundle loads natively (a Claude target, QL 07:18)."""
+    the run reaches Claude: the bundle loads natively there (QL 07:18), or the MCP
+    services write the team's servers there (their resolved write set, never --target)."""
     import shutil
 
     from ..bundle.formats import BundleFormat
-    from ..core.scope import get_deploy_root, is_user_scope
-    from ..native_plugins.scopes import CLAUDE
+    from ..core.scope import is_user_scope
 
     base = getattr(apm_package, "package_path", None)
-    if base is None or not _may_target_claude(cli_target):
+    if base is None or not _reaches_claude(scope, apm_package, cli_target):
         return
-    # Only a local dependency shaped as a packed bundle needs the target resolution
-    # below (an apm.yml re-read): other projects pay nothing, and see each warning once.
-    from ..bundle.local_bundle import looks_like_local_bundle
+    from .bundle_trust_keys import declared_bundle_shape
 
     bundles = [
         path.resolve()
@@ -221,23 +219,9 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
             for dependency in apm_package.get_apm_dependencies()
             if getattr(dependency, "is_local", False) and dependency.local_path
         )
-        if looks_like_local_bundle(path)
+        if declared_bundle_shape(path)
     ]
-    if not bundles:
-        return
     global_ = is_user_scope(scope)
-    try:
-        _, names = bundle_targets(
-            get_deploy_root(scope),
-            target=cli_target,
-            global_=global_,
-            create_config=False,
-            validate=False,
-        )
-    except Exception:
-        return  # the pipeline names an unreadable manifest
-    if not any(getattr(resolved, "name", None) == CLAUDE for resolved in names):
-        return
     for path in bundles:
         info = _declared_bundle(path)
         if info is None:
@@ -251,20 +235,47 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
                 shutil.rmtree(info.temp_dir, ignore_errors=True)
 
 
-def _may_target_claude(cli_target: Any) -> bool:
-    """False only when an explicit ``--target`` names no Claude target: the native
-    route needs one, so no declared dependency is examined (no stat per path)."""
-    from ..core.target_detection import normalize_target_list
-    from ..native_plugins.scopes import CLAUDE
+def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> bool:
+    """Whether this run deploys to Claude or its MCP services write Claude's servers: the
+    deploy targets, and the MCP write set its one owner resolves (team_service_decision,
+    which may fall back to the team set for a personal --target)."""
+    from types import SimpleNamespace
 
-    if cli_target is None:
-        return True
-    raw = cli_target.split(",") if isinstance(cli_target, str) else list(cli_target)
+    from ..core.scope import get_deploy_root, is_user_scope
+    from ..core.target_detection import resolve_package_target_decision
+    from ..integration.targets import resolve_targets
+    from ..native_plugins.scopes import CLAUDE
+    from .overlay_services import team_service_decision
+
+    root, global_ = get_deploy_root(scope), is_user_scope(scope)
     try:
-        names = normalize_target_list([str(name).strip() for name in raw if str(name).strip()])
+        decision = resolve_package_target_decision(  # the manifest the caller loaded
+            root,
+            package=apm_package,
+            explicit_target=cli_target or None,
+            user_scope=global_,
+            auto_detect=False,
+            create_config=False,
+        )
+        deploys = resolve_targets(
+            root, global_, decision.value, create_config=False, validate_project_roots=False
+        )
+        writes = team_service_decision(SimpleNamespace(project_root=root), decision, apm_package)
     except Exception:
-        return True  # the full check decides
-    return names is None or CLAUDE in names
+        return False  # the pipeline names an unreadable manifest
+    names = {getattr(target, "name", None) for target in deploys}
+    return CLAUDE in names or CLAUDE in _decision_names(writes)
+
+
+def _decision_names(decision: Any) -> set[str]:
+    """The harness names a target decision resolves to (none for an empty decision)."""
+    if decision is None:
+        return set()
+    canonical = getattr(decision, "canonical_targets", None)
+    if canonical:
+        return set(canonical)
+    value = decision.value
+    return set() if value is None else ({value} if isinstance(value, str) else set(value))
 
 
 def _declared_path(base: Any, local_path: str) -> Path:

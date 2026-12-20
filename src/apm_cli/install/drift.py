@@ -83,6 +83,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     _assert_scratch_bound,
     _clear_path,
     _copy_install_tree,
+    _filter_targets,
     _make_integrators,
     _only_retired_sources_differ,
     _owned_entries_by_source,
@@ -418,11 +419,8 @@ def _normalize_legacy_local_plugin_for_replay(
     return install_path
 
 
-def _build_package_info(
-    lock_dep: LockedDependency,
-    install_path: Path,
-):
-    """Construct ``PackageInfo`` with the selected manifest's package identity."""
+def _build_package_info(lock_dep: LockedDependency, install_path: Path, manifest_root=None):
+    """``PackageInfo`` with the selected manifest's identity; keys resolve from *manifest_root*."""
     from apm_cli.agent_plugins.errors import AgentPluginDeploymentBoundaryError, AgentPluginError
     from apm_cli.bundle.local_bundle import route_agent_plugin_package
     from apm_cli.codex_plugins.manifest import is_codex_compatibility_manifest
@@ -499,14 +497,8 @@ def _build_package_info(
         resolved_reference=resolved_ref,
         dependency_ref=lock_dep.to_dependency_ref(),
         package_type=package_type,
+        replay_manifest_root=manifest_root,
     )
-
-
-def _filter_targets(all_targets, names: frozenset[str] | None):
-    """Restrict resolved targets to the explicit allowlist when provided."""
-    if not names:
-        return all_targets
-    return [t for t in all_targets if t.name in names]
 
 
 def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
@@ -690,7 +682,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         # The root deploys from where install read it; links render live (#4832).
                         package_info.deployment_package_root = self_source_root
                     else:
-                        package_info = _build_package_info(lock_dep, install_path)
+                        package_info = _build_package_info(lock_dep, install_path, self_source_root)
                         package_info.deployment_package_root = (
                             lock_dep.to_dependency_ref().get_install_path(deployment_modules_dir)
                         )

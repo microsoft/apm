@@ -312,3 +312,92 @@ def test_a_dependency_added_after_a_native_bundle_never_leaves_install_refusing(
     _approve_pending(world)
     plain = _apm(world, "install")
     assert plain.returncode == 0, (_evidence(added), _evidence(plain))
+
+
+def _mcp_entry(world: World, server: str) -> str | None:
+    """The project's ``.mcp.json`` entry for *server*, serialized, or ``None``."""
+    import json
+
+    path = world.project / ".mcp.json"
+    if not path.is_file():
+        return None
+    entry = (json.loads(path.read_text(encoding="utf-8")).get("mcpServers") or {}).get(server)
+    return None if entry is None else json.dumps(entry, sort_keys=True)
+
+
+def _git_checkout(root: Path) -> None:
+    """Make *root* a git checkout with its manifest committed (the team's targets)."""
+    import subprocess
+
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false"]
+    # No detached auto-maintenance: its lock file would race the cell's tree snapshots.
+    git += ["-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    for argv in (["init", "-q"], ["add", "apm.yml"], ["commit", "-qm", "team"]):
+        subprocess.run([*git, *argv], cwd=root, check=True, capture_output=True)
+
+
+def _local_owner(world: World, server: str) -> str:
+    """A local package that declares the MCP server *server* (another owner of the name)."""
+    root = world.root / "x-owner"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "apm.yml").write_text(
+        "name: x-owner\nversion: 1.0.0\ndependencies:\n  apm: []\n  mcp:\n"
+        f"    - name: {server}\n      registry: false\n      transport: stdio\n"
+        "      command: node\n      args: [x-owner.js]\n",
+        encoding="utf-8",
+    )
+    return root.as_posix()
+
+
+def _known_targets() -> list[str]:
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    return sorted(KNOWN_TARGETS)
+
+
+@pytest.mark.parametrize("gate", ["gate-on", "gate-off"])
+@pytest.mark.parametrize("target", [None, *_known_targets()], ids=lambda t: t or "no-target")
+def test_a_declared_bundle_naming_an_owned_server_never_replaces_it_for_any_target(
+    lifecycle_world: World,  # noqa: F811
+    target: str | None,
+    gate: str,
+) -> None:
+    """A declared bundle whose MCP server name another package owns, in a Claude and
+    Copilot project: whatever --target names, the owner's .mcp.json entry stays byte
+    for byte. Where the run would write it (the MCP write set its owner resolves,
+    which may be the team's for a personal --target), the install refuses with
+    nothing written."""
+    world = lifecycle_world
+    _native_targets(world)
+    manifest = world.project / "apm.yml"
+    if gate == "gate-off":
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        data.pop("executables", None)
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _git_checkout(world.project)  # a personal --target's MCP falls back to the team here
+    _trust(world, _local_owner(world, "p-exec-mcp"))
+    bundle = world.packages["p-exec:bundle"].spec
+    if gate == "gate-on":
+        _approve_held(world, bundle)
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.setdefault("dependencies", {}).setdefault("apm", []).append(bundle)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    server = _CONFLICT["p-exec"].rsplit(": ", 1)[1]
+    owned = _mcp_entry(world, server)
+    assert owned is not None, sorted(_tree(world.project))
+    before = _tree(world.project)
+
+    result = _apm(world, "install", *(("--target", target) if target else ()))
+
+    said = result.stdout + result.stderr
+    assert result.returncode in (0, 1), _evidence(result)
+    # A refusal is the server-name refusal and nothing else (I7).
+    assert (result.returncode == 1) == (_CONFLICT["p-exec"] in said), _evidence(result)
+    mcp = (world.project / ".mcp.json").read_text(encoding="utf-8")
+    assert mcp.count(f'"{server}"') == 1, mcp
+    assert _mcp_entry(world, server) == owned, _evidence(result)
+    if result.returncode == 1:
+        after = _tree(world.project)
+        assert after == before, sorted(
+            name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+        )

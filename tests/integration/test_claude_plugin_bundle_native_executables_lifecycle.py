@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -81,13 +82,14 @@ def test_an_approved_plugin_root_lsp_server_loads_from_the_native_plugin(
         scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
     )
 
-    parked = scope.install(bundle)
-    assert parked.returncode == 0, _evidence(parked)
-    assert _on(scope.settings, "rh-lsp") == [], _evidence(parked)
-    assert "Parked native plugin" in parked.stdout, _evidence(parked)
-    approved = scope.apm("approve", str(bundle))
+    held = scope.install(bundle)
+    assert held.returncode == 0, _evidence(held)
+    assert _on(scope.settings, "rh-lsp") == [], _evidence(held)
+    # Not yet approved, it takes main's route and prints its exact-content key.
+    (key,) = set(re.findall(r"apm approve '([^']+)'", held.stdout))
+    approved = scope.apm("approve", key)
     assert approved.returncode == 0, _evidence(approved)
-    result = scope.apm("install", "--no-policy")
+    result = scope.install(bundle)
 
     assert result.returncode == 0, _evidence(result)
     assert len(_on(scope.settings, "rh-lsp")) == 1, _evidence(result)
@@ -205,9 +207,11 @@ def test_denying_a_native_plugin_under_a_relocated_claude_root_leaves_nothing_ac
     scope.manifest.write_text(
         scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
     )
-    assert scope.install(bundle).returncode == 0
-    assert scope.apm("approve", "-g", str(bundle)).returncode == 0
-    registered = scope.apm("install", "-g", "--no-policy")
+    held = scope.install(bundle)
+    assert held.returncode == 0, _evidence(held)
+    (key,) = set(re.findall(r"apm approve -g '([^']+)'", held.stdout))
+    assert scope.apm("approve", "-g", key).returncode == 0
+    registered = scope.install(bundle)
     relocated = claude_root / "settings.json"
     assert registered.returncode == 0, _evidence(registered)
     assert len(_on(relocated, _PLUGIN)) == 1, _evidence(registered)

@@ -91,6 +91,13 @@ def _make_integrators():
     }
 
 
+def _filter_targets(all_targets, names: frozenset[str] | None):
+    """Restrict resolved targets to the explicit allowlist when provided."""
+    if not names:
+        return all_targets
+    return [t for t in all_targets if t.name in names]
+
+
 def _walk_managed(
     root: Path,
     governed_roots: set[str],

@@ -63,6 +63,9 @@ class PackageDeploymentPlan:
     personal_harnesses: frozenset[str] = frozenset()
     # An `apm pack` bundle: its sealed instructions reach team targets only (#7186).
     packed_bundle: bool = False
+    # Whether the package has instructions to land beside its native plugin: without
+    # any, the native harness runs no instruction pass (the loose projection only).
+    carries_instructions: bool = True
 
     def recheck_hook_pins(self, source: DeployableSourcePlan | None) -> DeployableSourcePlan:
         """*source* with every pinned hook file re-checked just before writing (#6802)."""
@@ -89,7 +92,7 @@ class PackageDeploymentPlan:
         if primitive not in _UNCARRIED_BY_PLUGINS:
             return projection
         withheld = self.personal_harnesses if self.packed_bundle else frozenset()
-        if not self.loose_beside_native:
+        if not self.loose_beside_native or not self.carries_instructions:
             return [t for t in projection if t.name not in withheld]
         withheld |= self.personal_harnesses & self.claude_native.harnesses
         return [t for t in self.target_selection.targets if t.name not in withheld]
@@ -659,9 +662,34 @@ def prepare_package_deployment(  # noqa: PLR0913
     claude = native_claude_plugin
     packed = bool(personal) and _is_packed_bundle(package_info)
     team = {"personal_harnesses": personal, "packed_bundle": packed}
+    if claude is not None and not getattr(claude, "held", False):
+        team["carries_instructions"] = _carries_instructions(package_info, selection.targets, ctx)
     return PackageDeploymentPlan(
         selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck, **team
     )
+
+
+def _carries_instructions(package_info: Any, targets: Any, ctx: Any) -> bool:
+    """Whether the instruction pass has work beside a native plugin: instructions to land
+    now (the integrator reads only ``.apm/instructions/``, where normalization maps a
+    packed bundle's), or instruction files the package's lock row still records, which
+    that pass retires when the package no longer ships them."""
+    path = getattr(package_info, "install_path", None)
+    if not path or (Path(path) / ".apm" / "instructions").is_dir():
+        return True
+    lock = getattr(ctx, "existing_lockfile", None)
+    reference = getattr(package_info, "dependency_ref", None)
+    if lock is None or reference is None:
+        return False
+    locked = lock.dependencies.get(reference.get_unique_key())
+    if locked is None:
+        return False
+    prefixes = tuple(
+        f"{mapping.deploy_root or target.root_dir}/{mapping.subdir}/"
+        for target in targets or ()
+        if (mapping := target.primitives.get("instructions")) is not None
+    )
+    return bool(prefixes) and any(claim.startswith(prefixes) for claim in locked.deployed_files)
 
 
 def _is_packed_bundle(package_info: Any) -> bool:

@@ -11,6 +11,7 @@ the server is denied, not merely awaiting approval.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 import yaml
@@ -110,12 +111,13 @@ def test_deny_then_install_retires_the_bundle_lsp_server(
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     bundle = _lsp_bundle(world)
 
+    # Not yet approved, the bundle takes main's route: its server skipped, the
+    # exact-content key printed; approving that key makes the next install native.
     first = _apm(world, "install", bundle)
-    assert f"apm approve {bundle}" in " ".join((first.stdout + first.stderr).split()), _evidence(
-        first
-    )
+    keys = set(re.findall(r"apm approve '([^']+)'", first.stdout + first.stderr))
+    assert len(keys) == 1, _evidence(first)
     assert _lsp_deployed(world) == [], _evidence(first)
-    _ok(world, "approve", bundle)
+    _ok(world, "approve", keys.pop())
     _ok(world, "install", bundle)
     assert _lsp_deployed(world), "the approved bundle LSP server must deploy"
 
@@ -130,7 +132,10 @@ def test_deny_then_install_retires_the_bundle_lsp_server(
     frozen = _apm(world, "install", "--frozen")
     assert frozen.returncode == 1, _evidence(frozen)
     frozen_text = " ".join(f"{frozen.stdout} {frozen.stderr}".split())
-    assert f"{bundle}: recorded deployed, now denied" in frozen_text, _evidence(frozen)
+    # The native route judges the plugin's recorded decision as a whole.
+    assert "records an executables decision the gate no longer makes" in frozen_text, _evidence(
+        frozen
+    )
     assert "apm install" in frozen_text, _evidence(frozen)
     assert _state(world) == before, "a refused --frozen changed durable state"
 
@@ -144,3 +149,72 @@ def test_deny_then_install_retires_the_bundle_lsp_server(
         _evidence(again)
     )
     assert _lsp_deployed(world) == [], _evidence(again)
+
+
+def _deployed_with(world: World, marker: str) -> list[str]:
+    root = world.project
+    return sorted(
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file()
+        and not {"apm_modules", ".git", ".apm"} & set(path.relative_to(root).parts)
+        and path.name not in ("apm.yml", "apm.lock.yaml")
+        and marker in path.read_text(encoding="utf-8", errors="replace")
+    )
+
+
+@pytest.mark.parametrize("kind", ["lsp", "hooks"])
+def test_a_deny_on_the_bundle_path_wins_over_an_allow_on_its_content_key(
+    lifecycle_world: World,  # noqa: F811
+    kind: str,
+) -> None:
+    """Both keys name the same bundle bytes, so a hand-written deny on the path key
+    beats the exact-content allow: audit --ci and --frozen refuse, the install
+    retires, and approving the content key lifts that deny and deploys again."""
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["targets"] = ["claude"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    if kind == "lsp":
+        bundle, marker = _lsp_bundle(world), _SERVER
+    else:
+        bundle, marker = world.packages["p-exec:bundle"].spec, "echo p-exec"
+    first = _apm(world, "install", bundle)
+    keys = set(re.findall(r"apm approve '([^']+)'", first.stdout + first.stderr))
+    assert len(keys) == 1, _evidence(first)
+    content_key = keys.pop()
+    assert _ok(world, "approve", content_key).returncode == 0
+    assert _ok(world, "install", bundle).returncode == 0
+    assert _deployed_with(world, marker), "the approved bundle must deploy natively"
+
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    (row,) = [d for d in lock["dependencies"] if d.get("local_path") == bundle]
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    assert content_key in data["executables"]["allow"], data
+    types = ("hooks", "mcp", "lsp", "bin", "canvas")
+    data["executables"]["deny"] = {f"{bundle}#{row['version']}": dict.fromkeys(types, True)}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    before = _state(world)
+    audit = _apm(world, "audit", "--ci")
+    assert audit.returncode == 1, _evidence(audit)
+    frozen = _apm(world, "install", "--frozen")
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert _state(world) == before, "a refused --frozen changed durable state"
+    retired = _apm(world, "install")
+    assert retired.returncode == 0, _evidence(retired)
+    assert _deployed_with(world, marker) == [], _evidence(retired)
+    refrozen = _apm(world, "install", "--frozen")
+    assert refrozen.returncode == 0, _evidence(refrozen)
+    reaudit = _apm(world, "audit", "--ci")
+    assert reaudit.returncode == 0, _evidence(reaudit)
+
+    lifted = _apm(world, "approve", content_key)
+    assert lifted.returncode == 0, _evidence(lifted)
+    assert f"Cleared deny for {bundle}#{row['version']}" in lifted.stdout, _evidence(lifted)
+    assert "deny" not in yaml.safe_load(manifest.read_text(encoding="utf-8"))["executables"]
+    again = _apm(world, "install")
+    assert again.returncode == 0, _evidence(again)
+    assert _deployed_with(world, marker), _evidence(again)
+    assert _apm(world, "audit", "--ci").returncode == 0

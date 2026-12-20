@@ -412,6 +412,10 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
         deny[decl.package_key] = {t: True for t in decl.exec_types}
         allow.pop(_find_matching_key(allow, decl.package_key) or decl.package_key, None)
         allow.pop(_identity(decl), None)
+        for content_key in _bundle_content_keys(manifest, decl.package_key):
+            # A local bundle's exact-content approval admits the same bytes: deny it too.
+            allow.pop(content_key, None)
+            deny[content_key] = {t: True for t in decl.exec_types}
         _rich_info(f"Denied {decl.package_key}: {decl.summary_line()}", symbol="info")
         if decl.original_identity:
             # Deny is safety-positive: the upstream the user named stays denied
@@ -890,7 +894,8 @@ def _approve_bundles(
     if not bundles:
         return
     keys = [bundle.approval_key for bundle in bundles]
-    cleared = [key for key in dict.fromkeys(keys) if key in deny]
+    # A same-store deny by key or by bundle path names these bytes; approving lifts it.
+    cleared = [k for k in deny if k in keys or set(keys) & set(_bundle_content_keys(manifest, k))]
     remaining = {key: value for key, value in deny.items() if key not in cleared}
     # Decide another layer's deny against the store as it would be saved, and
     # refuse before any write: a failed approve changes nothing (#4933).
@@ -999,6 +1004,13 @@ def _reject_quoted_specs(
         )
     if quoted:
         sys.exit(1)
+
+
+def _bundle_content_keys(manifest: Path, package_key: str) -> tuple[str, ...]:
+    """The exact-content keys of the local packed bundle *package_key* names, else ``()``."""
+    from ..install.bundle_trust_keys import declared_bundle_content_keys
+
+    return declared_bundle_content_keys(package_key.split("#", 1)[0], manifest.parent)
 
 
 def _local_bundle_keys(manifest: Path, pkg: str) -> list[str]:

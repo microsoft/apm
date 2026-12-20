@@ -36,6 +36,8 @@ def _local_bundle_keys(package_info: Any, project_root: Path | None) -> tuple[st
     reference = getattr(package_info, "dependency_ref", None)
     if reference is None or not is_local_source(package_info):
         return ()
+    if project_root is None:  # an audit replay: the manifest root the lock was read from
+        project_root = getattr(package_info, "replay_manifest_root", None)
     return declared_bundle_content_keys(reference.local_path, project_root)
 
 
@@ -61,14 +63,14 @@ def declared_bundle_content_keys(local_path: str | None, project_root: Any) -> t
 
 def _declared_bundle_content_keys(local_path: str, project_root: Any) -> tuple[str, ...]:
     from ..agent_plugins.errors import AgentPluginError
-    from ..bundle.local_bundle import detect_local_bundle, looks_like_local_bundle
+    from ..bundle.local_bundle import detect_local_bundle
     from .local_archive_source import local_source_root
     from .local_bundle_handler import bundle_content_key
 
     declared = Path(project_root) / local_path
     # Only a path shaped as a packed bundle can have one (detect_local_bundle's own
     # rule); any other local dependency pays one stat, not a resolve and a probe.
-    if not looks_like_local_bundle(declared):
+    if not declared_bundle_shape(declared):
         return ()
     try:
         source = local_source_root(declared.resolve())
@@ -76,6 +78,25 @@ def _declared_bundle_content_keys(local_path: str, project_root: Any) -> tuple[s
         return (bundle_content_key(info),) if info is not None else ()
     except (OSError, ValueError, RuntimeError, AgentPluginError):
         return ()
+
+
+def declared_bundle_shape(path: Path) -> bool:
+    """Whether a declared local dependency *path* is shaped as a packed bundle, asked once
+    per command (the server-name preflight and the key probe read the same declared
+    paths; a declared source does not change mid-command)."""
+    import os
+
+    from ..bundle.local_bundle import looks_like_local_bundle
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("install.bundle_trust_keys.declared_bundle_shape")
+    key = os.path.normpath(os.path.abspath(os.fspath(path)))
+    if memo is not None and key in memo:
+        return memo[key]
+    shaped = looks_like_local_bundle(Path(path))
+    if memo is not None:
+        memo[key] = shaped
+    return shaped
 
 
 def native_exec_types(bundle_info: Any) -> tuple[str, ...]:
