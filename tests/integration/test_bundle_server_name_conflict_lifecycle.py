@@ -67,13 +67,13 @@ def _trust(world: World, *args: str) -> None:
         _ok(world, "install", *args)
 
 
-def _bundle_with_a_skill(world: World, package: str) -> str:
-    """Pack *package* with one more skill, ``k``, so the oracle also covers skill files."""
+def _bundle_with_set_k(world: World, package: str) -> str:
+    """Pack *package* with one more bundle file set, ``k``."""
     work = world.root / f"with-k-{package}"
     shutil.copytree(world.root / "packages" / package, work)
-    skill = work / "skills" / "k" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("---\nname: k\ndescription: k\n---\nk\n", encoding="ascii")
+    entry = work / "skills" / "k" / "SKILL.md"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("---\nname: k\ndescription: k\n---\nk\n", encoding="ascii")
     return str(_pack_bundle(work, world.root / f"bundles-with-k-{package}", dict(world.env)))
 
 
@@ -85,7 +85,7 @@ def _restore(root: Path, snapshot: dict[str, bytes]) -> None:
         (root / name).write_bytes(data)
 
 
-def _skill_k(tree: dict[str, bytes]) -> list[str]:
+def _set_k(tree: dict[str, bytes]) -> list[str]:
     return sorted(name for name in tree if "/skills/k/" in f"/{name}")
 
 
@@ -118,7 +118,7 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
     data["targets"] = list(targets)
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
-    bundle = _bundle_with_a_skill(world, package)
+    bundle = _bundle_with_set_k(world, package)
     empty = _tree(world.project)
     # Accept the bundle's own server first, while its name is free.
     first = _ok(world, "install", bundle)
@@ -141,9 +141,9 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     after = _tree(world.project)
     if not owned:
         assert result.returncode == 0, _evidence(result)
-        assert _skill_k(after), sorted(after)
+        assert _set_k(after), sorted(after)
         return
-    assert not _skill_k(before), _skill_k(before)
+    assert not _set_k(before), _set_k(before)
     assert result.returncode == 1, _evidence(result)
     assert _CONFLICT[package] in result.stdout + result.stderr, _evidence(result)
     assert after == before, sorted(
