@@ -569,12 +569,11 @@ class ApprovalSpecError(ValueError):
 def canonical_approval_spec(spec: str, lockfile: Any, *, selected_key: str | None = None) -> str:
     """Return the approval-store identity a spec names (#4189, #4245).
 
-    The single owner shared by ``apm approve``, ``apm deny``, ``apm policy
-    explain`` and the store reader. *selected_key* is the ``apm.lock.yaml``
-    row the dependency selector (``select_installed_lock_key``, the owner
-    ``apm uninstall`` and ``apm audit PACKAGE`` use) matched; its locked
-    approval identity is the store key. Without a selection, a marketplace
-    spec (``plugin@marketplace[#ref]``) resolves through the lock's recorded
+    The single owner shared by ``apm approve``, ``apm deny``, ``apm policy explain`` and the
+    store reader. *selected_key* is the ``apm.lock.yaml`` row the dependency selector
+    (``select_installed_lock_key``, the owner ``apm uninstall`` and ``apm audit PACKAGE``
+    use) matched; its locked approval identity is the store key. Without a selection, a
+    marketplace spec (``plugin@marketplace[#ref]``) resolves through the lock's recorded
     provenance, and any other spec is already an identity spelling.
 
     Raises:
