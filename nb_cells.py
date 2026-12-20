@@ -1749,7 +1749,8 @@ def n3gg():
                 fresh = {k for k in manifest(fr, skip=(".git", "Library", ".cache", ".apm-local")) if k.startswith(SK)}
                 loose = sorted(k for k in st() if k.startswith(SK) and k not in fresh)
                 beside = bool(en) and bool(loose)
-                ok = r0 == 0 and ri == 0 and ra in (0, None) and rf == 0 and not fwrote and hint_ok and noop and not beside
+                # QL 20:15: the printed remedies are their own row; at user scope a project command (#7365 class) is FAIL-PRE, bound to #7365
+                rem_ok = hint_ok; ok = r0 == 0 and ri == 0 and ra in (0, None) and rf == 0 and not fwrote and (rem_ok or scope == "user") and noop and not beside
                 say(f"N3GG {bl} {shape} {scope}: v1.0.0 rc={r0} keys={[k[-30:] for k in keys]} | install rc={ri} native claude={bool(en)} | audit --ci rc={ra} {drift} | install --frozen rc={rf} wrote={fwrote or 'nothing'} {[l.strip()[:120] for l in of.splitlines() if l.strip().startswith(('[x]', '- '))][:2]} | skill files beyond a fresh install={loose[:3] if beside else []} | hints={notes} | rerun no-op (receipts excluded)={noop}{'' if noop else ' ' + str({k: v[:4] for k, v in other.items() if v})}")
                 if rec: say(f"    N3GG {bl} {shape} {scope}: receipt-only lag on rerun (tolerated, f0c6 #7273 paired item): {rec[:2]}")
                 # approve / policy explain hints run LAST (after the no-op and fresh-install assertions), verbatim, same world
@@ -1762,6 +1763,7 @@ def n3gg():
                         good = rh == 0 and bool(re.search(r"rule|executables|allow|deny", oh, re.I)); what = f"names a rule={bool(re.search(r'rule|executables|allow|deny', oh, re.I))}"
                     hint_ok = hint_ok and good; ok = ok and good
                     say(f"    N3GG {bl} {shape} {scope}: printed hint `{h}` executed verbatim rc={rh} {what} -> {good}")
+                if notes: say(f"N3GG-HINT-VERDICT {bl} {shape} {scope}: {'PASS' if rem_ok else 'FAIL'}{'' if bl == 'RC' else ' [control]'} (printed remedies run verbatim: {notes}){' [user scope: bound to #7365]' if scope == 'user' else ''}")
                 say(f"N3GG-VERDICT {bl} {shape} {scope}: {'PASS' if ok else 'FAIL'}{'' if bl == 'RC' else ' [control]'}")
                 clear(root)
 

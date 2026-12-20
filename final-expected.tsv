@@ -2,3 +2,4 @@
 ^D9-7243-VERDICT RC	EXPECTED-RED	open item #7243, fixed by #7277 (flips when #7277 is in the train)
 ^OVL-VERDICT RC targets=\[claude, copilot\]	EXPECTED-RED	open item #7273 (user-scope two-run converge + false 'Kept' line)
 ^UPG RC .* user -g	EXPECTED-RED	open item #7273 (QL 14:18: user -g rerun not byte-identical)
+^N3GG-HINT-VERDICT RC (fm|hooked) user	FAIL-PRE	QL 20:15: a -g printed remedy names a project command (`apm install`, `apm install --no-frozen`, rc 1 at user scope); #7365 class, widened; binds when #7365 lands
