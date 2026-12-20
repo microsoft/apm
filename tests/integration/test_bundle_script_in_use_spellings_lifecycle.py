@@ -97,26 +97,29 @@ def test_uninstall_bundle_keeps_a_script_a_user_hook_runs(
 def test_uninstall_bundle_keeps_a_script_a_user_hook_in_another_target_runs(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5106: a user Claude hook that runs the bundle's Copilot script keeps it."""
+    """#5106: a user Codex hook that runs the bundle's Copilot script keeps it.
+
+    D6 = B (#7186): Claude targets take the native route; the other target with a merged
+    hook config is Codex, whose hooks.json has the same shape as Claude's settings."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
-    consumer = world.consumer("cross-target", targets=("claude", "copilot"))
+    consumer = world.consumer("cross-target", targets=("codex", "copilot"))
     _allow(consumer, key)
     world.apm(consumer, "install", str(bundle))
     (script,) = [c for c in _claims_of(consumer) if c.startswith(".github/") and c.endswith("x.sh")]
-    settings = consumer / ".claude" / "settings.json"
+    settings = consumer / ".codex" / "hooks.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
     user = {"matcher": "Write", "hooks": [{"type": "command", "command": f"./{script}"}]}
     data["hooks"]["PreToolUse"].append(user)
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "uninstall", "hookpkg", expect=None)
+    result = world.apm(consumer, "uninstall", str(bundle), expect=None)
     text = output(result)
 
     assert (consumer / script).is_file(), f"uninstall removed a script a user hook runs:\n{text}"
     assert result.returncode == 1, text
-    assert ".claude/settings.json" in text, text
+    assert ".codex/hooks.json" in text, text
     _assert_refused_unchanged(consumer, before, script)
 
 
