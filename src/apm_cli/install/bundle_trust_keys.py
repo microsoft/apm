@@ -46,12 +46,17 @@ def declared_bundle_content_keys(local_path: str | None, project_root: Any) -> t
     if not local_path or project_root is None:
         return ()
     from ..agent_plugins.errors import AgentPluginError
-    from ..bundle.local_bundle import detect_local_bundle
+    from ..bundle.local_bundle import detect_local_bundle, looks_like_local_bundle
     from .local_archive_source import local_source_root
     from .local_bundle_handler import bundle_content_key
 
+    declared = Path(project_root) / local_path
+    # Only a path shaped as a packed bundle can have one (detect_local_bundle's own
+    # rule); any other local dependency pays one stat, not a resolve and a probe.
+    if not looks_like_local_bundle(declared):
+        return ()
     try:
-        source = local_source_root((Path(project_root) / local_path).resolve())
+        source = local_source_root(declared.resolve())
         info = detect_local_bundle(source) if source.is_dir() else None
         return (bundle_content_key(info),) if info is not None else ()
     except (OSError, ValueError, RuntimeError, AgentPluginError):

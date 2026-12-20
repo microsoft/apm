@@ -200,7 +200,7 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     from ..bundle.local_bundle import looks_like_local_bundle
 
     bundles = [
-        path
+        path.resolve()
         for path in (
             _declared_path(base, dependency.local_path)
             for dependency in apm_package.get_apm_dependencies()
@@ -237,9 +237,10 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
 
 
 def _declared_path(base: Any, local_path: str) -> Path:
-    """A declared local dependency's path, resolved against the manifest's folder."""
+    """A declared local dependency's path, against the manifest's folder (not resolved:
+    the shape check stats it, and only a packed bundle pays the resolve)."""
     path = Path(local_path).expanduser()
-    return (path if path.is_absolute() else Path(base) / path).resolve()
+    return path if path.is_absolute() else Path(base) / path
 
 
 def _declared_bundle(path: Path) -> Any:

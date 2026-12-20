@@ -614,16 +614,29 @@ def test_unmanaged_files_policy_names_each_withheld_skill_file_once(
     assert (world.project / ".agents" / "skills" / "ps" / "SKILL.md").is_file(), text
 
 
+def _settings_text(root: Path) -> str:
+    """The Claude settings under *root*, or "" when none was written."""
+    settings = root / ".claude" / "settings.json"
+    return settings.read_text(encoding="utf-8") if settings.is_file() else ""
+
+
 def test_unmanaged_files_deny_judges_other_files_on_the_native_route(
     lifecycle_world: World,  # noqa: F811
 ) -> None:
-    """Native leg of the parked-hook judging cell: a Claude install that takes the native
-    route is judged on the user's other files in the target root, never on the settings
-    entry it would write itself, and a refusal changes nothing."""
+    """Native leg of the hook judging cell: a Claude install that takes the native route
+    is judged on the user's other files in the target root, never on the settings entry
+    it would write itself, and a refusal changes nothing. Not yet approved, the bundle
+    takes main's route and prints its exact-content key; approved, it goes native."""
     world = lifecycle_world
-    use_policy(world, "unmanaged-deny")
     _ok(world, "install", world.packages["p-child"].spec)
     bundle = _bundle(world, "p-parkhook")
+    held = _ok(world, "install", "--target", "claude", bundle)
+    assert "bundle hook file(s)" in _text(held), _evidence(held)
+    assert not (world.project / ".claude" / "hooks").exists(), _evidence(held)
+    assert "p-parkhook@" not in _settings_text(world.project), _evidence(held)
+    (key,) = set(re.findall(r"apm approve '([^']+)'", held.stdout))
+    _ok(world, "approve", key)
+    use_policy(world, "unmanaged-deny")
     (world.project / ".claude").mkdir(exist_ok=True)
     (world.project / ".claude" / "notes.md").write_text("mine\n", encoding="utf-8")
     before = _tree(world.project)
@@ -632,7 +645,6 @@ def test_unmanaged_files_deny_judges_other_files_on_the_native_route(
 
     text = _text(refused)
     assert refused.returncode == 1, _evidence(refused)
-    assert "Parked native plugin" in text, text
     assert ".claude/notes.md" in text, text
     assert ".claude/settings.json" not in text, text
     assert _tree(world.project) == before
@@ -643,12 +655,16 @@ def test_user_scope_native_bundle_dry_run_leaves_home_untouched(
 ) -> None:
     """Native leg of the -g dry-run cells: an approved Claude bundle previews the install
     with HOME byte-identical; the real install then registers the plugin in
-    ~/.claude/settings.json, and nothing else the preview did not name is loose."""
+    ~/.claude/settings.json, and nothing else the preview did not name is loose. Not yet
+    approved, it takes main's route, which skips its hooks and prints the key approved."""
     world = lifecycle_world
     bundle = _script_bundle(world, "p-scripthook")
-    parked = _ok(world, "install", "--target", "claude", bundle, scope="user")
-    assert "Parked native plugin" in _text(parked), _evidence(parked)
-    _ok(world, "approve", "-g", bundle, scope="user")
+    held = _ok(world, "install", "--target", "claude", bundle, scope="user")
+    assert "bundle hook file(s)" in _text(held), _evidence(held)
+    assert not (world.home / ".claude" / "hooks").exists(), _evidence(held)
+    assert "p-scripthook@" not in _settings_text(world.home), _evidence(held)
+    (key,) = set(re.findall(r"apm approve -g '([^']+)'", held.stdout))
+    _ok(world, "approve", "-g", key, scope="user")
     before = _tree(world.home)
 
     preview = _ok(world, "install", "--dry-run", "--target", "claude", bundle, scope="user")

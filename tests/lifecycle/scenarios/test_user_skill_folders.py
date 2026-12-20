@@ -12,6 +12,8 @@ TGT={claude+copilot+cursor+opencode, copilot+cursor}.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 import yaml
 
@@ -155,18 +157,36 @@ def test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder(
 
     A loose copy in ~/.claude/skills beside ~/.agents/skills was read twice by
     cursor and opencode (#6254); with Claude loading the bundle natively (#7186)
-    the skill is written once and no overlap is named.
+    the skill is written once and no overlap is named. Not yet approved, the bundle
+    takes main's route: the loose copy is written and that real overlap is named
+    once. Approved, the install loads the plugin, retires the loose copy as it
+    closes and names no overlap; a rerun changes no deployed file.
     """
     world = lifecycle_world
     use_policy(world, "allow")
     bundle = world.packages["p-pack:bundle"].spec
+    targets = ("--target", "claude,cursor,opencode")
+    held = _install(world, bundle, *targets)
+    assert held.returncode == 0, (held.stdout, held.stderr)
+    assert (world.home / ".claude" / "skills" / "p-pack").is_dir(), held.stdout
+    assert len(_overlap_lines(held.stdout)) == 1, held.stdout
+    (key,) = set(re.findall(r"apm approve -g '([^']+)'", held.stdout))
+    approved = driver.run(world, ("approve", "-g", key), scope="user")
+    assert approved.returncode == 0, (approved.stdout, approved.stderr)
 
-    result = _install(world, bundle, "--target", "claude,cursor,opencode")
+    result = _install(world, bundle, *targets)
 
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert (world.home / _PACK_SHARED).is_file(), result.stdout
     assert not (world.home / ".claude" / "skills" / "p-pack").exists(), result.stdout
     assert _overlap_lines(result.stdout) == [], result.stdout
+    before = _home(world)
+    again = _install(world, bundle, *targets)
+    assert again.returncode == 0, (again.stdout, again.stderr)
+    assert _overlap_lines(again.stdout) == [], again.stdout
+    rerun = before.snapshot("home").diff(_home(world).snapshot("home"))
+    deployed = {p for p in rerun.added | rerun.removed | rerun.changed if not p.startswith(".apm/")}
+    assert deployed == set(), (sorted(deployed), again.stdout)
 
 
 def test_a_user_bundle_reinstall_removes_an_identical_earlier_opencode_copy(

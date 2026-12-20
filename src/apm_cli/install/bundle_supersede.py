@@ -20,11 +20,25 @@ from typing import Any
 def retire_on_publication(
     ctx: Any, bundle_info: Any, targets: list[Any], *, global_: bool, logger: Any
 ) -> None:
-    """Retire *bundle_info*'s loose install when the command exits with its plugin loaded."""
+    """Retire *bundle_info*'s loose install when the command exits with its plugin loaded.
+
+    Reports that read the deployed files (``AFTER_RETIRE`` in ``ctx.meta``) run after
+    the retirement, so they never name a loose file this command removes.
+    """
     from apm_cli.core.scope import InstallScope, get_deploy_root
 
     root = get_deploy_root(InstallScope.USER if global_ else InstallScope.PROJECT)
-    ctx.call_on_close(lambda: retire_superseded(bundle_info, targets, root, global_, logger))
+    after: list = ctx.meta.setdefault(AFTER_RETIRE, [])
+
+    def _close() -> None:
+        retire_superseded(bundle_info, targets, root, global_, logger)
+        for report in after:
+            report()
+
+    ctx.call_on_close(_close)
+
+
+AFTER_RETIRE = "apm.bundle_supersede.after_retire"
 
 
 def retire_superseded(
