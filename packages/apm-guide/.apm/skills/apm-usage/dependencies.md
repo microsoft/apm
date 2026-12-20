@@ -802,8 +802,9 @@ dependencies:
         # A static value here (LOG_LEVEL: debug) is written as authored only by
         # OpenCode (not for an oci package); Codex, Hermes, Windsurf and
         # user-scope Antigravity write the apm.yml value; project-scope
-        # Antigravity skips the server. Other targets write a ${VAR} reference:
-        # export the variable (Claude Code and Copilot warn when it is unset).
+        # Antigravity skips the server. Other targets write a runtime reference
+        # (${VAR}; ${env:VAR} for Cursor and JetBrains): export the variable
+        # (Claude Code and Copilot warn when it is unset).
       args: ["--port", "3000"]
       version: "1.5.0"
       package: npm                              # npm|pypi|oci
