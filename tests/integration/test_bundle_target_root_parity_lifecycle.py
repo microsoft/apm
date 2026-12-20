@@ -201,7 +201,7 @@ def test_the_registry_route_creates_the_same_root(
     Both write the root's hook configs (compared by name: each names its owner,
     the package or the bundle) and byte-equal hook scripts. The script's folder
     under hooks/ differs by route (the bundle keeps its packed hooks/ folder),
-    which is the routes' existing layout, not the root this cell is about.
+    which is the routes' existing layout (#7316), not the root this cell is about.
     """
     world, _bundle = _world(tmp_path / "registry", apm_binary_path, target)
     producer = world.isolated.work_root / "hookpkg"
@@ -224,6 +224,20 @@ def test_the_registry_route_creates_the_same_root(
     def scripts(tree: dict[str, bytes]) -> dict[str, bytes]:
         return {Path(rel).name: body for rel, body in tree.items() if not rel.endswith(".json")}
 
+    def resolved(tree: dict[str, bytes]) -> list[str]:
+        """Each script a hook config's command names, matched to a file this route wrote."""
+        named = {
+            ref
+            for rel, body in tree.items()
+            if rel.endswith(".json")
+            for ref in re.findall(r"[^\s\"']*x\.sh", body.decode("utf-8"))
+        }
+        assert named, sorted(tree)
+        tails = [ref[ref.index("hooks/") :] if "hooks/" in ref else ref for ref in named]
+        return [tail for tail in tails if not any(rel.endswith(tail) for rel in tree)]
+
+    # Each route's hook command runs a script that same route deployed.
+    assert resolved(registry) == [] and resolved(local) == [], (sorted(registry), sorted(local))
     assert configs(registry) == configs(local), f"{sorted(registry)}\n{sorted(local)}"
     assert scripts(registry) and scripts(registry) == scripts(local), (
         sorted(registry),
