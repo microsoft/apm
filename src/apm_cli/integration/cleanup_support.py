@@ -17,6 +17,7 @@ from apm_cli.core.remediation import (
     UNINSTALL_EVIDENCE_REINSTALL,
     UNINSTALL_EVIDENCE_REMOVE,
     UNINSTALL_EVIDENCE_TRUST_LOCKFILE,
+    scoped_command,
 )
 from apm_cli.integration import write_seam
 from apm_cli.utils.file_ops import retry_on_sharing_violation
@@ -176,7 +177,7 @@ def _emit_dir_failure(diagnostics, rel_path, exc, dep_key, failed_path_retained)
             (
                 f"Could not remove skill directory {rel_path}: {exc}. "
                 "Path retained in lockfile; will retry on next "
-                "'apm install'."
+                f"'{scoped_command('apm install')}'."
             ),
             package=dep_key,
         )
