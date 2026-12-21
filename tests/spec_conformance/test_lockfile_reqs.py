@@ -1392,6 +1392,24 @@ def test_cli_target_without_manifest_targets_preserves_inactive_state(tmp_path: 
     assert {path: path.read_bytes() for path in prior_bytes} == prior_bytes
 
 
+def _consumer_identity(root: Path, *written: Path) -> None:
+    """Give *root*'s consumer its own ownership identity for req-lk-021: a lockfile
+    recording the fixture dependency and a record that it wrote *written* (#7497).
+    Without one, an attribution names an unresolvable owner and is preserved."""
+    from apm_cli.integration.config_file_provenance import recorded_config_write
+
+    (root / "apm.lock.yaml").write_text(
+        "version: 1\ndependencies:\n  - repo_url: acme/req-lk-021-fixture\n"
+        "    host: github.com\n    resolved_commit: abc123\n    depth: 1\n",
+        encoding="utf-8",
+    )
+    for path in written:
+        data = path.read_bytes()
+        path.unlink()
+        with recorded_config_write(path, manifest_root=root):
+            path.write_bytes(data)
+
+
 @pytest.mark.req("req-lk-021")
 def test_dropped_target_merge_hook_state_reconciled_fail_safe(tmp_path):
     """req-lk-021 extends req-lk-020's preserve/remove decision to
@@ -1451,6 +1469,7 @@ def test_dropped_target_merge_hook_state_reconciled_fail_safe(tmp_path):
         encoding="utf-8",
     )
     claude_snapshot = (claude_dir / "settings.json").read_text(encoding="utf-8")
+    _consumer_identity(tmp_path, codex_dir / "hooks.json", codex_dir / "apm-hooks.json")
 
     stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])
 
@@ -1673,6 +1692,7 @@ def test_dropped_cursor_target_merge_hook_state_reconciled_fail_safe(tmp_path):
         encoding="utf-8",
     )
     claude_snapshot = (claude_dir / "settings.json").read_text(encoding="utf-8")
+    _consumer_identity(tmp_path, cursor_dir / "hooks.json")
 
     stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["cursor"])
 
