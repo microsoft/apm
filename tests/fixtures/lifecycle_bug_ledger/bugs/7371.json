@@ -10,10 +10,11 @@
     "outcome.status_matches_state"
   ],
   "why_missed": "the --all cells covered only lifecycle packages and the bundle cells approved the printed key one at a time; no cell ran --all with a parked local bundle and then asked --pending again; the source state machine (tests/lifecycle/machines/test_m_source.py decide_pass) modelled the bug as the promise: it expected --all to leave bundles pending and fetched their keys from a later --pending, an anti-oracle now replaced by asserting --all's Approved lines for each pending bundle",
-  "negative_control": "Mutation: _approve_all_pending skips _approve_bundles -> test_approve_all_approves_exactly_what_pending_lists fails at the one '[+] Approved local bundle' line ('All packages with executables are already approved.'), as on main 13d9b108; Mutation: _approve_all_pending skips _without_denied_bundles -> test_approve_all_keeps_a_denied_bundle_denied[project] fails at 'Skipped local bundle' ('Cleared deny for hookpkg...' in apm.yml), as at 20a17b95",
+  "negative_control": "Mutation: _approve_all_pending skips _approve_bundles -> test_approve_all_approves_exactly_what_pending_lists fails at the one '[+] Approved local bundle' line ('All packages with executables are already approved.'), as on main 13d9b108; Mutation: _approve_all_pending skips _without_denied_bundles -> test_approve_all_keeps_a_denied_bundle_denied[project] fails at 'Skipped local bundle' ('Cleared deny for hookpkg...' in apm.yml), as at 20a17b95; Mutation: _approve_all_pending refuses a policy-denied bundle (_refuse_policy_denied_dependencies, as at f7fa93b0) -> test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest fails (exit 1, 'Nothing written.')",
   "regression_tests": [
     "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_approves_exactly_what_pending_lists",
     "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_keeps_a_denied_bundle_denied",
-    "tests/integration/test_architecture_owner_rule_mutations.py::test_approve_pending_and_all_share_one_pending_set"
+    "tests/integration/test_architecture_owner_rule_mutations.py::test_approve_pending_and_all_share_one_pending_set",
+    "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest"
   ]
 }
