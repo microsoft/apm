@@ -4197,8 +4197,11 @@ def test_a_linked_apm_home_is_followed_and_a_deeper_link_is_kept_with_its_cause(
     for name in ("apm/deployment-receipts", "agents/skills/s"):
         (dotfiles / name).mkdir(parents=True)
     home.mkdir()
-    (home / ".apm").symlink_to(dotfiles / "apm")
-    (home / ".agents").symlink_to(dotfiles / "agents")
+    try:
+        (home / ".apm").symlink_to(dotfiles / "apm", target_is_directory=True)
+        (home / ".agents").symlink_to(dotfiles / "agents", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account cannot create symbolic links")
     receipt = home / ".apm" / "deployment-receipts" / "r.json"
     skill = home / ".agents" / "skills" / "s" / "SKILL.md"
     for path in (receipt, skill):
@@ -4221,9 +4224,39 @@ def test_a_linked_apm_home_is_followed_and_a_deeper_link_is_kept_with_its_cause(
         headline
     )
     assert "Close programs" not in headline and headline.isascii(), headline
-    step = re.search(r'run "(rm -r [^"]+)"', headline)
+    # The step as printed: POSIX rm -r, or PowerShell Remove-Item with '' escaping.
+    posix = re.search(r'run "rm -r ([^"]+)"', headline)
+    windows = re.search(r"run \"Remove-Item -Recurse -LiteralPath '((?:[^']|'')*)'\"", headline)
+    step = (posix or windows) if os.name != "nt" else windows
     assert step is not None, headline
-    shutil.rmtree(shlex.split(step.group(1))[2])
+    named = shlex.split(step.group(1))[0] if step is posix else step.group(1).replace("''", "'")
+    assert Path(named) == retained[0], headline
+    shutil.rmtree(named)
     assert not list((home / ".apm" / "install-snapshots").iterdir())
-    generic = restore_headline([(skill, "could not restore: busy"), *issues[-1:]])
-    assert "Close programs using them" in generic, generic
+
+
+@pytest.mark.parametrize(
+    ("reasons", "linked"),
+    [
+        (["kept: a parent directory is a symbolic link"], True),
+        (["kept: a link on this path now points elsewhere"], True),
+        (["kept: a parent directory is a symbolic link", "could not restore: busy"], False),
+        (["could not restore: busy"], False),
+        ([], False),
+    ],
+    ids=["link-parent", "link-repointed", "link-and-io", "io", "retained-only"],
+)
+def test_the_restore_headline_names_a_link_only_when_a_link_kept_a_path(
+    tmp_path: Path, reasons: list[str], linked: bool
+) -> None:
+    """#7473: the link headline and its kept-journal step need at least one path a
+    link kept, and nothing else; any other cause keeps the I/O headline."""
+    from apm_cli.install.deploy_replay_state import restore_headline
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+
+    issues = [(tmp_path / f"f{n}", why) for n, why in enumerate(reasons)]
+    headline = restore_headline([*issues, (tmp_path / "retained-x", RETAINED_COPIES_REASON)])
+
+    assert headline.startswith("Some deployed files were kept as they are") is linked, headline
+    assert ("Close programs using them" in headline) is not linked, headline
+    assert (str(tmp_path / "retained-x") in headline) is linked, headline

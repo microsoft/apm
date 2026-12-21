@@ -689,8 +689,8 @@ def restore_headline(issues: list[tuple[Path, str]]) -> str:
     from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
 
     retained = [path for path, why in issues if why == RETAINED_COPIES_REASON]
-    linked = all(why.startswith("kept: ") for path, why in issues if path not in retained)
-    if retained and linked:
+    left = [why for path, why in issues if path not in retained]
+    if retained and left and all(why.startswith("kept: ") for why in left):
         from apm_cli.install.transaction_journal import kept_journal_remedy
 
         return (
