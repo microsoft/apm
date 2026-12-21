@@ -232,6 +232,14 @@ def compile_team_split(project_root: Path, explicit_target):
     return manifest_split(project_root, APMPackage.from_apm_yml(manifest), explicit_target)
 
 
+def policy_withheld_note(harness: str, why: str) -> str:
+    """The one line naming the personal instruction file org policy withholds (#7468)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    name = KNOWN_TARGETS[harness].personal_instruction_file or "its instruction file"
+    return f"Not writing {name} for your personal harness {harness}: {why}"
+
+
 def personal_harnesses(project_root: Path, explicit_target) -> tuple[str, ...]:
     """The personal harnesses this compile writes an instruction file for (before policy)."""
     return _personal_harnesses(project_root, explicit_target)

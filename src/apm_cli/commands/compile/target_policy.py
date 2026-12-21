@@ -149,9 +149,13 @@ def withheld_personal(logger: CommandLogger | None) -> tuple[str, ...]:
 def _withhold_personal(
     logger: CommandLogger, policy: Any, source: str | None, selection: Any, root: Path, target: Any
 ) -> tuple[str, ...]:
-    """The personal harnesses whose instruction file (``CLAUDE.local.md``) the target rule
-    refuses beside the team, judged by install's verdict (``refused_beside``)."""
-    from ...compilation.personal_instructions import personal_compile_applies, personal_harnesses
+    """The personal harnesses whose personal instruction file the target rule refuses
+    beside the team, judged by install's verdict (``refused_beside``)."""
+    from ...compilation.personal_instructions import (
+        personal_compile_applies,
+        personal_harnesses,
+        policy_withheld_note,
+    )
 
     if selection is None or not personal_compile_applies(root):
         return ()
@@ -170,15 +174,9 @@ def _withhold_personal(
                 f"{target_rule(policy)} (source: {source or 'org policy'})",
             )
         return ()
-    from ...integration.targets import KNOWN_TARGETS
-
     for name in refused:
-        file = KNOWN_TARGETS[name].personal_instruction_file or "its instruction file"
-        _warn_once(
-            logger,
-            f"Not writing {file} for your personal harness {name}: org policy "
-            f"compilation.target {target_rule(policy)} (source: {source or 'org policy'})",
-        )
+        why = f"org policy compilation.target {target_rule(policy)}"
+        _warn_once(logger, policy_withheld_note(name, f"{why} (source: {source or 'org policy'})"))
     return refused
 
 

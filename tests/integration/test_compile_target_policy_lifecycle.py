@@ -301,6 +301,10 @@ def test_a_watch_rebuild_that_adds_a_refused_target_is_skipped(
     assert after == {k: v for k, v in before.items() if k != "apm.yml"}, refused
     assert not (project / "CLAUDE.md").exists(), refused
     assert log.read_text(encoding="ascii").count("Recompiled to") == 1, log.read_text("ascii")
+    # The printed remedy, run verbatim: it shows the policy that refused the rebuild.
+    assert "Run `apm policy status`" in " ".join(refused.split()), refused
+    status = scenario.run("policy", "status", cwd=project, expect=None)
+    assert status.returncode == 0, _text(status)
 
 
 @pytest.mark.parametrize("saved", ["claude", "copilot"])
@@ -323,10 +327,28 @@ def test_outside_git_a_saved_target_is_what_compile_renders_and_judges(
         assert result.returncode == 1, flat
         assert "(source: apm config target)" in flat, flat
         assert [ln.strip() for ln in _text(result).splitlines()].count(_REFUSAL) == 1
+        # The printed remedy, run verbatim, then an allowed saved target converges.
+        assert "Run `apm policy status`" in flat, flat
+        status = scenario.run("policy", "status", cwd=project, expect=None)
+        assert status.returncode == 0, _text(status)
+        scenario.run("config", "set", "target", "copilot", cwd=project)
+        converged = scenario.run("compile", cwd=project, expect=None)
+        assert converged.returncode == 0, _text(converged)
+        assert not (project / "CLAUDE.md").exists(), _text(converged)
     else:
         assert result.returncode == 0, flat
         assert "Targets: copilot (source: apm config target)" in flat, flat
         assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
+        # The same target set as install, and a second compile changes no byte.
+        installed = scenario.run("install", cwd=project, expect=None)
+        assert installed.returncode == 0, _text(installed)
+        assert "Targets: copilot (source: apm config target)" in " ".join(
+            _text(installed).split()
+        ), _text(installed)
+        compiled = tree_digest(project)
+        again = scenario.run("compile", cwd=project, expect=None)
+        assert again.returncode == 0, _text(again)
+        assert tree_digest(project) == compiled, _text(again)
 
 
 @pytest.mark.parametrize("rules", ["block", "warn", "none"])
