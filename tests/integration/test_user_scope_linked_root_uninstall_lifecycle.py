@@ -963,3 +963,59 @@ def test_a_scriptless_bundle_in_a_package_root_is_refused_with_nothing_written(
     said = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1 and _ROOT_PLACED.search(said), said
     assert _snapshot(home, real) == before, "uninstall wrote inside the package"
+
+
+def test_a_claude_only_package_root_never_names_the_packages_own_hooks_json(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372: on a Claude-only root in a package, the package ships its own hooks.json
+    holding the very inline hook APM merged into settings.json. The refusal names APM's
+    handler in settings.json only, never the package's hooks.json."""
+    hook = {"type": "command", "command": "echo hi"}
+    world, home, _root, real = _claude_root(
+        tmp_path, apm_binary_path, (_NAME, {"SessionStart": [{"hooks": [hook]}]})
+    )
+    own = real / "hooks.json"
+    own.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(said)
+    assert found, said
+    configs = [Path(config) for config, _places in _REMOVE.findall(found.group(7))]
+    assert configs == [real / "settings.json"], said
+    assert str(own) not in said, said
+
+
+def test_identical_records_name_the_uninstalled_bundles_own_entry_beside_a_users(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372: bundles A and B record identical entries; the user put a handler between
+    them, so settings.json holds [same, user, same]. Refusing `uninstall -g b` names entry
+    3 (B's, as the canonical owner assigns), never entry 1 (A's); run as printed, A's entry
+    and the user's stay byte for byte."""
+    same = {"SessionStart": [{"hooks": [_COMMON]}]}
+    world, home, _root, real = _claude_root(tmp_path, apm_binary_path, ("a", same), ("b", same))
+    settings = real / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    first, second = data["hooks"]["SessionStart"]
+    user = {"hooks": [_USER_HANDLER]}
+    data["hooks"]["SessionStart"] = [first, user, second]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", "b", expect=1)
+
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(" ".join((refused.stdout + refused.stderr).split()))
+    assert found, refused.stdout + refused.stderr
+    edits = _REMOVE.findall(found.group(7))
+    places = [(e, int(i), int(j or 0)) for _c, p in edits for e, i, j in _HANDLER.findall(p)]
+    assert places == [("SessionStart", 3, 1)], (places, refused.stdout)
+    for config, named in edits:
+        _drop_handlers(Path(config), named)
+    left = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    assert left == [first, user], left
