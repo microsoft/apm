@@ -49,6 +49,7 @@ from .transport_selection import (
     TransportAttempt,
     TransportPlan,
     fallback_port_warning,
+    first_fallback_notice,
     initial_transport_scheme,
 )
 
@@ -308,6 +309,10 @@ class CloneEngine:
             else None
         )
 
+        # An HTTPS attempt whose URL carries the SSH port goes anonymously (#7253).
+        from .host_backends import ssh_derived_https_port
+
+        anonymous_https = dep_ref is not None and ssh_derived_https_port(dep_ref)
         anonymous_plan = self._transport_selector.select(
             dep_ref=dep_ref,
             cli_pref=self._protocol_pref,
@@ -317,6 +322,7 @@ class CloneEngine:
         )
         public_github_https_first = bool(
             dep_ref is not None
+            and not anonymous_https
             and not dep_ref.is_insecure
             and anonymous_plan.attempts
             and anonymous_plan.attempts[0].scheme == "https"
@@ -354,6 +360,10 @@ class CloneEngine:
                 clear_git_platform_token_env(env, remove=True)
                 return env
 
+            if attempt.anonymous is True:
+                from ..core.auth_chain import anonymous_git_env
+
+                return anonymous_git_env(host.auth_resolver, None)
             if attempt.use_token:
                 if dep_auth_ctx is not None:
                     return host.auth_resolver.git_env_for_remote(
@@ -497,17 +507,23 @@ class CloneEngine:
                     continue
 
             if not plan.strict and prev_label and prev_scheme and prev_scheme != attempt.scheme:
-                _rich_warning(
+                notice = (
                     f"Protocol fallback: {prev_label} clone of {repo_url_base} "
-                    f"failed; retrying with {attempt.label}.",
-                    symbol="warning",
+                    f"failed; retrying with {attempt.label}."
                 )
+                if first_fallback_notice(notice):
+                    _rich_warning(notice, symbol="warning")
 
             try:
                 _debug(f"Attempting clone with {attempt.label} (URL sanitized)")
                 if lazy_public_attempt:
                     url, authenticated_fallback_used = _run_public_github_attempt()
-                elif is_ado and attempt.scheme == "https" and dep_ref is not None:
+                elif (
+                    is_ado
+                    and attempt.scheme == "https"
+                    and dep_ref is not None
+                    and not anonymous_https
+                ):
                     if ado_chain_ran:
                         continue
                     ado_chain_ran = True

@@ -147,15 +147,12 @@ def normalize_mcp_registry_url(url: str) -> str:
         parsed = urlparse(normalized)
         if not parsed.scheme or not parsed.hostname:
             return normalized.rstrip("/")
-        host = parsed.hostname.lower()
-        if ":" in host:
-            host = f"[{host}]"
+        from ..core.host_providers import url_authority
+
         port = parsed.port
-        if port is not None and (parsed.scheme.lower(), port) not in {
-            ("http", 80),
-            ("https", 443),
-        }:
-            host = f"{host}:{port}"
+        if (parsed.scheme.lower(), port) in {("http", 80), ("https", 443)}:
+            port = None
+        host = url_authority(parsed.hostname, port)
         userinfo, separator, _authority = parsed.netloc.rpartition("@")
         if separator:
             host = f"{userinfo}@{host}"

@@ -44,7 +44,7 @@ def test_audit_and_install_agree_on_the_source_path(fields):
         installed, refusal = None, str(exc)
     fetched: list[str] = []
 
-    def _fetch(host, owner, name, path, ref, auth_resolver=None):
+    def _fetch(host, owner, name, path, ref, auth_resolver=None, port=None):
         fetched.append(path)
         return b"name: tool\nversion: 1.0.0\n"
 

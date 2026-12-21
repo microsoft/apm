@@ -311,3 +311,15 @@ def test_a_challenge_git_received_from_a_mirror_on_another_origin_resolves_nothi
     assert _resolutions(manager) == 0
     assert listing.tokens == [None]
     assert str(error.value).count("Configure a git credential helper for mirror.example.test") == 1
+
+
+def test_the_logical_listing_url_folds_the_host_case_as_before() -> None:
+    """git matches ``url.<base>.insteadOf`` prefixes byte for byte, so the logical URL
+    keeps main's lowercase host for a host written in capitals (#7236)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.listing_route import _effective_repository_url
+
+    upper = _effective_repository_url(SimpleNamespace(host="GitHub.COM", port=None), "o/r", {})
+    lower = _effective_repository_url(SimpleNamespace(host="github.com", port=None), "o/r", {})
+    assert upper[0] == lower[0] == "https://github.com/o/r.git"

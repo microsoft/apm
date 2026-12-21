@@ -1063,10 +1063,12 @@ def _report(
         )
         where = f" in {files}" if files else ""
         hint = ""
-        if COPILOT in enabled:
+        if COPILOT in enabled and CLAUDE in enabled:
+            hint = " Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
+        elif COPILOT in enabled:
             hint = " Start a new session in GitHub Copilot."
-        if CLAUDE in enabled:
-            hint += " Start a new session, or run /reload-plugins in Claude, to load them."
+        elif CLAUDE in enabled:
+            hint = " Start a new session, or run /reload-plugins in Claude, to load them."
         logger.tree_item(
             f"{len(harnesses)} native plugin(s) deployed to {root}/ and declared{where}.{hint}"
         )

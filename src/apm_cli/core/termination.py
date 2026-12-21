@@ -133,6 +133,12 @@ def _forget_termination_request() -> None:
     _adopt_early_request()
 
 
+def interrupt_early(signum: int, frame: object) -> None:
+    """Ctrl+C before the CLI routes it (#7274): recorded, so one Python drops inside an
+    import-lock callback is raised again at the next safe point or as the command ends."""
+    request_termination()
+
+
 # Last, so a SIGTERM that landed at any point of this module's import is adopted (#6457).
 if _adopt_early_request():
     _requested = True

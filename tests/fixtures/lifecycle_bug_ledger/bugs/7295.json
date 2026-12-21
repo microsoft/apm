@@ -1,0 +1,25 @@
+{
+  "issue": 7295,
+  "pr": 7305,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g of a local bundle with a target selected in ~/.apm/apm.yml or by --target, and that target's user root missing (~/.codex, or a CODEX_HOME that does not exist), deployed skills but silently no hooks, while the registry route creates the root and writes them. Both routes now create the selected roots through one owner, and the bundle dry run lists the hook writes.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.translatable_guard_kept"
+  ],
+  "why_missed": "the bundle hook cells always created the harness root first, and the one cell with a missing CODEX_HOME pinned the silent skip as expected; no cell compared the bundle route with the registry route for a selected target whose root is missing",
+  "negative_control": "Red on main: in Cloud A's world (main 9168c1d9, targets [codex], CODEX_HOME absent) the bundle install exits 0 with no root and no hooks, so test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks[codex-manifest] fails at its root-and-hooks assertion. Mutation: restoring deploy_put_back_on_failure() in place of deploy_with_selected_roots in install/local_bundle_handler.py turns the same matrix cells red. test_a_target_the_user_did_not_select_gets_no_root stays green on both.",
+  "regression_tests": [
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_bundle_creates_a_selected_targets_missing_root_and_writes_its_hooks",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_bundle_creates_a_missing_codex_home",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_the_registry_route_creates_the_same_root",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_targets_that_need_no_existing_root_behave_as_before",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_an_auto_detected_target_plans_what_it_installs",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_target_the_user_did_not_select_gets_no_root",
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_an_existing_root_is_kept",
+    "tests/integration/test_relocated_hook_roots_lifecycle.py::test_a_user_file_behind_a_linked_hooks_folder_is_planned_as_the_install_keeps_it",
+    "tests/unit/install/phases/test_targets_phase.py::test_a_root_created_before_a_later_root_fails_is_removed"
+  ]
+}

@@ -1421,7 +1421,7 @@ class HookIntegrator(BaseIntegrator):
                 elif config.target_key == "codex":
                     entries = _to_codex_hook_entries(entries)
                 elif config.target_key == "gemini":
-                    entries = _to_gemini_hook_entries(entries)
+                    entries = _to_gemini_hook_entries(entries, event_name)
                 elif config.target_key == "antigravity":
                     entries = _to_antigravity_hook_entries(
                         entries, event_name, (package_name, hook_file.name)

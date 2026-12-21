@@ -130,12 +130,14 @@ ALLOWED_PACKAGE = "p-skill"
 # serves denies nothing.
 RECOMMENDED_ONLY = f"{ORG}/p-recommended"
 _CHAIN_PEER = "chain-cycle-peer"
+# Served beside the listed variants: a leaf whose shorthand extends: names deny-pkg.
+CHAIN_DENY = "chain-deny"
 # The directories holding the LSP config files an install writes (#4956).
 _LSP_GOVERNED = [".github", ".claude", "opencode.json"]
 
 
 def policy_org(variant: str) -> str:
-    if variant not in (*POLICY_VARIANTS, _CHAIN_PEER):
+    if variant not in (*POLICY_VARIANTS, _CHAIN_PEER, CHAIN_DENY):
         raise ValueError(f"unknown policy variant {variant!r}; known: {POLICY_VARIANTS}")
     return f"policy-{variant}"
 
@@ -310,6 +312,12 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "chain-cycle-peer",
             **base,
             "extends": f"{policy_org('chain-cycle')}/{POLICY_REPO}",
+        },
+        # A shorthand extends: on the leaf's own origin, port included (#7236).
+        CHAIN_DENY: {
+            "name": CHAIN_DENY,
+            **base,
+            "extends": f"{policy_org('deny-pkg')}/{POLICY_REPO}",
         },
     }
 

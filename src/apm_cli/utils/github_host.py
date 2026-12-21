@@ -615,10 +615,12 @@ def build_ssh_url(
     Non-default usernames (EMU SSH accounts, self-hosted servers with a
     different bot user) are passed through after ``validate_ssh_user``.
     """
+    from apm_cli.core.host_providers import url_authority
+
     safe_user = validate_ssh_user(user)
     if port:
-        return f"ssh://{safe_user}@{host}:{port}/{repo_ref}.git"
-    return f"{safe_user}@{host}:{repo_ref}.git"
+        return f"ssh://{safe_user}@{url_authority(host, port)}/{repo_ref}.git"
+    return f"{safe_user}@{url_authority(host)}:{repo_ref}.git"
 
 
 def build_https_clone_url(
@@ -636,7 +638,9 @@ def build_https_clone_url(
     Returned Git-family URLs always carry the ``.git`` suffix, matching the
     SSH and plain-HTTP builders.
     """
-    netloc = f"{host}:{port}" if port else host
+    from apm_cli.core.host_providers import url_authority
+
+    netloc = url_authority(host, port)
     # Keep the .git suffix: hosts like GitBucket serve smart-HTTP only at
     # the .git path (no redirect), while GitHub / GitLab / Bitbucket / Gitea
     # accept both. This also keeps parity with the SSH and plain-HTTP builders.
@@ -669,8 +673,10 @@ def build_ado_https_clone_url(
     Returns:
         str: HTTPS clone URL for Azure DevOps
     """
+    from apm_cli.core.host_providers import url_authority
+
     quoted_project = urllib.parse.quote(project, safe="")
-    netloc = f"{host}:{port}" if port is not None else host
+    netloc = url_authority(host, port)
     org_path = "" if is_visualstudio_legacy_hostname(host) else f"{org}/"
     return f"https://{netloc}/{org_path}{quoted_project}/_git/{repo}"
 
@@ -814,31 +820,30 @@ def is_ssh_auth_failure_signal(text: str | None) -> bool:
     return any(signal in lowered for signal in _SSH_AUTH_FAILURE_SIGNALS)
 
 
-def build_ado_ssh_url(org: str, project: str, repo: str, host: str = "ssh.dev.azure.com") -> str:
-    """Build Azure DevOps SSH clone URL for cloud or server.
+def build_ado_ssh_url(
+    org: str,
+    project: str,
+    repo: str,
+    host: str = "ssh.dev.azure.com",
+    port: int | None = None,
+) -> str:
+    """Build the Azure DevOps SSH clone URL for *host*, cloud or server.
 
-    For Azure DevOps Services (cloud):
+    Azure DevOps Services (``dev.azure.com``, ``ssh.dev.azure.com``,
+    ``*.visualstudio.com``) is served over SSH by ``ssh.dev.azure.com``:
         git@ssh.dev.azure.com:v3/{org}/{project}/{repo}
 
-    For Azure DevOps Server (on-premises):
-        ssh://git@{host}/{org}/{project}/_git/{repo}
-
-    Args:
-        org: Azure DevOps organization name
-        project: Azure DevOps project name
-        repo: Repository name
-        host: SSH host (default: ssh.dev.azure.com for cloud; set to your server for on-prem)
-
-    Returns:
-        str: SSH clone URL for Azure DevOps
+    An Azure DevOps Server keeps its own host and port (#7288):
+        ssh://git@{host}[:port]/{org}/{project}/_git/{repo}
     """
     quoted_project = urllib.parse.quote(project, safe="")
-    if host == "ssh.dev.azure.com":
-        # Cloud format
+    name = (host or "ssh.dev.azure.com").lower()
+    if name in {"dev.azure.com", "ssh.dev.azure.com"} or name.endswith(".visualstudio.com"):
         return f"git@ssh.dev.azure.com:v3/{org}/{quoted_project}/{repo}"
-    else:
-        # Server format (user@host is optional, but commonly 'git@host')
-        return f"ssh://git@{host}/{org}/{quoted_project}/_git/{repo}"
+    from apm_cli.core.host_providers import url_authority
+
+    netloc = url_authority(host, port)
+    return f"ssh://git@{netloc}/{org}/{quoted_project}/_git/{repo}"
 
 
 def build_ado_api_url(
@@ -867,7 +872,9 @@ def build_ado_api_url(
         str: API URL for retrieving file contents
     """
     api_host = "dev.azure.com" if host == "ssh.dev.azure.com" else host
-    api_netloc = f"{api_host}:{port}" if port is not None else api_host
+    from apm_cli.core.host_providers import url_authority
+
+    api_netloc = url_authority(api_host, port)
     encoded_path = urllib.parse.quote(path, safe="")
     quoted_org = urllib.parse.quote(org, safe="")
     quoted_project = urllib.parse.quote(project, safe="")
@@ -1133,7 +1140,9 @@ def _archive_url_candidates(
     scheme: str, host: str, prefix: str, owner: str, repo: str, ref: str
 ) -> tuple:
     """Return the archive URLs to try for one exact ``owner``/``repo`` casing."""
-    base = f"{scheme}://{host}/{prefix}/{owner}/{repo}"
+    from apm_cli.core.host_providers import url_authority
+
+    base = f"{scheme}://{url_authority(host)}/{prefix}/{owner}/{repo}"
     # GitLab archive filenames use only the project basename, even when the
     # project sits inside a subgroup (e.g. ``group/sub/pkg`` becomes
     # ``pkg-{ref}.zip``).  ``rsplit`` keeps the flat case unchanged.

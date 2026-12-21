@@ -145,7 +145,7 @@ def continue_remedy(user_scope: bool) -> Any:
     """The one remedy a reader prints for an unfinished install, in the scope replaying it."""
     from apm_cli.core.remediation import INTERRUPTED_ADD_ORPHANED
 
-    return INTERRUPTED_ADD_ORPHANED.with_command("apm install -g" if user_scope else "apm install")
+    return INTERRUPTED_ADD_ORPHANED.for_scope(user_scope=user_scope)
 
 
 def _retire(path: Path, record: dict[str, Any]) -> None:
