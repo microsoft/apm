@@ -1,5 +1,6 @@
 {
   "issue": 7501,
+  "pr": 7515,
   "fixed_in": "Unreleased",
   "summary": "On CPython 3.13, Path.resolve(strict=False) returns through a symlink cycle instead of raising, so integration/user_root_paths.resolve_configured_root stopped refusing a looping configured user root (CODEX_HOME, COPILOT_HOME) by name (#5648) and APM went on to deploy through it. The owner now resolves strictly, which raises ELOOP on every supported Python; only a root not created yet falls back to the non-strict form. Cost: none on an existing root (one strict resolve replaces one non-strict resolve); a root not created yet costs one more resolve.",
   "failure_modes": [
