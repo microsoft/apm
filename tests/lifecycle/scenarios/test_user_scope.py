@@ -895,8 +895,8 @@ def test_a_project_through_linked_folders_keeps_the_bytes_it_had(lifecycle_world
 
 
 _AUDIT_REPLAYS_A_LINKED_PROJECT_APM_MODULES = KnownFailure(
-    "#7506",
-    "audit --ci renders links from a linked project apm_modules unlike install",
+    "#7508",
+    "audit --ci cannot compile AGENTS.md through an apm_modules linked outside the project",
     r"audit --ci reported drift after a clean install",
     kind="bug",
 )
@@ -1038,11 +1038,13 @@ def _external_harness_root(world, root: str) -> Path:
     """Move a harness root into dotfiles outside HOME; return the skill file deployed there.
 
     ``claude-linked``: ~/.claude a link (CLAUDE_CONFIG_DIR names ~/.claude);
+    ``claude-linked-in-home``: the same link into ~/dotfiles, inside HOME;
     ``claude-config-dir``: CLAUDE_CONFIG_DIR names the dotfiles folder itself;
     ``agents-linked``: ~/.agents a link, a root inside the user deploy root (control)."""
     driver.seed_world_homes(world)
     name, target = (".agents", "copilot") if root == "agents-linked" else (".claude", "claude")
-    real = world.root / "dotfiles" / name.lstrip(".")
+    dotfiles = world.home if root == "claude-linked-in-home" else world.root
+    real = dotfiles / "dotfiles" / name.lstrip(".")
     real.parent.mkdir(exist_ok=True)
     if (world.home / name).exists():
         shutil.move(str(world.home / name), real)
@@ -1057,7 +1059,7 @@ def _external_harness_root(world, root: str) -> Path:
     return real / "skills" / _LINKED / "SKILL.md"
 
 
-_EXTERNAL_ROOTS = ("claude-linked", "claude-config-dir", "agents-linked")
+_EXTERNAL_ROOTS = ("claude-linked", "claude-linked-in-home", "claude-config-dir", "agents-linked")
 
 
 @pytest.mark.parametrize("root", _EXTERNAL_ROOTS)
