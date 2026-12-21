@@ -369,3 +369,58 @@ def test_approve_all_asks_once_before_its_first_approval_turns_the_gate_on(
     assert text.count("This approval turns on the executable gate.") == 1, text
     assert text.count("Updated apm.yml (") == 1, text
     assert "Updated apm.yml (2 approved: 1 bundle(s), 1 package(s))." in text, text
+
+
+@pytest.mark.parametrize(
+    ("denied", "approvable"),
+    [((), ("gitpkg", "otherpkg")), (("gitpkg",), ("otherpkg",)), (("gitpkg", "otherpkg"), ())],
+    ids=["none", "mixed", "all-denied"],
+)
+def test_printed_approve_commands_name_only_what_approving_can_lift(
+    tmp_path: Path, apm_binary_path: Path, denied: tuple[str, ...], approvable: tuple[str, ...]
+) -> None:
+    """#7371 (QL 16:20): an org executables.deny is a deny approving cannot lift. The
+    status view's legend prints whenever an [x] row does; its command and --pending's
+    name only the packages approving can pin, run verbatim they pin them (rc 0, then a
+    byte-equal rerun); with none, no command, only the deny (at 41decd16 the command
+    named the denied packages and approved nothing)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    deps = []
+    for name, matcher in (("gitpkg", "Read"), ("otherpkg", "Write")):
+        source = _hooked_package(world.isolated.work_root / f"{name}-src", name, matcher, name)
+        world.publish(name, source)
+        deps.append({"git": remote_url(name)})
+    consumer = world.consumer("approve-lift-consumer", targets=("claude",), deps=deps)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+    world.apm(consumer, "install")
+    policy = 'name: org\nversion: "1.0"\nenforcement: block\nexecutables:\n  deny:\n'
+    policy += "".join(f'    - "*{name}"\n' for name in denied) or '    - "contoso/*"\n'
+    world.env["APM_POLICY_SOURCE"] = str(write(world.isolated.root / "org-policy.yml", policy))
+
+    status = world.apm(consumer, "approve", "--list")
+    pending = world.apm(consumer, "approve", "--pending")
+
+    for result in (status, pending):
+        assert not re.search(r"<\w+>", result.stdout), result.stdout
+        for name in denied:
+            assert not re.search(rf"apm approve [^']*{name}", output(result)), output(result)
+    text = output(status)
+    assert text.count("[x] = parked.") == 1, text
+    trust = re.search(r"Trust with '(apm approve [^']+)'", text)
+    if not approvable:
+        assert trust is None and "approving cannot lift it" in text, text
+        assert "run 'apm approve" not in output(pending), output(pending)
+        return
+    run = re.search(r"run '(apm approve [^']+)' to pin", output(pending))
+    assert trust and run and trust.group(1) == run.group(1), (text, output(pending))
+    argv = shlex.split(trust.group(1))
+    assert sorted(a.rsplit("/", 1)[-1] for a in argv[2:]) == list(approvable), argv
+
+    assert world.apm(consumer, *argv[1:]).returncode == 0
+    allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
+    assert sorted(k.rsplit("/", 1)[-1] for k in allow) == list(approvable), allow
+    pinned = (consumer / "apm.yml").read_bytes()
+    assert world.apm(consumer, *argv[1:]).returncode == 0
+    assert (consumer / "apm.yml").read_bytes() == pinned  # I2

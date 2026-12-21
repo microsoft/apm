@@ -613,15 +613,33 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
     _echo_abbreviation_footer(abbreviated)
     # The keys are listed: each step names its concrete command, never a template (#7371).
     parked = [decl for decl, row in rows if any(not allowed for _t, (allowed, _l) in row)]
-    trust = _approve_line(manifest, parked, logger=logger) if blocked_count else None
-    if trust:
-        _rich_info(
-            f"[x] = parked. Trust with '{trust}' or 'apm approve --recommended'.", symbol="info"
-        )
+    if blocked_count:  # the legend whenever an [x] row prints
+        trust = _approve_line(manifest, parked, logger=logger)
+        layers = _approvable(manifest, parked, logger=logger)[1]
+        held = f" Denied ({', '.join(layers)}): approving cannot lift it." if layers else ""
+        step = f" Trust with '{trust}' or 'apm approve --recommended'." if trust else ""
+        _rich_info(f"[x] = parked.{step}{held}", symbol="info")
     unpinned = [d for d, row in rows if any("any content" in label for _t, (_a, label) in row)]
     pin = _approve_line(manifest, unpinned, logger=logger)
     if pin:
         _rich_info(f"'any content' = approved without a pin. Pin it: {pin}", symbol="info")
+
+
+def _approvable(
+    manifest: Path, declarations: Sequence[ExecutableDeclaration], *, logger: CommandLogger
+) -> tuple[list[ExecutableDeclaration], list[str]]:
+    """``(approvable, layers)``: the *declarations* an ``apm approve`` of them would pin,
+    and the deny layers that block the rest, which approving cannot lift: the org
+    dependency policy, and a deny approve's own refusal names (#7371)."""
+    _allow, deny = _load_store(manifest, False, migrate_legacy=False)
+    blocked = {
+        id(d): layer
+        for d, layer in _unliftable_denies(manifest, False, deny, declarations, logger=logger)
+    }
+    denied = _policy_denials(manifest, list(declarations), logger=logger)
+    approvable = [d for d in declarations if id(d) not in blocked and _identity(d) not in denied]
+    layers = set(blocked.values()) | ({"org policy"} if denied else set())
+    return approvable, sorted(layers)
 
 
 def _approve_line(
@@ -634,8 +652,8 @@ def _approve_line(
     """
     from ..security.trust import _shell_argument, approve_command
 
-    denied = _policy_denials(manifest, list(declarations), logger=logger)
-    keys = list(dict.fromkeys(_identity(d) for d in declarations if _identity(d) not in denied))
+    keys = [_identity(d) for d in _approvable(manifest, declarations, logger=logger)[0]]
+    keys = list(dict.fromkeys(keys))
     if not keys:
         return None
     user_scope = _install_command(manifest).endswith("-g")
@@ -1498,6 +1516,27 @@ def _same_store_denies(deny: dict, decl: ExecutableDeclaration) -> list[str]:
     ]
 
 
+def _unliftable_denies(
+    manifest: Path,
+    user_scope: bool,
+    deny: dict,
+    declarations: Sequence[ExecutableDeclaration],
+    *,
+    logger: CommandLogger,
+) -> list[tuple[ExecutableDeclaration, str]]:
+    """The packages a deny blocks that approving them cannot lift, with the layer.
+
+    Naming a package clears its deny in the store being written, so only the
+    remaining deny keys count; an org deny or a deny in the other store stays.
+    The one decision approve's refusal and its printed commands share (#4923, #7371).
+    """
+    lifted = {key for decl in declarations for key in _same_store_denies(deny, decl)}
+    remaining = {key: value for key, value in deny.items() if key not in lifted}
+    return _still_denied(
+        manifest, list(declarations), logger=logger, user_scope=user_scope, deny=remaining
+    )
+
+
 def _refuse_still_denied(
     manifest: Path,
     user_scope: bool,
@@ -1512,11 +1551,7 @@ def _refuse_still_denied(
     remaining deny keys count. An org deny or a deny in the other store still
     blocks it, and a failed approve must leave every store unchanged (#4923).
     """
-    lifted = {key for decl in declarations for key in _same_store_denies(deny, decl)}
-    remaining = {key: value for key, value in deny.items() if key not in lifted}
-    blocked = _still_denied(
-        manifest, declarations, logger=logger, user_scope=user_scope, deny=remaining
-    )
+    blocked = _unliftable_denies(manifest, user_scope, deny, declarations, logger=logger)
     if not blocked:
         return
     global_install = _install_command(manifest).endswith("-g")
