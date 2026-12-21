@@ -54,7 +54,7 @@ import posixpath
 import re
 import subprocess
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -192,6 +192,42 @@ def _walk(project: Path, skipped: frozenset[str] = _SKIPPED_TOP) -> dict[str, by
             except OSError:
                 continue
     return files
+
+
+def _through_home_links(
+    root: Path, files: dict[str, bytes], skipped: frozenset[str], managed: Iterable[str] = ()
+) -> dict[str, bytes]:
+    """*files* with each one reached through an APM-managed link in HOME spelled by that
+    link (#7523, #7410).
+
+    A dotfiles folder inside HOME (``~/.apm -> ~/dots/apm``) holds the very files the
+    lock and receipts claim as ``.apm/...`` or ``.agents/...``; the walk, which never
+    follows a link, sees them only by their physical spelling. A link is APM-managed
+    when it is ``.apm`` or a root a *managed* (claimed) path lies under; only its files
+    are judged by their HOME spelling, and APM's own state (``.apm``) stays out of
+    view, as it does when the folder is not linked. Every other file under a linked
+    dotfiles folder keeps its own spelling and stays user content.
+    """
+    roots = {".apm"} | {path.split("/", 1)[0] for path in managed}
+    respell: list[tuple[str, str]] = []
+    for entry in root.iterdir():
+        if entry.name not in roots or not entry.is_symlink() or not entry.is_dir():
+            continue
+        target = entry.resolve()
+        real_root = root.resolve()
+        if target != real_root and target.is_relative_to(real_root):
+            respell.append((target.relative_to(real_root).as_posix() + "/", entry.name))
+    if not respell:
+        return files
+    spelled: dict[str, bytes] = {}
+    for rel, data in files.items():
+        for physical, name in respell:
+            if rel.startswith(physical):
+                rel = "" if name in skipped else f"{name}/{rel[len(physical) :]}"
+                break
+        if rel:
+            spelled[rel] = data
+    return spelled
 
 
 def _tracked(project: Path, env: Mapping[str, str]) -> frozenset[str]:
@@ -544,6 +580,8 @@ def observe(world, since: Ownership | None = None, scope: str = "project") -> Ow
         root, lock_dir, skipped = Path(home), Path(apm_home), _SKIPPED_HOME
     files = _walk(root, skipped)
     team, dirs = _lock_claims(lock_dir)
+    if scope == "user" and home and apm_home:
+        files = _through_home_links(root, files, skipped, (*team, *dirs))
     manifest = _read(lock_dir / "apm.yml")
     git_dir, common = _git_dirs(root)
     mcp, mcp_writes, mcp_configs = _mcp(
