@@ -611,16 +611,37 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
         if decl.native_plugin:
             abbreviated += _echo_pins(decl, _pins_for(decl))
     _echo_abbreviation_footer(abbreviated)
-    if blocked_count:
+    # The keys are listed: each step names its concrete command, never a template (#7371).
+    parked = [decl for decl, row in rows if any(not allowed for _t, (allowed, _l) in row)]
+    trust = _approve_line(manifest, parked, logger=logger) if blocked_count else None
+    if trust:
         _rich_info(
-            "[x] = parked. Trust with 'apm approve <package>' or 'apm approve --recommended'.",
-            symbol="info",
+            f"[x] = parked. Trust with '{trust}' or 'apm approve --recommended'.", symbol="info"
         )
-    if any("any content" in label for _decl, row in rows for _t, (_a, label) in row):
-        _rich_info(
-            "'any content' = approved without a pin. Pin it: apm approve <package>",
-            symbol="info",
-        )
+    unpinned = [d for d, row in rows if any("any content" in label for _t, (_a, label) in row)]
+    pin = _approve_line(manifest, unpinned, logger=logger)
+    if pin:
+        _rich_info(f"'any content' = approved without a pin. Pin it: {pin}", symbol="info")
+
+
+def _approve_line(
+    manifest: Path, declarations: Sequence[ExecutableDeclaration], *, logger: CommandLogger
+) -> str | None:
+    """The one concrete ``apm approve`` for *declarations*, ``None`` for none to approve.
+
+    Keys shell-quoted, ``-g`` at user scope; a package org policy denies is left out,
+    since approving cannot lift it, so the command runs verbatim (#7371).
+    """
+    from ..security.trust import _shell_argument, approve_command
+
+    denied = _policy_denials(manifest, list(declarations), logger=logger)
+    keys = list(dict.fromkeys(_identity(d) for d in declarations if _identity(d) not in denied))
+    if not keys:
+        return None
+    user_scope = _install_command(manifest).endswith("-g")
+    return approve_command(keys[0], user_scope=user_scope) + "".join(
+        f" {_shell_argument(key)}" for key in keys[1:]
+    )
 
 
 def _find_declaration(
@@ -733,15 +754,8 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         _echo_abbreviation_footer(abbreviated)
         # The keys are known: name the command that pins them, never an <package> template
         # (#7371). A package org policy denies is left out: approving cannot lift it.
-        from ..security.trust import _shell_argument, approve_command
-
-        denied = _policy_denials(manifest, pending, logger=logger)
-        keys = [_identity(d) for d in pending if _identity(d) not in denied]
-        if keys:
-            user_scope = _install_command(manifest).endswith("-g")
-            command = approve_command(keys[0], user_scope=user_scope) + "".join(
-                f" {_shell_argument(key)}" for key in keys[1:]
-            )
+        command = _approve_line(manifest, pending, logger=logger)
+        if command:
             _rich_info(EXECUTABLES_UNAPPROVED.with_command(command).sentence(), symbol="info")
     if bundles:
         _show_pending_bundles(manifest, bundles, logger=logger)

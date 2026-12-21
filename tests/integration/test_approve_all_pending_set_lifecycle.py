@@ -222,10 +222,14 @@ def test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest(
     assert not re.search(r"<\w+>", pending.stdout), pending.stdout  # no template to fill in
     for command in commands:  # every printed command, run verbatim, succeeds
         assert world.apm(consumer, "approve", command).returncode == 0
-    # The package section names its concrete command too: run verbatim it pins, and a
-    # rerun changes no byte.
+    # The package section names its concrete command too, as the status view does: run
+    # verbatim it pins, and a rerun changes no byte.
     package = re.search(r"run '(apm approve [^']*gitpkg[^']*)' to pin", listed)
     assert package, listed
+    status = world.apm(consumer, "approve", "--list")
+    assert not re.search(r"<\w+>", status.stdout), status.stdout
+    trust = re.search(r"Trust with '(apm approve [^']+)'", output(status))
+    assert trust and trust.group(1) == package.group(1), output(status)
     argv = shlex.split(package.group(1))
     assert world.apm(consumer, *argv[1:]).returncode == 0
     pinned = (consumer / "apm.yml").read_bytes()
@@ -244,6 +248,22 @@ def test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest(
     assert any("gitpkg" in name for name in allow), allow
     assert text.isascii(), text
     after = (consumer / "apm.yml").read_bytes()
+
+    # A content-blind grant: the status view names the command that pins it.
+    manifest = load_yaml(consumer / "apm.yml")
+    gitpkg = next(name for name in manifest["executables"]["allow"] if "gitpkg" in name)
+    manifest["executables"]["allow"][gitpkg] = {"hooks": True}
+    dump_yaml(manifest, consumer / "apm.yml")
+    status = world.apm(consumer, "approve", "--list")
+    assert not re.search(r"<\w+>", status.stdout), status.stdout
+    pin = re.search(r"Pin it: (apm approve \S+)", output(status))
+    assert pin and "gitpkg" in pin.group(1), output(status)
+    assert world.apm(consumer, *shlex.split(pin.group(1))[1:]).returncode == 0
+    pinned = (consumer / "apm.yml").read_bytes()
+    assert load_yaml(consumer / "apm.yml")["executables"]["allow"][gitpkg] != {"hooks": True}
+    assert world.apm(consumer, *shlex.split(pin.group(1))[1:]).returncode == 0
+    assert (consumer / "apm.yml").read_bytes() == pinned  # I2
+    after = pinned
 
     for name in (key, _DENIED_SUBJECT):  # the key and the _local/<bundle> form alike
         named = world.apm(consumer, "approve", name, expect=None)

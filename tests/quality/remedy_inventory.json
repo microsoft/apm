@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 868,
+  "unmapped_ceiling": 867,
   "ceiling_history": [
     {
       "from": 848,
@@ -531,13 +531,6 @@
       "id": "src/apm_cli/commands/approve.py::_list_decisions | apm approve --recommended",
       "command": "apm approve --recommended",
       "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/approve.py::_list_decisions | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
     },
     {
       "id": "src/apm_cli/commands/approve.py::_record_and_save | apm approve {...}{...}",
