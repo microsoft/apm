@@ -391,6 +391,8 @@ _HOOK_COMMAND_NON_DISPLAY: frozenset[tuple[str, str]] = frozenset(
         ("src/apm_cli/integration/hook_integrator.py", "HookIntegrator._rewrite_hooks_data"),
         ("src/apm_cli/integration/hook_merge_keeps.py", "_adopt_identical_twins.runs_claimed"),
         ("src/apm_cli/integration/hook_merge_keeps.py", "_runs_any"),
+        # A claimed-script match for the withhold decision, never shown (#7320).
+        ("src/apm_cli/integration/hook_merge_keeps.py", "_unadoptable"),
         ("src/apm_cli/integration/hook_merge_keeps.py", "kept_script_claims"),
         ("src/apm_cli/integration/hook_native_formats.py", "inspect_native_hooks"),
         ("src/apm_cli/integration/hook_ownership.py", "_same_slot"),

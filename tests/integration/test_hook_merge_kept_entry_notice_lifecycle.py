@@ -18,6 +18,8 @@ Copilot hooks are one file per package, not merged: out of this record (PGM ruli
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
 from tests.integration.test_hook_unproven_entry_notice_lifecycle import (
     _USER_TARGETS,
+    _claimed_scripts,
     _hook_package,
     _Scoped,
 )
@@ -100,6 +103,63 @@ def _assert_kept_named_once(result, cell: _Scoped, state: str = "has no record o
     return text
 
 
+def _assert_withheld_once(result, cell: _Scoped, prov: str, names: str = "p") -> str:
+    """#7320: ONE [!] names the config, why it is unproven, and every package withheld."""
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count(f"[!] Kept the hook entries in {cell.shown}: ") == 1, text
+    state = "is unreadable" if prov == "corrupt" else "is missing"
+    assert f"apm-hooks.json {state}, so APM cannot prove which hook entries" in text, text
+    assert f"the new hooks of {names} were not added beside them" in text, text
+    return text
+
+
+def _root_bytes(cell: _Scoped) -> dict[str, bytes]:
+    """Every file under the hook target's root: a withheld merge writes none (I5)."""
+    root = cell.config.parent
+    return {
+        f.relative_to(root).as_posix(): f.read_bytes()
+        for f in sorted(root.rglob("*"))
+        if f.is_file()
+    }
+
+
+def _remove_entries(cell: _Scoped, *scripts: str) -> None:
+    """The printed fix's first half: the user removes the old entries running *scripts*."""
+    doc = json.loads(cell.config.read_text(encoding="utf-8"))
+
+    def walk(node) -> None:
+        if isinstance(node, list):
+            node[:] = [i for i in node if not any(s in json.dumps(i) for s in scripts)]
+        for child in node.values() if isinstance(node, dict) else node:
+            if isinstance(child, (dict, list)):
+                walk(child)
+
+    walk(doc)
+    cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def _run_printed(cell: _Scoped, text: str):
+    """The printed fix's second half, run exactly as printed (hints-executed rule)."""
+    match = re.search(r"run '(apm [^']+)' again", text)
+    assert match, text
+    argv = shlex.split(match.group(1))
+    return cell.world.apm(*argv[1:], cwd=cell.base if cell.user else None)
+
+
+def _assert_converged(result, cell: _Scoped, *scripts: str) -> str:
+    """One live entry per script, at v2, recorded; the lock's scripts are on disk (I1)."""
+    assert result.returncode == 0, _text(result)
+    rendered = cell.config.read_text(encoding="utf-8")
+    for script in scripts:
+        assert rendered.count(script) == 1, rendered
+    assert rendered.count("--v2") == len(scripts), rendered
+    assert "--v2" in cell.sidecar.read_text(encoding="utf-8")  # the record is rewritten
+    claimed = _claimed_scripts(cell)
+    assert claimed and all((cell.base / path).is_file() for path in claimed), claimed
+    return rendered
+
+
 def _break_record(cell: _Scoped, prov: str) -> None:
     if prov == "missing":
         cell.sidecar.unlink()
@@ -171,15 +231,24 @@ def test_same_version_reinstall_adopts_its_exact_twin(
 
 
 def test_one_byte_off_twin_is_not_adopted(tmp_path: Path, apm_binary_path: Path) -> None:
-    """R135 near match: one byte off (an edited arg) is kept separately and named once."""
+    """R135 near match: one byte off (an edited arg) is never adopted. Beside the unproven
+    record it is kept byte for byte and named once, and the package's entry is not added
+    beside it, so two copies never run (#7320, record 7890629604); the fix converges."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     cell.edit_entry()
     cell.sidecar.write_text("{not json", encoding="utf-8")
+    edited = cell.config.read_bytes()
+    before = _root_bytes(cell)
 
-    _assert_kept_named_once(cell.apm("install"), cell)
+    text = _assert_withheld_once(cell.apm("install"), cell, "corrupt")
 
+    assert cell.config.read_bytes() == edited, text  # kept, not adopted, not rewritten
+    assert _root_bytes(cell) == before, text
+    _remove_entries(cell, "p.sh")
+    fixed = _run_printed(cell, text)
+    assert fixed.returncode == 0, _text(fixed)
     rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 2 and rendered.count(" strict") == 1, rendered
+    assert rendered.count("p.sh") == 1 and " strict" not in rendered, rendered
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
 
 
@@ -187,19 +256,19 @@ def test_one_byte_off_twin_is_not_adopted(tmp_path: Path, apm_binary_path: Path)
 def test_kept_entry_without_proof_is_named_once(
     tmp_path: Path, apm_binary_path: Path, target: str, scope: str, prov: str, op: str
 ) -> None:
-    """A near match (new args): not adopted, kept and named once; a rerun is silent."""
+    """A near match (new args) beside an unproven record: the earlier entry is kept and
+    named once, and the new one is not added beside it, so two copies never run (#7320,
+    record 7890629604). Removing the old entry and running the printed fix converges."""
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     _break_record(cell, prov)
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    before = _root_bytes(cell)
 
-    _assert_kept_named_once(_run(cell, op), cell)
+    text = _assert_withheld_once(_run(cell, op), cell, prov)
 
-    rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("--v2") == 1, rendered
-    assert rendered.count("p.sh") == 2, rendered  # the kept entry and the new one
-    record = cell.sidecar.read_text(encoding="utf-8")
-    assert record.count("p.sh") == 1 and "--v2" in record, record  # the kept entry gains no record
-
+    assert _root_bytes(cell) == before, text  # no v2 entry, script or record (I5)
+    _remove_entries(cell, "p.sh")
+    rendered = _assert_converged(_run_printed(cell, text), cell, "p.sh")
     _assert_silent_rerun(_run(cell, op), cell, rendered)
 
 
@@ -280,7 +349,8 @@ def test_first_install_over_user_entries_names_nothing(
 def test_two_packages_kept_in_one_config_share_one_line(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """I9: two packages' unprovable entries in one config give ONE file-level [!], to neither."""
+    """I9 + I7: two packages withheld in one config give ONE [!] naming both (#7320,
+    record 7890629604): each keeps its earlier entry byte for byte, neither is silent."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     sibling = cell.world.project / "vendor" / "q"
     _hook_package(sibling, "q")
@@ -293,18 +363,23 @@ def test_two_packages_kept_in_one_config_share_one_line(
         json.dumps({"hooks": {"PreToolUse": _bash("bash ./scripts/q.sh --v2")}}),
     )
 
-    text = _assert_kept_named_once(cell.apm("install"), cell)
+    before = _root_bytes(cell)
 
-    assert "q's former" not in text, text
-    rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 2 and rendered.count("q.sh") == 2, rendered
+    text = _assert_withheld_once(cell.apm("install"), cell, "corrupt", "p, q")
+
+    assert _root_bytes(cell) == before, text  # both kept byte for byte, nothing recorded
+    _remove_entries(cell, "p.sh", "q.sh")
+    rendered = _assert_converged(_run_printed(cell, text), cell, "p.sh", "q.sh")
+    _assert_silent_rerun(cell.apm("install"), cell, rendered)
 
 
 @pytest.mark.parametrize(("target", "prov"), _TARGET_PROVS)
 def test_update_to_a_new_commit_names_the_kept_entry_once(
     tmp_path: Path, apm_binary_path: Path, target: str, prov: str
 ) -> None:
-    """A real update (the package's commit moves) keeps the unproven entry and names it once."""
+    """A real update (the package's commit moves) beside an unproven record keeps the
+    earlier entry, names it once and adds no copy beside it (#7320, record 7890629604);
+    after the printed fix, the update reaches v2 with one live entry."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     spec = world.publish("p", lambda root, _name: _hook_package(root))
     repository = world.repos["p"]
@@ -319,15 +394,17 @@ def test_update_to_a_new_commit_names_the_kept_entry_once(
     _ship(repository.worktree, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
     head = world.factory.commit(repository, message="v2").sha
 
+    kept = _root_bytes(cell)
     result = cell.apm("update", "--yes")
 
     after = lock.read_text(encoding="utf-8")
     assert head in after and head not in before, after  # the update moved the commit
-    _assert_kept_named_once(result, cell)
-    rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("--v2") == 1 and rendered.count("p.sh") == 2, rendered
-    record = cell.sidecar.read_text(encoding="utf-8")
-    assert record.count("p.sh") == 1 and "--v2" in record, record  # the kept entry gains no record
+    text = _assert_withheld_once(result, cell, prov)
+    assert _root_bytes(cell) == kept, text  # no v2 entry, script or record (I5)
+    _remove_entries(cell, "p.sh")
+    fixed = _run_printed(cell, text)
+    assert fixed.returncode == 0, _text(fixed)
+    rendered = _assert_converged(cell.apm("update", "--yes"), cell, "p.sh")
     _assert_silent_rerun(cell.apm("update", "--yes"), cell, rendered)
 
 

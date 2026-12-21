@@ -482,6 +482,137 @@ def name_merge_kept_entries(
         diagnostics.warn(line)
 
 
+class _WarningSink:
+    """Where the owner's line goes when a route passes no diagnostics collector (#7320)."""
+
+    def warn(self, message: str) -> None:
+        from apm_cli.utils.console import _rich_warning
+
+        _rich_warning(message, symbol="warning")
+
+
+def withhold_beside_unproven_copy(
+    hooks,
+    marker,
+    markers,
+    name,
+    json_path: Path,
+    target,
+    config,
+    project_root: Path,
+    managed_files,
+    user_scope: bool,
+    diagnostics,
+    bundle_source: str | None = None,
+) -> list[Path] | None:
+    """The scripts a withheld merge keeps, or ``None`` when the merge goes ahead (#7320).
+
+    Asked after the merge rendered its entries in memory and before any write.
+    True when ``apm-hooks.json`` (missing, unreadable, empty or without the
+    package's record) proves none of the package's entries and an entry without
+    an owner marker runs a hook script the package claims (R135: its lock rows)
+    yet is no byte-identical twin of an entry this merge renders. An exact twin
+    is adopted as before; anything else would leave two live copies, so the
+    merge writes and records nothing for the package in this config, its
+    scripts included, and the config is named once. The kept entries' scripts stay
+    claimed (their existing lock rows, nothing new), so no cleanup leaves them
+    dangling. Cost: nothing on a recorded config; one scan of its entries otherwise.
+    """
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    if target is None or not isinstance(hooks, dict) or _recorded(json_path, markers):
+        return None
+    scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
+    owned = sorted(path for path in map(str, managed_files or ()) if path.startswith(scripts))
+    if not owned:
+        return None
+    claimed = set(owned) | _rendered_claims(set(owned), target, user_scope)
+    pattern = _claimed_script_pattern(
+        claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
+    )
+    if not _unadoptable(hooks, marker, pattern):
+        return None
+    sink = diagnostics if diagnostics is not None else _WarningSink()
+    _name_withheld(sink, name, json_path, target, config, user_scope, bundle_source)
+    return [project_root / path for path in owned if (project_root / path).is_file()]
+
+
+def _unadoptable(hooks: dict, marker: str, pattern: re.Pattern[str]) -> bool:
+    """Whether an unmarked entry runs a claimed script with no exact twin to adopt it."""
+    for event, entries in hooks.items():
+        if not isinstance(entries, list):
+            continue
+        dicts = [e for e in entries if isinstance(e, dict)]
+        fresh = {_body(e) for e in dicts if e.get("_apm_source") == marker}
+        for entry in dicts:
+            if "_apm_source" in entry or _body(entry) in fresh:
+                continue
+            if any(pattern.search(c) for c in _ho._entry_commands(event, entry)):
+                return True
+    return False
+
+
+def run_copies(copies) -> tuple[int, int]:
+    """Run a merge's deferred script copies once it adds entries: ``(copied, adopted)``."""
+    copied = adopted = 0
+    for copy in copies:
+        result = copy()
+        copied += result.scripts_copied
+        adopted += result.files_adopted
+    return copied, adopted
+
+
+def _name_withheld(
+    sink, name: str, json_path: Path, target, config, user_scope: bool, bundle_source=None
+) -> None:
+    """The ONE [!] line for a config whose new entries were withheld, once per command.
+
+    It names every package withheld in that config: a later one restates the line
+    (I7: none is withheld silently; I9: one line per config). Its fix repeats the
+    install: a local bundle is named by its path, which a bare ``apm install``
+    never reinstalls.
+    """
+    import shlex
+
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    shown = f"{target.root_dir}/{config.config_filename}"
+    named = invocation_memo("hook-unrecorded-files")
+    withheld = invocation_memo("hook-withheld-packages")
+    prior = withheld.get(shown) if withheld is not None else None
+    if prior is not None and name in prior[1]:
+        return
+    names = [*prior[1], name] if prior is not None else [name]
+    try:
+        sidecar = _ho._sidecar_owners(json_path.parent / "apm-hooks.json")[0]
+        unreadable = False
+    except (OSError, ValueError, TypeError):
+        sidecar, unreadable = {}, True
+    state = _ho._record_state(json_path, sidecar, unreadable)
+    rerun = "apm install -g" if user_scope else "apm install"
+    if bundle_source:
+        rerun += f" {shlex.quote(printable_ascii_text(bundle_source))}"
+    line = kept_note(
+        f"the hook entries in {shown}",
+        f"{target.root_dir}/apm-hooks.json {state}, so APM cannot prove which hook entries "
+        f"APM wrote in {shown}; all kept, and the new hooks of "
+        f"{printable_ascii_text(', '.join(names))} were not added beside them",
+        f"Remove the old entries from it yourself, then run '{rerun}' again.",
+    )
+    earlier = named.get(shown) if named is not None else None
+    old = prior[0] if prior is not None else (earlier[0][0] if earlier and earlier[0] else None)
+    if withheld is not None:
+        withheld[shown] = (line, names)
+    if named is not None:
+        named[shown] = ([line], [])
+    if old is not None and hasattr(sink, "restate"):
+        sink.restate(old, line)  # the config's one line now names this package too
+    else:
+        sink.warn(line)
+
+
 def _restate_end_state(diagnostics, shown: str, target) -> None:
     """R151: an earlier line for *shown* (a retire before this merge) states the end state.
 

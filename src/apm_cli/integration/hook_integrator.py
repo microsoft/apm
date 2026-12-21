@@ -13,6 +13,7 @@ Script path handling:
     - System commands (no path separators) -> passed through unchanged
 """
 
+import functools
 import json
 import logging
 import os
@@ -1323,8 +1324,7 @@ class HookIntegrator(BaseIntegrator):
                 retiring_targets=retiring_targets,
             )
         hooks_integrated = 0
-        scripts_copied = 0
-        scripts_adopted = 0
+        copies: list = []  # run once the merge is known to add its entries (#7320)
         target_paths: list[Path] = []
         display_payloads: list = []
         # Finalize display JSON after native conversion and ownership extraction.
@@ -1338,8 +1338,7 @@ class HookIntegrator(BaseIntegrator):
         json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
         disk_config = reserved_container_snapshot(config.target_key, json_config)
 
-        # Load external ownership metadata before reconciling native entries.
-        sidecar_path = target_dir / _APM_HOOKS_SIDECAR
+        sidecar_path = target_dir / _APM_HOOKS_SIDECAR  # ownership, read before reconciling
         sidecar_data: dict = {}
         if config.schema_strict and sidecar_path.exists():
             sidecar_data = read_merge_sidecar(sidecar_path)
@@ -1353,8 +1352,7 @@ class HookIntegrator(BaseIntegrator):
             json_config[container] = {}
             _log.debug("Seeded hook container '%s' in %s", container, config.config_filename)
 
-        # Safe legacy leaf aliases retire with the canonical marker (#3665).
-        owned_markers = frozenset({source_marker, *legacy_source_markers})
+        owned_markers = frozenset({source_marker, *legacy_source_markers})  # legacy leaf too, #3665
         owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
@@ -1540,7 +1538,7 @@ class HookIntegrator(BaseIntegrator):
             elif refused != "events":  # a refused event's kept entries still run its scripts
                 continue  # R63, #5577: nothing from this file deploys, so none of its scripts do
 
-            copy_result = copy_deployed_hook_bundle(
+            copies.append(functools.partial(copy_deployed_hook_bundle,
                 self,
                 package_path=package_info.install_path,
                 hook_file_dir=hook_file.parent,
@@ -1554,10 +1552,13 @@ class HookIntegrator(BaseIntegrator):
                 source_plan=source_plan,
                 selected_bundle_files=hook_sources.bundle_for(config.target_key),
                 target=target,
-            )
-            scripts_copied += copy_result.scripts_copied
-            scripts_adopted += copy_result.files_adopted
+            ))  # fmt: skip
 
+        from apm_cli.integration import hook_merge_keeps as _keeps
+
+        if (kept := _keeps.withhold_beside_unproven_copy(json_config[container], source_marker, owned_markers, package_name, json_path, target, config, project_root, managed_files, user_scope, diagnostics, getattr(package_info, "local_bundle_source", None))) is not None:  # fmt: skip
+            return HookIntegrationResult(files_integrated=0, files_updated=0, files_skipped=0, target_paths=kept)  # fmt: skip
+        scripts_copied, scripts_adopted = _keeps.run_copies(copies)
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
         name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
             json_config[container], source_marker, owned_markers, package_name, config,
@@ -1574,8 +1575,7 @@ class HookIntegrator(BaseIntegrator):
         )
         edits.warn(diagnostics, self, package_info, project_root, target, json_path)
 
-        # Display only finalized, schema-clean native entries.
-        for _label, _path, _hook_file, _file_event_entries in pending_display:
+        for _label, _path, _hook_file, _file_event_entries in pending_display:  # finalized only
             display_payloads.append(
                 self._build_display_payload(
                     _label,

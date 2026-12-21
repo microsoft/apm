@@ -82,8 +82,12 @@ def _known_markers(
     return frozenset(names | {_identity(name) for name in names})
 
 
-def _merged_targets(targets: Iterable[Any], project_root: Path) -> list[tuple[Any, Any, Path]]:
+def _merged_targets(
+    targets: Iterable[Any], project_root: Path, missing: list | None = None
+) -> list[tuple[Any, Any, Path]]:
     """``(target, config, json_path)`` of each merged hook target with an ``apm-hooks.json``.
+
+    *missing*, when given, collects ``(target, config)`` of each one without it.
 
     cost: one ``os.stat`` per merged hook target in *targets*; no read, link or
     shared-config proof (:func:`_attention` pays those only where it must).
@@ -99,6 +103,8 @@ def _merged_targets(targets: Iterable[Any], project_root: Path) -> list[tuple[An
         try:
             os.stat(json_path.parent / "apm-hooks.json")
         except FileNotFoundError:
+            if missing is not None:
+                missing.append((target, config))
             continue  # no sidecar: APM never merged an entry here
         except OSError:
             pass  # unreadable: judged (and named) by the caller
@@ -243,7 +249,10 @@ def pending(project_root: Path, lockfile: Any, target_names: Iterable[str] | Non
 
 def _pending(project_root: Path, lockfile: Any, probe: list[Any]) -> bool:
     try:
-        rows = _merged_targets(probe, project_root)
+        missing: list = []
+        rows = _merged_targets(probe, project_root, missing)
+        if _unrecorded_claims(missing, lockfile, project_root):
+            return True
         # An unreadable sidecar is work: the full install names it, changing nothing.
         return any(
             isinstance(verdict, Exception) or any(verdict)  # legacy ones are named too (F4)
@@ -251,6 +260,33 @@ def _pending(project_root: Path, lockfile: Any, probe: list[Any]) -> bool:
         )
     except (OSError, ValueError, TypeError):
         return False
+
+
+def _unrecorded_claims(missing: list, lockfile: Any, project_root: Path) -> bool:
+    """Whether a merged hook config without ``apm-hooks.json`` (*missing*) still has hook
+    scripts the lock claims on disk beside it (#7320): a kept entry may run them, and
+    only the full merge can prove the config's entries and write the record, so the
+    fast path never answers "up to date" for it. A record and scripts a retire removed
+    (a revoked or denied grant) leave nothing claimed on disk: no work, as before.
+
+    cost: no file access unless a record is missing; then one ``os.path.lexists``
+    per lock-claimed path under that target's hook scripts folder.
+    """
+    if not missing:
+        return False
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    deployed = [
+        str(path)
+        for dep in (getattr(lockfile, "dependencies", None) or {}).values()
+        for path in (getattr(dep, "deployed_files", None) or ())
+    ]
+    return any(
+        path.startswith(hook_scripts_parent(config.target_key, target.root_dir))
+        and os.path.lexists(project_root / path)
+        for target, config in missing
+        for path in deployed
+    )
 
 
 def refuse_fast_path(project_root: Path, lockfile: Any) -> None:
