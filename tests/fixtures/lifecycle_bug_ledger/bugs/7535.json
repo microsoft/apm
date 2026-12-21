@@ -1,0 +1,24 @@
+{
+  "issue": 7535,
+  "pr": 7547,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile for Codex (and every AGENTS.md compile Claude does not consume) left out an installed package's instruction that is a link resolving outside the package without saying so. Discovery (primitives/discovery.py) now records each dependency primitive file that is such a link, and each primitive root (.apm, .github, or instructions/agents/context/memory under them) that links out of the package, without opening the target; the AGENTS.md compile (AgentsCompiler._warn_outside_package_links) prints one deduplicated warning per link naming its package-relative path. Exit code, output files and every other line are unchanged; Claude's output, including its refusal of a package CLAUDE.md that links outside, is unchanged. A link to a sub-directory under a root is not named, since discovery reads one level.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once",
+    "links.scope_policy"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_each_package_link_it_skips_and_changes_nothing_else[codex-regular]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_each_package_link_it_skips_and_changes_nothing_else[codex-linked-inside]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_each_package_link_it_skips_and_changes_nothing_else[claude-regular]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_each_package_link_it_skips_and_changes_nothing_else[claude-linked-inside]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_link[codex]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_link[claude]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_claude_refusal_of_a_package_memory_link_is_unchanged"
+  ],
+  "why_missed": "The link cells checked only that nothing outside a package was read or rendered (no-read oracle); no cell asserted that a skipped package primitive is named (law I7: nothing is skipped silently), so a silent drop passed every oracle.",
+  "negative_control": "On main 6f0a7b47 the codex cells fail: test_compile_names_each_package_link_it_skips_and_changes_nothing_else[codex-regular] and [codex-linked-inside] (no 'Skipped' line for either linked instruction) and test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_link[codex] (the .github/instructions link is not named); the claude cells and the CLAUDE.md refusal control pass on main and head."
+}
