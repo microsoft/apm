@@ -92,6 +92,15 @@ def test_a_home_harness_root_follows_only_its_deployment_destinations(
         assert first_symlink_component(home, skills / "demo" / "SKILL.md") is None
         assert first_symlink_component(home, source / "SKILL.md") == source
 
+    # A root naming HOME through a symlinked parent must not add resolved HOME
+    # itself to USER_LINK_ROOTS (only roots strictly below HOME are rebased).
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(home, target_is_directory=True)
+    unrelated = home / "unrelated-link"
+    unrelated.symlink_to(tmp_path / "out", target_is_directory=True)
+    with following_user_links([sym_home]):
+        assert first_symlink_component(home, unrelated / "x") == unrelated
+
 
 def test_a_tree_removal_never_goes_through_a_user_link(home: Path) -> None:
     """Writing through a -g user link is allowed; deleting through one never is (S113)."""

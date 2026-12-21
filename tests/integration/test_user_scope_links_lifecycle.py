@@ -45,6 +45,11 @@ pytestmark = [
 
 # The record names Claude and Cursor; both merge hooks into one shared config.
 _LINKED_TARGETS = ("claude", "cursor")
+# An enforcing org policy for cells that run with policy on (it denies nothing they install).
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny: ['acme/never-installed']\n"
+)
 
 
 def _hook_package(root: Path) -> None:
@@ -1743,9 +1748,15 @@ def test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link(
         os.symlink(dotfiles_dir, link, target_is_directory=True)
         pointer = os.readlink(link)
 
+    # Policy ON: an enforcing org policy the -g commands and the audit load.
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
+    policy_cmd = world.apm("config", "set", "policy-source", str(policy), cwd=effective_home)
+    assert (policy_cmd.stdout + policy_cmd.stderr).isascii(), policy_cmd.stdout + policy_cmd.stderr
+
     first = world.apm("install", "-g", str(package), cwd=effective_home)
     out = first.stdout + first.stderr
     assert out.isascii(), out
+    assert "enforcement=block" in out, out  # policy ON, applied
 
     skill_root = dotfiles_dir if link_dotfiles else link
     deployed_skill = skill_root / "skills" / "pl" / "SKILL.md"
@@ -1754,20 +1765,41 @@ def test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link(
         assert link.is_symlink() and os.readlink(link) == pointer, out
         assert keep_file.read_bytes() == b"keep-me\n", out
         _assert_logical_lock_rows(world)
+    lock_data = load_yaml(world.isolated.config_root / "apm.lock.yaml") or {}
+    locators = [
+        entry.get("value", "")
+        for entry in lock_data.get("deployments") or []
+        if isinstance(entry, dict)
+    ]
+    assert any(
+        f"{root_rel}/skills/pl/SKILL.md" in v or v == "skills/pl/SKILL.md" for v in locators
+    ), locators
 
     before_state = _home_state(real_home)
+    before_dotfiles = _home_state(dotfiles_dir) if link_dotfiles else None
     before_skill = deployed_skill.read_bytes()
-    world.apm("install", "-g", str(package), cwd=effective_home)
+    rerun = world.apm("install", "-g", str(package), cwd=effective_home)
+    assert (rerun.stdout + rerun.stderr).isascii(), rerun.stdout + rerun.stderr
     assert deployed_skill.read_bytes() == before_skill
     assert _home_state(real_home) == before_state
+    if before_dotfiles is not None:
+        assert _home_state(dotfiles_dir) == before_dotfiles
 
-    world.apm("install", "-g", "--frozen", cwd=effective_home)
+    frozen = world.apm("install", "-g", "--frozen", cwd=effective_home)
+    assert (frozen.stdout + frozen.stderr).isascii(), frozen.stdout + frozen.stderr
+    assert deployed_skill.read_bytes() == before_skill
+    assert _home_state(real_home) == before_state
+    if before_dotfiles is not None:
+        assert _home_state(dotfiles_dir) == before_dotfiles
+
     config_cwd = (
         effective_home / world.isolated.config_root.relative_to(real_home)
         if symlink_home
         else world.isolated.config_root
     )
-    world.audit_clean(cwd=config_cwd)
+    audited = world.apm("audit", "--ci", "--no-fail-fast", cwd=config_cwd)
+    assert audited.returncode == 0, audited.stdout + audited.stderr
+    assert (audited.stdout + audited.stderr).isascii(), audited.stdout + audited.stderr
     if link_dotfiles:
         assert link.is_symlink() and os.readlink(link) == pointer
         assert keep_file.read_bytes() == b"keep-me\n"

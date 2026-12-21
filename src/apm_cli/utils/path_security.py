@@ -54,13 +54,19 @@ _USER_LINK_ROOTS = USER_LINK_ROOTS
 
 
 def _root_spellings(root: Path) -> tuple[str, ...]:
-    """Return lexical and resolved-parent spellings of a user-link root."""
+    """Return lexical and HOME-rebased spellings of a user-link root.
+
+    Only the ``HOME`` prefix is rebased, and only for roots strictly below
+    ``HOME``: a link below ``HOME`` (such as ``~/.config`` -> dotfiles) is
+    never resolved into a second root, and a root naming ``HOME`` itself
+    never adds the resolved home directory to ``USER_LINK_ROOTS``.
+    """
     lexical = os.path.abspath(root)
-    parent, name = os.path.split(lexical)
-    if not name or not os.path.isdir(parent):
-        return (lexical,)
-    physical = os.path.join(os.path.realpath(parent), name)
-    return (lexical,) if physical == lexical else (lexical, physical)
+    home, real_home = _home_spellings()
+    prefix = home + os.sep
+    if home != real_home and lexical.startswith(prefix):
+        return (lexical, real_home + lexical[len(home) :])
+    return (lexical,)
 
 
 @contextlib.contextmanager
