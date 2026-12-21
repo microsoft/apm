@@ -596,6 +596,45 @@ def test_outside_git_a_github_folder_alone_is_judged_as_copilot(
 
 
 @pytest.mark.parametrize(
+    ("folders", "remedy"),
+    [((".cursor", ".codex"), "apm compile --target codex,cursor"), ((".github",), None)],
+    ids=["allowed-folders-detected", "no-allowed-folder"],
+)
+def test_outside_git_an_auto_detected_compile_names_the_allowed_targets(
+    tmp_path: Path, apm_binary_path: Path, folders: tuple[str, ...], remedy: str | None
+) -> None:
+    """Outside git, nothing chosen, allow [cursor, codex] under block: auto-detection
+    renders every harness, so compile refuses as #7438 promises (main wrote CLAUDE.md and
+    GEMINI.md). With allowed harness folders detected, it names them as a --target that,
+    run as printed, writes AGENTS.md only and leaves 'apm compile --check' clean; with
+    none, only the policy-status hint prints."""
+    rules = "compilation:\n  target:\n    allow: [cursor, codex]\n"
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=rules)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\n")
+    for folder in folders:
+        (project / folder).mkdir()
+    before = tree_digest(project)
+
+    refused = scenario.run("compile", cwd=project, expect=None)
+
+    said = " ".join(_text(refused).split())
+    assert refused.returncode == 1, said
+    assert "not in allowed list ['codex', 'cursor']" in said, said
+    assert tree_digest(project) == before, said
+    assert "Run `apm policy status`" in said, said
+    if remedy is None:
+        assert "to compile only the targets the policy allows" not in said, said
+        return
+    assert said.count(f"Run '{remedy}' to compile only the targets the policy allows.") == 1
+    remedied = scenario.run(*remedy.split()[1:], cwd=project, expect=None)
+    assert remedied.returncode == 0, _text(remedied)
+    assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (project / "CLAUDE.md").exists() and not (project / "GEMINI.md").exists()
+    checked = scenario.run("compile", "--check", cwd=project, expect=None)
+    assert checked.returncode == 0, _text(checked)
+
+
+@pytest.mark.parametrize(
     ("signals", "written", "absent"),
     [
         ((".github/",), ("AGENTS.md",), ("CLAUDE.md", "GEMINI.md")),

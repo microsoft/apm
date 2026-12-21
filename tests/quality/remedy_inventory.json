@@ -6337,6 +6337,18 @@
       "outcome": "apm.yml targets: gains cursor"
     },
     {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target <harness>",
+      "command": "apm compile --target <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "compile-targets-allowed"
+      ],
+      "step": "J10:28",
+      "outcome": "an auto-detected compile outside git, refused by allow, compiles the allowed harnesses ($HOME/allowed/AGENTS.md holds the instruction; no CLAUDE.md or GEMINI.md)"
+    },
+    {
       "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target {names}",
       "command": "apm compile --target {names}",
       "placeholders": [

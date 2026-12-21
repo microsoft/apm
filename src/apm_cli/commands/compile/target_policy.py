@@ -287,7 +287,32 @@ def _target_check(policy: Any, selection: tuple[Any, Any] | None, root: Path) ->
         check = run_selection_enforce_failure(
             check, run.canonical_targets, user_scope=False, command="compile"
         )
+    elif str(run.source).startswith("auto-detect") and not in_git_checkout(root):
+        allowed = _allowed_detected(root, policy)
+        check = run_selection_enforce_failure(
+            check, (), user_scope=False, command="compile", allowed=allowed
+        )
     return check
+
+
+def _allowed_detected(root: Path, policy: Any) -> tuple[str, ...]:
+    """The harnesses install's auto-detection picks here that the policy allows: the
+    ``--target`` an auto-detected compile outside git converges with (#7520)."""
+    from ...core.errors import NoHarnessError
+    from ...core.scope import manifest_file
+    from ...core.target_detection import (
+        canonical_policy_target_names,
+        resolve_manifest_target_decision,
+    )
+
+    allow = canonical_policy_target_names(policy.compilation.target.allow)
+    try:
+        detected = resolve_manifest_target_decision(
+            root, manifest_path=manifest_file(root), explicit_target=None, create_config=False
+        ).canonical_targets
+    except NoHarnessError:
+        return ()
+    return tuple(sorted(n for n in detected or () if allow is not None and n in allow))
 
 
 def _inferred_team(root: Path, package: Any, run: Any) -> tuple[Any, Any]:

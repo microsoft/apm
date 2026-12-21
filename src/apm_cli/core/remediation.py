@@ -446,6 +446,12 @@ TEAM_HARNESS_SHARE = _entry(
 USER_TARGETS_SELECT = _entry(
     "user-targets-select", "apm install -g --target <harness>", "select the enforced harness"
 )
+# Outside git, an auto-detected compile renders more than the policy allows (#7520).
+COMPILE_TARGETS_ALLOWED = _entry(
+    "compile-targets-allowed",
+    "apm compile --target <harness>",
+    "compile only the targets the policy allows",
+)
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
 # With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
 LOCK_MIRROR_REWRITE_FROZEN = _entry(
