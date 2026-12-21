@@ -1032,7 +1032,7 @@ def build_clone_failure_message(
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "
-    from ..utils.github_host import ssh_connection_failure
+    from ..utils.github_host import is_ssh_repository_not_found, ssh_connection_failure
 
     # A strict SSH plan sends no HTTPS request (#7307 B5, #7448): a key failure gets
     # the key remedy, any other SSH failure names its cause.
@@ -1040,7 +1040,11 @@ def build_clone_failure_message(
         plan.strict and (last_attempt_scheme or "").lower() == "ssh" and last_error is not None
     )
     ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme, own_line=strict_ssh)
-    if strict_ssh and not ssh_remedy:
+    if (
+        strict_ssh
+        and not ssh_remedy
+        and not is_ssh_repository_not_found(_git_failure_text(last_error))
+    ):
         headline = ssh_connection_failure(
             dep_host or default_host_fn(), _git_failure_text(last_error)
         )

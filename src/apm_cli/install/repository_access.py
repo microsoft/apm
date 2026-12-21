@@ -12,7 +12,6 @@ import shlex
 
 from apm_cli.core.auth_outcome import (
     classify_auth_outcome,
-    is_repository_not_found,
     reports_repository_not_found,
 )
 from apm_cli.core.remediation import SSH_KEY_REMEDY
@@ -25,6 +24,7 @@ from apm_cli.utils.git_env import redact_git_diagnostic
 from apm_cli.utils.github_host import (
     default_host,
     is_ssh_key_failure_signal,
+    is_ssh_repository_not_found,
     ssh_connection_failure,
 )
 
@@ -130,7 +130,7 @@ def raise_if_managed_auth_failure(
     host = dep_ref.host or "dev.azure.com"
     stderr_text = result.stderr or ""
     if strict and getattr(failed_attempt, "scheme", None) == "ssh":
-        if is_repository_not_found(stderr_text):
+        if is_ssh_repository_not_found(stderr_text):
             return
         git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
         if is_ssh_key_failure_signal(stderr_text):

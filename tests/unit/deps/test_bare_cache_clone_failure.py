@@ -291,3 +291,16 @@ def test_ssh_key_failure_with_protocol_fallback_keeps_mains_message(
 
     assert _HTTPS_CREDENTIAL_STEPS + " SSH key authentication failed" in message
     assert "\n    SSH key authentication failed" not in message
+
+
+def test_strict_ssh_key_failure_with_a_method_list_prints_only_the_ssh_remedy() -> None:
+    """OpenSSH lists every refused method ("(publickey,password)"): still a key failure."""
+    message = _clone_failure_message(
+        stderr=b"git@github.com: Permission denied (publickey,password).\n",
+        attempt_scheme="ssh",
+        configured_github_host="",
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert "\n    SSH key authentication failed" in message
+    assert "az login" not in message

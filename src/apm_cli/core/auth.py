@@ -1594,11 +1594,10 @@ class AuthResolver:
 
     @staticmethod
     def _supports_ado_bearer(host: str) -> bool:
-        """Return whether Azure CLI bearer auth applies to this ADO host."""
-        normalized = host.lower()
-        return normalized in {"dev.azure.com", "ssh.dev.azure.com"} or normalized.endswith(
-            ".visualstudio.com"
-        )
+        """Return whether Azure CLI bearer auth applies to this ADO host (Services only)."""
+        from apm_cli.utils.github_host import is_azure_devops_services_hostname
+
+        return is_azure_devops_services_hostname(host)
 
     @staticmethod
     def _purpose_for_host(host_info: HostInfo) -> str:

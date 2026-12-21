@@ -822,3 +822,138 @@ def test_explicit_ssh_url_key_failure_names_only_the_ssh_remedy_unless_fallback(
         "repositories on gitlab.com, configure SSH keys or a git credential helper. APM "
         "delegates authentication to git for non-GitHub/ADO hosts. Last error:"
     ) in stderr, stderr
+
+
+def _host_key_headline(host: str) -> str:
+    return (
+        f"SSH connection for {host} failed: the host key for {host} is not trusted; verify "
+        f"it and add it to ~/.ssh/known_hosts (for example with 'ssh-keyscan {host}', "
+        "checked against the provider's published fingerprints)"
+    )
+
+
+_NON_ADO_CAUSES = {
+    "host-key-unknown": ("Host key verification failed.", _host_key_headline),
+    "host-key-changed": (
+        "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.",
+        _host_key_headline,
+    ),
+    "refused": (
+        "ssh: connect to host {host} port 22: Connection refused",
+        lambda host: f"SSH connection for {host} failed: connection refused",
+    ),
+}
+_SERVER_SPEC = f"{_ADO_SERVER}/acmeorg/proj/_git/tools"
+_NON_ADO_SPECS = {
+    "github.com": "github.com/acme/tools",
+    "gitlab.com": "gitlab.com/acme/tools",
+    _ADO_SERVER: _SERVER_SPEC,
+}
+
+
+def _failing_env(w: _FailureWorld, name: str, stderr_line: str) -> dict[str, str]:
+    shim = w.isolated.root / f"ssh_{name}.py"
+    git = shutil.which("git")
+    assert git is not None
+    _write_ado_ssh_shim(shim, log=w.ssh_log, origin=w.isolated.root, git=git, failure=stderr_line)
+    return {**w.refusing, "GIT_SSH_COMMAND": _ssh_command(shim)}
+
+
+@pytest.mark.parametrize(
+    ("declared", "extra_args"),
+    [("argument", None), ("manifest", ()), ("update", ("--update",))],
+    ids=["validation", "download", "update-preflight"],
+)
+@pytest.mark.parametrize("cause", sorted(_NON_ADO_CAUSES))
+@pytest.mark.parametrize("host", sorted(_NON_ADO_SPECS))
+def test_strict_ssh_failure_of_any_cause_on_other_hosts_names_it_and_converges(
+    failure_world: _FailureWorld,
+    host: str,
+    cause: str,
+    declared: str,
+    extra_args: tuple[str, ...] | None,
+) -> None:
+    """GitHub, GitLab and Azure DevOps Server: a strict SSH failure that is not a key
+    failure names its cause with the host (the host-key step names 'ssh-keyscan
+    <host>'), with no ssh-add, token or credential-manager step and no HTTPS to the
+    host (#7448, QL). Once SSH works again, the same command installs over SSH."""
+    w = failure_world
+    spec = _NON_ADO_SPECS[host]
+    stderr_template, headline = _NON_ADO_CAUSES[cause]
+    env = _failing_env(w, f"{host}-{cause}", stderr_template.format(host=host))
+    extra = {"ADO_HOST": _ADO_SERVER} if host == _ADO_SERVER else {}
+    deps = None if extra_args is None else [spec]
+    project = _project(w.isolated, f"{host.split('.')[0]}-{cause}-{declared}", deps)
+    argv = ("install", "--ssh", *(extra_args if extra_args is not None else (spec,)))
+
+    result = w.run(argv, project, {**env, **extra}, f"{host}-{cause}-{declared}")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert headline(host) in output, output
+    assert "SSH authentication failed" not in output, output
+    for step in ("ssh-add", *_HTTPS_CREDENTIAL_STEPS, "No token available", "gh auth login"):
+        assert step not in output, (step, output)
+    if not (host in ("gitlab.com", _ADO_SERVER) and declared == "update"):
+        # A GitLab or ADO Server shorthand's --update preflight still probes HTTPS: #7454.
+        assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()
+
+    converged = w.run(argv, project, {**w.serving, **extra}, f"{host}-{cause}-{declared}-ok")
+
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+    assert w.ssh_targets() == {f"git@{host}"}
+
+
+@pytest.mark.parametrize("host", ["github.com", "gitlab.com"])
+def test_non_strict_ssh_failure_keeps_mains_message(
+    failure_world: _FailureWorld, host: str
+) -> None:
+    """Control: with --allow-protocol-fallback HTTPS is allowed, so a host-key SSH
+    failure keeps main's message: no cause headline, no "no HTTPS" claim."""
+    w = failure_world
+    spec = f"ssh://git@{host}/acme/tools.git"
+    env = _failing_env(w, f"{host}-fallback", "Host key verification failed.")
+    project = _project(w.isolated, f"{host.split('.')[0]}-fallback-hk", [spec])
+
+    result = w.run(("install", "--allow-protocol-fallback"), project, env, f"{host}-fallback")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "SSH connection for" not in output, output
+    assert "no https request was made" not in output.lower(), output
+
+
+@pytest.mark.parametrize(
+    ("host", "spec", "deps", "stderr_line"),
+    [
+        (
+            "github.com",
+            "github.com/acme/tools",
+            True,
+            "ERROR: Repository not found.\nfatal: Could not read from remote repository.",
+        ),
+        (
+            "gitlab.com",
+            "gitlab.com/acme/tools",
+            False,
+            "ERROR: The project you were looking for could not be found or you don't have "
+            "permission to view it.\nfatal: Could not read from remote repository.",
+        ),
+    ],
+    ids=["github-download", "gitlab-validation"],
+)
+def test_strict_ssh_repository_not_found_on_other_hosts_keeps_the_not_found_path(
+    failure_world: _FailureWorld, host: str, spec: str, deps: bool, stderr_line: str
+) -> None:
+    """A missing repository over strict SSH is not an SSH connection failure."""
+    w = failure_world
+    env = _failing_env(w, f"{host}-not-found", stderr_line)
+    project = _project(w.isolated, f"{host.split('.')[0]}-not-found", [spec] if deps else None)
+    argv = ("install", "--ssh") if deps else ("install", "--ssh", spec)
+
+    result = w.run(argv, project, env, f"{host}-not-found")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "SSH connection for" not in output, output
+    assert "ssh-add" not in output, output

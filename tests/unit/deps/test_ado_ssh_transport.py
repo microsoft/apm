@@ -55,7 +55,8 @@ def test_persistent_cache_remote_honors_ssh_pref_for_ado(
 def test_ado_build_validation_attempts_respects_ssh_and_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("ADO_APM_PAT", raising=False)
+    # A synthetic PAT: the resolver never reaches the machine's Azure CLI.
+    monkeypatch.setenv("ADO_APM_PAT", "LifecycleAdoSshUnitPat".ljust(52, "0"))
     monkeypatch.delenv("AZURE_DEVOPS_EXT_PAT", raising=False)
     dep_ref = DependencyReference.parse("dev.azure.com/acmeorg/proj/_git/tools")
 
@@ -260,12 +261,15 @@ def test_ado_server_shorthand_with_ssh_flag_keeps_mains_https_validation(
     assert "git ls-remote over SSH failed" not in reason
 
 
-def test_ado_services_https_port_shorthand_under_ssh_uses_the_default_ssh_port() -> None:
+def test_ado_services_https_port_shorthand_under_ssh_uses_the_default_ssh_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A Services shorthand naming an HTTPS port (``dev.azure.com:8443/...``) under --ssh
     reaches SSH on its default port, as #7304 rules for other hosts; only the HTTPS
     attempt keeps 8443."""
     from apm_cli.deps.cache_remote import cache_remote
 
+    monkeypatch.setenv("ADO_APM_PAT", "LifecycleAdoSshUnitPat".ljust(52, "0"))
     dep_ref = DependencyReference.parse("dev.azure.com:8443/acmeorg/proj/_git/tools")
     assert dep_ref.port == 8443
     dl = GitHubPackageDownloader(
