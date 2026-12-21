@@ -152,6 +152,31 @@ apm deny contoso/review-kit
 A deny wins over every approval. The next `apm install` removes executables
 that package already deployed.
 
+### Deny only its hooks
+
+`apm deny` denies every executable type the package ships. To keep a
+package's MCP servers and skills but not its hooks, deny the `hooks` type in
+`apm.yml` and keep the MCP approval:
+
+```yaml title="apm.yml"
+executables:
+  allow:
+    ./packages/agent-kit:
+      mcp:
+        kit-docs: sha256:4dccbf68...
+  deny:
+    ./packages/agent-kit:
+      hooks: true
+```
+
+The next `apm install` removes the hooks and hook scripts the package
+deployed, and keeps its MCP servers, skills and other text primitives. The
+deny holds through later `apm install`, `apm install --frozen` and
+`apm update` runs. `apm policy explain ./packages/agent-kit` shows `hooks`
+blocked by `project-deny` and `mcp` allowed. Running
+`apm approve ./packages/agent-kit` again clears the deny, so its hooks deploy
+on the next install.
+
 ## Personal or project approvals
 
 `apm approve` and `apm deny` write the project `apm.yml` by default, so the

@@ -1,0 +1,168 @@
+"""A hooks-only deny keeps a package's MCP servers and skills (#1894).
+
+PROMISE: P-OWN-executable-item-admission -- a deny of one executable type
+(``executables.deny: <pkg>: hooks: true``) blocks only that type: the
+package's hooks and hook scripts are retired, while its approved MCP servers
+and its skills stay deployed (source: security/executables.py).
+CELL: OP=install|update SRC=local PRIM=hook|mcp|skill TARGET=claude SCOPE=project
+
+The package ships one SessionStart hook, one self-defined stdio MCP server
+and one skill. Each cell installs it under org policy, approves it, runs the
+``apm install`` that ``apm approve`` asks for, and then changes the deny.
+The deny cell keeps or drops the hook approval: either way the deny wins, and
+the choice holds through ``apm install``, ``apm install --frozen`` and
+``apm update``. The controls show that ``apm deny <pkg>`` denies every type
+the package ships, and that a later ``apm approve <pkg>`` clears the deny.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.world import use_policy
+from tests.utils.local_package import LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-OWN-executable-item-admission"),
+]
+
+_HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo h"}]}]}}
+_SERVER = "hooks-only-srv"
+_DECLARATION = {
+    "name": _SERVER,
+    "registry": False,
+    "transport": "stdio",
+    "command": "apm-lifecycle-inert-server",
+    "args": ["--stdio"],
+}
+_SKILL = "---\nname: kit-notes\ndescription: Notes kept when hooks are denied\n---\n\nRead me.\n"
+_SETTINGS = ".claude/settings.json"
+_MCP = ".mcp.json"
+_SKILL_FILE = ".claude/skills/kit-notes/SKILL.md"
+
+
+def _text(result) -> str:
+    return " ".join(f"{result.stdout} {result.stderr}".split())
+
+
+def _ok(world, *args: str):
+    result = driver.run(world, list(args))
+    assert result.returncode == 0, _text(result)
+    return result
+
+
+def _approved_kit(world) -> str:
+    """Install, approve and deploy a package with a hook, an MCP server and a skill."""
+    factory = LocalPackageFactory(world.root / "hooks-only")
+    package = factory.create("kit", version="1.0.0", mcp_dependencies=[_DECLARATION])
+    factory.add_hook(package, "session", _HOOK)
+    factory.add_skill(package, "kit-notes", _SKILL)
+    use_policy(world, "allow")
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["targets"] = ["claude"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    root = str(package.root)
+    _ok(world, "install", root, "--trust-transitive-mcp")
+    _ok(world, "approve", root)
+    _ok(world, "install")
+    return root
+
+
+def _manifest(world) -> dict:
+    return yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+
+
+def _deny_hooks_only(world, *, keep_hook_approval: bool) -> str:
+    """Write ``executables.deny: <key>: hooks: true`` by hand; return the package key."""
+    data = _manifest(world)
+    executables = data["executables"]
+    (key,) = list(executables["allow"])
+    if not keep_hook_approval:
+        executables["allow"][key].pop("hooks")
+    executables["deny"] = {key: {"hooks": True}}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    return key
+
+
+def _session_hooks(world) -> list:
+    path = world.project / _SETTINGS
+    if not path.is_file():
+        return []
+    return (json.loads(path.read_text(encoding="utf-8")).get("hooks") or {}).get(
+        "SessionStart"
+    ) or []
+
+
+def _servers(world) -> dict:
+    path = world.project / _MCP
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8")).get("mcpServers") or {}
+
+
+@pytest.mark.parametrize("hook_approval", ["kept", "dropped"])
+def test_a_hooks_only_deny_keeps_mcp_and_skills_through_reinstall_and_update(
+    lifecycle_world, hook_approval
+) -> None:
+    world = lifecycle_world
+    root = _approved_kit(world)
+    assert _session_hooks(world), "the approved hook was not deployed"
+    assert _SERVER in _servers(world)
+    assert (world.project / _SKILL_FILE).is_file()
+
+    key = _deny_hooks_only(world, keep_hook_approval=hook_approval == "kept")
+    denied = _ok(world, "install")
+    assert f"{key}: hooks skipped (denied)" in _text(denied), _text(denied)
+    assert _session_hooks(world) == []
+    assert _SERVER in _servers(world)
+    assert (world.project / _SKILL_FILE).is_file()
+
+    for argv in (["install"], ["install", "--frozen"], ["update", "-y"]):
+        _ok(world, *argv)
+        assert _session_hooks(world) == [], argv
+        assert _SERVER in _servers(world), argv
+        assert (world.project / _SKILL_FILE).is_file(), argv
+    assert _manifest(world)["executables"]["deny"] == {key: {"hooks": True}}
+
+    explain = _text(_ok(world, "policy", "explain", root))
+    assert "hooks [x] blocked (layer: project-deny" in explain, explain
+    assert "mcp [+] allowed (layer: project-allow, pinned)" in explain, explain
+    audit = driver.run(world, ["audit", "--ci"])
+    assert audit.returncode == 0, _text(audit)
+
+
+def test_apm_deny_denies_every_type_the_package_ships(lifecycle_world) -> None:
+    """Control: ``apm deny <pkg>`` is not hooks-only; it also retires the MCP server."""
+    world = lifecycle_world
+    root = _approved_kit(world)
+    _ok(world, "deny", root)
+    (key,) = list(_manifest(world)["executables"]["deny"])
+    assert _manifest(world)["executables"]["deny"][key] == {"hooks": True, "mcp": True}
+
+    _ok(world, "install")
+    assert _session_hooks(world) == []
+    assert _SERVER not in _servers(world)
+    assert (world.project / _SKILL_FILE).is_file()
+
+
+def test_approving_again_clears_a_hooks_only_deny(lifecycle_world) -> None:
+    """Control: a later ``apm approve <pkg>`` lifts the deny, and the hook deploys again."""
+    world = lifecycle_world
+    root = _approved_kit(world)
+    _deny_hooks_only(world, keep_hook_approval=False)
+    _ok(world, "install")
+    assert _session_hooks(world) == []
+
+    approve = _ok(world, "approve", root)
+    assert "Cleared deny for" in approve.stdout + approve.stderr, _text(approve)
+    assert "deny" not in _manifest(world)["executables"]
+    _ok(world, "install")
+    assert _session_hooks(world), "the hook did not deploy after the deny was cleared"
+    assert _SERVER in _servers(world)
