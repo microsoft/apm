@@ -17,15 +17,19 @@ class SkillExclusionError(ValueError):
     """``skills: {exclude: [...]}`` cannot be resolved against the package's skills."""
 
 
-def exclusion_candidates(package_info: Any) -> dict[str, frozenset[str]] | None:
+def exclusion_candidates(
+    package_info: Any, *, enforce_boundary: bool = True
+) -> dict[str, frozenset[str]] | None:
     """``{deployed folder: names that identify it}`` for ``skills: {exclude}``.
 
     ``None`` when the package is one native skill or a Codex compatibility bundle,
-    which an exclusion cannot filter.
+    which an exclusion cannot filter. *enforce_boundary* is off for a package no
+    selected target receives, whose kept skills the lock still records.
     """
     from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
 
-    enforce_agent_plugin_deployment_boundary(package_info)
+    if enforce_boundary:
+        enforce_agent_plugin_deployment_boundary(package_info)
     package_path = package_info.install_path
     if (package_path / "SKILL.md").is_file():
         return None
@@ -59,14 +63,16 @@ def _package_skill_sources(package_info: Any, package_path: Any) -> dict[str, An
     return SkillIntegrator.skill_source_paths(package_path, package_info.package_type, package_info)
 
 
-def kept_skills(identity: str, exclude: Any, package_info: Any) -> list[str]:
+def kept_skills(
+    identity: str, exclude: Any, package_info: Any, *, enforce_boundary: bool = True
+) -> list[str]:
     """The skills left after *exclude*, validated against the package's real skills.
 
     The one computation behind install, ``--frozen`` replay and ``apm audit --ci``: an
     exclusion that cannot apply, or names a skill the package does not ship, raises
     :class:`SkillExclusionError`. Excluding every skill returns an empty list.
     """
-    folders = exclusion_candidates(package_info)
+    folders = exclusion_candidates(package_info, enforce_boundary=enforce_boundary)
     if folders is None:
         raise SkillExclusionError(
             f"{identity}: skills: {{exclude: {sorted(exclude)}}} cannot apply to a "
@@ -83,7 +89,9 @@ def kept_skills(identity: str, exclude: Any, package_info: Any) -> list[str]:
     return sorted(f for f, keys in folders.items() if not set(exclude) & keys)
 
 
-def resolve_skill_exclusion(dep_ref: Any, package_info: Any) -> None:
+def resolve_skill_exclusion(
+    dep_ref: Any, package_info: Any, *, enforce_boundary: bool = True
+) -> None:
     """Resolve *dep_ref*'s ``skills: {exclude}`` to its positive ``skill_subset`` (#3203).
 
     The one place an exclusion meets the package's real skills. Afterwards every
@@ -94,7 +102,9 @@ def resolve_skill_exclusion(dep_ref: Any, package_info: Any) -> None:
     exclude = getattr(dep_ref, "skill_exclude", None)
     if exclude is None or getattr(dep_ref, "skill_exclusion_resolved", False):
         return
-    kept = kept_skills(dep_ref.get_unique_key(), exclude, package_info)
+    kept = kept_skills(
+        dep_ref.get_unique_key(), exclude, package_info, enforce_boundary=enforce_boundary
+    )
     dep_ref.skill_subset = kept or [SKILL_SELECT_NONE]
     dep_ref.skill_exclusion_resolved = True
 

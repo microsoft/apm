@@ -162,6 +162,8 @@ def locked_dependency_kwargs(draw: st.DrawFn) -> dict[str, Any]:
     kwargs["skill_exclude"] = draw(
         st.one_of(st.none(), st.just([]), st.just(["delta"]), st.just(["delta", "epsilon"]))
     )
+    if kwargs["skill_exclude"] and not kwargs["skill_subset"]:
+        kwargs["skill_subset"] = ["<no-skills>"]  # the writer's record of a deliberate zero
     kwargs["target_subset"] = draw(
         st.one_of(st.just([]), st.permutations(["copilot", "claude"]).map(sorted))
     )

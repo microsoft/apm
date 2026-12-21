@@ -29,12 +29,18 @@ def _copy_extension_map(value: object) -> dict[str, Any]:
 
 
 def _replayed(skill_subset: list[str], skill_exclude: list[str] | None) -> list[str] | None:
-    """The resolved skills a replay deploys; an exclusion that left none is explicit zero."""
-    from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
+    """The resolved skills a replay deploys.
 
+    The writer records an exclusion that left no skill as the explicit sentinel,
+    so a non-empty exclusion with no kept list is an unresolved row, not a zero.
+    """
     if skill_subset:
         return sorted(skill_subset)
-    return [SKILL_SELECT_NONE] if skill_exclude else None
+    if skill_exclude:
+        raise ValueError(
+            f"skills exclusion {sorted(skill_exclude)} has no resolved skill list in the lock"
+        )
+    return None
 
 
 class _RecordedSkills(TypedDict):
@@ -56,9 +62,14 @@ def _recorded_skills(source: Any, *, from_reference: bool = False) -> _RecordedS
             "skill_exclude": _exclude_list(source.get("skill_exclude")),
         }
     subset = getattr(source, "skill_subset", None)
+    exclude = _exclude_list(getattr(source, "skill_exclude", None), sort=True)
+    if exclude and not subset:
+        raise ValueError(
+            f"skills exclusion {exclude} was never resolved against the package's skills"
+        )
     return {
         "skill_subset": sorted(subset) if isinstance(subset, list) else [],
-        "skill_exclude": _exclude_list(getattr(source, "skill_exclude", None), sort=True),
+        "skill_exclude": exclude,
     }
 
 

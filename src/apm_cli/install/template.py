@@ -35,6 +35,7 @@ from apm_cli.install.services import (
     integrate_package_primitives,
     prepare_package_deployment,
 )
+from apm_cli.install.skill_exclusion import SkillExclusionError, resolve_skill_exclusion
 from apm_cli.install.sources import (
     DependencySource,
     Materialization,
@@ -137,6 +138,7 @@ def prepare_integration_materialization(
         try:
             materialization = source.acquire()
             if materialization is not None:
+                _resolve_exclusion_for_lock(source, materialization)
                 bind_locked_skill_set(
                     getattr(source, "ctx", None),
                     getattr(materialization, "dep_key", ""),
@@ -147,6 +149,24 @@ def prepare_integration_materialization(
         except DeclaredPluginComponentError as exc:
             source.ctx.diagnostics.error(str(exc), package=source.dep_key)
             return None, {}
+
+
+def _resolve_exclusion_for_lock(source: DependencySource, materialization: Materialization) -> None:
+    """Resolve a ``skills: {exclude}`` as soon as the package is acquired.
+
+    The lock row is formed from this reference whether or not anything deploys
+    (``apm lock``, a package no selected target receives), so the kept list is
+    settled here and not as a side effect of deployment.
+    """
+    dep_ref = source.dep_ref
+    if getattr(dep_ref, "skill_exclude", None) is None or materialization.package_info is None:
+        return
+    try:
+        resolve_skill_exclusion(dep_ref, materialization.package_info)
+    except AgentPluginTargetExcludedError:
+        resolve_skill_exclusion(dep_ref, materialization.package_info, enforce_boundary=False)
+    except SkillExclusionError:
+        pass  # deployment raises it with the package named, as an install always did
 
 
 def announce_package(source: DependencySource) -> None:

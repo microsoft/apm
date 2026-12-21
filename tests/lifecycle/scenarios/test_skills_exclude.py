@@ -534,3 +534,56 @@ def test_audit_rejects_a_typo_in_a_matching_manifest_and_lock_exclusion(
     text = audit.stdout + audit.stderr
     assert audit.returncode != 0, text
     assert "typo" in text, text
+
+
+def test_apm_lock_then_frozen_install_and_audit_keep_the_exclusion(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _declare(world, "{exclude: [lint]}")
+    locked = driver.run(world, ("lock",))
+    assert locked.returncode == 0, (locked.stdout, locked.stderr)
+    row = _locked_lib(world)
+    assert row["skill_exclude"] == ["lint"]
+    assert row["skill_subset"] == ["build", "review"]
+
+    # `apm lock` records no deployed files, so a frozen install needs one install first.
+    installed = driver.run(world, ("install",))
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    assert _locked_lib(world)["skill_subset"] == ["build", "review"]
+    frozen = driver.run(world, ("install", "--frozen"))
+    assert frozen.returncode == 0, (frozen.stdout, frozen.stderr)
+    assert _deployed(world) == ["build", "review"]
+    audit = driver.run(world, ("audit", "--ci"))
+    assert audit.returncode == 0, (audit.stdout, audit.stderr)
+
+
+def test_an_agent_plugin_skipped_by_the_targets_still_locks_its_kept_skills(
+    lifecycle_world: World,
+) -> None:
+    import json
+
+    from apm_cli.agent_plugins import PLUGIN_SCHEMA_ID
+
+    world = lifecycle_world
+    plugin = world.project.parent / "plug"
+    plugin.mkdir()
+    (plugin / "plugin.json").write_text(
+        json.dumps({"$schema": PLUGIN_SCHEMA_ID, "name": "ap", "description": "d"}),
+        encoding="ascii",
+    )
+    for name in ("one", "two"):
+        folder = plugin / "skills" / name
+        folder.mkdir(parents=True)
+        text = f"---\nname: {name}\ndescription: {name} skill.\n---\n{name}\n"
+        (folder / "SKILL.md").write_text(text, encoding="ascii")
+    _declare(world, "{exclude: [lint]}")
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"].append({"path": "../plug", "skills": {"exclude": ["one"]}})
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    (row,) = [d for d in _lock(world)["dependencies"] if "plug" in str(d.get("local_path", ""))]
+    assert row["skill_exclude"] == ["one"]
+    assert row["skill_subset"] == ["two"]

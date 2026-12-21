@@ -35,9 +35,26 @@ def test_empty_exclusion_is_recorded_distinct_from_unset() -> None:
 
 
 def test_deliberate_zero_replays_as_the_explicit_none_selection() -> None:
-    row = _row(skill_exclude=["a", "b"], skill_subset=[])
+    row = _row(skill_exclude=["a", "b"], skill_subset=[SKILL_SELECT_NONE])
     assert row.to_dependency_ref().skill_subset == [SKILL_SELECT_NONE]
     assert row.to_dict()["skill_exclude"] == ["a", "b"]
+
+
+def test_a_row_with_an_exclusion_and_no_kept_list_is_invalid_not_a_zero() -> None:
+    """The writer emits the explicit sentinel; an empty list is an unresolved exclusion (#7045)."""
+    row = _row(skill_exclude=["a", "b"], skill_subset=[])
+    with pytest.raises(ValueError, match="skills exclusion"):
+        row.to_dependency_ref()
+    with pytest.raises(ValueError, match="skills exclusion"):
+        row.selection()
+
+
+def test_an_unresolved_exclusion_is_never_written_to_the_lock() -> None:
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    ref = DependencyReference(repo_url="acme/bundle", skill_exclude=["a"])
+    with pytest.raises(ValueError, match="skills exclusion"):
+        LockedDependency.from_dependency_ref(ref, 1, None, None)
 
 
 def test_a_lock_without_the_field_never_reads_as_zero() -> None:

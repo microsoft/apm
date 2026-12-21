@@ -111,9 +111,7 @@ def test_uninstalling_another_dependency_keeps_the_replaced_exclusion(
     dump_yaml(manifest, consumer.manifest_path)
     added = runner.run(("install", *_FLAGS), cwd=consumer.root, env=environment)
     assert added.returncode == 0, added.stdout + added.stderr
-    removed = runner.run(
-        ("uninstall", str(other.root)), cwd=consumer.root, env=environment
-    )
+    removed = runner.run(("uninstall", str(other.root)), cwd=consumer.root, env=environment)
     assert removed.returncode == 0, removed.stdout + removed.stderr
     skills = consumer.root / ".claude" / "skills"
     assert sorted(p.name for p in skills.iterdir()) == ["build", "extra"]
