@@ -2,7 +2,7 @@
   "issue": 7454,
   "pr": 7517,
   "fixed_in": "Unreleased",
-  "summary": "apm install --ssh --update probed GitLab, generic and Azure DevOps Server shorthands with an HTTPS git ls-remote before using SSH. The preflight probe now takes its scheme from transport_selection.initial_transport_scheme with the CLI preference, so a strict SSH preference sends no HTTPS Git request on --update. Off Azure DevOps Services the SSH preflight reports only a refused key; an unknown or changed host key (shorthand or ssh:// with a port) is left to the download phase, as on main.",
+  "summary": "apm install --ssh --update probed GitLab, generic and Azure DevOps Server shorthands with an HTTPS git ls-remote before using SSH. The preflight probe now takes its scheme from transport_selection.initial_transport_scheme with the CLI preference, so a strict SSH preference sends no HTTPS Git request on --update. Off Azure DevOps Services the SSH preflight reports only a refused key; an unknown or changed host key (shorthand or ssh:// with a port) is left to the download phase, as on main. The preflight probes each transport of a (host, port, owner) group once, so an SSH probe never stands in for an HTTPS sibling.",
   "failure_modes": [
     "outcome"
   ],
@@ -15,7 +15,8 @@
     "tests/integration/test_ssh_preference_transport_lifecycle.py::test_env_ssh_update_preflight_probes_over_ssh",
     "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_update_with_the_key_refused_names_ssh_and_sends_no_https",
     "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_update_with_protocol_fallback_tries_ssh_then_https",
-    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_update_host_key_failure_is_not_reported_as_a_key_failure"
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_update_host_key_failure_is_not_reported_as_a_key_failure",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_update_preflight_probes_each_transport_of_one_group"
   ],
   "why_missed": "The #7307 cells covered Azure DevOps Services only and the proxy oracle missed git HTTPS on hosts whose git lacks remote-https; no cell ran --ssh --update on GitLab, a generic host or Azure DevOps Server with a git-remote-https exec oracle.",
   "negative_control": "Red on #7430 head 1f682663 (installed CLI, GIT_TRACE oracle): the gitlab, generic and ado-server cells record ('ls-remote', 'https://<host>/...') and 2 git-remote-https execs; the github-control and no-preference control pass on both heads."
