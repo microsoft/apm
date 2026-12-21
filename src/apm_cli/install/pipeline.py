@@ -195,9 +195,7 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
     from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog
     from ..core.auth_outcome import AuthAttemptFailed, classify_auth_outcome
     from ..models.dependency.host_virtual import dependency_repository_owner
-    from ..utils.git_env import redact_git_diagnostic
     from ..utils.github_host import (
-        is_azure_devops_hostname,
         is_github_hostname,
         is_ssh_auth_failure_signal,
     )
@@ -228,12 +226,17 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
         dep_ctx = auth_resolver.resolve_for_dep(dep)
 
         from ..deps.github_downloader import GitHubPackageDownloader
+        from ..deps.transport_selection import contact_scheme
 
-        _dl = GitHubPackageDownloader(auth_resolver=auth_resolver)
+        _pref = getattr(ctx, "protocol_pref", None)
+        _dl = GitHubPackageDownloader(
+            auth_resolver=auth_resolver,
+            allow_fallback=getattr(ctx, "allow_protocol_fallback", None),
+            protocol_pref=_pref,
+        )
         _dl.github_host = host
-        is_generic = not is_github_hostname(host) and not is_azure_devops_hostname(host)
 
-        # For generic hosts, mirror TransportSelector.select() when picking
+        # Mirror TransportSelector.select() when picking
         # the probe transport: SSH only when the dep carries an explicit
         # ssh:// scheme. Shorthand deps (no explicit scheme) default to
         # HTTPS regardless of token presence -- TransportSelector's default
@@ -241,8 +244,10 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
         # Forcing SSH on tokenless generic hosts would break anonymous
         # access to public Gitea/Forgejo deps that have neither an HTTPS
         # token nor a configured SSH key.
-        _explicit_scheme = (getattr(dep, "explicit_scheme", None) or "").lower()
-        _use_ssh = is_generic and _explicit_scheme == "ssh"
+        # An explicit ssh:// dependency is probed over SSH on every host: its port
+        # is an SSH port and never names an HTTPS probe (#7253). An Azure DevOps
+        # shorthand also follows an SSH preference (#7307).
+        _use_ssh = contact_scheme(dep, _pref) == "ssh"
 
         probe_url = _dl._build_repo_url(
             dep.repo_url,
@@ -290,7 +295,7 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
                     host,
                     _ado_probe,
                     org=org,
-                    port=dep.port,
+                    port=dep.https_port,
                     path=dep.repo_url,
                     host_type=dep.host_type,
                     remote_url=probe_url,
@@ -327,22 +332,17 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
         if result.returncode != 0:
             stderr_text = result.stderr or ""
             if _use_ssh:
-                # Generic SSH transport: check SSH-specific failure signals.
+                # SSH transport: check SSH-specific failure signals.
                 if not is_ssh_auth_failure_signal(stderr_text):
                     continue  # non-auth SSH failure (network, unknown host key) -- defer
+                if _dl._allow_fallback:
+                    # The install plan retries over HTTPS: anonymously on an ssh:// port
+                    # (#7253); an Azure DevOps Services shorthand through the credential chain.
+                    continue
                 _trace(f"Preflight: {host_display} -- SSH auth rejected")
-                raise AuthenticationError(
-                    f"SSH authentication failed for {host}",
-                    diagnostic_context=(
-                        f"    SSH authentication was rejected by {host_display}.\n"
-                        f"    Ensure your SSH key is loaded in ssh-agent "
-                        f"(ssh-add -l) and that the\n"
-                        f"    public key is authorised on the server.\n\n"
-                        f"    git output: {redact_git_diagnostic(stderr_text.strip())}\n\n"
-                        f"    No files were modified.\n"
-                        f"    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
-                    ),
-                )
+                from .repository_access import preflight_ssh_failure
+
+                raise preflight_ssh_failure(dep, host, host_display, stderr_text)
             else:
                 if not classify_auth_outcome(
                     host_info=dep_ctx.host_info,

@@ -267,6 +267,20 @@ def is_azure_devops_hostname(hostname: str | None) -> bool:
     )
 
 
+def is_azure_devops_services_hostname(hostname: str | None) -> bool:
+    """Return True for Azure DevOps Services hosts only, never a configured Server.
+
+    ``dev.azure.com``, ``ssh.dev.azure.com`` and ``*.visualstudio.com``; an
+    on-prem Azure DevOps Server named by ``ADO_HOST`` / ``APM_ADO_HOSTS`` is not.
+    """
+    if not hostname:
+        return False
+    h = _normalize_configured_host(hostname)
+    return bool(h) and (
+        h in ("dev.azure.com", "ssh.dev.azure.com") or h.endswith(".visualstudio.com")
+    )
+
+
 def is_visualstudio_legacy_hostname(hostname: str | None) -> bool:
     """Return True if hostname is a legacy ``*.visualstudio.com`` ADO host.
 
@@ -615,10 +629,12 @@ def build_ssh_url(
     Non-default usernames (EMU SSH accounts, self-hosted servers with a
     different bot user) are passed through after ``validate_ssh_user``.
     """
+    from apm_cli.core.host_providers import url_authority
+
     safe_user = validate_ssh_user(user)
     if port:
-        return f"ssh://{safe_user}@{host}:{port}/{repo_ref}.git"
-    return f"{safe_user}@{host}:{repo_ref}.git"
+        return f"ssh://{safe_user}@{url_authority(host, port)}/{repo_ref}.git"
+    return f"{safe_user}@{url_authority(host)}:{repo_ref}.git"
 
 
 def build_https_clone_url(
@@ -636,7 +652,9 @@ def build_https_clone_url(
     Returned Git-family URLs always carry the ``.git`` suffix, matching the
     SSH and plain-HTTP builders.
     """
-    netloc = f"{host}:{port}" if port else host
+    from apm_cli.core.host_providers import url_authority
+
+    netloc = url_authority(host, port)
     # Keep the .git suffix: hosts like GitBucket serve smart-HTTP only at
     # the .git path (no redirect), while GitHub / GitLab / Bitbucket / Gitea
     # accept both. This also keeps parity with the SSH and plain-HTTP builders.
@@ -669,8 +687,10 @@ def build_ado_https_clone_url(
     Returns:
         str: HTTPS clone URL for Azure DevOps
     """
+    from apm_cli.core.host_providers import url_authority
+
     quoted_project = urllib.parse.quote(project, safe="")
-    netloc = f"{host}:{port}" if port is not None else host
+    netloc = url_authority(host, port)
     org_path = "" if is_visualstudio_legacy_hostname(host) else f"{org}/"
     return f"https://{netloc}/{org_path}{quoted_project}/_git/{repo}"
 
@@ -775,6 +795,64 @@ _SSH_CONNECTIVITY_SIGNALS = (
 )
 
 
+# Key failures: the SSH key remedy (load the key) applies (#7307 B5).
+_SSH_KEY_FAILURE_SIGNALS = (
+    "enter passphrase for key",
+    "incorrect passphrase supplied",
+    "bad passphrase",
+    "read_passphrase",
+    "permission denied (publickey)",
+    # OpenSSH BatchMode=yes output when all keys are skipped (e.g. an
+    # encrypted key with no ssh-agent loaded).
+    "no supported authentication methods remain",
+    "no more authentication methods to try",
+)
+
+# Other SSH failure causes, named in the failure message instead of the key remedy.
+_HOST_KEY_UNTRUSTED = (
+    "the host key for {host} is not trusted; verify it and add it to "
+    "~/.ssh/known_hosts (for example with 'ssh-keyscan {host}', checked against "
+    "the provider's published fingerprints)"
+)
+_SSH_FAILURE_CAUSES = (
+    ("host key verification failed", _HOST_KEY_UNTRUSTED),
+    ("remote host identification has changed", _HOST_KEY_UNTRUSTED),
+    ("connection refused", "connection refused"),
+    ("timed out", "connection timed out"),
+    ("could not resolve hostname", "host name not resolved"),
+    ("network is unreachable", "network unreachable"),
+    ("agent refused operation", "the SSH agent refused the operation"),
+)
+
+
+def is_ssh_key_failure_signal(text: str | None) -> bool:
+    """Whether SSH *text* reports a key failure (passphrase or public key refused)."""
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _SSH_KEY_FAILURE_SIGNALS)
+
+
+def ssh_host_for(host: str | None) -> str:
+    """The SSH host a dependency on *host* connects to (Azure DevOps Services: ssh.dev.azure.com)."""
+    name = (host or "").lower()
+    if name in ("dev.azure.com", "ssh.dev.azure.com") or name.endswith(".visualstudio.com"):
+        return "ssh.dev.azure.com"
+    return host or ""
+
+
+def ssh_failure_cause(text: str | None, ssh_host: str) -> str:
+    """The cause (and step) an SSH failure *text* names when it is not a key failure."""
+    lowered = (text or "").lower()
+    for marker, cause in _SSH_FAILURE_CAUSES:
+        if marker in lowered:
+            return cause.format(host=ssh_host)
+    return "the SSH connection failed"
+
+
+def ssh_connection_failure(host: str, text: str | None) -> str:
+    """The one headline of an SSH failure that is not a key failure (#7307 B5)."""
+    return f"SSH connection for {host} failed: {ssh_failure_cause(text, ssh_host_for(host))}"
+
+
 def is_ado_auth_failure_signal(text: str | BaseException | None) -> bool:
     """Return True if ``text`` classifies as an Azure DevOps auth failure.
 
@@ -834,7 +912,9 @@ def build_ado_ssh_url(
     name = (host or "ssh.dev.azure.com").lower()
     if name in {"dev.azure.com", "ssh.dev.azure.com"} or name.endswith(".visualstudio.com"):
         return f"git@ssh.dev.azure.com:v3/{org}/{quoted_project}/{repo}"
-    netloc = f"{host}:{port}" if port else host
+    from apm_cli.core.host_providers import url_authority
+
+    netloc = url_authority(host, port)
     return f"ssh://git@{netloc}/{org}/{quoted_project}/_git/{repo}"
 
 
@@ -864,7 +944,9 @@ def build_ado_api_url(
         str: API URL for retrieving file contents
     """
     api_host = "dev.azure.com" if host == "ssh.dev.azure.com" else host
-    api_netloc = f"{api_host}:{port}" if port is not None else api_host
+    from apm_cli.core.host_providers import url_authority
+
+    api_netloc = url_authority(api_host, port)
     encoded_path = urllib.parse.quote(path, safe="")
     quoted_org = urllib.parse.quote(org, safe="")
     quoted_project = urllib.parse.quote(project, safe="")
@@ -1130,7 +1212,9 @@ def _archive_url_candidates(
     scheme: str, host: str, prefix: str, owner: str, repo: str, ref: str
 ) -> tuple:
     """Return the archive URLs to try for one exact ``owner``/``repo`` casing."""
-    base = f"{scheme}://{host}/{prefix}/{owner}/{repo}"
+    from apm_cli.core.host_providers import url_authority
+
+    base = f"{scheme}://{url_authority(host)}/{prefix}/{owner}/{repo}"
     # GitLab archive filenames use only the project basename, even when the
     # project sits inside a subgroup (e.g. ``group/sub/pkg`` becomes
     # ``pkg-{ref}.zip``).  ``rsplit`` keeps the flat case unchanged.

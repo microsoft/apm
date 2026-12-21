@@ -1889,10 +1889,10 @@ def test_gated_hooks_retire_and_replay_through_trust_owner(path: str, old: str, 
         ),
         (
             "src/apm_cli/install/local_bundle_handler.py",
-            "def _filter_bundle_executables(",
+            "def bundle_type_denied(",
             "def _bypass_trust(root):\n"
             "    return exec_trust_context_for_project(root, policy=None)\n\n\n"
-            "def _filter_bundle_executables(",
+            "def bundle_type_denied(",
         ),
     ],
 )
@@ -5898,7 +5898,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-github-api-base-owner",
         rule_id="transport-platform-github-api-base-owner",
         path="src/apm_cli/policy/discovery.py",
-        old='api_url = f"{github_api_base(host)}/repos/{owner}/{repo}/contents/{file_path}"',
+        old='api_url = f"{github_api_base(host, port)}/repos/{owner}/{repo}/contents/{file_path}"',
         new='api_url = f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}"',
         intent="A call site regrows an inline GitHub-family API base outside host_providers.",
     ),
@@ -5991,6 +5991,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A downloader reads an ADO token off the host instead of via AuthResolver.",
     ),
     MutationCase(
+        guard_id="transport-platform-host-lookup-port",
+        rule_id="transport-platform-host-lookup-port",
+        path="src/apm_cli/marketplace/client.py",
+        old="AuthResolver.classify_host(source.host, port=source.port)",
+        new="AuthResolver.classify_host(source.host)",
+        intent="A marketplace on a non-default port is looked up on the host's default port.",
+    ),
+    MutationCase(
         guard_id="transport-platform-host-reference-coordinates",
         rule_id="transport-platform-host-reference-coordinates",
         path="src/apm_cli/models/dependency/host_virtual.py",
@@ -6005,6 +6013,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="self._session = CredentialScopedSession(ambient_credentials=False)",
         new="self._session = requests.Session()",
         intent="The MCP registry client builds an ad hoc session outside the credential-origin owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-https-api-port",
+        rule_id="transport-platform-https-api-port",
+        path="src/apm_cli/marketplace/audit.py",
+        old="port = marketplace_source.https_port if host == marketplace_source.host else None",
+        new="port = marketplace_source.port if host == marketplace_source.host else None",
+        intent="marketplace audit reads an ssh:// marketplace's plugins on its SSH port.",
     ),
     MutationCase(
         guard_id="transport-platform-inherited-stdio-children",
@@ -6188,6 +6204,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Downloader skips Git-object link materialization in its sparse clone.",
     ),
     MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/core/host_providers.py",
+        old="    if is_ssh_origin(remote_url):",
+        new="    if False:",
+        intent="The Git credential policy stops fencing origins declared by ssh:// sources.",
+    ),
+    MutationCase(
         guard_id="transport-platform-tls-trust-injection",
         rule_id="transport-platform-tls-trust-injection",
         path="src/apm_cli/core/tls_trust.py",
@@ -6210,6 +6234,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    click.echo(text)\n",
         new="    os.write(1, text.encode())\n",
         intent="The JSON document writes fd 1 directly, around the output sink owner.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-authority-owner",
+        rule_id="transport-platform-url-authority-owner",
+        path="src/apm_cli/utils/github_host.py",
+        old="    netloc = url_authority(host, port)\n    # Keep the .git suffix",
+        new='    netloc = f"{host}:{port}" if port else host\n    # Keep the .git suffix',
+        intent="The HTTPS clone URL formats host:port itself and drops IPv6 brackets.",
     ),
     MutationCase(
         guard_id="transport-platform-url-builder-credential-free",
@@ -7327,12 +7359,200 @@ BUNDLE_SERVER_NAME_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# The policy origin owner (#7236) keeps the remote's port in every policy ref; these
+# edges extend the remote-origin guard and allocate no competing one.
+POLICY_ORIGIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/models/dependency/reference.py",
+        old="            note_ssh_origin(host, port)  # nothing HTTPS is sent there with access (#7253)\n",
+        new="",
+        intent="An ssh:// dependency's port is no longer noted as an SSH origin.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/transport_selection.py",
+        old="        return _fence_ssh_port(dep_ref, plan)\n",
+        new="        return plan\n",
+        intent="The transport plan stops marking HTTPS attempts on an ssh:// port anonymous.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/core/auth_chain.py",
+        old="    isolate_home(env)\n    return env\n",
+        new="    return env\n",
+        intent="The anonymous Git environment keeps the user's home directory files.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/install/validation.py",
+        old="probe_env = attempt_git_env(auth_resolver, attempt, attempt_ctx, policy_url)",
+        new="probe_env = auth_resolver.git_env_for_remote(attempt_ctx, policy_url)",
+        intent="Package validation probes a marked attempt with the host's configured access.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="                return anonymous_git_env(host.auth_resolver, None)\n",
+        new="                return host._build_noninteractive_git_env()\n",
+        intent="The clone runs a marked attempt with the downloader's own environment.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="            if attempt.anonymous is True:\n",
+        new="            if attempt.anonymous is True and False:\n",
+        intent="The clone keeps the anonymous branch but never takes it.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="            if attempt.anonymous is True:\n                from ..core.auth_chain",
+        new=(
+            "            if attempt.use_token and dep_auth_ctx is not None:\n"
+            "                return host.auth_resolver.git_env_for_remote(dep_auth_ctx, attempt_url)\n"
+            "            if attempt.anonymous is True:\n                from ..core.auth_chain"
+        ),
+        intent="The clone builds the host's access env before it checks the anonymous mark.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/clone_engine.py",
+        old="                    and attempt.anonymous is not True\n",
+        new="                    and not ssh_derived_https_port(dep_ref)\n",
+        intent="The Azure DevOps clone gates the auth chain on a narrower predicate than the plan.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/github_downloader_validation.py",
+        old="    if is_ado and not anonymous_https:\n",
+        new="    if is_ado:\n",
+        intent="Azure DevOps validation of an ssh:// port probes HTTPS with the host's access.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/core/auth_chain.py",
+        old="    resolver._inherit_ambient_github_tls(env)\n",
+        new="",
+        intent="The anonymous Git environment drops the user's TLS trust configuration.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/lockfile.py",
+        old=(
+            "            transport_unknown=self.port not in (None, 443)"
+            ' and self.source in (None, "git"),\n'
+        ),
+        new="",
+        intent="A lock row on a port no manifest declares replays with the host's access.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-https-api-port",
+        rule_id="transport-platform-https-api-port",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            host,\n            dep_ref.https_port,\n        )\n\n        resolver = self._host.auth_resolver",
+        new="            host,\n            dep_ref.port,\n        )\n\n        resolver = self._host.auth_resolver",
+        intent="An Azure DevOps virtual file from an ssh:// remote is read on its SSH port.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-policy-remote-origin-owner",
+        rule_id="install-deployment-policy-remote-origin-owner",
+        path="src/apm_cli/policy/discovery.py",
+        old='normalized_ref = f"{github_policy_origin(leaf_host, leaf_port)}/{parent_ref}"',
+        new='normalized_ref = f"{leaf_host}/{parent_ref}"',
+        intent="An extends parent of a ported policy is read on the host's default port.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-policy-remote-origin-owner",
+        rule_id="install-deployment-policy-remote-origin-owner",
+        path="src/apm_cli/policy/_cached_candidates.py",
+        old="    return github_policy_refs(org, host, candidates)",
+        new='    return [f"{host}/{org}/{repo}" for repo in candidates]',
+        intent="The cached policy candidates build their own refs beside the origin owner.",
+    ),
+)
+
+# Requests sent to an origin an ssh:// source declared go anonymously at send time,
+# and the GitLab REST read uses the HTTPS origin (#7269); these edges extend the
+# existing guards and allocate no competing one.
+SSH_ORIGIN_SEND_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/utils/http_credentials.py",
+        old='        kept = _anonymous_for_ssh_origin(request.url or "", request.headers)\n',
+        new="        kept = None\n",
+        intent="A scoped session sends its headers to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-https-api-port",
+        rule_id="transport-platform-https-api-port",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            host, port=dep_ref.https_port, host_type=dep_ref.host_type\n",
+        new="            host, port=dep_ref.port, host_type=dep_ref.host_type\n",
+        intent="The GitLab REST read of an ssh:// dependency goes to its SSH port.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-git-cache-identity",
+        rule_id="transport-platform-git-cache-identity",
+        path="src/apm_cli/deps/tiered_ref_resolver.py",
+        old="        recorded, sha = self._git_cache.read_resolved_ref(remote, ref)\n",
+        new="        recorded, sha = self._git_cache.read_resolved_ref(dep_ref.to_github_url(), ref)\n",
+        intent="Tiered ref lookups read a cache key the cache writer never fills.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            anonymous = _anonymous_for_ssh_origin(url, headers or {})\n",
+        new="            anonymous = None\n",
+        intent="The shared download retry sends its headers to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/deps/download_strategies.py",
+        old="            redirect_hooks = ssh_origin_redirect_hooks()\n",
+        new="            redirect_hooks = {}\n",
+        intent="The shared download retry follows a redirect into an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/utils/archive.py",
+        old="                session = CredentialScopedSession()\n",
+        new="                session = __import__('requests').Session()\n",
+        intent="The archive download sends credentials to an origin an ssh:// source declared.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-ssh-port-anonymous",
+        rule_id="transport-platform-ssh-port-anonymous",
+        path="src/apm_cli/core/ssh_origins.py",
+        old='    _expand_inherited_paths(env, env.get("HOME") or os.path.expanduser("~"))\n',
+        new="",
+        intent="An isolated child resolves the user's ~/ TLS paths inside the empty home.",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
     + INIT_PIN_EDGE_MUTATIONS
     + REPLACING_POLICY_EDGE_MUTATIONS
     + BUNDLE_SERVER_NAME_EDGE_MUTATIONS
+    + POLICY_ORIGIN_EDGE_MUTATIONS
+    + SSH_ORIGIN_SEND_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
@@ -9930,10 +10150,10 @@ def test_bundle_baseline_guard_rejects_unjudged_or_unreceipted_servers(
         ),
         pytest.param(
             "src/apm_cli/install/local_bundle_handler.py",
-            "def _filter_bundle_executables(",
+            "def bundle_type_denied(",
             "def _cwd_allow_map(root):\n"
             "    return effective_exec_map_for_project(root, policy=None)\n\n\n"
-            "def _filter_bundle_executables(",
+            "def bundle_type_denied(",
             id="root-wrapper-called-with-a-raw-root",
         ),
     ],
@@ -9951,6 +10171,60 @@ def test_bundle_trust_guard_rejects_scope_blind_grants(path: str, old: str, new:
     assert any(
         violation.rule_id == rule_id and violation.path == path for violation in report.violations
     )
+
+
+@pytest.mark.parametrize(
+    ("needle", "path", "old", "new"),
+    [
+        pytest.param(
+            "a",
+            "src/apm_cli/core/host_providers.py",
+            'return f"https://{url_authority(host)}/api/v3"',
+            'return f"https://{host}/api/v3"',
+            id="a-raw-host-in-authority-position",
+        ),
+        pytest.param(
+            "b",
+            "src/apm_cli/utils/github_host.py",
+            "    netloc = url_authority(host, port)\n    # Keep the .git suffix",
+            '    netloc = f"{host}:{port}" if port else host\n    # Keep the .git suffix',
+            id="b-a-host-port-f-string",
+        ),
+        pytest.param(
+            "c",
+            "src/apm_cli/utils/github_host.py",
+            "    netloc = url_authority(host, port)\n    # Keep the .git suffix",
+            '    netloc = host + ":" + str(port) if port else host\n    # Keep the .git suffix',
+            id="c-a-plus-join-of-host-and-port",
+        ),
+        pytest.param(
+            "d",
+            "src/apm_cli/core/host_providers.py",
+            "(parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)",
+            "(parsed.scheme, parsed.hostname, parsed.path, parsed.query, parsed.fragment)",
+            id="d-a-reassembled-netloc-the-owner-did-not-format",
+        ),
+    ],
+)
+def test_url_authority_guard_catches_each_needle(
+    needle: str, path: str, old: str, new: str
+) -> None:
+    """#7236: each needle family of the URL authority owner rule fires on its own
+    mutation, named by its letter, so no family hides behind another."""
+    rule_id = "transport-platform-url-authority-owner"
+    assert not [v for v in run_selected_rules(ROOT, (rule_id,)).violations if v.rule_id == rule_id]
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(
+        violation.rule_id == rule_id
+        and violation.path == path
+        and f"itself ({needle});" in violation.message
+        for violation in report.violations
+    ), [violation.message for violation in report.violations]
 
 
 @pytest.mark.parametrize(

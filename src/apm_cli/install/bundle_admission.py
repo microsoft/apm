@@ -178,18 +178,9 @@ def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
     one presents its names only; one it cannot read is refused with
     ``ValueError``, never judged as recording nothing.
     """
-    from ..models.dependency.reference import DependencyReference
     from ..policy.models import LocalBundleSubjects
 
-    names = {
-        str(value).strip()
-        for value in (bundle_info.package_id, bundle_info.plugin_json.get("name"))
-        if value and str(value).strip()
-    }
-    subjects = [
-        DependencyReference(repo_url=f"_local/{name}", is_local=True, source="local")
-        for name in sorted(names)
-    ]
+    subjects = bundle_name_subjects(bundle_info)
     root = bundle_info.source_dir
     try:
         locked = locked_package_refs(root / "apm.lock.yaml" if root is not None else None)
@@ -200,6 +191,164 @@ def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
             "and retry."
         ) from exc
     return LocalBundleSubjects(tuple(subjects), tuple(locked))
+
+
+def filter_bundle_services(
+    mcp_deps: list[Any],
+    lsp_deps: list[Any],
+    *,
+    bundle_info,
+    allow_executables: dict[str, dict[str, bool]] | None,
+    approval_key: str | None,
+    user_scope: bool,
+) -> tuple[list[Any], list[Any], list[str]]:
+    """The bundle's MCP and LSP servers trust admits, and the skip notices.
+
+    The notices are returned, not printed: a bundle the policy refuses is never
+    offered for approval (#7341).
+    """
+    notices: list[str] = []
+    kept = [
+        _filter_bundle_executables(
+            deps,
+            bundle_info=bundle_info,
+            allow_executables=allow_executables,
+            approval_key=approval_key,
+            exec_type=exec_type,
+            notices=notices,
+            user_scope=user_scope,
+        )
+        for deps, exec_type in ((mcp_deps, "mcp"), (lsp_deps, "lsp"))
+    ]
+    return kept[0], kept[1], notices
+
+
+def warn_all(logger, notices: list[str]) -> None:
+    for notice in notices:
+        logger.warning(notice)
+
+
+def _filter_bundle_executables(
+    dependencies: list[Any],
+    *,
+    bundle_info,
+    allow_executables: dict[str, dict[str, bool]] | None,
+    approval_key: str | None,
+    exec_type: str,
+    notices: list[str],
+    user_scope: bool,
+) -> list[Any]:
+    """Apply executable trust to the exact bundle artifact, never its claimed name.
+
+    The skip notice goes to *notices*; the caller prints it once policy admits
+    the bundle.
+    """
+    from ..security.executables import (
+        exec_map_authorizes_all,
+        local_bundle_approval_hint,
+        package_type_approved,
+    )
+
+    if not dependencies or exec_map_authorizes_all(allow_executables):
+        return dependencies
+    if approval_key is None:
+        raise ValueError("Local bundle executable approval requires an artifact digest")
+    if package_type_approved(allow_executables, (approval_key,), exec_type):
+        return dependencies
+    from .local_bundle_handler import bundle_denied_hint, bundle_type_denied
+
+    noun = "executable" if len(dependencies) == 1 else "executables"
+    lead = f"Skipped {len(dependencies)} bundle {exec_type.upper()} {noun} from {bundle_info.package_id}"
+    if bundle_type_denied(allow_executables, approval_key, exec_type):
+        notices.append(
+            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope)}"
+        )
+    else:
+        notices.append(
+            f"{lead}. " + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
+        )
+    return []
+
+
+def with_path_subject(subjects: LocalBundleSubjects, path: str) -> LocalBundleSubjects:
+    """*subjects* plus the bundle path as given, a deny-only name (#7341).
+
+    A bundle path declared in ``apm.yml`` is matched by that path; the same
+    path given to ``apm install [-g] <path>`` meets the same ``deny`` entry.
+    The stored approval record keeps :func:`bundle_policy_subjects` as built.
+    """
+    from ..models.dependency.reference import DependencyReference
+    from ..policy.models import LocalBundleSubjects
+
+    try:
+        reference = DependencyReference.parse(path)
+    except ValueError:
+        return subjects
+    if not reference.is_local:
+        return subjects
+    return LocalBundleSubjects((*subjects.names, reference), subjects.packages)
+
+
+def bundle_name_subjects(bundle_info: Any) -> list[DependencyReference]:
+    """The bundle itself as a local package, ``_local/<name>``, for its id and name.
+
+    The one builder of a local bundle's name subjects: an install of a bundle
+    path and a bundle declared in ``apm.yml`` present the same names (#7341).
+    """
+    from ..models.dependency.reference import DependencyReference
+
+    names = {
+        str(value).strip()
+        for value in (bundle_info.package_id, bundle_info.plugin_json.get("name"))
+        if value and str(value).strip()
+    }
+    return [
+        DependencyReference(repo_url=f"_local/{name}", is_local=True, source="local")
+        for name in sorted(names)
+    ]
+
+
+class BundleNameUnreadable(ValueError):
+    """A declared local bundle whose package name cannot be read for policy (#7341)."""
+
+
+def declared_bundle_name_subjects(
+    dep: Any, *, source_root: Path | None, user_scope: bool
+) -> list[DependencyReference]:
+    """The name subjects of the local bundle a root manifest entry points at (#7341).
+
+    Empty when *dep* is not a root-declared local path or the path holds no
+    bundle. These subjects meet ``dependencies.deny`` only, as the bundle's
+    names do on the path install. A bundle that cannot be read raises
+    :class:`BundleNameUnreadable`; the policy gate decides what that means.
+    """
+    import shutil
+
+    from ..agent_plugins.errors import AgentPluginError
+    from ..bundle.local_bundle import detect_local_bundle
+    from ..deps.path_anchoring import local_dep_base_dir
+
+    local_path = getattr(dep, "local_path", None)
+    if not getattr(dep, "is_local", False) or not local_path:
+        return []
+    if getattr(dep, "declaring_parent", None):
+        return []
+    base = local_dep_base_dir(
+        local_path, declaring_dir=None, source_root=source_root, user_scope=user_scope
+    )
+    if base is None:
+        return []
+    try:
+        info = detect_local_bundle(base / Path(local_path).expanduser())
+    except (AgentPluginError, OSError, ValueError) as exc:
+        raise BundleNameUnreadable(f"{local_path} ({exc})") from exc
+    if info is None:
+        return []
+    try:
+        return bundle_name_subjects(info)
+    finally:
+        if info.temp_dir is not None:
+            shutil.rmtree(info.temp_dir, ignore_errors=True)
 
 
 def locked_package_refs(path: Path | None) -> list[DependencyReference]:

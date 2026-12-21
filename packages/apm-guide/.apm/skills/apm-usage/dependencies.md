@@ -165,6 +165,8 @@ fallback enabled with `--allow-protocol-fallback`).
 - Use the `ssh://` form to specify an SSH port
   (e.g. `ssh://git@host:7999/owner/repo.git`). The SCP shorthand
   `git@host:path` **cannot** carry a port -- the `:` is the path separator.
+  `apm install` keeps that `ssh://` URL in `apm.yml` (`git:` form). An entry
+  written before 1.0.1 as `host:PORT/...` was lossy: re-add it with its `ssh://` URL.
 - For HTTPS, prefer a full URL or object form when entering a custom port.
   APM may write the dependency to `apm.yml` as
   `host:PORT/owner/repo[#ref]`; the parser accepts this shorthand and

@@ -58,10 +58,7 @@ def render_and_exit(
                 package_key, message = skip
                 logger.warning(f"  [!] [{package_key}] {message}", symbol=None)
 
-    if plan.selected_mcp_dependencies:
-        logger.progress(f"MCP dependencies ({plan.mcp_dependency_count}):")
-        for dep in plan.selected_mcp_dependencies:
-            logger.progress(f"  - {dep}")
+    _render_mcp_dependencies(logger, plan, project_root)
 
     if plan.selected_lsp_dependencies:
         logger.progress(f"LSP servers to configure ({plan.lsp_dependency_count}):")
@@ -177,6 +174,24 @@ def render_and_exit(
             ".apm/ content) and same-name skill winners are not previewed -- they "
             "require running integration. Run without --dry-run to apply."
         )
+
+
+def _render_mcp_dependencies(logger, plan, project_root: Path | None) -> None:
+    """The MCP servers the install would configure, and any user-wide config (#7323)."""
+    if not plan.selected_mcp_dependencies:
+        return
+    logger.progress(f"MCP dependencies ({plan.mcp_dependency_count}):")
+    for dep in plan.selected_mcp_dependencies:
+        logger.progress(f"  - {dep}")
+    if plan.mcp_target_runtimes and project_root is not None:
+        from apm_cli.install.local_bundle_paths import mcp_writes_admitted
+        from apm_cli.install.mcp.user_wide_notice import preview_user_wide_mcp
+
+        # The bundle route's gate: a block-mode policy refusal writes no MCP config (#7353).
+        if mcp_writes_admitted():
+            preview_user_wide_mcp(
+                logger, plan.selected_mcp_dependencies, plan.mcp_target_runtimes, project_root
+            )
 
 
 def _render_hook_retirements(logger, preview, project_root: Path | None, scope: object) -> None:

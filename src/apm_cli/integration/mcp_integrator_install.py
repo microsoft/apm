@@ -1278,7 +1278,12 @@ def _print_user_wide_configs(console: Any, runtimes: list[str], project_root: An
             highlight=False,
         )
     for rt in runtimes:
-        path = ClientFactory.user_wide_config_display(rt)
+        path = None
+        if ClientFactory.user_wide_config_display(rt):
+            # The file the adapter resolves ($HERMES_HOME honoured), not its display spelling.
+            from apm_cli.install.mcp.user_wide_notice import user_wide_display
+
+            path = user_wide_display(rt, project_root)
         if path:
             console.print(
                 f"|     +- user-wide: {path} (all {harness_label(rt)} workspaces)",

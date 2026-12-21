@@ -77,7 +77,7 @@ from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger
 from ..core.deprecations import UPDATE_REFRESHES_DEPENDENCIES, deprecation_message
 from ..core.target_catalog import target_help_fragment
-from ..core.target_detection import TargetParamType
+from ..core.target_detection import TargetParamType, merge_repeated_target_option
 from ..deps.github_downloader import GitHubPackageDownloader
 from ..deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ..deps.revision_pins import (
@@ -907,7 +907,9 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         f"Agent target(s) to update for. {target_help_fragment('update')} "  # noqa: S608
@@ -978,6 +980,9 @@ def update(
     )
 
     ctx.with_resource(user_scope_link_policy(global_))
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     manifest_path, refused = (None, None) if global_ else _project_manifest()
     if ctx.meta.get(FORMAT_META, "text").lower() == "json":
         from ._update_json import run_update_json

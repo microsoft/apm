@@ -42,7 +42,12 @@ steps:
     run: [apm policy status --check --json]
     exit: 0
     files: []
-    key_lines: ['"outcome": "found"', '"enforcement": "block"', '"compilation_targets_allowed": 2']
+    key_lines:
+      - '"outcome": "found"'
+      - '"enforcement": "block"'
+      - '"compilation_targets_allowed": 2'
+      - '"compilation_target_enforced": 1'
+      - '"enforced compilation target (copilot)"'
   # Step 2: a team target outside allow. The manifest edit succeeds; the install
   # refuses before any write and the audit fails (allow is judged beside enforce).
   - n: 2

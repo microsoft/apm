@@ -25,6 +25,7 @@ from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.integration.hook_bundle import relocatable_hook_targets
 from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
 from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, output, write
 from tests.integration.test_copilot_home_bundle_hooks_lifecycle import (
     _apm,
@@ -46,13 +47,21 @@ pytestmark = [
     ),
 ]
 
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
 _CODEX_FILES = {"hooks.json", "apm-hooks.json", "hooks/hookpkg/hooks/scripts/x.sh"}
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, target: str) -> tuple[MarketplacePackWorld, Path]:
+def _world(
+    tmp_path: Path, apm_binary_path: Path, target: str, *, script: str | None = None
+) -> tuple[MarketplacePackWorld, Path]:
     """A user scope targeting *target* with the hooked bundle packed and approved."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _hooked_package(world.isolated.work_root / "hookpkg", "hookpkg", "Bash", "hs")
+    if script is not None:
+        write(producer / ".apm" / "hooks" / "scripts" / "x.sh", script)
     manifest = (producer / "apm.yml").read_text(encoding="utf-8")
     write(producer / "apm.yml", manifest.replace("[claude, copilot]", "[claude, copilot, codex]"))
     world.apm(producer, "install", "--no-policy")
@@ -65,6 +74,9 @@ def _world(tmp_path: Path, apm_binary_path: Path, target: str) -> tuple[Marketpl
     home = world.isolated.home
     write(home / ".apm" / "apm.yml", f"name: user\nversion: 0.1.0\ntargets: [{target}]\n")
     _allow(home / ".apm", key)
+    # Policy on: a block-mode org policy that leaves this bundle allowed.
+    policy = write(world.isolated.work_root / "org-policy.yml", _POLICY)
+    world.apm(world.isolated.work_root, "config", "set", "policy-source", str(policy))
     return world, bundle
 
 
@@ -357,3 +369,107 @@ def test_a_dry_run_reports_the_refusal_the_install_reports_for_a_linked_hook_fil
     _apm(world, "install", "-g", str(bundle), expect=0)
     apm_state = _apm_state(world)
     assert not {c for c in _changed(converged, _state(world)) if not _under(c, apm_state)}
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+def test_a_user_file_behind_a_linked_hooks_folder_is_planned_as_the_install_keeps_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A differing script the user keeps under a linked hooks/ folder is not listed as a write."""
+    world, bundle = _world(tmp_path, apm_binary_path, "codex")
+    profile = world.isolated.root / "codex-profile"
+    profile.mkdir()
+    world.env["CODEX_HOME"] = str(profile)
+    kept = world.isolated.root / "dotfiles" / "codex-hooks"
+    mine = write(kept / "hookpkg" / "hooks" / "scripts" / "x.sh", "#!/bin/sh\necho mine\n")
+    try:
+        os.symlink(kept, profile / "hooks")
+    except OSError:
+        pytest.skip("this platform does not create links here")
+    before = _state(world)
+
+    planned = _apm(world, "install", "-g", str(bundle), "--dry-run", expect=None)
+    assert _state(world) == before, evidence(planned)
+    installed = _apm(world, "install", "-g", str(bundle), expect=None)
+
+    assert (planned.returncode, installed.returncode) == (0, 0), evidence(installed)
+    assert mine.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    script = profile / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
+    assert script not in _listed(planned.stdout), evidence(planned)
+
+
+def _reads_can_be_denied() -> bool:
+    """Whether a mode-000 file is unreadable here (not as root, not on Windows)."""
+    return hasattr(os, "geteuid") and os.geteuid() != 0
+
+
+@pytest.mark.skipif(not _reads_can_be_denied(), reason="needs a non-root POSIX user")
+@pytest.mark.parametrize("force", [False, True], ids=["kept", "force"])
+@pytest.mark.parametrize("root", ["relocated", "home", "linked", "project", "project-empty"])
+def test_an_unreadable_user_file_at_a_hook_script_path_is_planned_as_the_install_keeps_it(
+    tmp_path: Path, apm_binary_path: Path, root: str, force: bool
+) -> None:
+    """A user file APM cannot read where a hook script goes (``linked``: under a hooks/
+    folder linked to the user's own folder; ``project``: at project scope). The install
+    keeps it, and the dry run plans the same: rc 0, the file not listed, listed ==
+    written. With --force the install must back it up and fails (rc 1, nothing
+    written); the dry run fails with the same error."""
+    # project-empty: the bundle's script is empty, as an empty stand-in for the file is.
+    world, bundle = _world(
+        tmp_path, apm_binary_path, "codex", script="" if root == "project-empty" else None
+    )
+    scope: tuple[str, ...] = ("-g",)
+    base = world.isolated.home
+    if root.startswith("project"):
+        scope, base = (), world.isolated.work_root
+        user = load_yaml(world.isolated.home / ".apm" / "apm.yml")
+        project = {"name": "proj", "version": "0.1.0", "targets": ["codex"]}
+        dump_yaml({**project, "executables": user["executables"]}, base / "apm.yml")
+        world.env["APM_POLICY_SOURCE"] = str(world.isolated.work_root / "org-policy.yml")
+        profile = base / ".codex"
+    elif root == "home":
+        profile = world.isolated.home / ".codex"
+        world.env.pop("CODEX_HOME", None)
+    else:
+        profile = world.isolated.root / "codex-profile"
+        world.env["CODEX_HOME"] = str(profile)
+    profile.mkdir(exist_ok=True)
+    hooks = profile / "hooks"
+    if root == "linked":
+        hooks = world.isolated.root / "dotfiles" / "codex-hooks"
+        hooks.mkdir(parents=True)
+        os.symlink(hooks, profile / "hooks")
+    mine = write(hooks / "hookpkg" / "hooks" / "scripts" / "x.sh", "#!/bin/sh\necho mine\n")
+    flags = (*scope, str(bundle), *(("--force",) if force else ()))
+    before = _state(world)  # read while readable: the snapshot hashes every file
+
+    mine.chmod(0o000)
+    planned = _apm(world, "install", *flags, "--dry-run", expect=None)
+    mine.chmod(0o644)
+    assert _state(world) == before, evidence(planned)
+    mine.chmod(0o000)
+    installed = _apm(world, "install", *flags, expect=None)
+    mine.chmod(0o644)
+
+    assert mine.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    project_state = ("apm.lock.yaml", ".apm-local/", "apm_modules/")
+    apm_state = (*_apm_state(world), *(f"{_rel(world, base)}/{p}" for p in project_state))
+    written = {
+        world.isolated.root / c
+        for c in _changed(before, _state(world))
+        if not _under(c, apm_state) and (world.isolated.root / c).is_file()
+    }
+    if force:
+        assert (planned.returncode, installed.returncode) == (1, 1), evidence(planned)
+        assert _errors(planned) == _errors(installed) != [], (
+            f"{evidence(planned)}\n{evidence(installed)}"
+        )
+        assert written == set(), evidence(installed)
+        return
+    assert (planned.returncode, installed.returncode) == (0, 0), (
+        f"{evidence(planned)}\n{evidence(installed)}"
+    )
+    listed = {p if p.is_absolute() else base / p for p in _listed(planned.stdout)}
+    script = profile / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
+    assert not {mine, script} & listed, evidence(planned)
+    assert listed == written, f"{evidence(planned)}\n{evidence(installed)}"

@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+from ..core.host_providers import url_authority
 from ..core.remediation import PROTOCOL_FALLBACK_DISALLOWED
 
 if TYPE_CHECKING:
@@ -84,6 +85,8 @@ class TransportAttempt:
         requested_url: Original URL Git must receive so it applies a configured
             rewrite exactly once.
         effective_url: Resolved rewrite target used for policy and diagnostics.
+        anonymous: An HTTP(S) attempt whose port came from an ``ssh://`` source
+            (#7253): the orchestrator sends nothing configured for the host.
     """
 
     scheme: str
@@ -91,6 +94,7 @@ class TransportAttempt:
     label: str
     requested_url: str | None = None
     effective_url: str | None = None
+    anonymous: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +128,72 @@ def initial_transport_scheme(
     if explicit:
         return explicit
     return "ssh" if cli_pref == ProtocolPreference.SSH else "https"
+
+
+def contact_scheme(
+    dep_ref: DependencyReference | None,
+    cli_pref: ProtocolPreference | None = ProtocolPreference.NONE,
+) -> str:
+    """The scheme APM's probes, cache remote and diagnostics use for *dep_ref*.
+
+    An explicit scheme wins on every host. The SSH preference (``--ssh``,
+    ``APM_GIT_PROTOCOL=ssh``, ``prefer-ssh``) moves only an Azure DevOps
+    Services shorthand onto SSH (#7307); every other shorthand, an Azure
+    DevOps Server one included, keeps the HTTPS probes and cache remote it
+    had before.
+    """
+    if is_ado_services(dep_ref):
+        return initial_transport_scheme(dep_ref, cli_pref or ProtocolPreference.NONE)
+    return initial_transport_scheme(dep_ref)
+
+
+def ado_services_ssh(dep_ref: DependencyReference | None, cli_pref=None) -> bool:
+    """Whether *dep_ref* is an Azure DevOps Services repository reached over SSH (#7307)."""
+    return is_ado_services(dep_ref) and contact_scheme(dep_ref, cli_pref) == "ssh"
+
+
+def ado_downloader_options(dep_ref, protocol_pref, allow_fallback) -> dict:
+    """Downloader transport options for an Azure DevOps Services probe (#7307).
+
+    Other hosts keep the downloader's configured defaults, as before.
+    """
+    if not is_ado_services(dep_ref):
+        return {}
+    return {"protocol_pref": protocol_pref, "allow_fallback": allow_fallback}
+
+
+def is_ado_services(dep_ref: DependencyReference | None) -> bool:
+    """Whether *dep_ref* names an Azure DevOps Services repository (not a Server)."""
+    from ..utils.github_host import is_azure_devops_services_hostname
+
+    return bool(
+        dep_ref is not None
+        and dep_ref.is_azure_devops()
+        and is_azure_devops_services_hostname(getattr(dep_ref, "host", None))
+    )
+
+
+_FALLBACK_NOTICES: set[str] = set()
+_FALLBACK_NOTICES_LOCK = threading.Lock()
+
+
+def first_fallback_notice(message: str) -> bool:
+    """True the first time this run reaches a protocol fallback notice.
+
+    The one emission owner: a dependency resolved and then downloaded walks its
+    transport plan twice, and the user sees the notice once per run.
+    """
+    with _FALLBACK_NOTICES_LOCK:
+        if message in _FALLBACK_NOTICES:
+            return False
+        _FALLBACK_NOTICES.add(message)
+        return True
+
+
+def forget_fallback_notices() -> None:
+    """Start a new run's notice record (tests run many installs per process)."""
+    with _FALLBACK_NOTICES_LOCK:
+        _FALLBACK_NOTICES.clear()
 
 
 def fallback_port_warning(
@@ -371,6 +441,28 @@ def _permissive_plan(
     return TransportPlan(attempts=attempts, strict=False, fallback_hint=None)
 
 
+def _fence_ssh_port(dep_ref, plan: TransportPlan) -> TransportPlan:
+    """Mark every HTTP(S) attempt anonymous for an anonymous-HTTPS dependency."""
+    from .host_backends import anonymous_https_transport
+
+    if dep_ref is None or not anonymous_https_transport(dep_ref):
+        return plan
+    attempts: list[TransportAttempt] = []
+    for attempt in plan.attempts:
+        if attempt.scheme in ("https", "http"):
+            label = "plain HTTPS" if attempt.label == _AUTH_HTTPS.label else attempt.label
+            attempt = replace(attempt, use_token=False, anonymous=True, label=label)
+            # Token and plain HTTPS legs collapse into one anonymous request.
+            if any(
+                (seen.scheme, seen.requested_url, seen.anonymous)
+                == (attempt.scheme, attempt.requested_url, True)
+                for seen in attempts
+            ):
+                continue
+        attempts.append(attempt)
+    return replace(plan, attempts=attempts)
+
+
 class TransportSelector:
     """Pure decision engine. Maps inputs to a :class:`TransportPlan`.
 
@@ -387,6 +479,25 @@ class TransportSelector:
         self._resolver: InsteadOfResolver = insteadof_resolver or GitConfigInsteadOfResolver()
 
     def select(
+        self,
+        dep_ref,
+        cli_pref: ProtocolPreference = ProtocolPreference.NONE,
+        allow_fallback: bool = False,
+        has_token: bool = False,
+        candidate_url: str | None = None,
+    ) -> TransportPlan:
+        """Compute the transport plan for ``dep_ref`` (see :meth:`_plan`).
+
+        Every HTTP(S) attempt of a dependency whose port came from an ``ssh://``
+        URL is marked ``anonymous`` here, the one owner of that decision (#7253).
+        """
+        from .host_backends import noted_ssh_reference
+
+        dep_ref = noted_ssh_reference(dep_ref)
+        plan = self._plan(dep_ref, cli_pref, allow_fallback, has_token, candidate_url)
+        return _fence_ssh_port(dep_ref, plan)
+
+    def _plan(
         self,
         dep_ref,
         cli_pref: ProtocolPreference = ProtocolPreference.NONE,
@@ -419,7 +530,7 @@ class TransportSelector:
                 builder()
                 if callable(builder)
                 else (
-                    f"https://{getattr(dep_ref, 'host', None) or 'github.com'}/"
+                    f"https://{url_authority(getattr(dep_ref, 'host', None) or 'github.com')}/"
                     f"{getattr(dep_ref, 'repo_url', '')}"
                 )
             )
