@@ -261,11 +261,20 @@ def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
     validation, fetch or write (#6544). It reads the raw entries in either
     *scope*, so it never prints the manifest's own warnings a second time. The
     read is quiet: a manifest or entry that does not parse falls through to the
-    normal flow, which reports it. Cost: one manifest read.
+    normal flow, which reports it. A project install whose folder is the user APM
+    folder (``APM_HOME``) refuses first: that manifest is the user scope's, and a
+    project install would write into it (#7555). Cost: one manifest read.
     """
+    from apm_cli.core.scope import InstallScope, is_user_workspace
     from apm_cli.utils.yaml_io import load_yaml
 
-    del scope  # both scopes read the same raw entries
+    if scope is InstallScope.PROJECT and is_user_workspace(manifest_path.parent):
+        from apm_cli.core.remediation import USER_WORKSPACE_INSTALL
+
+        raise DirectDependencyError(
+            f"{manifest_path.parent} is the user APM folder, not a project. "
+            f"{USER_WORKSPACE_INSTALL.for_scope(user_scope=True).sentence()}"
+        )
     try:
         data = load_yaml(manifest_path)
     except Exception:  # the normal flow reports a missing or unreadable manifest

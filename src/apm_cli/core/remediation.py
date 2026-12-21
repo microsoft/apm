@@ -516,6 +516,11 @@ CLAUDE_SHARED_MARKETPLACE = _entry(
     "have Claude Code resolve the marketplace from this checkout",
     before="{remove}",
 )
+# A project install in APM_HOME would write into the user folder: the user manifest it
+# holds installs with -g, rendered through Remediation.for_scope (#7555).
+USER_WORKSPACE_INSTALL = _entry(
+    "user-workspace-install", "apm install", "install the user manifest this folder holds"
+)
 RESYNC_UNRECORDED = _entry(
     "drift-unrecorded",
     "apm install",

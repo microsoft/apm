@@ -1968,6 +1968,10 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     # A user-scope audit reads through the links -g writes through, as -g does (#5578).
     ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
+    from ..core.remediation import bind_remedy_scope
+
+    # Audited from APM_HOME, it audits the user scope: every remedy in its -g form (#7555).
+    bind_remedy_scope(user_scope=is_user_workspace(project_root))
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also
         # refuses to certify fields a newer APM wrote that it does not know (#5549).
