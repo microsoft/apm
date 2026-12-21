@@ -1605,6 +1605,41 @@ class TestContentIntegrity:
         assert drifted == []
         assert unresolved == [".github/prompts/locked.md"]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator on Windows")
+    def test_hash_keeps_a_backslash_name_apart_from_a_folder_path(self, tmp_path):
+        # #7480: on POSIX `a\\b.md` is one file name, not `a/b.md`; the two claims are
+        # two places and never share locked hashes.
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        folder = tmp_path / ".github" / "prompts"
+        (folder / "a").mkdir(parents=True)
+        (folder / "a" / "b.md").write_text("Folder file\n", encoding="utf-8")
+        named = folder / "a\\b.md"
+        named.write_text("Named file\n", encoding="utf-8")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - '.github/prompts/a\\b.md'
+                      - .github/prompts/a/b.md
+                    deployed_file_hashes:
+                      '.github/prompts/a\\b.md': '{compute_file_hash(named)}'
+                      .github/prompts/a/b.md: '{compute_file_hash(folder / "a" / "b.md")}'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        assert verify_deployed_file_hashes(tmp_path, lock) == ([], [])
+        named.write_text("Folder file\n", encoding="utf-8")  # the other claim's bytes
+        drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        assert [drift.path for drift in drifted] == [".github/prompts/a\\b.md"], drifted
+        assert unresolved == []
+
     def test_hash_covers_self_entry_local_files(self, tmp_path):
         # Local content lives in lock.local_deployed_files / hashes; the
         # LockFile loader synthesizes a self-entry into lock.dependencies,

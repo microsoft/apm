@@ -13,8 +13,9 @@ Exit-code contract (consumed by the ``apm audit --ci`` command):
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from stat import S_ISREG
 from typing import TYPE_CHECKING, Sequence, cast  # noqa: UP035
 
@@ -965,7 +966,9 @@ def _claim_place(value: str, root: Path, roots: dict[Path, object]) -> object:
     target-relative one; never a root inferred from the resolved file. Each
     root is stat'ed once per verification (*roots* caches it).
     """
-    parts = tuple(part for part in value.replace("\\", "/").split("/") if part)
+    # Native separators: a backslash is a separator only on Windows; on POSIX it is
+    # part of a file name, so `a\\b.md` and `a/b.md` stay two places.
+    parts = PureWindowsPath(value).parts if os.name == "nt" else PurePosixPath(value).parts
     if root not in roots:
         try:
             found = root.stat()
