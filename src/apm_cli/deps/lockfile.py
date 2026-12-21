@@ -838,8 +838,15 @@ class LockedDependency:
         if binding is not None:
             if registry_resolution is not None or registry_config is not None:
                 raise ValueError("Replacement sources cannot use a registry resolution")
+            # The binding's original never meets the package's skills; the
+            # effective reference carries the resolved kept list.
+            original = binding.original
+            if dep_ref.skill_exclude is not None:
+                original = replace(
+                    original, skill_subset=dep_ref.skill_subset, skill_exclude=dep_ref.skill_exclude
+                )
             locked = cls.from_dependency_ref(
-                dep_ref=binding.original,
+                dep_ref=original,
                 resolved_commit=resolved_commit,
                 depth=depth,
                 resolved_by=resolved_by,
@@ -850,10 +857,6 @@ class LockedDependency:
                 extensions=extensions,
             )
             locked.replacement = ReplacementBinding.from_dict(binding.to_dict(), binding.original)
-            if dep_ref.skill_exclude is not None:
-                # The binding's original never meets the package's skills; the
-                # effective reference is the one install resolved.
-                locked.skill_subset = _recorded_skills(dep_ref, from_reference=True)["skill_subset"]
             locked.resolved_ref = (
                 git_semver_resolution.resolved_tag
                 if git_semver_resolution is not None

@@ -486,11 +486,10 @@ def _selected_roots(
         skill_subset_selects_all,
     )
 
-    node = merge_edge_selections(pkg.edges)
-    kept = _kept_by_exclusion(pkg, node, problems)
+    kept = _kept_by_exclusion(pkg, merge_edge_selections(pkg.edges), problems)
     if kept is not None:
         return {folder: list(roots) if folder.name in kept else [] for _name, folder in skills}
-    pairing = node.pairing
+    pairing = merge_edge_selections(pkg.edges).pairing
     filtered = [(name, folder) for name, folder in skills if folder != pkg.root]
     available = frozenset(folder.name for _name, folder in filtered)
     native = any(folder == pkg.root for _name, folder in skills)
