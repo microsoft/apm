@@ -69,7 +69,7 @@ def _cache_remote(
         ssh_flag_moves_port,
         ssh_port_reference,
     )
-    from .transport_selection import ProtocolPreference, initial_transport_scheme
+    from .transport_selection import ProtocolPreference, contact_scheme
 
     # A lock row without its scheme, on a port an ssh:// source of this run declared,
     # is that SSH dependency: it keys the remote its install filled.
@@ -79,20 +79,11 @@ def _cache_remote(
     # dependency keeps main's canonical cache key and remote (#7304), except Azure DevOps
     # which must key and contact its SSH remote when SSH is selected (#7307).
     prefer_ssh = ssh_flag_moves_port(dep_ref, prefer_ssh=cli_pref == ProtocolPreference.SSH)
-    scheme = initial_transport_scheme(dep_ref, cli_pref)
     if dep_ref.artifactory_prefix or (
-        initial_transport_scheme(dep_ref) != "ssh" and not prefer_ssh and scheme != "ssh"
+        contact_scheme(dep_ref, cli_pref) != "ssh" and not prefer_ssh
     ):
         return canonical
     backend = backend_for(dep_ref, resolver_of(), fallback_host=dep_ref.host or default_host())
-    if backend.kind == "ado" and scheme == "ssh":
-        return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=prefer_ssh))
-    if initial_transport_scheme(dep_ref) != "ssh" and not prefer_ssh:
-        return canonical
-    if (
-        backend.is_github_family
-        and not ssh_derived_https_port(dep_ref)
-        and not prefer_ssh
-    ):
+    if backend.is_github_family and not ssh_derived_https_port(dep_ref) and not prefer_ssh:
         return canonical
     return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=prefer_ssh))

@@ -879,6 +879,16 @@ def _validate_parse_failure_fallback(
         return False
 
 
+def _ado_transport_options(dep_ref, protocol_pref, allow_protocol_fallback) -> dict:
+    """The install's transport choice for an Azure DevOps virtual probe (#7307).
+
+    Other hosts keep the downloader's configured defaults, as before.
+    """
+    if not dep_ref.is_azure_devops():
+        return {}
+    return {"protocol_pref": protocol_pref, "allow_protocol_fallback": allow_protocol_fallback}
+
+
 def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     """Return True when a virtual subdirectory is validated with ``git ls-remote``.
 
@@ -888,11 +898,11 @@ def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     the initial transport is SSH (#3164, #7307): the downloader probes are
     HTTPS-only, while the download step uses SSH.
     """
-    from apm_cli.deps.transport_selection import initial_transport_scheme
+    from apm_cli.deps.transport_selection import contact_scheme
     from apm_cli.utils.github_host import is_github_hostname
 
     host = dep_ref.host or default_host()
-    is_ssh = initial_transport_scheme(dep_ref, protocol_pref) == "ssh"
+    is_ssh = contact_scheme(dep_ref, protocol_pref) == "ssh"
     return bool(
         dep_ref.is_virtual
         and dep_ref.is_virtual_subdirectory()
@@ -958,8 +968,7 @@ def _validate_package_exists(
                 verbose_log,
                 package,
                 logger,
-                protocol_pref=protocol_pref,
-                allow_protocol_fallback=allow_protocol_fallback,
+                **_ado_transport_options(dep_ref, protocol_pref, allow_protocol_fallback),
             )
 
         # For Azure DevOps or GitHub Enterprise (non-github.com hosts),

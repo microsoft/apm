@@ -837,7 +837,7 @@ def _probe_ado_https_ref(
             dep_ref.host or "dev.azure.com",
             _probe_ado,
             org=dependency_repository_owner(dep_ref),
-            port=dep_ref.port,
+            port=dep_ref.https_port,
             path=dep_ref.repo_url,
             host_type=dep_ref.host_type,
             remote_url=attempt.url,

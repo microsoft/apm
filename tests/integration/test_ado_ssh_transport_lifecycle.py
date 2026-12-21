@@ -8,6 +8,12 @@ send HTTPS requests to ``dev.azure.com`` or ``*.visualstudio.com``.
 
 When SSH fails, strict mode reports the SSH failure and makes zero HTTPS
 requests; ``--allow-protocol-fallback`` falls back to HTTPS as documented.
+GitHub and GitLab shorthands with ``--ssh`` and an Azure DevOps shorthand
+without an SSH preference keep their transport (controls).
+
+Every install runs with org policy enforced (a block-mode ``--policy`` file).
+The host's own ``az`` is replaced by one that is signed out, so no Azure CLI
+traffic reaches the recording proxy.
 """
 
 from __future__ import annotations
@@ -15,6 +21,8 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
+import shlex
 import shutil
 import socketserver
 import sys
@@ -28,6 +36,7 @@ from apm_cli.utils.path_security import safe_rmtree
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
 
@@ -35,6 +44,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise(
         "P-LAW-outcome.transport_parity",
         "P-LAW-outcome.status_matches_state",
@@ -46,6 +56,14 @@ _SKILL_TEXT = "---\nname: ado-ssh-skill\ndescription: ADO SSH skill\n---\nHello.
 _ORG = "acmeorg"
 _PROJ = "proj"
 _REPO = "tools"
+_ADO_SPEC = f"dev.azure.com/{_ORG}/{_PROJ}/_git/{_REPO}"
+# The HTTPS origins of the dependencies under test; nothing else counts as ADO egress.
+_ADO_ORIGINS = frozenset({"dev.azure.com", f"{_ORG}.visualstudio.com"})
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
+_ADO_PAT = "LifecycleAdoSshFallbackValue".ljust(52, "0")
 
 
 class _RecordingProxyHandler(http.server.BaseHTTPRequestHandler):
@@ -133,6 +151,62 @@ def _proxy_targets() -> list[str]:
     return [r["target"] for r in _RecordingProxyHandler.recorded]
 
 
+def _ado_https_targets() -> list[str]:
+    """CONNECT targets on an Azure DevOps HTTPS origin of the dependency."""
+    return [t for t in _proxy_targets() if t.rsplit(":", 1)[0] in _ADO_ORIGINS]
+
+
+def _hermetic(isolated: IsolatedApmEnvironment, environment: dict[str, str]) -> Path:
+    """Sign the Azure CLI out and write the block policy; return the policy path."""
+    shim = isolated.root / "az-shim"
+    shim.mkdir()
+    az = shim / "az"
+    az.write_text(
+        "#!/bin/sh\necho \"ERROR: Please run 'az login' to setup account.\" >&2\nexit 1\n",
+        encoding="ascii",
+    )
+    az.chmod(0o755)
+    environment["PATH"] = f"{shim}{os.pathsep}{environment['PATH']}"
+    policy = isolated.root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    return policy
+
+
+def _project(isolated: IsolatedApmEnvironment, name: str, deps: list[str] | None = None) -> Path:
+    project = isolated.work_root / name
+    project.mkdir()
+    (project / ".github").mkdir()
+    manifest: dict[str, object] = {"name": name, "version": "1.0.0", "targets": ["copilot"]}
+    if deps:
+        manifest["dependencies"] = {"apm": deps}
+    dump_yaml(manifest, project / "apm.yml")
+    return project
+
+
+def _start_proxy() -> _ThreadingProxyServer:
+    _RecordingProxyHandler.recorded = []
+    server = _ThreadingProxyServer(("127.0.0.1", 0), _RecordingProxyHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def _proxy_env(server: _ThreadingProxyServer) -> dict[str, str]:
+    proxy_url = f"http://127.0.0.1:{server.server_address[1]}"
+    return {
+        "GIT_SSH_VARIANT": "ssh",
+        "GIT_ALLOW_PROTOCOL": "file:https:ssh",
+        "HTTPS_PROXY": proxy_url,
+        "https_proxy": proxy_url,
+        "APM_TEST_LOOPBACK_PORTS": str(server.server_address[1]),
+        "APM_PROGRESS": "never",
+        "APM_DISABLE_UPDATE_CHECK": "1",
+    }
+
+
+def _ssh_command(helper: Path) -> str:
+    return f'"{Path(sys.executable).as_posix()}" "{helper.as_posix()}"'
+
+
 @pytest.mark.parametrize(
     ("mode", "spec", "extra_args"),
     [
@@ -160,30 +234,14 @@ def test_ado_shorthand_ssh_modes_clone_and_never_hit_https(
     helper = isolated.root / "ssh_shim.py"
     _write_ado_ssh_shim(helper, log=ssh_log, origin=repository.origin, git=git)
 
-    _RecordingProxyHandler.recorded = []
-    server = _ThreadingProxyServer(("127.0.0.1", 0), _RecordingProxyHandler)
-    proxy_url = f"http://127.0.0.1:{server.server_address[1]}"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    policy = _hermetic(isolated, environment)
+    server = _start_proxy()
     try:
-        ssh_cmd = f'"{Path(sys.executable).as_posix()}" "{helper.as_posix()}"'
-        environment.update(
-            GIT_SSH_COMMAND=ssh_cmd,
-            GIT_SSH_VARIANT="ssh",
-            GIT_ALLOW_PROTOCOL="file:https:ssh",
-            HTTPS_PROXY=proxy_url,
-            https_proxy=proxy_url,
-            APM_TEST_LOOPBACK_PORTS=str(server.server_address[1]),
-            APM_PROGRESS="never",
-            APM_DISABLE_UPDATE_CHECK="1",
-        )
+        environment.update(_proxy_env(server), GIT_SSH_COMMAND=_ssh_command(helper))
         if mode == "env":
             environment["APM_GIT_PROTOCOL"] = "ssh"
 
-        project = isolated.work_root / "c"
-        project.mkdir()
-        (project / ".github").mkdir()
-        dump_yaml({"name": "c", "version": "1.0.0", "targets": ["copilot"]}, project / "apm.yml")
+        project = _project(isolated, "c")
 
         runner = ApmLifecycleRunner((str(apm_binary_path),))
         if mode == "config":
@@ -197,20 +255,19 @@ def test_ado_shorthand_ssh_modes_clone_and_never_hit_https(
             )
 
         installed = runner.run(
-            ("install", "--target", "copilot", *extra_args, spec),
+            ("install", "--target", "copilot", "--policy", str(policy), *extra_args, spec),
             cwd=project,
             env=environment,
             scenario_id=f"ado-ssh-{mode}",
         )
         _assert_ok(installed)
+        assert "enforcement=block" in installed.stdout, installed.stdout
 
         events = _read_ssh_events(ssh_log)
         assert events, f"expected SSH clones for mode={mode}"
         assert {e["target"] for e in events} == {"git@ssh.dev.azure.com"}
         assert all(f"v3/{_ORG}/{_PROJ}/{_REPO}" in e["cmd"] for e in events)
-        assert not any("dev.azure.com" in t or "visualstudio.com" in t for t in _proxy_targets()), (
-            f"unexpected HTTPS attempt in mode={mode}: {_proxy_targets()}"
-        )
+        assert _ado_https_targets() == [], f"HTTPS attempt in mode={mode}: {_proxy_targets()}"
 
         locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
         assert len(locked) == 1
@@ -220,14 +277,14 @@ def test_ado_shorthand_ssh_modes_clone_and_never_hit_https(
             ssh_log.unlink(missing_ok=True)
             _RecordingProxyHandler.recorded.clear()
             updated = runner.run(
-                ("install", "--target", "copilot", "--update", "--ssh"),
+                ("install", "--target", "copilot", "--update", "--ssh", "--policy", str(policy)),
                 cwd=project,
                 env=environment,
                 scenario_id="ado-ssh-update",
             )
             _assert_ok(updated)
             assert _read_ssh_events(ssh_log), "expected SSH on --update"
-            assert not any("dev.azure.com" in t for t in _proxy_targets()), _proxy_targets()
+            assert _ado_https_targets() == [], _proxy_targets()
 
             safe_rmtree(project / "apm_modules", project)
             safe_rmtree(isolated.cache_root, isolated.root)
@@ -235,163 +292,204 @@ def test_ado_shorthand_ssh_modes_clone_and_never_hit_https(
             ssh_log.unlink(missing_ok=True)
             _RecordingProxyHandler.recorded.clear()
             aud = runner.run(
-                ("audit", "--ci"),
+                ("audit", "--ci", "--policy", str(policy)),
                 cwd=project,
                 env={**environment, "APM_GIT_PROTOCOL": "ssh"},
                 scenario_id="ado-ssh-cold-audit",
             )
             _assert_ok(aud)
             assert _read_ssh_events(ssh_log), "expected SSH on cold audit --ci"
-            assert not any("dev.azure.com" in t for t in _proxy_targets()), _proxy_targets()
+            assert _ado_https_targets() == [], _proxy_targets()
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_ado_ssh_failure_names_ssh_and_fallback_and_controls(
-    tmp_path: Path,
-    apm_binary_path: Path,
-) -> None:
-    """Strict SSH failure names SSH with zero HTTPS; fallback retries HTTPS; controls stay unchanged."""
-    isolated = IsolatedApmEnvironment.create(tmp_path / "k", base_env=dict(os.environ))
-    environment = isolated.subprocess_env()
-    repository, _ = _seed_ado_repo(isolated, environment)
-    git = shutil.which("git")
-    assert git is not None
-    ssh_log = isolated.root / "ssh.jsonl"
-    helper_fail = isolated.root / "ssh_fail.py"
-    helper_ok = isolated.root / "ssh_ok.py"
-    _write_ado_ssh_shim(helper_fail, log=ssh_log, origin=repository.origin, git=git, fail=True)
-    _write_ado_ssh_shim(helper_ok, log=ssh_log, origin=repository.origin, git=git, fail=False)
+class _FailureWorld:
+    """One seeded ADO repository, an SSH shim that refuses keys and one that serves."""
 
-    _RecordingProxyHandler.recorded = []
-    server = _ThreadingProxyServer(("127.0.0.1", 0), _RecordingProxyHandler)
-    proxy_url = f"http://127.0.0.1:{server.server_address[1]}"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+        self.isolated = IsolatedApmEnvironment.create(tmp_path / "k", base_env=dict(os.environ))
+        environment = self.isolated.subprocess_env()
+        repository, _ = _seed_ado_repo(self.isolated, environment)
+        git = shutil.which("git")
+        assert git is not None
+        self.ssh_log = self.isolated.root / "ssh.jsonl"
+        refuse = self.isolated.root / "ssh_fail.py"
+        serve = self.isolated.root / "ssh_ok.py"
+        _write_ado_ssh_shim(refuse, log=self.ssh_log, origin=repository.origin, git=git, fail=True)
+        _write_ado_ssh_shim(serve, log=self.ssh_log, origin=repository.origin, git=git)
+        self.policy = _hermetic(self.isolated, environment)
+        self.server = _start_proxy()
+        environment.update(_proxy_env(self.server), APM_NO_CACHE="1")
+        self.refusing = {**environment, "GIT_SSH_COMMAND": _ssh_command(refuse)}
+        self.serving = {**environment, "GIT_SSH_COMMAND": _ssh_command(serve)}
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def run(self, argv: tuple[str, ...], project: Path, env: dict[str, str], scenario: str):
+        _RecordingProxyHandler.recorded.clear()
+        self.ssh_log.unlink(missing_ok=True)
+        return self.runner.run(argv, cwd=project, env=env, scenario_id=scenario)
+
+    def ssh_targets(self) -> set[str]:
+        return {e["target"] for e in _read_ssh_events(self.ssh_log)}
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def failure_world(tmp_path: Path, apm_binary_path: Path):
+    world = _FailureWorld(tmp_path, apm_binary_path)
     try:
-        base_env = dict(environment)
-        base_env.update(
-            GIT_SSH_VARIANT="ssh",
-            GIT_ALLOW_PROTOCOL="file:https:ssh",
-            HTTPS_PROXY=proxy_url,
-            https_proxy=proxy_url,
-            APM_TEST_LOOPBACK_PORTS=str(server.server_address[1]),
-            APM_NO_CACHE="1",
-            APM_PROGRESS="never",
-            APM_DISABLE_UPDATE_CHECK="1",
-        )
-        runner = ApmLifecycleRunner((str(apm_binary_path),))
-
-        # 1. Strict SSH fail (CLI add): exits non-zero, names SSH, zero HTTPS attempts.
-        p1 = isolated.work_root / "c1"
-        p1.mkdir()
-        (p1 / ".github").mkdir()
-        dump_yaml({"name": "c1", "version": "1.0.0", "targets": ["copilot"]}, p1 / "apm.yml")
-        fail_env = {
-            **base_env,
-            "GIT_SSH_COMMAND": f'"{Path(sys.executable).as_posix()}" "{helper_fail.as_posix()}"',
-        }
-        res_fail = runner.run(
-            (
-                "install",
-                "--target",
-                "copilot",
-                "--ssh",
-                f"dev.azure.com/{_ORG}/{_PROJ}/_git/{_REPO}",
-            ),
-            cwd=p1,
-            env=fail_env,
-            scenario_id="ado-ssh-fail-strict",
-        )
-        assert res_fail.returncode != 0
-        combined = res_fail.stdout + res_fail.stderr
-        assert "ssh" in combined.lower(), combined
-        assert not any("dev.azure.com" in t for t in _proxy_targets()), _proxy_targets()
-
-        # 2. Fallback enabled: SSH fails then HTTPS dev.azure.com is attempted.
-        _RecordingProxyHandler.recorded.clear()
-        res_fb = runner.run(
-            (
-                "install",
-                "--target",
-                "copilot",
-                "--ssh",
-                "--allow-protocol-fallback",
-                f"dev.azure.com/{_ORG}/{_PROJ}/_git/{_REPO}",
-            ),
-            cwd=p1,
-            env=fail_env,
-            scenario_id="ado-ssh-fail-fallback",
-        )
-        assert res_fb.returncode != 0
-        assert any("dev.azure.com" in t for t in _proxy_targets()), _proxy_targets()
-
-        # 3. #7291 hint flow + default HTTPS control + GitHub/GitLab --ssh controls.
-        _RecordingProxyHandler.recorded.clear()
-        ssh_log.unlink(missing_ok=True)
-        ok_env = {
-            **base_env,
-            "GIT_SSH_COMMAND": f'"{Path(sys.executable).as_posix()}" "{helper_ok.as_posix()}"',
-        }
-        refused_v3 = runner.run(
-            (
-                "install",
-                "--target",
-                "copilot",
-                "--ssh",
-                f"git@ssh.dev.azure.com:v3/{_ORG}/{_PROJ}/{_REPO}",
-            ),
-            cwd=p1,
-            env=ok_env,
-            scenario_id="ado-v3-refused",
-        )
-        assert refused_v3.returncode != 0
-        hinted_ok = runner.run(
-            (
-                "install",
-                "--target",
-                "copilot",
-                "--ssh",
-                f"dev.azure.com/{_ORG}/{_PROJ}/_git/{_REPO}",
-            ),
-            cwd=p1,
-            env=ok_env,
-            scenario_id="ado-v3-hint-works",
-        )
-        _assert_ok(hinted_ok)
-        assert not any("dev.azure.com" in t for t in _proxy_targets()), _proxy_targets()
-
-        # Default (no --ssh) on ADO uses HTTPS, zero SSH calls.
-        ssh_log.unlink(missing_ok=True)
-        _RecordingProxyHandler.recorded.clear()
-        p2 = isolated.work_root / "c2"
-        p2.mkdir()
-        (p2 / ".github").mkdir()
-        dump_yaml({"name": "c2", "version": "1.0.0", "targets": ["copilot"]}, p2 / "apm.yml")
-        res_default = runner.run(
-            ("install", "--target", "copilot", f"dev.azure.com/{_ORG}/{_PROJ}/_git/{_REPO}"),
-            cwd=p2,
-            env=ok_env,
-            scenario_id="ado-default-https",
-        )
-        assert res_default.returncode != 0
-        assert _read_ssh_events(ssh_log) == []
-        assert any("dev.azure.com" in t for t in _proxy_targets()), _proxy_targets()
-
-        # Control: GitLab shorthand with --ssh uses SSH and makes no HTTPS requests.
-        _RecordingProxyHandler.recorded.clear()
-        ssh_log.unlink(missing_ok=True)
-        _assert_ok(
-            runner.run(
-                ("install", "--target", "copilot", "--ssh", "gitlab.com/acme/tools"),
-                cwd=p2,
-                env=ok_env,
-                scenario_id="gitlab-ssh-ctrl",
-            )
-        )
-        assert _read_ssh_events(ssh_log)
-        assert not any("gitlab.com" in t for t in _proxy_targets()), _proxy_targets()
+        yield world
     finally:
-        server.shutdown()
-        server.server_close()
+        world.close()
+
+
+_SSH_AUTH_FAILED = "[x] SSH authentication failed for dev.azure.com"
+_SSH_CLONE_FAILED = f"Failed to clone repository {_ORG}/{_PROJ}/{_REPO} via SSH."
+
+
+@pytest.mark.parametrize(
+    ("declared", "extra_args", "failure_line"),
+    [
+        ("argument", (_ADO_SPEC,), _SSH_AUTH_FAILED),
+        ("manifest", (), _SSH_CLONE_FAILED),
+        ("update", ("--update",), _SSH_AUTH_FAILED),
+    ],
+    ids=["validation", "download", "update-preflight"],
+)
+def test_ado_strict_ssh_failure_names_ssh_and_sends_no_https(
+    failure_world: _FailureWorld,
+    declared: str,
+    extra_args: tuple[str, ...],
+    failure_line: str,
+) -> None:
+    """--ssh without fallback: SSH is refused, the install fails naming the SSH
+    failure, no HTTPS request reaches Azure DevOps and nothing on disk changes."""
+    w = failure_world
+    deps = None if declared == "argument" else [_ADO_SPEC]
+    project = _project(w.isolated, f"strict-{declared}", deps)
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = w.run(
+        ("install", "--ssh", "--policy", str(w.policy), *extra_args),
+        project,
+        w.refusing,
+        f"ado-ssh-strict-{declared}",
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert failure_line in result.stderr, output
+    assert "Permission denied (publickey)" in output, output
+    assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, output
+    assert _ado_https_targets() == [], _proxy_targets()
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+    assert not (project / "apm.lock.yaml").exists()
+    assert output.isascii(), output
+
+
+def test_ado_ssh_failure_with_protocol_fallback_retries_https(
+    failure_world: _FailureWorld,
+) -> None:
+    """--ssh --allow-protocol-fallback: SSH is tried first, then the documented HTTPS
+    retry reaches dev.azure.com (the proxy refuses it, so the install fails)."""
+    w = failure_world
+    project = _project(w.isolated, "fallback")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = w.run(
+        ("install", "--ssh", "--allow-protocol-fallback", "--policy", str(w.policy), _ADO_SPEC),
+        project,
+        {**w.refusing, "ADO_APM_PAT": _ADO_PAT},
+        "ado-ssh-fallback",
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, output
+    assert "dev.azure.com:443" in _ado_https_targets(), _proxy_targets()
+    assert _ADO_PAT not in output
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+_PRINTED_COMMAND = re.compile(r"'(apm [^']+)'|`(apm [^`]+)`")
+
+
+def test_ado_v3_ssh_refusal_hint_runs_over_ssh(failure_world: _FailureWorld) -> None:
+    """The v3 SSH URL is refused with nothing changed (#7291). Every command the
+    refusal prints is run verbatim, and the documented working form
+    (``dev.azure.com/<org>/<project>/_git/<repo>`` with ``--ssh``) installs over SSH."""
+    w = failure_world
+    project = _project(w.isolated, "hint")
+    v3 = f"git@ssh.dev.azure.com:v3/{_ORG}/{_PROJ}/{_REPO}"
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    refused = w.run(("install", "--ssh", v3), project, w.serving, "ado-v3-refused")
+
+    refused_output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, refused_output
+    assert f"[x] {v3} -- " in refused.stderr, refused_output
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+    printed = [a or b for a, b in _PRINTED_COMMAND.findall(refused_output)]
+    documented = f"apm install --ssh {_ADO_SPEC}"
+    for hint in [*printed, documented]:
+        argv = tuple(shlex.split(hint))[1:]
+        hinted = w.run(argv, project, w.serving, "ado-v3-hint")
+        output = hinted.stdout + hinted.stderr
+        assert hinted.returncode == 0, (hint, output)
+        assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, (hint, output)
+        assert _ado_https_targets() == [], (hint, _proxy_targets())
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["repo_url"] for row in locked] == [f"{_ORG}/{_PROJ}/{_REPO}"], locked
+
+
+def test_ado_without_ssh_preference_stays_on_https(failure_world: _FailureWorld) -> None:
+    """Control, as on main: without an SSH preference the ADO shorthand is probed over
+    HTTPS and ssh never runs."""
+    w = failure_world
+    project = _project(w.isolated, "default")
+
+    result = w.run(
+        ("install", "--policy", str(w.policy), _ADO_SPEC),
+        project,
+        {**w.serving, "ADO_APM_PAT": _ADO_PAT},
+        "ado-default-https",
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _read_ssh_events(w.ssh_log) == [], output
+    assert "dev.azure.com:443" in _ado_https_targets(), _proxy_targets()
+
+
+@pytest.mark.parametrize(
+    ("spec", "ssh_target"),
+    [("gitlab.com/acme/tools", "git@gitlab.com"), ("github.com/acme/tools", "git@github.com")],
+    ids=["gitlab", "github"],
+)
+def test_non_ado_ssh_flag_controls_clone_over_ssh(
+    failure_world: _FailureWorld, spec: str, ssh_target: str
+) -> None:
+    """Control, as on main: GitLab and GitHub shorthands with --ssh clone over SSH and
+    send nothing to Azure DevOps."""
+    w = failure_world
+    project = _project(w.isolated, ssh_target.split("@")[1].split(".")[0])
+
+    result = w.run(
+        ("install", "--ssh", "--policy", str(w.policy), spec),
+        project,
+        w.serving,
+        f"ssh-control-{ssh_target}",
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "enforcement=block" in result.stdout, output
+    assert w.ssh_targets() == {ssh_target}, output
+    host = spec.split("/", 1)[0]
+    assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()
+    assert _ado_https_targets() == []

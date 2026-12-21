@@ -130,6 +130,22 @@ def initial_transport_scheme(
     return "ssh" if cli_pref == ProtocolPreference.SSH else "https"
 
 
+def contact_scheme(
+    dep_ref: DependencyReference | None,
+    cli_pref: ProtocolPreference | None = ProtocolPreference.NONE,
+) -> str:
+    """The scheme APM's probes, cache remote and diagnostics use for *dep_ref*.
+
+    An explicit scheme wins on every host. The SSH preference (``--ssh``,
+    ``APM_GIT_PROTOCOL=ssh``, ``prefer-ssh``) moves only an Azure DevOps
+    shorthand onto SSH (#7307); every other shorthand keeps the HTTPS probes
+    and cache remote it had before.
+    """
+    if dep_ref is not None and dep_ref.is_azure_devops():
+        return initial_transport_scheme(dep_ref, cli_pref or ProtocolPreference.NONE)
+    return initial_transport_scheme(dep_ref)
+
+
 _FALLBACK_NOTICES: set[str] = set()
 _FALLBACK_NOTICES_LOCK = threading.Lock()
 

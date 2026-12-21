@@ -322,7 +322,7 @@ class GitHubPackageDownloader:
         ``remote_url`` selects the transport policy; it defaults to HTTPS.
         """
         from .git_auth_env import GitAuthEnvBuilder
-        from .transport_selection import initial_transport_scheme
+        from .transport_selection import contact_scheme
 
         if (
             self.auth_resolver.uses_public_github_anonymous_first(
@@ -347,7 +347,7 @@ class GitHubPackageDownloader:
         if remote_url is None:
             remote_url = self._build_repo_url(
                 dep_ref.repo_url,
-                use_ssh=initial_transport_scheme(dep_ref, self._protocol_pref) == "ssh",
+                use_ssh=contact_scheme(dep_ref, self._protocol_pref) == "ssh",
                 dep_ref=dep_ref,
             )
         if auth_ctx is None:

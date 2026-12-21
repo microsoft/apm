@@ -11,7 +11,7 @@ from __future__ import annotations
 import shlex
 
 from apm_cli.core.auth_outcome import classify_auth_outcome, reports_repository_not_found
-from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
+from apm_cli.deps.transport_selection import contact_scheme
 from apm_cli.install.errors import AuthenticationError
 from apm_cli.install.validation import _uses_clone_root_probe
 from apm_cli.models.dependency.host_virtual import dependency_repository_owner
@@ -60,7 +60,7 @@ def probe_failure_reason(
     from apm_cli.core.scope import is_user_scope
 
     clone_root_probe = _uses_clone_root_probe(dep_ref, protocol_pref=protocol_pref)
-    initial_scheme = _initial_scheme(dep_ref, protocol_pref)
+    initial_scheme = contact_scheme(dep_ref, protocol_pref)
     # A virtual subdirectory with an explicit ref exhausts the four-step probe
     # chain; name it instead of the generic "not accessible". A clone-root
     # ``git ls-remote`` probe never ran that chain.
@@ -76,7 +76,8 @@ def probe_failure_reason(
             "credentials have read access"
         )
         return reason if verbose else reason + " (run with --verbose for the full probe log)"
-    if (clone_root_probe or not dep_ref.is_virtual) and initial_scheme == "ssh":
+    ado_repository = dep_ref.is_azure_devops() and not dep_ref.is_virtual
+    if (clone_root_probe or ado_repository) and initial_scheme == "ssh":
         reason = "git ls-remote over SSH failed -- verify that your SSH key has read access to the repository"
         return reason if verbose else reason + " (run with --verbose for the git output)"
     return inaccessible_package_reason(

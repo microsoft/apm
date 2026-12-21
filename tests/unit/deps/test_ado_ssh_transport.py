@@ -16,6 +16,7 @@ pytestmark = [
     pytest.mark.promise(
         "P-LAW-outcome.transport_parity",
         "P-LAW-outcome.status_matches_state",
+        "P-OWN-credential-origin-scope",
     ),
 ]
 
@@ -108,6 +109,93 @@ def test_cache_remote_returns_ssh_for_ado_when_ssh_selected() -> None:
         == "git@ssh.dev.azure.com:v3/acmeorg/proj/tools"
     )
     assert (
-        cache_remote(dep_ref, AuthResolver(), ProtocolPreference.HTTPS)
-        == dep_ref.to_github_url()
+        cache_remote(dep_ref, AuthResolver(), ProtocolPreference.HTTPS) == dep_ref.to_github_url()
     )
+
+
+class _RecordingResolver:
+    """Records the scope ``try_with_fallback`` is asked to resolve credentials for."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def try_with_fallback(self, host, operation, **scope):
+        self.calls.append({"host": host, **scope})
+        return operation(None, {"GIT_TERMINAL_PROMPT": "0"})
+
+
+class _Downloader:
+    def __init__(self, resolver: _RecordingResolver) -> None:
+        self.auth_resolver = resolver
+        self.git_env: dict[str, str] = {}
+
+
+def test_ado_https_probe_of_an_ssh_port_dependency_scopes_credentials_to_the_https_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ssh://host:PORT ADO dependency reaching the HTTPS probe resolves credentials
+    for the HTTPS origin (default port), never the SSH port (#7253)."""
+    monkeypatch.setenv("ADO_HOST", "ado.corp.test")
+    dep_ref = DependencyReference.parse("ssh://git@ado.corp.test:2222/acmeorg/proj/tools")
+    assert dep_ref.port == 2222
+    resolver = _RecordingResolver()
+    attempt = gdv.AttemptSpec(
+        "ADO authenticated HTTPS (basic header)",
+        "https://ado.corp.test/acmeorg/proj/_git/tools",
+        {},
+    )
+
+    matched, winner = gdv._probe_ado_https_ref(
+        _Downloader(resolver),
+        dep_ref,
+        attempt=attempt,
+        ref="main",
+        ref_lc="main",
+        is_sha=False,
+        run_remote=lambda *_a, **_k: "abc123\trefs/heads/main\n",
+        log=lambda _m: None,
+    )
+
+    assert matched is True
+    assert winner is not None and winner.url == attempt.url
+    assert [call["port"] for call in resolver.calls] == [dep_ref.https_port]
+    assert all(call["port"] != 2222 for call in resolver.calls)
+    assert resolver.calls[0]["remote_url"] == attempt.url
+
+
+@pytest.mark.parametrize(
+    ("spec", "pref", "expected"),
+    [
+        ("dev.azure.com/acmeorg/proj/_git/tools", ProtocolPreference.SSH, "ssh"),
+        ("acmeorg.visualstudio.com/proj/_git/tools", ProtocolPreference.SSH, "ssh"),
+        ("dev.azure.com/acmeorg/proj/_git/tools", ProtocolPreference.NONE, "https"),
+        ("dev.azure.com/acmeorg/proj/_git/tools", None, "https"),
+        ("github.com/acme/tools", ProtocolPreference.SSH, "https"),
+        ("gitlab.com/acme/tools", ProtocolPreference.SSH, "https"),
+        ("ssh://git@gitlab.com/acme/tools.git", ProtocolPreference.NONE, "ssh"),
+    ],
+    ids=["ado-ssh", "vs-ssh", "ado-default", "ado-none", "github-ssh", "gitlab-ssh", "gl-url"],
+)
+def test_contact_scheme_moves_only_ado_shorthands_onto_ssh(spec, pref, expected) -> None:
+    """The SSH preference moves the probe/cache scheme for Azure DevOps only; other
+    hosts keep main's scheme (an explicit scheme, else HTTPS)."""
+    from apm_cli.deps.transport_selection import contact_scheme
+
+    assert contact_scheme(DependencyReference.parse(spec), pref) == expected
+
+
+def test_non_ado_ssh_flag_keeps_the_https_cache_env_and_diagnostic() -> None:
+    """--ssh on a GitLab shorthand keeps main's HTTPS cache remote and its
+    not-accessible diagnostic; only Azure DevOps names the SSH probe."""
+    from apm_cli.deps.cache_remote import cache_remote
+
+    dep_ref = DependencyReference.parse("gitlab.com/acme/tools")
+    assert cache_remote(dep_ref, AuthResolver(), ProtocolPreference.SSH) == dep_ref.to_github_url()
+    reason = repository_access.probe_failure_reason(
+        dep_ref,
+        "gitlab.com/acme/tools",
+        AuthResolver(),
+        verbose=False,
+        protocol_pref=ProtocolPreference.SSH,
+    )
+    assert "git ls-remote over SSH failed" not in reason
