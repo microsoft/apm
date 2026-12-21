@@ -462,11 +462,20 @@ def test_ado_strict_ssh_key_failure_names_only_the_ssh_remedy_and_it_converges(
     assert [row["repo_url"] for row in locked] == [f"{_ORG}/{_PROJ}/{_REPO}"], locked
 
 
+_HOST_KEY_HEADLINE = (
+    "SSH connection for dev.azure.com failed: the host key for ssh.dev.azure.com is not "
+    "trusted; verify it and add it to ~/.ssh/known_hosts (for example with 'ssh-keyscan "
+    "ssh.dev.azure.com', checked against the provider's published fingerprints)"
+)
 _SSH_CAUSES = {
-    "host-key": ("Host key verification failed.", "host key verification failed"),
+    "host-key-unknown": ("Host key verification failed.", _HOST_KEY_HEADLINE),
+    "host-key-changed": (
+        "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.",
+        _HOST_KEY_HEADLINE,
+    ),
     "refused": (
         "ssh: connect to host ssh.dev.azure.com port 22: Connection refused",
-        "connection refused",
+        "SSH connection for dev.azure.com failed: connection refused",
     ),
 }
 
@@ -503,8 +512,8 @@ def test_ado_strict_ssh_failure_of_any_cause_names_it_and_no_https_step(
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert named in output, output
-    assert "dev.azure.com" in output, output
-    assert stderr_line in output, output
+    assert stderr_line.splitlines()[-1] in output, output
+    assert "SSH authentication failed" not in output, output
     assert "ssh-add" not in output, output
     for https_step in _HTTPS_CREDENTIAL_STEPS:
         assert https_step not in output, (https_step, output)
