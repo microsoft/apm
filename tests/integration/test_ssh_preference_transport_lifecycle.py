@@ -125,7 +125,6 @@ class _Egress:
     ssh_targets: tuple[str, ...]
     git_calls: tuple[tuple[str, str], ...]
     ls_remote_args: tuple[str, ...]
-    credential_fills: int
     remote_https_execs: int
     https: tuple[tuple[str, str, int], ...]
 
@@ -268,7 +267,6 @@ class _World:
             ssh_targets=ssh,
             git_calls=tuple(calls),
             ls_remote_args=tuple(ls_remote_args),
-            credential_fills=sum(1 for line in lines if "built-in: git credential" in line),
             remote_https_execs=sum(1 for line in lines if _REMOTE_HTTPS.search(line)),
             https=tuple(
                 (o.host, o.path, o.status)
@@ -630,9 +628,6 @@ def test_private_github_repository_installs_over_ssh_from_a_cli_argument(
     assert installed.output.isascii(), installed.output
     assert scope == "user" or "enforcement=block" in installed.result.stdout, installed.output
     assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
-    if token is None:
-        # A strict SSH plan never looks up an HTTPS credential (no helper runs).
-        assert installed.credential_fills == 0, installed.output
     assert installed.git_urls("ls-remote")[0] == "git@github.com:acme/tools.git"
     assert installed.remote_https_execs == 0, installed.git_calls
     assert not [row for row in installed.https if row[0] == "api.github.com"], installed.https

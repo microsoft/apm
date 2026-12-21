@@ -193,3 +193,25 @@ def test_https_github_marketplace_subdir_keeps_downloader_probe() -> None:
 )
 def test_clone_root_probe_follows_initial_transport(registered_url: str, expected: bool) -> None:
     assert validation._uses_clone_root_probe(_resolve(registered_url)) is expected
+
+
+def test_strict_ssh_github_repository_validation_resolves_no_https_credential() -> None:
+    """``--ssh acme/tools`` without fallback validates over SSH and never resolves an
+    HTTPS credential first, so no credential helper runs before the SSH probe."""
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    dep_ref = DependencyReference.parse("acme/tools")
+    resolver = _resolver_without_token()
+
+    with patch("subprocess.run", return_value=_run_result(0)) as mock_run:
+        ok = validation._validate_package_exists(
+            "acme/tools",
+            auth_resolver=resolver,
+            dep_ref=dep_ref,
+            protocol_pref=ProtocolPreference.SSH,
+            allow_protocol_fallback=False,
+        )
+
+    assert ok is True
+    resolver.resolve_for_dep.assert_not_called()
+    assert _probe_urls(mock_run) == ["git@github.com:acme/tools.git"]
