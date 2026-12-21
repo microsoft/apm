@@ -4,13 +4,17 @@ PROMISE: P-INV-I8 -- ``-t X -t Y`` is ``-t X,Y`` on every command that takes
 ``--target``: the same files, apm.yml, lockfile and output, and ``all`` mixed
 with another target is refused the same way (source: #7405 scope record; the
 install help "Use commas or repeat the flag").
-CELL: OP={install,update,compile,lock,init} SRC=local PRIM={skill,instruction}
-      SCOPE=project TGT=claude+codex FORM={repeated,comma}
+CELL: OP={install,update,deps update,compile,lock,init,plugin init,pack}
+      SRC=local PRIM={skill,instruction} SCOPE=project TGT=claude+codex
+      FORM={repeated,comma} GATE={none, org policy allowing only claude}
 OWNER: core/target_detection.merge_repeated_target_option (the one place a
        repeated flag becomes the comma form's value, through parse_target_field)
 
 Each form runs in its own world built at the SAME path, so the two worlds are
-compared byte for byte with nothing masked. Policy is on (no ``--no-policy``).
+compared byte for byte; only per-world identity and wall-clock durations are left
+out (see ``_UNCOMPARED``, ``_NAMED_ONLY``, ``_DURATION``). Policy is on (no
+``--no-policy``), and the policy cell proves the merge happens before policy judges
+the target set.
 """
 
 from __future__ import annotations
@@ -46,6 +50,9 @@ _UNCOMPARED = (
     "home/.apm/verdicts",
     "home/.apm/verdict.key",
     "home/.cache/apm/last_version_check",
+    # Empty process locks a command takes even when it then refuses.
+    "home/.apm/.apm-lifecycle.lock",
+    "home/.apm-local/.apm-lifecycle.lock",
 )
 # Per-world identity: a random installation id, and receipts that bind the run's
 # mtimes and inodes. Their names (the receipt key) are compared, not their bytes.
@@ -68,10 +75,16 @@ def _evidence(result: CommandResult) -> str:
 class _World:
     """One project depending on one local package (a skill and an instruction)."""
 
-    def __init__(self, root: Path, apm_binary_path: Path, *, manifest: bool = True) -> None:
+    def __init__(
+        self, root: Path, apm_binary_path: Path, *, manifest: bool = True, policy: str = ""
+    ) -> None:
         self.root = root
         self.isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
         self.env = self.isolated.subprocess_env()
+        if policy:
+            source = self.isolated.work_root / "org-policy.yml"
+            source.write_text(policy, encoding="utf-8")
+            self.env["APM_POLICY_SOURCE"] = str(source)
         self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
         self.project = self.isolated.work_root / "proj"
         self.project.mkdir()
@@ -104,7 +117,8 @@ class _World:
 
 
 def _installed(world: _World) -> None:
-    world.ok("install", "-t", "claude,codex")
+    # One allowed target, so the setup also runs under the claude-only policy cell.
+    world.ok("install", "-t", "claude")
 
 
 def _installed_then_changed(world: _World) -> None:
@@ -116,13 +130,27 @@ def _nothing(world: _World) -> None:
     return None
 
 
-# (command, setup, needs apm.yml, short flag): every command family that takes --target.
+def _self_contained(world: _World) -> None:
+    """pack refuses local-path dependencies: a package with its own primitive only."""
+    (world.project / "apm.yml").write_text(
+        "name: proj\nversion: 1.0.0\nlicense: MIT\ntargets: [claude]\n", encoding="utf-8"
+    )
+    rules = world.project / ".apm" / "instructions"
+    rules.mkdir(parents=True)
+    (rules / "style.instructions.md").write_text(_RULE, encoding="utf-8")
+
+
+# (command, setup, needs apm.yml, short flag): every command family that takes --target,
+# the deprecated ``deps update`` and ``pack`` spellings included.
 _FAMILIES: dict[str, tuple[tuple[str, ...], Callable[[_World], None], bool, str]] = {
     "install": (("install",), _nothing, True, "-t"),
     "update": (("update", "--yes"), _installed_then_changed, True, "-t"),
+    "deps-update": (("deps", "update"), _installed_then_changed, True, "-t"),
     "compile": (("compile",), _installed, True, "-t"),
     "lock": (("lock",), _nothing, True, "-t"),
     "init": (("init", "--yes"), _nothing, False, "--target"),
+    "plugin-init": (("plugin", "init", "--yes"), _nothing, False, "--target"),
+    "pack": (("pack",), _self_contained, True, "-t"),
 }
 
 
@@ -137,14 +165,19 @@ def _flags(family: str, *values: str) -> tuple[str, ...]:
 
 
 def _run_form(
-    root: Path, apm_binary_path: Path, family: str, targets: tuple[str, ...]
+    root: Path,
+    apm_binary_path: Path,
+    family: str,
+    targets: tuple[str, ...],
+    *,
+    policy: str = "",
 ) -> tuple[CommandResult, dict[str, bytes], dict[str, bytes]]:
     """Build the family's world at *root*, run it with *targets*; return the
     result and the world's bytes before and after."""
     command, setup, manifest, _short = _FAMILIES[family]
     if root.exists():
         shutil.rmtree(root)
-    world = _World(root, apm_binary_path, manifest=manifest)
+    world = _World(root, apm_binary_path, manifest=manifest, policy=policy)
     setup(world)
     before = world.tree()
     result = world.apm(*command, *targets)
@@ -168,7 +201,7 @@ def test_a_repeated_target_flag_writes_and_prints_what_the_comma_form_does(
     assert repeated_after == comma_after
     # Both targets took effect: the last flag did not win (#7405).
     project = root / "work" / "proj"
-    if family == "init":
+    if family in ("init", "plugin-init"):
         manifest = (project / "apm.yml").read_text(encoding="utf-8")
         assert "claude" in manifest and "codex" in manifest, manifest
     if family == "install":
@@ -176,7 +209,8 @@ def test_a_repeated_target_flag_writes_and_prints_what_the_comma_form_does(
         assert (project / ".agents/skills/kit/SKILL.md").is_file()
     if family == "compile":
         assert (project / "CLAUDE.md").is_file() and (project / "AGENTS.md").is_file()
-    assert "Targets: claude, codex" in repeated.stdout or family in ("init", "lock")
+    if family in ("install", "update", "deps-update", "compile"):
+        assert "Targets: claude, codex" in repeated.stdout, _evidence(repeated)
 
 
 @pytest.mark.parametrize("family", sorted(_FAMILIES))
@@ -214,3 +248,39 @@ def test_a_repeated_deprecated_alias_warns_once(tmp_path: Path, apm_binary_path:
     assert _shown(repeated.stderr) == _shown(comma.stderr), _evidence(repeated)
     assert _shown(repeated.stdout) == _shown(comma.stdout), _evidence(repeated)
     assert repeated_after == comma_after
+
+
+_CLAUDE_ONLY = (
+    'name: org\nversion: "1.0"\nenforcement: block\ncompilation:\n  target:\n    allow: [claude]\n'
+)
+
+
+# compile does not judge the org target policy (comma form included), so it has no leg.
+@pytest.mark.parametrize("family", ["install", "update"])
+def test_policy_judges_the_merged_repeated_target_set(
+    tmp_path: Path, apm_binary_path: Path, family: str
+) -> None:
+    """An org policy allowing only claude refuses ``-t claude -t codex`` exactly as it
+    refuses ``-t claude,codex``: the flags merge before policy judges the set."""
+    root = tmp_path / "world"
+    comma, comma_before, comma_after = _run_form(
+        root, apm_binary_path, family, _flags(family, "claude,codex"), policy=_CLAUDE_ONLY
+    )
+    repeated, repeated_before, repeated_after = _run_form(
+        root, apm_binary_path, family, _flags(family, "claude", "codex"), policy=_CLAUDE_ONLY
+    )
+
+    assert comma.returncode != 0, _evidence(comma)
+    assert repeated.returncode == comma.returncode, _evidence(repeated)
+    assert _shown(repeated.stdout) == _shown(comma.stdout), _evidence(repeated)
+    assert _shown(repeated.stderr) == _shown(comma.stderr), _evidence(repeated)
+    assert "codex" in _shown(repeated.stdout + repeated.stderr), _evidence(repeated)
+    assert "block" in repeated.stdout + repeated.stderr, _evidence(repeated)
+    assert repeated_after == comma_after
+    assert repeated_after == repeated_before and comma_after == comma_before
+
+    # Control: the same flag twice dedupes to the allowed set and runs.
+    same, _, _ = _run_form(
+        root, apm_binary_path, family, _flags(family, "claude", "claude"), policy=_CLAUDE_ONLY
+    )
+    assert same.returncode == 0, _evidence(same)

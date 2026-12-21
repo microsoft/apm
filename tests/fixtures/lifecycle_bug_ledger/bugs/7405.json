@@ -14,6 +14,7 @@
     "tests/integration/test_repeated_target_flag_lifecycle.py::test_a_repeated_target_flag_writes_and_prints_what_the_comma_form_does",
     "tests/integration/test_repeated_target_flag_lifecycle.py::test_all_with_another_repeated_target_is_refused_like_the_comma_form",
     "tests/integration/test_repeated_target_flag_lifecycle.py::test_a_repeated_deprecated_alias_warns_once",
+    "tests/integration/test_repeated_target_flag_lifecycle.py::test_policy_judges_the_merged_repeated_target_set",
     "tests/unit/core/test_target_detection.py::TestMergeRepeatedTargetOption::test_repeated_flags_merge_in_order",
     "tests/unit/core/test_target_detection.py::TestMergeRepeatedTargetOption::test_all_mixed_with_other_target_is_refused"
   ],
