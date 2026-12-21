@@ -134,10 +134,11 @@ def raise_if_managed_auth_failure(
     host = dep_ref.host or "dev.azure.com"
     stderr_text = result.stderr or ""
     if strict and getattr(failed_attempt, "scheme", None) == "ssh":
-        if is_ssh_repository_not_found(stderr_text):
+        # Exit 2: SSH worked but no branch matched, a validation miss as on main.
+        if result.returncode == 2 or is_ssh_repository_not_found(stderr_text):
             return
         git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
-        if is_ssh_key_failure_signal(stderr_text):
+        if is_ssh_key_failure_signal(stderr_text, strict=True):
             raise AuthenticationError(
                 f"SSH authentication failed for {host}",
                 diagnostic_context=(
@@ -147,7 +148,7 @@ def raise_if_managed_auth_failure(
             )
         # Any other strict SSH failure names its cause: no HTTPS step applies (#7307 B5).
         raise AuthenticationError(
-            ssh_connection_failure(host, stderr_text),
+            ssh_connection_failure(host, stderr_text, dep_ref.port),
             diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
         )
     outcome = classify_auth_outcome(
@@ -178,14 +179,13 @@ def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: st
     """The error an update preflight raises for an SSH auth failure on every host:
     the one converging key remedy for a key failure, else the one cause headline
     (#7307 B5, #7448)."""
-    del dep_ref
     git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}\n\n"
     unchanged = (
         "    No files were modified.\n    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
     )
-    if not is_ssh_key_failure_signal(stderr_text):
+    if not is_ssh_key_failure_signal(stderr_text, strict=True):
         return AuthenticationError(
-            ssh_connection_failure(host, stderr_text),
+            ssh_connection_failure(host, stderr_text, dep_ref.port),
             diagnostic_context=f"    No HTTPS request was made.\n\n{git_output}{unchanged}",
         )
     return AuthenticationError(

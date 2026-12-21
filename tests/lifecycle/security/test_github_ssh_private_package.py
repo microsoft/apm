@@ -19,7 +19,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world import World
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
@@ -30,12 +29,6 @@ _PROMPT = "---\ndescription: review\n---\n\nReview the change.\n"
 _POLICY = (
     "name: org\nversion: '1.0'\nenforcement: block\n"
     "dependencies:\n  deny:\n    - contoso/forbidden\n"
-)
-_REFUSED_BEFORE_SSH = KnownFailure(
-    "#7486",
-    "a GitHub package named on the command line under --ssh is refused at the API's "
-    "404/401 before any SSH attempt",
-    r"no SSH attempt",
 )
 
 
@@ -80,7 +73,6 @@ def _serve_private_over_ssh(world: World) -> Path:
 
 
 @pytest.mark.parametrize("status", [404, 401])
-@_REFUSED_BEFORE_SSH.mark()
 def test_private_github_package_under_ssh_names_only_the_ssh_remedy(
     lifecycle_world: World, status: int
 ) -> None:

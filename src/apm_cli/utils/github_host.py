@@ -801,18 +801,20 @@ _SSH_KEY_FAILURE_SIGNALS = (
     "incorrect passphrase supplied",
     "bad passphrase",
     "read_passphrase",
-    # "(publickey)" or a method list such as "(publickey,password)".
-    "permission denied (publickey",
+    "permission denied (publickey)",
     # OpenSSH BatchMode=yes output when all keys are skipped (e.g. an
     # encrypted key with no ssh-agent loaded).
     "no supported authentication methods remain",
     "no more authentication methods to try",
 )
+# A strict SSH plan also reads a method list such as "(publickey,password)" as a key
+# failure (#7448); with fallback allowed the message stays as it was.
+_STRICT_SSH_KEY_FAILURE_SIGNALS = ("permission denied (publickey,",)
 
 # Other SSH failure causes, named in the failure message instead of the key remedy.
 _HOST_KEY_UNTRUSTED = (
     "the host key for {host} is not trusted; verify it and add it to "
-    "~/.ssh/known_hosts (for example with 'ssh-keyscan {host}', checked against "
+    "~/.ssh/known_hosts (for example with '{keyscan}', checked against "
     "the provider's published fingerprints)"
 )
 _SSH_FAILURE_CAUSES = (
@@ -826,10 +828,14 @@ _SSH_FAILURE_CAUSES = (
 )
 
 
-def is_ssh_key_failure_signal(text: str | None) -> bool:
-    """Whether SSH *text* reports a key failure (passphrase or public key refused)."""
+def is_ssh_key_failure_signal(text: str | None, *, strict: bool = False) -> bool:
+    """Whether SSH *text* reports a key failure (passphrase or public key refused).
+
+    *strict*: the plan was SSH only, so a method-list refusal counts too.
+    """
     lowered = (text or "").lower()
-    return any(marker in lowered for marker in _SSH_KEY_FAILURE_SIGNALS)
+    markers = _SSH_KEY_FAILURE_SIGNALS + (_STRICT_SSH_KEY_FAILURE_SIGNALS if strict else ())
+    return any(marker in lowered for marker in markers)
 
 
 def is_ssh_repository_not_found(text: str | None) -> bool:
@@ -854,18 +860,25 @@ def ssh_host_for(host: str | None) -> str:
     return host or ""
 
 
-def ssh_failure_cause(text: str | None, ssh_host: str) -> str:
-    """The cause (and step) an SSH failure *text* names when it is not a key failure."""
+def ssh_failure_cause(text: str | None, ssh_host: str, port: int | None = None) -> str:
+    """The cause (and step) an SSH failure *text* names when it is not a key failure.
+
+    *port*: the SSH port attempted; known_hosts keys a nondefault one as ``[host]:port``.
+    """
     lowered = (text or "").lower()
+    keyscan = (
+        f"ssh-keyscan -p {port} {ssh_host}" if port and port != 22 else f"ssh-keyscan {ssh_host}"
+    )
     for marker, cause in _SSH_FAILURE_CAUSES:
         if marker in lowered:
-            return cause.format(host=ssh_host)
+            return cause.format(host=ssh_host, keyscan=keyscan)
     return "the SSH connection failed"
 
 
-def ssh_connection_failure(host: str, text: str | None) -> str:
+def ssh_connection_failure(host: str, text: str | None, port: int | None = None) -> str:
     """The one headline of an SSH failure that is not a key failure (#7307 B5)."""
-    return f"SSH connection for {host} failed: {ssh_failure_cause(text, ssh_host_for(host))}"
+    cause = ssh_failure_cause(text, ssh_host_for(host), port)
+    return f"SSH connection for {host} failed: {cause}"
 
 
 def is_ado_auth_failure_signal(text: str | BaseException | None) -> bool:

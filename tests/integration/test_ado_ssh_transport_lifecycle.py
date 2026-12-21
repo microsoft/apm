@@ -25,6 +25,7 @@ import re
 import shlex
 import shutil
 import socketserver
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -321,6 +322,7 @@ class _FailureWorld:
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "k", base_env=dict(os.environ))
         environment = self.isolated.subprocess_env()
         repository, _ = _seed_ado_repo(self.isolated, environment)
+        self.origin = repository.origin
         git = shutil.which("git")
         assert git is not None
         self.ssh_log = self.isolated.root / "ssh.jsonl"
@@ -740,9 +742,7 @@ def test_strict_ssh_key_failure_on_github_and_gitlab_names_only_the_ssh_remedy(
     output = converged.stdout + converged.stderr
     assert converged.returncode == 0, output
     assert w.ssh_targets() == {f"git@{host}"}, output
-    if not (host == "gitlab.com" and declared == "update"):
-        # A GitLab shorthand's --update preflight still probes HTTPS: #7454 moves it.
-        assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()
+    assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()
 
 
 _ADO_SERVER = "ado.corp.test"
@@ -894,9 +894,7 @@ def test_strict_ssh_failure_of_any_cause_on_other_hosts_names_it_and_converges(
     assert "SSH authentication failed" not in output, output
     for step in ("ssh-add", *_HTTPS_CREDENTIAL_STEPS, "No token available", "gh auth login"):
         assert step not in output, (step, output)
-    if not (host in ("gitlab.com", _ADO_SERVER) and declared == "update"):
-        # A GitLab or ADO Server shorthand's --update preflight still probes HTTPS: #7454.
-        assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()
+    assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()
 
     converged = w.run(argv, project, {**w.serving, **extra}, f"{host}-{cause}-{declared}-ok")
 
@@ -957,3 +955,161 @@ def test_strict_ssh_repository_not_found_on_other_hosts_keeps_the_not_found_path
     assert result.returncode == 1, output
     assert "SSH connection for" not in output, output
     assert "ssh-add" not in output, output
+
+
+def test_fallback_plan_method_list_refusal_keeps_mains_message(
+    failure_world: _FailureWorld,
+) -> None:
+    """Control (record v3: with fallback allowed, behaviour stays as it is): a GitLab
+    shorthand with --allow-protocol-fallback tries HTTPS, then SSH, which refuses the
+    key with a method list. The message stays main's: no SSH remedy, no cause headline."""
+    w = failure_world
+    env = _failing_env(
+        w, "gitlab-method-list", "git@gitlab.com: Permission denied (publickey,password)."
+    )
+    project = _project(w.isolated, "gitlab-fallback-method-list", ["gitlab.com/acme/tools"])
+
+    result = w.run(("install", "--allow-protocol-fallback"), project, env, "fallback-method-list")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert w.ssh_targets() == {"git@gitlab.com"}, output
+    assert any(t.rsplit(":", 1)[0] == "gitlab.com" for t in _proxy_targets()), _proxy_targets()
+    assert (
+        "Failed to clone repository acme/tools using all available methods. For private "
+        "repositories on gitlab.com, configure SSH keys or a git credential helper."
+    ) in result.stderr, output
+    assert "ssh-add" not in output, output
+    assert "SSH connection for" not in output, output
+    assert "no https request was made" not in output.lower(), output
+
+
+_KNOWN_HOSTS_SSH = """import json, shlex, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+if '-G' in args:
+    sys.exit(0)
+port = args[args.index('-p') + 1] if '-p' in args else '22'
+target, remote_cmd = args[-2], args[-1]
+host = target.split('@')[-1]
+with Path(LOG).open('a', encoding='utf-8') as stream:
+    stream.write(json.dumps({'target': target, 'cmd': remote_cmd, 'port': port}) + '\\n')
+key = host if port == '22' else f'[{host}]:{port}'
+known = Path(HOME) / '.ssh' / 'known_hosts'
+lines = known.read_text(encoding='ascii').splitlines() if known.exists() else []
+if not any(line.split(' ', 1)[0] == key for line in lines):
+    sys.stderr.write('Host key verification failed.\\n')
+    sys.exit(255)
+rc = subprocess.run([GIT, 'upload-pack', ORIGIN]).returncode
+sys.exit(rc)
+"""
+# OpenSSH's ssh-keyscan prints a nondefault port as "[host]:port" (the known_hosts key).
+_KEYSCAN = """#!/bin/sh
+port=22
+if [ "$1" = "-p" ]; then port="$2"; shift 2; fi
+if [ "$port" = "22" ]; then key="$1"; else key="[$1]:$port"; fi
+echo "$key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLifecycleHostKeyForKnownHostsOnly0000"
+"""
+
+
+@pytest.mark.parametrize("declared", ["argument", "manifest"], ids=["validation", "download"])
+def test_strict_ssh_host_key_on_nondefault_port_prints_keyscan_with_port_and_converges(
+    failure_world: _FailureWorld, declared: str
+) -> None:
+    """A strict ssh://git@gitlab.com:2222 dependency whose host key is unknown prints
+    'ssh-keyscan -p 2222 gitlab.com' (known_hosts keys that endpoint as
+    [gitlab.com]:2222). Running the printed command verbatim and appending its
+    output to known_hosts lets the same install converge over SSH on port 2222."""
+    w = failure_world
+    home = Path(w.refusing["HOME"])
+    git = shutil.which("git")
+    assert git is not None
+    log = w.isolated.root / f"ssh_port_{declared}.jsonl"
+    helper = w.isolated.root / f"ssh_port_{declared}.py"
+    origin = w.origin
+    helper.write_text(
+        f"LOG = {str(log)!r}\nHOME = {str(home)!r}\nGIT = {git!r}\nORIGIN = {str(origin)!r}\n"
+        + _KNOWN_HOSTS_SSH,
+        encoding="ascii",
+    )
+    bin_dir = w.isolated.root / "keyscan-bin"
+    bin_dir.mkdir(exist_ok=True)
+    keyscan = bin_dir / "ssh-keyscan"
+    keyscan.write_text(_KEYSCAN, encoding="ascii")
+    keyscan.chmod(0o755)
+    env = {
+        **w.refusing,
+        "GIT_SSH_COMMAND": _ssh_command(helper),
+        "PATH": f"{bin_dir}{os.pathsep}{w.refusing['PATH']}",
+    }
+    spec = "ssh://git@gitlab.com:2222/acme/tools.git"
+    project = _project(
+        w.isolated, f"port-hk-{declared}", [spec] if declared == "manifest" else None
+    )
+    argv = ("install",) if declared == "manifest" else ("install", spec)
+
+    refused = w.run(argv, project, env, f"port-hk-{declared}")
+
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert (
+        "SSH connection for gitlab.com failed: the host key for gitlab.com is not trusted; "
+        "verify it and add it to ~/.ssh/known_hosts (for example with 'ssh-keyscan -p 2222 "
+        "gitlab.com', checked against the provider's published fingerprints)"
+    ) in output, output
+    assert "ssh-add" not in output, output
+    printed = re.findall(r"'(ssh-keyscan [^']+)'", output)
+    assert printed == ["ssh-keyscan -p 2222 gitlab.com"] * len(printed) and printed, output
+    scanned = subprocess.run(
+        shlex.split(printed[0]), env=env, capture_output=True, text=True, check=True
+    )
+    known = home / ".ssh" / "known_hosts"
+    known.parent.mkdir(parents=True, exist_ok=True)
+    with known.open("a", encoding="ascii") as stream:
+        stream.write(scanned.stdout)
+
+    converged = w.run(argv, project, env, f"port-hk-{declared}-ok")
+
+    output = converged.stdout + converged.stderr
+    assert converged.returncode == 0, output
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert {(e["target"], e["port"]) for e in events} == {("git@gitlab.com", "2222")}, events
+    assert not any(t.rsplit(":", 1)[0] == "gitlab.com" for t in _proxy_targets()), _proxy_targets()
+
+
+def test_strict_ssh_empty_repository_is_a_validation_miss_as_on_main(
+    failure_world: _FailureWorld, tmp_path: Path
+) -> None:
+    """--ssh on an empty GitHub repository: SSH works but ls-remote --exit-code finds
+    no branch (exit 2). That is a validation miss as on main, never an SSH connection
+    failure, and the other command-line package is still validated and installed."""
+    w = failure_world
+    git = shutil.which("git")
+    assert git is not None
+    empty = tmp_path / "empty.git"
+    subprocess.run([git, "init", "-q", "--bare", str(empty)], check=True)
+    helper = w.isolated.root / "ssh_empty.py"
+    helper.write_text(
+        "import subprocess, sys\n"
+        "args = sys.argv[1:]\n"
+        "if '-G' in args:\n    sys.exit(0)\n"
+        f"origin = {str(empty)!r} if 'empty' in args[-1] else {str(w.origin)!r}\n"
+        f"sys.exit(subprocess.run([{git!r}, 'upload-pack', origin]).returncode)\n",
+        encoding="ascii",
+    )
+    env = {**w.refusing, "GIT_SSH_COMMAND": _ssh_command(helper)}
+    project = _project(w.isolated, "empty-repo")
+
+    result = w.run(
+        ("install", "--ssh", "github.com/acme/empty", "github.com/acme/tools"),
+        project,
+        env,
+        "empty-repo",
+    )
+
+    output = result.stdout + result.stderr
+    assert "SSH connection for" not in output, output
+    assert "no https request was made" not in output.lower(), output
+    assert "acme/empty" in result.stderr, output
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["repo_url"] for row in locked] == ["acme/tools"], locked

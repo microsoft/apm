@@ -929,13 +929,15 @@ def _git_failure_text(error: Exception) -> str:
     return " ".join(part.strip() for part in parts if part and part.strip())
 
 
-def _is_ssh_key_auth_failure(error_text: str, last_attempt_scheme: str | None) -> bool:
+def _is_ssh_key_auth_failure(
+    error_text: str, last_attempt_scheme: str | None, *, strict: bool = False
+) -> bool:
     """Return True for passphrase or public-key errors from an SSH attempt."""
     from ..utils.github_host import is_ssh_key_failure_signal
 
     if (last_attempt_scheme or "").lower() != "ssh":
         return False
-    return is_ssh_key_failure_signal(error_text)
+    return is_ssh_key_failure_signal(error_text, strict=strict)
 
 
 def _ssh_key_auth_diagnostic(
@@ -944,10 +946,15 @@ def _ssh_key_auth_diagnostic(
     *,
     own_line: bool = False,
 ) -> str:
-    """Build an SSH key diagnostic, or an empty string when unrelated."""
+    """Build an SSH key diagnostic, or an empty string when unrelated.
+
+    *own_line*: the plan was SSH only (strict); the remedy leads its own line.
+    """
     if last_error is None:
         return ""
-    if not _is_ssh_key_auth_failure(_git_failure_text(last_error), last_attempt_scheme):
+    if not _is_ssh_key_auth_failure(
+        _git_failure_text(last_error), last_attempt_scheme, strict=own_line
+    ):
         return ""
     from ..core.remediation import SSH_KEY_REMEDY
 
@@ -1046,7 +1053,9 @@ def build_clone_failure_message(
         and not is_ssh_repository_not_found(_git_failure_text(last_error))
     ):
         headline = ssh_connection_failure(
-            dep_host or default_host_fn(), _git_failure_text(last_error)
+            dep_host or default_host_fn(),
+            _git_failure_text(last_error),
+            dep_ref.port if dep_ref is not None else None,
         )
         ssh_remedy = f"\n    {headline}; no HTTPS request was made."
     effective_scheme = last_attempt_scheme
