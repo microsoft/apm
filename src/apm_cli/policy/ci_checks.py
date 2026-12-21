@@ -972,11 +972,9 @@ def _claim_place(
             return ("path", file_path.as_posix())
         root = file_path.parents[len(parts) - 1]
     if root not in roots:
-        try:
-            found = root.stat()
-            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
-        except OSError:
-            roots[root] = root.as_posix()
+        from apm_cli.utils.path_security import physical_identity
+
+        roots[root] = physical_identity(root)
     return (roots[root], "/".join(parts))
 
 

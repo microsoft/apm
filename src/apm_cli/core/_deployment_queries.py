@@ -61,27 +61,53 @@ class CallRoots:
         return self._resolved[key]
 
 
-def _rebased_target(
+def _matched(
     candidate: Path,
     checked: Sequence[tuple[Any, Path]],
     resolve_root: Callable[[Path], Path],
-) -> Any | None:
-    """Retry *checked* (target, root) pairs with resolved HOME spelled as configured HOME.
+) -> tuple[Any, Path, Path] | None:
+    """``(target, root, resolved root)`` of the first *checked* root holding *candidate*.
 
-    Called only after every normal root check missed, so a call without a
-    symlinked HOME does no extra work. The rebase is ``logical_home_path``'s
-    rule, and each rebased root is resolved through *resolve_root*, once per
-    ledger call (#7488).
+    Only after every root missed is each retried with resolved HOME spelled as
+    configured HOME (``logical_home_path``), so a call without a symlinked HOME
+    does no extra work. Every root, rebased ones included, is resolved through
+    *resolve_root*: once per ledger call (#7488).
     """
     from apm_cli.utils.path_security import logical_home_path
 
     for target, root in checked:
+        resolved = resolve_root(root)
+        if resolved_relative_within(candidate, resolved) is not None:
+            return target, root, resolved
+    for target, root in checked:
         logical_root = logical_home_path(root)
         if logical_root is None:
             continue
-        if resolved_relative_within(candidate, resolve_root(logical_root)) is not None:
-            return target
+        resolved = resolve_root(logical_root)
+        if resolved_relative_within(candidate, resolved) is not None:
+            return target, logical_root, resolved
     return None
+
+
+def _encode_match(ledger: Any, candidate: Path, match: tuple[Any, Path, Path], roots: Any) -> Any:
+    """Encode *candidate*, found under *match*'s root.
+
+    A candidate reached through a link the encoder cannot spell (a resolved
+    HOME spelled ``/private/var`` beside a configured ``/var``) is spelled under
+    the matched root instead, when that root and its resolution are one
+    physical folder: the identity ``ci_checks._claim_place`` judges claims by.
+    """
+    from apm_cli.utils.path_security import physical_identity
+
+    target, root, resolved = match
+    try:
+        return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
+    except RuntimeError:
+        relative = resolved_relative_within(candidate, resolved)
+        if relative is None or physical_identity(root) != physical_identity(resolved):
+            raise
+        spelled = Path(os.path.abspath(root)) / relative
+        return ledger._encode(spelled, target, Path(os.path.abspath(ledger.root)))
 
 
 def _skills_checked(ledger: Any, targets: Sequence[Any]) -> list[tuple[Any, Path]]:
@@ -116,13 +142,8 @@ def skills_locator(
     resolve_root = roots or locator_path
     if candidate is None:
         candidate = locator_path(path)
-    checked = _skills_checked(ledger, targets)
-    for target, skills_root in checked:
-        if resolved_relative_within(candidate, resolve_root(skills_root)) is not None:
-            return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
-    if (target := _rebased_target(candidate, checked, resolve_root)) is not None:
-        return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
-    return None
+    match = _matched(candidate, _skills_checked(ledger, targets), resolve_root)
+    return None if match is None else _encode_match(ledger, candidate, match, roots)
 
 
 def write_locator(
@@ -144,10 +165,5 @@ def write_locator(
     locator = skills_locator(ledger, path, targets, roots, candidate)
     if locator is not None:
         return locator
-    checked = _write_checked(ledger, targets)
-    for target, root in checked:
-        if resolved_relative_within(candidate, resolve_root(root)) is not None:
-            return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
-    if (target := _rebased_target(candidate, checked, resolve_root)) is not None:
-        return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
-    return None
+    match = _matched(candidate, _write_checked(ledger, targets), resolve_root)
+    return None if match is None else _encode_match(ledger, candidate, match, roots)

@@ -866,6 +866,19 @@ def _home_spellings() -> tuple[str, str]:
     return home, real
 
 
+def physical_identity(path: Path) -> object:
+    """``(st_dev, st_ino)`` of *path*, links followed: one folder however it is spelled.
+
+    Its POSIX spelling when it cannot be read or the filesystem reports no
+    inode numbers. The one identity a claim's root is judged by (#7480, #7488).
+    """
+    try:
+        found = os.stat(path)
+    except OSError:
+        return Path(path).as_posix()
+    return (found.st_dev, found.st_ino) if found.st_ino else Path(path).as_posix()
+
+
 def logical_home_path(path: Path, *, allow_home: bool = False) -> Path | None:
     """*path* rebased from resolved ``HOME`` to configured ``HOME``, or ``None``.
 

@@ -1852,3 +1852,55 @@ def test_user_scope_copilot_skill_receipt_keeps_its_target_at_claude_config_dir_
     assert (frozen.stdout + frozen.stderr).isascii(), frozen.stdout + frozen.stderr
     audited = world.apm("audit", "--ci", "--no-fail-fast", cwd=sym_home / ".apm")
     assert (audited.stdout + audited.stderr).isascii(), audited.stdout + audited.stderr
+
+
+def test_frozen_refuses_an_edited_skill_under_a_linked_claude_root_at_a_symlinked_home(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7488 with #7514: HOME reached through a symlink (macOS /var -> /private/var) and a
+    dotfiles-linked ~/.claude. An edited deployed skill makes --frozen list that file with
+    the tip, never a raw encoder error; the tip, run verbatim, converges."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    real_home = world.isolated.home
+    package = world.isolated.package_root / "pl"
+    _skill_package(package)
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    real_str, sym_str = str(real_home), str(sym_home)
+    for key, value in list(world.env.items()):
+        if isinstance(value, str) and value.startswith(real_str):
+            world.env[key] = sym_str + value[len(real_str) :]
+    world.env.update(HOME=sym_str, USERPROFILE=sym_str)
+    dotfiles = tmp_path / "dotfiles-claude"
+    dotfiles.mkdir()
+    os.symlink(dotfiles, real_home / ".claude", target_is_directory=True)
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
+    world.apm("config", "set", "policy-source", str(policy), cwd=sym_home)
+    installed = world.apm("install", "-g", str(package), cwd=sym_home)
+    assert "enforcement=block" in installed.stdout + installed.stderr  # policy ON, applied
+    skill = dotfiles / "skills" / "pl" / "SKILL.md"
+    deployed = skill.read_bytes()
+    skill.write_bytes(deployed + b"\nMy own note.\n")
+    before = _home_state(dotfiles)
+
+    refused = world.apm("install", "-g", "--frozen", cwd=sym_home, expect=1)
+
+    text = " ".join((refused.stdout + refused.stderr).split())
+    assert "Cannot encode deployment path" not in text, text
+    assert "- .claude/skills/pl/SKILL.md: expected" in text, text
+    tip = (
+        "Tip: nothing was deployed. Move the edited files aside, then run 'apm install -g' to "
+        "restore the locked content."
+    )
+    assert tip in text, text
+    assert _home_state(dotfiles) == before, "the refused --frozen wrote"
+    # The tip, verbatim: move the edited file aside, then run 'apm install -g'.
+    skill.rename(tmp_path / "SKILL.md.mine")
+    world.apm("install", "-g", cwd=sym_home)
+    assert skill.read_bytes() == deployed
+    world.apm("install", "-g", "--frozen", cwd=sym_home)
+    world.apm("audit", "--ci", "--no-fail-fast", cwd=sym_home / ".apm")
