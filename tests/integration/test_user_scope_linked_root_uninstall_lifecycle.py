@@ -695,6 +695,25 @@ def _shared_root_in_package(tmp_path: Path, apm_binary_path: Path, package: bool
     return world, home, root, real
 
 
+def _follow_printed_steps(real: Path, said: str) -> tuple[set[str], str]:
+    """Run the refusal's file and entry steps as printed; return the named files (relative)
+    and the variables it says to point elsewhere (a configuration step left to the user)."""
+    output = " ".join(said.split())
+    found = _ROOT_PLACED.search(output)
+    assert found, output
+    _pkg, _link, files, folders, _changed, sidecar, removals, variables = found.groups()
+    named = {Path(name).relative_to(real).as_posix() for name in files.split(", ")}
+    for name in named:
+        (real / name).unlink()
+    for name in folders.split(", ") if folders else ():
+        Path(name).rmdir()
+    if sidecar:
+        _drop_recorded(Path(sidecar), "scripts")
+    for config, places in _REMOVE.findall(removals):
+        _drop_handlers(Path(config), places)
+    return named, variables
+
+
 @pytest.mark.parametrize("package", [False, True], ids=["plain-shared-root", "package-root"])
 def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles_writes(
     tmp_path: Path, apm_binary_path: Path, package: bool
@@ -729,24 +748,15 @@ def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles
         output = " ".join(said.split())
         found = _ROOT_PLACED.search(output)
         assert found, output
-        _pkg, link, files, folders, _changed, sidecar, removals, variables = found.groups()
-        assert Path(link) == root, link
-        named = {Path(name).relative_to(real).as_posix() for name in files.split(", ")}
-        assert named <= removed, sorted(named - removed)  # never more than the real uninstall
-        assert not named & set(others), sorted(named & set(others))
-        assert not named & {"apm-hooks.json", "settings.json"}, named  # entries only (v6)
-        assert sidecar == str(real / "apm-hooks.json"), output
+        assert Path(found.group(2)) == root, output
+        assert found.group(6) == str(real / "apm-hooks.json"), output  # entries only (v6)
         stays = [line for line in said.splitlines() if _SKILLS_STAY.search(line)]
         assert len(stays) == 1 and str(real / "skills") in stays[0], said
+        named, variables = _follow_printed_steps(real, said)
+        assert named <= removed, sorted(named - removed)  # never more than the real uninstall
+        assert not named & set(others), sorted(named & set(others))
+        assert not named & {"apm-hooks.json", "settings.json"}, named
         assert set(variables.split(" and ")) == {"CLAUDE_CONFIG_DIR", "COPILOT_HOME"}, variables
-        for name in named:
-            (real / name).unlink()
-        for name in folders.split(", ") if folders else ():
-            Path(name).rmdir()
-        _drop_recorded(real / "apm-hooks.json", "scripts")
-        for config, places in _REMOVE.findall(removals):
-            _drop_handlers(Path(config), places)
-        (real / "apm.yml").unlink()  # the package moves away: "a regular folder" again
 
     left = tree_digest(real)
     assert {name: left.get(name) for name in others} == others, "the other bundle changed"
@@ -756,14 +766,45 @@ def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles
     frozen = world.apm("install", "-g", "--frozen", expect=None)
     said = frozen.stdout + frozen.stderr
     if package:
-        # The lock still records 'scripts' (no command converges there yet, #7366): frozen
-        # refuses honestly, and never over 'other'.
+        # QL ruling (#7372, v6 (c) split): the lock still records 'scripts' and no command
+        # converges there yet (#7366), so frozen refuses with APM's own message, naming
+        # nothing of 'other'. Its printed remedy is the strict known failure below.
         assert frozen.returncode == 1 and "[x] --frozen:" in said, said
         assert "Traceback" not in said and "is not in the subpath" not in said, said
-        assert "other" not in said.replace(str(tmp_path), ""), said
+        assert not any(name in said for name in others), said
     else:
         assert frozen.returncode == 0, said
     assert _snapshot(home, real) == state, "a frozen install after the steps changed bytes"
     again = world.apm("uninstall", "-g", "scripts", expect=1)
-    assert "scripts is not installed" in again.stdout + again.stderr
+    # A no-op: the same refusal inside the package, "not installed" once it is gone.
+    expected = "No APM writes were made." if package else "scripts is not installed"
+    assert expected in again.stdout + again.stderr, again.stdout + again.stderr
     assert _snapshot(home, real) == state
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#7366: no command converges a lock that still records a bundle refused in a "
+    "package root; frozen's printed remedy cannot settle it (QL ruling on #7372)",
+)
+def test_a_shared_package_roots_frozen_remedy_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The frozen refusal after the printed steps prints a remedy; run verbatim, it would
+    have to leave 'other' byte for byte and frozen at rc 0. Known to fail until #7366."""
+    world, _home, root, real = _shared_root_in_package(tmp_path, apm_binary_path, True)
+    others = {
+        name: data
+        for name, data in tree_digest(real).items()
+        if name.startswith(("hooks/other-hooks.json", "hooks/scripts/other/", "skills/"))
+    }
+    refused = world.apm("uninstall", "-g", "scripts", expect=1)
+    _follow_printed_steps(real, refused.stdout + refused.stderr)
+    frozen = world.apm("install", "-g", "--frozen", expect=None)
+    hint = re.search(r"run '(apm [^']+)'", frozen.stdout + frozen.stderr)
+    assert hint, frozen.stdout + frozen.stderr
+    world.apm(*hint.group(1).split()[1:], expect=None)
+    again = world.apm("install", "-g", "--frozen", expect=None)
+    assert {name: tree_digest(real).get(name) for name in others} == others
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert root.is_symlink()
