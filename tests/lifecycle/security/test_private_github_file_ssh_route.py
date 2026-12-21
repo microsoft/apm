@@ -17,16 +17,20 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world import World
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
-pytestmark = [pytest.mark.promise("P-LAW-outcome.transport_parity", "P-INV-I7")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-LAW-outcome.transport_parity", "P-INV-I7"),
+]
 
 _SLUG = "acme/private-kit"
 _PROMPT = "---\ndescription: review\n---\n\nReview the change.\n"
@@ -35,16 +39,11 @@ _POLICY = (
     "dependencies:\n  deny:\n    - contoso/forbidden\n"
 )
 _ROUTE = re.compile(r"ships: (apm install .+)$", re.MULTILINE)
-_REFUSED_BEFORE_SSH = KnownFailure(
-    "#7486",
-    "a GitHub package named on the command line under --ssh is refused at the API's "
-    "404/401 before any SSH attempt",
-    r"the printed route did not install over SSH",
-)
 
 
-def _serve_private_over_ssh(world: World) -> Path:
-    """Serve ``_SLUG`` over an ``ssh`` on PATH only; return the call log."""
+def _serve_private_over_ssh(world: World, *, https_too: bool = False) -> Path:
+    """Serve ``_SLUG`` over an ``ssh`` on PATH (and, *https_too*, over HTTPS); return
+    the call log."""
     repos = LocalGitRepositoryFactory(world.root / "private", env=world.env)
     repository = repos.create("private-kit")
     tree = repository.worktree
@@ -53,6 +52,8 @@ def _serve_private_over_ssh(world: World) -> Path:
         prompt.parent.mkdir(parents=True, exist_ok=True)
         prompt.write_text(_PROMPT, encoding="ascii")
     repos.commit(repository, message="private kit")
+    if https_too:
+        world.services.serve(_SLUG, repository.origin)
     shim = world.root / "ssh-shim"
     shim.mkdir()
     log = world.root / "ssh-calls.log"
@@ -83,7 +84,6 @@ def _serve_private_over_ssh(world: World) -> Path:
 
 
 @pytest.mark.parametrize("status", [404, 401])
-@_REFUSED_BEFORE_SSH.mark()
 def test_private_github_single_file_route_installs_over_ssh(
     lifecycle_world: World, status: int
 ) -> None:
@@ -108,4 +108,54 @@ def test_private_github_single_file_route_installs_over_ssh(
     calls = [line for line in log.read_text(encoding="ascii").splitlines() if line.strip()]
     assert hinted.returncode == 0 and calls, f"the printed route did not install over SSH: {output}"
     assert all("git@github.com" in call for call in calls), calls
+    assert _SLUG in (world.project / "apm.lock.yaml").read_text(encoding="utf-8"), output
+
+
+_TOKEN = "ghp_" + "LifecycleSyntheticToken".ljust(36, "0")
+
+
+@pytest.mark.parametrize("anonymous", [200, 404, 401], ids=["raw", "token-404", "token-401"])
+def test_ssh_flag_single_file_resolves_its_ref_over_ssh_then_fetches_at_that_commit(
+    lifecycle_world: World, anonymous: int
+) -> None:
+    """``--ssh`` with a GitHub single file (#7486, docs): the ref is resolved with one
+    SSH ``git ls-remote``, then the file is fetched over HTTPS at that commit from
+    raw.githubusercontent.com. When the anonymous requests are refused (404 or 401),
+    APM retries the contents API with the GitHub token, at the same commit."""
+    world = lifecycle_world
+    log = _serve_private_over_ssh(world, https_too=True)
+    origin = world.services.served_repository(_SLUG)
+    sha = subprocess.run(
+        ["git", "--git-dir", str(origin), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    if anonymous != 200:
+        world.env["GITHUB_APM_PAT"] = _TOKEN
+        world.services.script("raw.githubusercontent.com", f"/{_SLUG}/", 404)
+        world.services.script(
+            "api.github.com",
+            f"/repos/{_SLUG}/contents/",
+            anonymous,
+            when=lambda request: request.header("Authorization") is None,
+        )
+
+    result = driver.run(world, ["install", "--ssh", f"github.com/{_SLUG}/prompts/review.prompt.md"])
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    calls = [line for line in log.read_text(encoding="ascii").splitlines() if line.strip()]
+    assert len(calls) == 1 and "git@github.com" in calls[0], calls
+    assert "git-upload-pack" in calls[0], calls
+    egress = [e for e in world.services.egress_log() if e["method"] == "GET"]
+    raw = [e for e in egress if e["host"] == "raw.githubusercontent.com"]
+    assert raw and all(e["path"].startswith(f"/{_SLUG}/{sha}/") for e in raw), egress
+    contents = [e for e in egress if "/contents/" in e["path"]]
+    if anonymous == 200:
+        assert raw[-1]["status"] == 200 and contents == [], egress
+    else:
+        assert [e["status"] for e in contents] == [anonymous, 200], egress
+        assert all(f"ref={sha}" in e["query"] for e in contents), egress
+    assert _TOKEN not in output, output
     assert _SLUG in (world.project / "apm.lock.yaml").read_text(encoding="utf-8"), output

@@ -194,17 +194,24 @@ def _connects_to(host: str) -> bool:
             "dev.azure.com",
             "flag",
             "dev.azure.com/acmeorg/proj/tools",
-            None,
+            "git@ssh.dev.azure.com",
         ),
         (
             "dev.azure.com/acmeorg/proj/_git/tools/prompts/review.prompt.md",
             "dev.azure.com",
             "env",
             "dev.azure.com/acmeorg/proj/tools",
-            None,
+            "git@ssh.dev.azure.com",
+        ),
+        (
+            "ssh.dev.azure.com/acmeorg/proj/_git/tools/prompts/review.prompt.md",
+            "ssh.dev.azure.com",
+            "flag",
+            "ssh.dev.azure.com/acmeorg/proj/tools",
+            "git@ssh.dev.azure.com",
         ),
     ],
-    ids=["github-ssh-flag-ref", "github-env", "ado-ssh-flag", "ado-env"],
+    ids=["github-ssh-flag-ref", "github-env", "ado-ssh-flag", "ado-env", "ado-ssh-host"],
 )
 def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     world: _World,
@@ -212,7 +219,7 @@ def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     host: str,
     selector: str,
     repository: str,
-    ssh_target: str | None,
+    ssh_target: str,
 ) -> None:
     """Under an SSH preference a single-file dependency whose HTTPS file fetch fails
     is refused naming that fetch and the SSH route; nothing changes on disk. The
@@ -238,10 +245,6 @@ def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     assert not [name for name, value in _SECRETS.items() if value in output], output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
-    if ssh_target is None:
-        # The Azure DevOps route converges over SSH once #7430 routes ADO Services
-        # validation over SSH; it is exercised on the composed train.
-        return
     printed = _PRINTED_COMMAND.findall(refused.stderr)
     assert printed == [f"apm install --ssh {shlex.quote(repository)}"], output
     hinted = world.run(tuple(shlex.split(printed[0]))[1:], project, env, f"vfile-route-{host}")

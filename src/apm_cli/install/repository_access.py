@@ -44,9 +44,7 @@ def https_file_api_reason(dep_ref, protocol_pref=None, *, scope=None) -> str | N
     if not (getattr(dep_ref, "is_virtual", False) and dep_ref.is_virtual_file()):
         return None
     host = dep_ref.host or default_host()
-    name = host.lower()
-    ado_services = name == "dev.azure.com" or name.endswith(".visualstudio.com")
-    if dep_ref.is_artifactory() or not (ado_services or is_github_hostname(host)):
+    if dep_ref.is_artifactory() or not (is_ado_services(dep_ref) or is_github_hostname(host)):
         return None
     if _initial_scheme(dep_ref, protocol_pref or ProtocolPreference.NONE) != "ssh":
         return None
