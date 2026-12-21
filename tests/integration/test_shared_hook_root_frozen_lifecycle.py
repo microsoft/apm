@@ -78,16 +78,30 @@ def _frozen_twice_writes_nothing(world: ReplayWorld, home: Path) -> None:
         )
 
 
-@pytest.mark.parametrize("user_settings", [False, True], ids=["no-settings", "user-settings"])
+@pytest.mark.parametrize(
+    ("user_settings", "target_flag", "event"),
+    [
+        (False, None, "SessionStart"),
+        (True, None, "SessionStart"),
+        (False, "copilot", "SessionStart"),
+        (False, None, "PreToolUse"),
+    ],
+    ids=["no-settings", "user-settings", "target-flag", "pre-tool-use"],
+)
 def test_copilot_only_targets_on_a_shared_folder_frozen_writes_nothing(
-    tmp_path: Path, apm_binary_path: Path, user_settings: bool
+    tmp_path: Path,
+    apm_binary_path: Path,
+    user_settings: bool,
+    target_flag: str | None,
+    event: str,
 ) -> None:
     """World T: targets [copilot] on the shared folder. `install -g --frozen` keeps the
     Copilot hook record and every receipt (main: deletes apm-hooks.json and two receipts,
     "Disabled APM's hooks ... its harness is no longer in targets"); a normal install
     converges with the Copilot hooks still enabled."""
     world, home, shared = _shared_world(tmp_path, apm_binary_path, "copilot", user_settings)
-    installed = world.apm("install", "-g", str(_bundle(world, tmp_path)))
+    flag = ["--target", target_flag] if target_flag else []
+    installed = world.apm("install", "-g", *flag, str(_bundle(world, tmp_path, event)))
     assert "enforcement=block" in installed.stdout + installed.stderr
     hook_file = shared / f"hooks/{_NAME}-hooks.json"
     assert hook_file.is_file() and (shared / "apm-hooks.json").is_file()
@@ -100,6 +114,79 @@ def test_copilot_only_targets_on_a_shared_folder_frozen_writes_nothing(
     assert hook_file.is_file(), "the Copilot hooks were disabled"
     assert _NAME in (shared / "apm-hooks.json").read_text(encoding="utf-8")
     _frozen_twice_writes_nothing(world, home)
+
+
+_DROPPED = [("copilot", "settings.json"), ("claude", "hooks/hooked-pkg-guard.json")]
+
+
+def _narrowed(tmp_path: Path, apm_binary_path: Path, kept: str):
+    """Both harnesses on the shared folder with a hooked dependency, then one dropped."""
+    world, home, shared = _shared_world(tmp_path, apm_binary_path, "claude, copilot", False)
+    _hooked_dependency(tmp_path, home, "claude, copilot")
+    world.apm("install", "-g")
+    _hooked_dependency(tmp_path, home, kept)
+    return world, home, shared, world.apm("install", "-g")
+
+
+@pytest.mark.parametrize(
+    ("kept", "dropped_file"), _DROPPED, ids=["claude-dropped", "copilot-dropped"]
+)
+def test_a_harness_really_dropped_from_the_shared_folders_targets_still_loses_its_hooks(
+    tmp_path: Path, apm_binary_path: Path, kept: str, dropped_file: str
+) -> None:
+    """Negative control for world T: when a harness really leaves the targets, the next
+    install takes its hooks off the shared folder and leaves the kept harness's hooks,
+    as on main."""
+    _world, home, shared, narrowed = _narrowed(tmp_path, apm_binary_path, kept)
+    said = narrowed.stdout + narrowed.stderr
+    assert narrowed.returncode == 0 and said.isascii(), said
+    gone = shared / dropped_file
+    assert not gone.exists() or "echo guard" not in gone.read_text(encoding="utf-8"), said
+    kept_file = "settings.json" if kept == "claude" else "hooks/hooked-pkg-guard.json"
+    assert "echo guard" in (shared / kept_file).read_text(encoding="utf-8"), said
+    if kept == "copilot":
+        shown = f"~/{gone.relative_to(home).as_posix()}"
+        assert f"Disabled APM's hooks in {shown}: its harness is no longer in targets" in said
+
+
+@pytest.mark.parametrize(
+    "kept",
+    [
+        pytest.param(
+            "copilot",
+            id="claude-dropped",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="#7537: on the shared folder the first frozen after dropping claude "
+                "rewrites a deployment receipt (as on main)",
+            ),
+        ),
+        pytest.param("claude", id="copilot-dropped"),
+    ],
+)
+def test_frozen_right_after_narrowing_the_shared_folder_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path, kept: str
+) -> None:
+    """I2 after the narrowing install: `install -g --frozen` run directly writes 0 bytes."""
+    world, home, _shared, _narrowed_run = _narrowed(tmp_path, apm_binary_path, kept)
+    _frozen_twice_writes_nothing(world, home)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#7524: on a folder Claude and Copilot share, audit --ci re-checks the Copilot "
+    "bundle's hooks as Claude's and fails local-bundle-hooks while frozen passes (as on main)",
+)
+def test_audit_ci_agrees_with_frozen_on_a_copilot_only_shared_folder(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I3 for world T: `apm audit --ci` in the user workspace passes where frozen does."""
+    world, home, _shared = _shared_world(tmp_path, apm_binary_path, "copilot", False)
+    world.apm("install", "-g", "--target", "copilot", str(_bundle(world, tmp_path)))
+    _frozen_twice_writes_nothing(world, home)
+
+    audit = world.apm("audit", "--ci", cwd=home / ".apm", expect=None)
+    assert audit.returncode == 0, audit.stdout + audit.stderr
 
 
 def test_a_copilot_bundle_beside_the_users_claude_settings_is_not_a_claude_edit(
@@ -205,10 +292,9 @@ def test_the_copilot_hook_file_tip_converges(tmp_path: Path, apm_binary_path: Pa
         ("copilot", False, False, None, "SessionStart"),
         ("claude, copilot", True, False, "copilot", "SessionStart"),
         ("claude, copilot", True, True, None, "SessionStart"),
-        ("copilot", True, False, None, "PreToolUse"),
         ("claude, copilot", True, True, None, "PreToolUse"),
     ],
-    ids=["separate-folders", "no-user-settings", "no-target-flag", "pre-tool-use", "both-targets"],
+    ids=["separate-folders", "no-user-settings", "no-target-flag", "both-targets"],
 )
 def test_single_factor_controls_stay_clean_under_frozen(
     tmp_path: Path,
