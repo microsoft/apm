@@ -2,16 +2,20 @@
   "issue": 7477,
   "pr": 7488,
   "fixed_in": "Unreleased",
-  "summary": "With HOME reached through a symlink and ~/.claude or ~/.agents linked to a dotfiles folder, apm install -g of a local package with a skill failed with 'Cannot record unverified materialization' because following_user_links() registered only the lexical root while _logical_name() resolved parent and DeploymentLedger passed the resolved ledger.root. _root_spellings() now registers both lexical and resolved-parent spellings when parent is an existing directory.",
+  "summary": "With HOME reached through a symlink (macOS /var -> /private/var) and ~/.claude or ~/.agents linked to a dotfiles folder, apm install -g of a local package with a skill failed with 'Cannot record unverified materialization': the receipt lookup (core/_deployment_queries) compared a path spelled under the configured HOME with roots spelled under the resolved one, and the integrator's deploy-path check refused the same spelling. Both now retry a missed root with resolved HOME spelled as configured HOME (path_security.logical_home_path), through the batch's CallRoots; the skills lookup, rebase included, completes before any general root; and a claim found through such a link is spelled under its matched root when the two are one physical folder (path_security.physical_identity, shared with ci_checks._claim_place), so --frozen lists an edited skill with its tip instead of a raw encoder error.",
   "failure_modes": [
     "portability"
   ],
   "properties": [
     "outcome.status_matches_state"
   ],
-  "why_missed": "existing user-scope dotfiles-link lifecycle cells ran with a real (non-symlinked) HOME path, so the lexical root always matched the resolved ledger.root.",
+  "why_missed": "existing user-scope dotfiles-link lifecycle cells ran with a real (non-symlinked) HOME path, so every root and candidate shared one spelling and the resolved-HOME branch was never reached.",
   "regression_tests": [
-    "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link"
+    "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_copilot_skill_receipt_keeps_its_target_at_claude_config_dir_home",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_frozen_refuses_an_edited_skill_under_a_linked_claude_root_at_a_symlinked_home",
+    "tests/unit/core/test_deployment_queries_rebase.py::test_a_miss_batch_resolves_each_rebased_root_once",
+    "tests/unit/core/test_deployment_queries_rebase.py::test_a_skill_the_rebase_finds_is_never_claimed_by_a_general_root"
   ],
-  "negative_control": "mutation: restore tuple(os.path.abspath(root) for root in roots) in following_user_links() -> [claude-symhome-dotfiles] and [agents-symhome-dotfiles] fail with 'Cannot record unverified materialization', while [claude-realhome-dotfiles] and [claude-symhome-plain] keep passing."
+  "negative_control": "Live mutations on the fold: (1) disable the HOME rebase in _deployment_queries._matched -> test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link[claude-symhome-dotfiles] and [agents-symhome-dotfiles] fail with 'Cannot record unverified materialization', while [claude-realhome-dotfiles] and [claude-symhome-plain] keep passing. (2) Try the general roots before the skills lookup in write_locator -> test_a_skill_the_rebase_finds_is_never_claimed_by_a_general_root fails (assert 'claude' == 'copilot'). (3) Re-raise in _encode_match instead of spelling the claim under its matched root -> test_frozen_refuses_an_edited_skill_under_a_linked_claude_root_at_a_symlinked_home fails with 'Cannot encode deployment path ... outside the project'. At 75c663b1, test_a_miss_batch_resolves_each_rebased_root_once fails (assert 0 == 1: the rebased root bypassed CallRoots)."
 }

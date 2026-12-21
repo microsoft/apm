@@ -72,3 +72,36 @@ def test_a_miss_batch_resolves_each_rebased_root_once(
     rebased = str(sym_home / ".agents" / "skills")
     assert roots.resolved.count(rebased) == 1, roots.resolved
     assert len(roots.resolved) == len(set(roots.resolved)), roots.resolved
+
+
+def test_a_skill_the_rebase_finds_is_never_claimed_by_a_general_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7488 T1: the skills lookup, its HOME rebase included, completes before any general
+    root. Claude's general root (HOME at CLAUDE_CONFIG_DIR=$HOME) holds the Copilot skill
+    too (the candidate keeps the resolved HOME spelling, so HOME holds it); the skill
+    stays Copilot's."""
+    real_home = tmp_path / "real-home"
+    (real_home / "skills").mkdir(parents=True)
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    dotfiles = tmp_path / "dotfiles-agents"
+    (dotfiles / "skills" / "pl").mkdir(parents=True)
+    (real_home / ".agents").symlink_to(dotfiles, target_is_directory=True)
+    (dotfiles / "skills" / "pl" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    path = sym_home / ".agents" / "skills" / "pl" / "SKILL.md"
+    monkeypatch.setenv("HOME", str(sym_home))
+    resolved_home = real_home.resolve()
+    ledger = SimpleNamespace(
+        root=resolved_home, _encode=lambda _candidate, target, _root: target.name
+    )
+    claude = _target("claude", "")  # CLAUDE_CONFIG_DIR=$HOME: its root is HOME itself
+    claude.deploy_path = lambda root: Path(root)
+    targets = [claude, _target("copilot", ".agents")]
+
+    with following_user_links([sym_home / ".agents"]):
+        roots = _CountingRoots()
+        owner = write_locator(ledger, path, targets, roots, locator_path(path))
+
+    assert owner == "copilot"
+    assert path.read_text(encoding="utf-8") == "x\n"
