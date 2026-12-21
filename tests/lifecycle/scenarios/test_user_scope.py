@@ -17,9 +17,13 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
+from tests.lifecycle import driver, law_c
 from tests.lifecycle.scenarios._kit import (
     Scenario,
     assert_changes,
@@ -29,8 +33,9 @@ from tests.lifecycle.scenarios._kit import (
 from tests.lifecycle.scenarios._sources import SOURCES, from_source
 from tests.lifecycle.scenarios.test_network_offline import go_offline
 from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.builder import seed_home_harnesses_once
 from tests.lifecycle.world.packages import INERT_COMMAND
-from tests.lifecycle.world.services import REGISTRY_SERVER
+from tests.lifecycle.world.services import ORG, REGISTRY_SERVER
 
 pytestmark = [
     pytest.mark.e2e,
@@ -309,6 +314,121 @@ def test_a_converged_user_scope_install_works_offline(lifecycle_world) -> None:
     scenario.run("install", credit=[{**_USER, "NET": "offline", "DEPLOYED": "clean"}])
     scenario.assert_deployed()
     scenario.finish()
+
+
+# -- the home directory -----------------------------------------------------------------
+
+
+@contextmanager
+def _home(world, home: Path):
+    """Run as a user whose HOME (and every path the world keeps under it) is *home*."""
+    saved = dict(world.env)
+    old = str(world.home)
+    world.env.update(
+        {
+            key: str(home) + value[len(old) :]
+            for key, value in saved.items()
+            if value.startswith(old)
+        }
+    )
+    try:
+        yield
+    finally:
+        world.env.clear()
+        world.env.update(saved)
+
+
+def _said(result) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def test_a_user_lock_with_a_claude_plugin_installs_under_another_home(lifecycle_world) -> None:
+    """#7408: a user-scope lock holding a Claude native plugin, carried to a machine with
+    another HOME and APM_HOME (dotfiles), installs there with and without --frozen; on
+    the machine that wrote it the same lock still verifies byte for byte."""
+    world = lifecycle_world
+    scenario, name = from_source(world, "native-plugin", scope="user")
+    scenario.run(f"install {name}")
+    scenario.run(f"approve {name}")
+    scenario.run("install")
+    written = (world.apm_home / "apm.lock.yaml").read_bytes()
+    other = world.root / "elsewhere" / "home"
+    (other / ".apm").mkdir(parents=True)
+    seed_home_harnesses_once(other)
+    for carried in world.apm_home.iterdir():
+        if carried.is_file():
+            shutil.copy2(carried, other / ".apm" / carried.name)
+
+    with _home(world, other):
+        frozen = driver.run(world, ("install", "--frozen"), scope="user")
+        assert frozen.returncode == 0, _said(frozen)
+        assert (other / ".apm" / "apm.lock.yaml").read_bytes() == written, _said(frozen)
+        installed = driver.run(world, ("install",), scope="user")
+        assert installed.returncode == 0, _said(installed)
+    assert (other / ".agents/plugins" / name / ".claude-plugin/plugin.json").is_file()
+    settings = json.loads((other / ".claude/settings.json").read_text(encoding="utf-8"))
+    assert any(key.split("@")[0] == name for key in settings.get("enabledPlugins") or {}), settings
+
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+    again = driver.run(world, ("install", "--frozen"), scope="user")
+    assert again.returncode == 0, _said(again)
+    assert (world.apm_home / "apm.lock.yaml").read_bytes() == written
+    assert law_c.capture(roots) == before, _said(again)
+
+
+_LINKED = "p-linked"
+_LINKED_SKILL = f".agents/skills/{_LINKED}/SKILL.md"
+
+
+def _publish_linked(world) -> str:
+    """A package whose skill links to a document outside its skill folder (#7410)."""
+    source = world.root / _LINKED
+    skill = source / ".apm" / "skills" / _LINKED / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(
+        f"---\nname: {_LINKED}\ndescription: Links out.\n---\n\n"
+        "Read [the guide](../../../docs/guide.md) first.\n",
+        encoding="ascii",
+    )
+    (source / "docs").mkdir()
+    (source / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
+    (source / "apm.yml").write_text(f"name: {_LINKED}\nversion: 1.0.0\n", encoding="ascii")
+    world.services.publish(f"{ORG}/{_LINKED}", source)
+    return f"{ORG}/{_LINKED}#v1.0.0"
+
+
+def _user_state(world) -> dict[str, bytes]:
+    return {rel: (world.home / rel).read_bytes() for rel in (".apm/apm.lock.yaml", _LINKED_SKILL)}
+
+
+@pytest.mark.parametrize("first", ("linked-home", "real-home"))
+def test_a_home_reached_through_a_link_writes_the_same_bytes(lifecycle_world, first) -> None:
+    """#7410: the same user-scope install writes the same lockfile and deployed skill
+    whether HOME is the real directory or a symbolic link to it; a rerun through the
+    other path changes no byte, and --frozen passes through either."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    spec = _publish_linked(world)
+    alias = world.root / "home-link"
+    alias.symlink_to(world.home, target_is_directory=True)
+    paths = {"linked-home": alias, "real-home": world.home}
+    other = "real-home" if first == "linked-home" else "linked-home"
+
+    with _home(world, paths[first]):
+        installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
+    assert installed.returncode == 0, _said(installed)
+    deployed = (world.home / _LINKED_SKILL).read_text(encoding="ascii")
+    assert "](../../../.apm/apm_modules/" in deployed, deployed
+    before = _user_state(world)
+
+    with _home(world, paths[other]):
+        rerun = driver.run(world, ("install",), scope="user")
+        frozen = driver.run(world, ("install", "--frozen"), scope="user")
+
+    assert rerun.returncode == 0, _said(rerun)
+    assert frozen.returncode == 0, _said(frozen)
+    assert _user_state(world) == before, _said(rerun)
 
 
 # -- deployed states -------------------------------------------------------------------
