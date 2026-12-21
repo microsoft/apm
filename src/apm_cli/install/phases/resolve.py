@@ -228,10 +228,11 @@ def _ensure_modules_dir(ctx: InstallContext) -> None:
     # 2. apm_modules directory
     # ------------------------------------------------------------------
     from apm_cli.core.scope import InstallScope, get_modules_dir
+    from apm_cli.install.service import InstallService
 
     apm_modules_dir = get_modules_dir(ctx.scope)
     # Frozen user installs only need this directory if a package is written.
-    if not (ctx.frozen and ctx.scope is InstallScope.USER):
+    if not (ctx.scope is InstallScope.USER and InstallService.frozen_disposition(ctx).replay):
         apm_modules_dir.mkdir(parents=True, exist_ok=True)
     ctx.apm_modules_dir = apm_modules_dir
 

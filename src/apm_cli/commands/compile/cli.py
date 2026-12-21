@@ -469,7 +469,10 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
 
     source_root = get_apm_dir(InstallScope.USER)
     apm_modules = source_root / "apm_modules"
-    if not apm_modules.is_dir():
+    # A frozen install with no packages leaves the modules directory absent.
+    if not apm_modules.is_dir() and (
+        apm_modules.exists() or not manifest_file(source_root).is_file()
+    ):
         display_path = _display_user_path(apm_modules)
         logger.error(
             f"User-scope apm_modules not found: {display_path}. {USER_PACKAGES_MISSING.sentence()}",

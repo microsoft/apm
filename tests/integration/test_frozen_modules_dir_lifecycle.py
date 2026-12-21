@@ -41,10 +41,13 @@ def test_frozen_user_install_leaves_home_unchanged(
     (workspace / "apm.yml").write_text("name: empty\nversion: 1.0.0\n", encoding="utf-8")
     LockFile().write(workspace / "apm.lock.yaml")
 
+    locks = {workspace / ".apm-lifecycle.lock", home / ".apm-local/.apm-lifecycle.lock"}
+
     def snapshot() -> dict[Path, bytes | None]:
         return {
             path.relative_to(home): None if path.is_dir() else path.read_bytes()
             for path in home.rglob("*")
+            if path not in locks
         }
 
     before = snapshot()
@@ -57,6 +60,16 @@ def test_frozen_user_install_leaves_home_unchanged(
     assert result.returncode == 0, result.stdout + result.stderr
     after = snapshot()
     assert after == before, sorted(str(p) for p in after.keys() - before.keys())
+
+    compiled = subprocess.run(
+        [str(apm_binary_path), "compile", "--global"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    assert not (workspace / "apm_modules").exists()
 
 
 @pytest.mark.parametrize("user_scope", [True, False], ids=["user", "project"])
