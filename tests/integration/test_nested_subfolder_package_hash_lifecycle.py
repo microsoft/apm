@@ -10,6 +10,7 @@ the package itself ships elsewhere stays hashed.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import re
@@ -30,6 +31,7 @@ from tests.integration.test_required_lifecycle_state_machine import (
     _skill,
 )
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.local_github_https_fixture import local_github_https_fixture
 
 pytestmark = [
     pytest.mark.integration,
@@ -562,8 +564,20 @@ def test_a_three_level_lock_written_before_the_fix_still_verifies(
     assert "installed files differ from apm.lock.yaml" not in out, out
 
 
+def _serve_github(request: pytest.FixtureRequest, scenario: _Scenario, served: dict) -> None:
+    """Answer api.github.com for *served* from the local repositories, as github.com
+    answers a real user, and refuse every other host (the named-spec pre-flight)."""
+    stack = contextlib.ExitStack()
+    request.addfinalizer(stack.close)
+    root = scenario.isolated.work_root.parent / "github-certs"
+    fixture = stack.enter_context(local_github_https_fixture(root, served))
+    routed = fixture.child_environment(scenario.environment)
+    scenario.environment.clear()
+    scenario.environment.update(routed)
+
+
 def test_a_named_install_records_the_outer_hash_against_the_final_lock(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, request: pytest.FixtureRequest
 ) -> None:
     """``apm install <outer>`` keeps a nested row another package brings: the outer hash it
     records leaves that row's folder out, as the lock it writes does (I1, I3)."""
@@ -596,6 +610,7 @@ def test_a_named_install_records_the_outer_hash_against_the_final_lock(
             ]
         )
     )
+    _serve_github(request, scenario, {_KEY: catalog, f"{_OWNER}/other-kit": other})
     scenario.environment["CLAUDE_CONFIG_DIR"] = str(scenario.isolated.home / ".claude")
     scenario.environment["APM_POLICY_SOURCE"] = str(_write(tmp_path / "policy.yml", _POLICY))
     root = scenario.isolated.work_root / "consumer"
@@ -628,7 +643,7 @@ def _nested_hash(root: Path) -> str | None:
     return next((r.get("content_hash") for r in rows if r.get("virtual_path") == "plugins/y"), None)
 
 
-def _plugin_catalog_world(tmp_path: Path, apm_binary_path: Path):
+def _plugin_catalog_world(tmp_path: Path, apm_binary_path: Path, request: pytest.FixtureRequest):
     """``demo-catalog`` declaring its plugin.json-only ``plugins/y`` folder, plus a flat
     ``flat-kit``; policy ON (an enforcing org policy)."""
     scenario = _new_scenario(tmp_path / "nested", apm_binary_path)
@@ -655,6 +670,7 @@ def _plugin_catalog_world(tmp_path: Path, apm_binary_path: Path):
             ]
         )
     )
+    _serve_github(request, scenario, {_KEY: catalog, f"{_OWNER}/flat-kit": flat})
     scenario.environment["CLAUDE_CONFIG_DIR"] = str(scenario.isolated.home / ".claude")
     scenario.environment["APM_POLICY_SOURCE"] = str(_write(tmp_path / "policy.yml", _POLICY))
     return scenario, catalog, sha, flat_sha
@@ -666,12 +682,16 @@ def _plugin_catalog_world(tmp_path: Path, apm_binary_path: Path):
     ids=["beside-a-dependency", "beside-a-dependency-unpinned", "empty-project"],
 )
 def test_a_named_add_records_a_new_nested_package_as_a_fresh_install_does(
-    tmp_path: Path, apm_binary_path: Path, existing: bool, pinned: bool
+    tmp_path: Path,
+    apm_binary_path: Path,
+    request: pytest.FixtureRequest,
+    existing: bool,
+    pinned: bool,
 ) -> None:
     """``apm install <outer>`` adding a package that declares its own plugin.json-only
     subfolder records that nested row's hash as a fresh install of the same apm.yml
     does, beside an existing dependency or in an empty project (I1, I2, I3)."""
-    scenario, _catalog, sha, flat_sha = _plugin_catalog_world(tmp_path, apm_binary_path)
+    scenario, _catalog, sha, flat_sha = _plugin_catalog_world(tmp_path, apm_binary_path, request)
     manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
     deps = [f"{_OWNER}/flat-kit#{flat_sha}"] if existing else []
     root = scenario.isolated.work_root / "consumer"
@@ -715,12 +735,12 @@ def test_a_named_add_records_a_new_nested_package_as_a_fresh_install_does(
 
 
 def test_a_locked_nested_row_refetches_when_its_outer_commit_moves(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, request: pytest.FixtureRequest
 ) -> None:
     """Control for the moved-commit rule (#5525): a nested row the lock records at one
     commit is fetched again when apm.yml moves its package to another commit, and
     records what a fresh install of that apm.yml records (I1, I2, I3)."""
-    scenario, catalog, sha, _ = _plugin_catalog_world(tmp_path, apm_binary_path)
+    scenario, catalog, sha, _ = _plugin_catalog_world(tmp_path, apm_binary_path, request)
     root = scenario.isolated.work_root / "consumer"
     root.mkdir(parents=True)
     manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
