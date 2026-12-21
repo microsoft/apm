@@ -24,3 +24,11 @@ Ruling: VER 2026-12-20 21:31Z, applying the Regent rule that the start floor is 
 
 - A finding may be called "verified in vX" (vX = v1.0.0, main, a PR head) ONLY with a black-box repro on that version's binary, quoting the exact command and its output.
 - A finding from reading code or tests, or from a pytest-only red, is labelled "suspected" in every report.
+
+## Cloud A2 (replacement seat, 2026-12-21)
+
+- Seat: non-root user vscode; durable marked root /opt/vercells (owner 1b1a384e-4c39-4a97-91d8-0b5f135ada3d); worlds/basetemps under /opt/vercells/work (saferm root).
+- saferm.py (A2): owner id, roots /tmp, $TMPDIR, /opt/vercells/work; also refuses when any visible process has cwd/root/exe/fd inside.
+- run_mod.sh: per-worktree non-editable venv (uv sync --frozen --extra dev --no-editable), installed==source sha check, pytest -n 1, marked basetemp.
+- gm7393.py: guard mutation -> real linter CLI on a marked scratch export.
+- Shared clone /opt/vercells/repo: never run the CI lint chain in it (shallow fetch); use a throwaway clone.

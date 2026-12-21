@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Mirror of the Regent's safe_rm.sh (rule r0.3.6) for Cloud A.
+"""Cloud A2 mirror of the Regent's safe_rm.sh (rule r0.3.6, S138).
 
 new(prefix, is_dir=True) -> mktemp under $TMPDIR (else /tmp) with an owner marker
   (dir: <W>/.safe_rm_owner ; file: <W>.safe_rm_owner) containing OWNER.
 rm(path) refuses unless ALL hold: absolute; no glob char (* ? [) and no '..'; not a symlink;
-  exists; realpath == realpath(dirname)/basename; strictly INSIDE $TMPDIR, /tmp or a session
-  files/ dir (never the root itself); and it carries the owner marker naming the same ID.
-CLI: saferm.py new [--dir] [--prefix P] | saferm.py rm <path>   (owner fixed to OWNER below)
+  exists; realpath == realpath(dirname)/basename; strictly INSIDE $TMPDIR, /tmp or
+  /opt/vercells/work (never the root itself); it carries the owner marker naming the same ID;
+  and no visible process has its cwd, root, exe or an open fd inside it.
+CLI: saferm.py new [--dir] [--prefix P] [--base B] | saferm.py rm <path>
 """
 import os, shutil, sys, tempfile
 
-OWNER = "d0207511-6043-454b-8a4c-93e1f580137d"  # Cloud A project session id
-SESSION_FILES = "/root/.copilot/session-state/dfd0db7d928645c89fe5dd6ff26d6c49/files"
+OWNER = "1b1a384e-4c39-4a97-91d8-0b5f135ada3d"  # Cloud A2 project session id
+DURABLE = "/opt/vercells/work"
 MARK = ".safe_rm_owner"
 
 
@@ -20,15 +21,15 @@ class SafeRmRefused(Exception):
 
 
 def _roots():
-    roots = ["/tmp", SESSION_FILES]
+    roots = ["/tmp", DURABLE]
     t = os.environ.get("TMPDIR")
     if t:
         roots.insert(0, t)
     return [os.path.realpath(r) for r in roots]
 
 
-def new(prefix="vercell-", is_dir=True, owner=OWNER):
-    base = os.environ.get("TMPDIR") or "/tmp"
+def new(prefix="vercell-", is_dir=True, owner=OWNER, base=None):
+    base = base or os.environ.get("TMPDIR") or "/tmp"
     if is_dir:
         w = tempfile.mkdtemp(prefix=prefix, dir=base)
         with open(os.path.join(w, MARK), "w") as f:
@@ -38,6 +39,33 @@ def new(prefix="vercell-", is_dir=True, owner=OWNER):
         with open(w + MARK, "w") as f:
             f.write(owner + "\n")
     return w
+
+
+def _inside(target, rp):
+    return target == rp or target.startswith(rp + os.sep)
+
+
+def _busy(rp):
+    """Processes (that this user can see) with cwd/root/exe/fd inside rp."""
+    hits, unseen = [], 0
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        links = [f"/proc/{pid}/{k}" for k in ("cwd", "root", "exe")]
+        try:
+            links += [f"/proc/{pid}/fd/{fd}" for fd in os.listdir(f"/proc/{pid}/fd")]
+        except OSError:
+            unseen += 1
+        for link in links:
+            try:
+                t = os.readlink(link)
+            except OSError:
+                continue
+            if link.endswith("/root") and t == "/":
+                continue
+            if _inside(t.removesuffix(" (deleted)"), rp):
+                hits.append(f"{pid}:{link.rsplit('/', 1)[-1] if '/fd/' not in link else 'fd'}->{t}")
+    return hits, unseen
 
 
 def _check(path, owner):
@@ -61,6 +89,9 @@ def _check(path, owner):
             raise SafeRmRefused(f"owner marker names another owner: {p}")
     except OSError:
         raise SafeRmRefused(f"no owner marker: {p}")
+    hits, _ = _busy(rp)
+    if hits:
+        raise SafeRmRefused(f"in use by a process: {p}: {hits[:5]}")
     return marker
 
 
@@ -68,7 +99,7 @@ def rm(path, owner=OWNER):
     p = str(path)
     marker = _check(p, owner)
     if os.path.isdir(p):
-        for root, dirs, _ in os.walk(p):  # restore perms a cell may have dropped (chmod 000 legs)
+        for root, dirs, _ in os.walk(p):
             for d in dirs:
                 dp = os.path.join(root, d)
                 if not os.path.islink(dp):
@@ -76,8 +107,6 @@ def rm(path, owner=OWNER):
                         os.chmod(dp, 0o755)
                     except OSError:
                         pass
-        # Remove the contents first and the owner marker last, so a failed
-        # delete leaves the marker and a later rm can still finish the job.
         mname = os.path.basename(marker)
         for e in os.listdir(p):
             if e == mname:
@@ -95,7 +124,8 @@ def rm(path, owner=OWNER):
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a and a[0] == "new":
-        print(new(prefix=(a[a.index("--prefix") + 1] if "--prefix" in a else "vercell-"), is_dir="--dir" in a))
+        print(new(prefix=(a[a.index("--prefix") + 1] if "--prefix" in a else "vercell-"),
+                  is_dir="--dir" in a, base=(a[a.index("--base") + 1] if "--base" in a else None)))
     elif len(a) == 2 and a[0] == "rm":
         try:
             rm(a[1])
