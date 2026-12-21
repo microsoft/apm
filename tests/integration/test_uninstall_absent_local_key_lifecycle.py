@@ -1,0 +1,100 @@
+"""APMLifecycle: ``apm uninstall`` of an absent ``_local/`` key says it is not installed (#7534).
+
+PROMISE: uninstall of a local key that neither apm.yml nor the lockfile records says
+the package is not installed in the scope it ran in, exits 1, suggests no action and
+changes nothing (I7, I8) (source: issue #7534, commands/uninstall/engine.py).
+CELL: OP=uninstall SRC=local SCOPE=project|user LOCK=present(one local dep)
+SELECT=_local/<absent key> | bare name matching nothing | installed key POLICY=default(on)
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I7", "P-INV-I8"),
+]
+
+_ABSENT = "_local/ghost-pkg-1.0.0"
+_SKILL = "---\nname: s0\ndescription: d\n---\nBody\n"
+
+
+def _evidence(result: CommandResult) -> str:
+    return (
+        f"command={result.command!r}\nexit={result.returncode}\n"
+        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    )
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_an_absent_local_key_is_not_installed_and_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    user = scope == "user"
+    home = isolated.home
+    root = home / ".apm" if user else isolated.work_root / "project"
+    cwd = home if user else root
+    flags = ("-g",) if user else ()
+
+    def apm(*args: str, expect: int = 0) -> CommandResult:
+        result = runner.run(args, cwd=cwd, env=env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        assert result.returncode == expect, _evidence(result)
+        return result
+
+    package = isolated.work_root / "local-pkg"
+    (package / ".apm" / "skills" / "s0").mkdir(parents=True)
+    (package / "apm.yml").write_text("name: local-pkg\nversion: 1.0.0\n", encoding="utf-8")
+    (package / ".apm" / "skills" / "s0" / "SKILL.md").write_text(_SKILL, encoding="utf-8")
+    root.mkdir(parents=True, exist_ok=True)
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    (root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
+        f"dependencies:\n  apm:\n    - path: {package.as_posix()}\n",
+        encoding="utf-8",
+    )
+    if not user:
+        (root / ".claude").mkdir()
+    apm("install", *flags)
+    roots = {"home": home} if user else {"home": home, "project": root}
+    before = ArtifactSnapshotSet.capture(roots)
+
+    # WHEN: a local key that neither apm.yml nor the lockfile records.
+    absent = apm("uninstall", *flags, _ABSENT, expect=1)
+
+    # THEN: one line says it is not installed in this scope; no remedy, no write.
+    said = absent.stdout + absent.stderr
+    where = "in the user scope" if user else "in this project"
+    assert f"{_ABSENT} is not installed {where}." in said, _evidence(absent)
+    assert said.count(_ABSENT) == 1, _evidence(absent)
+    assert "Run '" not in said, _evidence(absent)
+    assert "could not be mapped" not in said, _evidence(absent)
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
+
+    # Control: a bare name that matches nothing keeps its message.
+    bare = apm("uninstall", *flags, "ghost-pkg", expect=1)
+    assert (
+        "ghost-pkg is not installed: no apm.yml dependency or local bundle has that name."
+        in bare.stdout + bare.stderr
+    ), _evidence(bare)
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
+
+    # Control: the installed key still uninstalls.
+    removed = apm("uninstall", *flags, "_local/local-pkg")
+    assert "local-pkg" in removed.stdout, _evidence(removed)
+    deployed = home if user else root
+    assert not (deployed / ".claude" / "skills" / "s0" / "SKILL.md").exists(), _evidence(removed)
