@@ -1197,11 +1197,14 @@ def _check_content_integrity(
     if hash_mismatches:
         parts.append(f"{len(hash_mismatches)} file(s) with hash drift")
         from ..deps.file_provenance import LOCAL_BUNDLE_OWNER
-        from ..install.local_edits import edited_file_remediations
+        from ..install.local_edits import edited_bundle_clause, edited_file_remediations
 
         # Never destructive (RA-044): see install/local_edits.py.
         for bundle in sorted({drift.owner == LOCAL_BUNDLE_OWNER for drift in hash_mismatches}):
-            choices = edited_file_remediations(bundle=bundle, user_scope=user_scope)
+            if bundle:
+                remedies.append(edited_bundle_clause())
+                continue
+            choices = edited_file_remediations(user_scope=user_scope)
             remediations.extend(choices)
             remedies.append(remediation.either(*choices))
     if local_drift:

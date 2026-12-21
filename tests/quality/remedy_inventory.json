@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 869,
+  "unmapped_ceiling": 868,
   "ceiling_history": [
     {
       "from": 848,
@@ -3984,16 +3984,6 @@
       ],
       "step": "J12:1",
       "outcome": "the edited deployed skill is restored to its locked content (SKILL.md lacks the local note); apm audit --ci then exits 0"
-    },
-    {
-      "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm install <bundle-path>",
-      "command": "apm install <bundle-path>",
-      "placeholders": [
-        "<bundle-path>"
-      ],
-      "catalog": [
-        "drift-restore-bundle-edited"
-      ]
     },
     {
       "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm export-patch",

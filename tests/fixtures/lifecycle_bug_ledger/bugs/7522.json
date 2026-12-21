@@ -1,0 +1,17 @@
+{
+  "issue": 7522,
+  "fixed_in": "Unreleased",
+  "summary": "When apm install -g --frozen refused because a file a local bundle deployed was edited, its tip said 'move the edited files aside, then run apm install -g to restore the locked content'; a local bundle is no manifest dependency, so that left the file missing and frozen kept refusing. audit --ci printed 'apm install -g <bundle-path>', a placeholder. APM records no bundle install arguments, so the one owner (install/local_edits.edited_bundle_clause) now asks for the install command the user ran for that bundle, in the frozen tip, audit --ci and the drift report alike.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_bundle_restore_tip_lifecycle.py::test_an_edited_bundle_hook_file_names_the_bundle_reinstall_and_converges",
+    "tests/integration/test_user_scope_bundle_rows_lifecycle.py::test_a_user_bundle_edit_remedy_reinstalls_at_user_scope_and_converges"
+  ],
+  "why_missed": "The bundle-edit cells ran audit's remedy with the placeholder substituted by the test, and no cell followed the frozen refusal's tip for a bundle file, which took the manifest-dependency remedy.",
+  "negative_control": "With src/apm_cli/install/local_edits.py from main the frozen cell fails: the tip names 'apm install -g' and no bundle-reinstall step; audit prints '<bundle-path>'."
+}

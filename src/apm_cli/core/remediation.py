@@ -559,13 +559,6 @@ LEGACY_RENDER_MIGRATE = _entry(
     "apm install",
     "re-render them for this version",
 )
-RESTORE_BUNDLE_EDITED = _entry(
-    "drift-restore-bundle-edited",
-    "apm install <bundle-path>",
-    "reinstall the bundle that deployed them",
-    before="move {subject} aside",
-    then="commit the result",
-)
 RESYNC_AFTER_UNMANAGED_CONFLICT = _entry(
     "drift-resync-after-conflict",
     "apm install",

@@ -71,8 +71,30 @@ def overwrite_notice(paths: Collection[str]) -> str:
     )
 
 
+# Files a local bundle deployed are restored only by reinstalling that bundle (#3994),
+# and APM records no install arguments for a bundle: the step names the command the
+# user ran, never a command that cannot restore the file or a placeholder (#7522).
+_BUNDLE_RESTORE = (
+    "move the edited bundle files aside, then rerun the install command you used for "
+    "that bundle to restore them (APM keeps no record of the bundle's path)"
+)
+
+
+def edited_bundle_clause() -> str:
+    """The restore step for edited files a local bundle deployed, in either scope (#7522).
+
+    The one owner frozen install, audit --ci and the drift report print (I3).
+    """
+    return _BUNDLE_RESTORE
+
+
+def edited_bundle_sentence() -> str:
+    """:func:`edited_bundle_clause` as a sentence."""
+    return f"{_BUNDLE_RESTORE[0].upper()}{_BUNDLE_RESTORE[1:]}."
+
+
 def edited_file_remediations(
-    *, bundle: bool = False, user_scope: bool = False, exportable: bool = True
+    *, user_scope: bool = False, exportable: bool = True
 ) -> tuple[Remediation, ...]:
     """Return the interchangeable remediations for edited managed files.
 
@@ -80,14 +102,11 @@ def edited_file_remediations(
     file aside and reinstall to restore it, or export the edit with
     ``apm export-patch`` (project scope only: it reads the project lock; and
     only when an edit is *exportable*, i.e. in an upstream package).
-    Files a local bundle deployed are only restored by reinstalling that
-    bundle (#3994). Render the tuple with :func:`remediation.either`.
+    Files a local bundle deployed take :func:`edited_bundle_clause` instead.
+    Render the tuple with :func:`remediation.either`.
     """
     from apm_cli.core import remediation
 
-    if bundle:
-        restore = remediation.RESTORE_BUNDLE_EDITED.bind(subject="the edited bundle files")
-        return (restore.for_scope(user_scope=user_scope),)
     restore = remediation.RESTORE_EDITED.bind(subject="the edited files")
     if user_scope:
         return (restore.for_scope(user_scope=True),)
@@ -408,10 +427,17 @@ def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
     project-local content it would exit 0 and write nothing.
     """
     from apm_cli.core.remediation import either_sentence
+    from apm_cli.deps.file_provenance import LOCAL_BUNDLE_OWNER
 
-    exportable = any(is_upstream_package(drift.owner, lockfile) for drift in drifted)
-    choices = edited_file_remediations(user_scope=user_scope, exportable=exportable)
-    return either_sentence(*choices)
+    others = [drift for drift in drifted if drift.owner != LOCAL_BUNDLE_OWNER]
+    advice = []
+    if others:
+        exportable = any(is_upstream_package(drift.owner, lockfile) for drift in others)
+        choices = edited_file_remediations(user_scope=user_scope, exportable=exportable)
+        advice.append(either_sentence(*choices))
+    if len(others) < len(drifted):
+        advice.append(edited_bundle_sentence())
+    return " ".join(advice)
 
 
 def _frozen_scope(lockfile: Path) -> tuple[bool, Path | None]:

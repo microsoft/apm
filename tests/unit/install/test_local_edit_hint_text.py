@@ -55,10 +55,8 @@ class TestDriftTextHint:
             [DriftFinding(path=".claude/agents/a.md", kind="modified", package="local-bundle")]
         )
         flat = " ".join(out.split())
-        assert (
-            "then run 'apm install <bundle-path>' to reinstall the bundle that deployed them"
-            in flat
-        )
+        assert "then rerun the install command you used for that bundle to restore them" in flat
+        assert "<bundle-path>" not in flat  # never a placeholder (#7522)
         assert "rerun 'apm install'," not in flat
 
     def test_project_local_and_unintegrated_findings_get_no_hint(self) -> None:
