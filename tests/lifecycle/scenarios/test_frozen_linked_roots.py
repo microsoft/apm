@@ -373,7 +373,9 @@ def test_a_deployed_file_reaching_another_locked_file_is_refused(
     lifecycle_world: World, scope: str, shape: str
 ) -> None:
     """A locked file whose path now reaches another locked file's bytes is judged on its
-    own locked hash: --frozen refuses and writes nothing, and audit --ci agrees (I3)."""
+    own locked hash: --frozen refuses before deploying anything, and audit --ci's
+    content-integrity check agrees (I3). Red on 7e1958cd for the hard link: its
+    pre-deploy check accepted the other file's hash and the install deployed."""
     if sys.platform == "win32" and shape == "linked-folder":
         pytest.skip("folder links need POSIX here")
     world = lifecycle_world
@@ -400,7 +402,13 @@ def test_a_deployed_file_reaching_another_locked_file_is_refused(
     output = _text(audit)
     assert audit.returncode == 1, output
     if shape == "hard-link":
-        assert _REFUSAL in _text(refused), _text(refused)
+        refusal = _text(refused)
+        assert _REFUSAL in refusal, refusal
+        # Judged before the pipeline: nothing deployed, nothing to restore.
+        assert "Tip: nothing was deployed." in refusal, refusal
+        assert "restored" not in refusal, refusal
+        listed = [(base / path).resolve() for path in _REASON.findall(refusal)]
+        assert listed == [second.resolve()], refusal
         assert _INTEGRITY_FAILED.search(output), output
 
 
