@@ -1,6 +1,6 @@
 {
   "issue": 7450,
-  "pr": 0,
+  "pr": 7582,
   "fixed_in": "Unreleased",
   "summary": "Two dependencies apm.yml declares, redirected by replace: to the same local source, installed that source once per declared name: its package block printed twice and its hooks registered twice. A source now binds to one declared name: the replacement owner (ReplacementIndex.bind) refuses a second rule selecting a source another rule selected, at resolution time before anything is written. apm install, --dry-run and --frozen print the same refusal naming both rules, apm audit --ci fails a replace-one-source check with the same line (and skips the drift replay), and the printed 'apm uninstall <second name>' converges. Unused rules and rules selecting different sources behave as before.",
   "failure_modes": [
