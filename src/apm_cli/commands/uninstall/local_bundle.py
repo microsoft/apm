@@ -913,15 +913,28 @@ def _left_records(records: Any, slug_of: Any, plain: Any) -> list[dict]:
 def _fits(entry: Any, record: dict) -> set[int]:
     """The 1-based places of *record*'s handlers inside *entry* when it holds them beside
     others (a user's), else an empty set; an entry equal to a record is the canonical
-    owner's to prove, never this fallback's."""
+    owner's to prove, never this fallback's. Matchers compare in one spelling (absent,
+    empty and ``*``): a root two harnesses share keeps one record per entry in one
+    harness's shape, and Claude's merge writes ``*`` where Codex writes none (#7372)."""
+    from ...integration.hook_shared_scope import _matcher_key
+
     if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
         return set()
     handlers = entry["hooks"]
     wanted = record.get("hooks")
-    shape = {k: v for k, v in entry.items() if k not in ("hooks", "_apm_source")}
-    if not isinstance(wanted, list) or len(wanted) >= len(handlers):
+
+    def shape(node: dict) -> dict:
+        kept = {k: v for k, v in node.items() if k not in ("hooks", "_apm_source")}
+        return {**kept, "matcher": _matcher_key(kept.get("matcher"))}
+
+    if not isinstance(wanted, list) or len(wanted) > len(handlers):
         return set()
-    if {k: v for k, v in record.items() if k not in ("hooks", "_apm_source")} != shape:
+    if shape(record) != shape(entry):
+        return set()
+    respelled = {k: v for k, v in record.items() if k != "_apm_source"} != {
+        k: v for k, v in entry.items() if k != "_apm_source"
+    }
+    if len(wanted) == len(handlers) and not respelled:
         return set()
     places, free = set(), list(enumerate(handlers, 1))
     for handler in wanted:
