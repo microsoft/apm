@@ -300,6 +300,32 @@ def test_codex_bundle_parks_until_the_printed_command_approves_it(
     _assert_codex_stayed_offline(world)
 
 
+def test_codex_bundle_registers_disabled_without_approval_when_the_gate_is_off(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7600 (docs truth, v1.0.0 behaviour): with the executables gate off (no
+    ``executables:`` block, no user deny, no org executables policy), ``install -g
+    --target codex --trust-bin`` registers the bundle with Codex, disabled, with no
+    approval; the gate-on twin above parks it until ``apm approve``."""
+    world, plugin = _codex_world(tmp_path, apm_binary_path)
+    manifest = yaml.safe_load(world.manifest.read_text("utf-8"))
+    manifest.pop("executables")
+    world.manifest.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    installed = world.apm("install", "-g", str(plugin), "--target", "codex", "--trust-bin")
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert "Parked" not in installed.stdout + installed.stderr, _evidence(installed)
+    config = (world.home / ".codex" / "config.toml").read_text("utf-8")
+    assert 'plugins."p-native-codex@' in config, config
+    assert "enabled = false" in config, config  # registered disabled: the user enables it
+    ledger = json.loads((world.apm_home / ".codex-native" / "ownership.json").read_text("utf-8"))
+    assert str(plugin) in ledger["plugins"], ledger
+    replay = world.apm("install", "-g", "--frozen")
+    assert replay.returncode == 0, _evidence(replay)
+    _assert_codex_stayed_offline(world)
+
+
 def test_parked_codex_bundle_record_survives_and_uninstall_clears_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
