@@ -77,7 +77,7 @@ _ROUTED_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "src/apm_cli/deps/github_downloader_validation.py",
-        ("downloader.auth_resolver.try_with_fallback(", "remote_url=primary_attempt.url"),
+        ("downloader.auth_resolver.try_with_fallback(", "remote_url=attempt.url"),
     ),
     (
         "src/apm_cli/deps/clone_engine.py",

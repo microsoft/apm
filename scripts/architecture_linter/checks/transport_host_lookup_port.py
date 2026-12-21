@@ -250,6 +250,15 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
         "attempt.anonymous is True",
         "return anonymous_git_env(",
     ),
+    # The Azure DevOps clone enters the auth chain only for an attempt the plan did not
+    # mark anonymous: no second, narrower predicate (#7269 follow-up).
+    (
+        "src/apm_cli/deps/clone_engine.py",
+        "CloneEngine.execute",
+        "is_ado and attempt.scheme == 'https' and (dep_ref is not None) "
+        "and (attempt.anonymous is not True)",
+        None,
+    ),
     (
         "src/apm_cli/deps/git_reference_resolver.py",
         "GitReferenceResolver._listing_git_env",
