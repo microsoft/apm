@@ -1229,10 +1229,17 @@ class SourceMachine(MachineBase):
                     evidence=Evidence(unchanged=_DURABLE, exit=0),
                 )
 
-    def decide(self, args: tuple[str, ...], choices: Collection[Choice], says: str) -> Step:
+    def decide(
+        self,
+        args: tuple[str, ...],
+        choices: Collection[Choice],
+        says: str,
+        bundle_says: str | None = None,
+    ) -> Step:
         """One ``apm approve`` / ``apm deny`` step: it writes only the project's apm.yml.
 
-        *says* is the line each decided package must print (``{name}`` is its name).
+        *says* is the line each decided package must print (``{name}`` is its name);
+        *bundle_says*, when given, is the line each decided local bundle prints instead.
         """
         cells = self.cells("approve-deny", "real", choices)
         step = self.step(
@@ -1244,7 +1251,12 @@ class SourceMachine(MachineBase):
             allowed={"project": ("apm.yml",), "home": _PROJECT_HOME_ALLOWED},
         )
         self.egress(step)
-        lines = [says.format(name=re.escape(c.package.removesuffix("-bundle"))) for c in choices]
+        lines = [
+            (bundle_says if bundle_says and c.form == "bundle" else says).format(
+                name=re.escape(c.package.removesuffix("-bundle"))
+            )
+            for c in choices
+        ]
         for cell in dict.fromkeys(cells):
             check_obligation(
                 cell,
@@ -1285,21 +1297,31 @@ class SourceMachine(MachineBase):
           U-FIRST-PARTY-MCP);
         - denied-executable: ``deny`` of every one, then the ``apm install`` its hint
           names retires their executables (I4);
-        - revoked-after-deploy: approved again, with each local bundle approved by the
-          content key ``approve --pending`` prints and installed again as that hint
-          says (after the deny: the p-exec bundle's hook file shares the p-exec
-          package's name), then the approvals are withdrawn from apm.yml; the
-          install retires what they allowed.
+        - revoked-after-deploy: approved again (each local bundle was approved by
+          ``approve --all`` under the content key ``--pending`` lists, #7371, and is
+          installed again as its hint says after the deny: the p-exec bundle's hook
+          file shares the p-exec package's name), then the approvals are withdrawn
+          from apm.yml; the install retires what they allowed.
+        No step denies a local bundle's key, so --all's skip-a-denied-bundle rule
+        (#7371) is covered by test_approve_all_keeps_a_denied_bundle_denied, not here.
         """
         saved = self.bench.manifest().get("executables")
         decisions = self.model.decisions
         manifest = [c for c in self._choices() if c.form != "bundle"]
         packages = [c for c in manifest if acts("approve-deny", c)]
         approved = r"\[\+\] Approved \S*{name} at these exact"
-        step = self.decide(("approve", "--all"), packages, approved)
+        bundles = [c for c in self._choices() if c.form == "bundle" and decides(c)]
+        # #7371: --all approves the bundles --pending lists too; each bundle cell's
+        # receipt is its own Approved line on this step.
+        bundle_line = r"\[\+\] Approved local bundle '{name}'"
+        step = self.decide(("approve", "--all"), [*packages, *bundles], approved, bundle_line)
+        for choice in bundles:
+            source = choice.package.removesuffix("-bundle")
+            line = f"[+] Approved local bundle '{source}'"
+            assert step.result.stdout.count(line) == 1, step.result.stdout
         ids = re.findall(r"^\[\+\] Approved (\S+) at these exact", step.result.stdout, re.M)
         self.model = self._decided("approve", packages)
-        self.reinstall(manifest, refresh=refresh)
+        self.reinstall(manifest, refresh=refresh)  # a bundle deploys on its own install
 
         step = self.decide(("deny", *ids), packages, r"\[i\] Denied \S*{name}")
         hint = "Run 'apm install' to remove executables already deployed"
@@ -1309,22 +1331,11 @@ class SourceMachine(MachineBase):
 
         self.decide(("approve", *ids), packages, approved)
         self.model = self._decided("approve", packages)
-        bundles = [c for c in self._choices() if c.form == "bundle" and decides(c)]
-        if bundles:
-            pending = self.step(
-                ("approve", "--pending"),
-                exits={0},
-                read_only=True,
-                mutating=False,
-                allowed={"home": _PROJECT_HOME_ALLOWED},
-            )
-            keys = re.findall(r"^\s*apm approve '([^']+)'\s*$", pending.result.stdout, re.M)
-            for choice in bundles:
-                source = choice.package.removesuffix("-bundle")
-                key = next(k for k in keys if k.startswith(f"{source}#"))
-                self.decide(("approve", key), [choice], "{name}")
-                self.model = self._decided("approve", [choice])
-                self.declare_by_cli(choice, False)  # the hint: install the bundle again
+        # --all approved each bundle above; it deploys once installed again, as its
+        # hint says (after the deny: the p-exec bundle shares the p-exec package's name).
+        self.model = self._decided("approve", bundles)
+        for choice in bundles:
+            self.declare_by_cli(choice, False)
         self.reinstall(manifest, refresh=False)
 
         def restore() -> None:
