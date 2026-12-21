@@ -759,12 +759,55 @@ def _root_link_items(
         if handlers := _apm_hook_handlers(root / name, sidecar, slug, doubtful, runs_placed)[1]:
             merged.append((str(root / name), handlers))
         unproven += [f"{root / name} {place}" for place in doubtful]
+    # A record of the bundle no entry on disk is (edited, respelled or removed) leaves the
+    # root unproven, however a live hook spells its script (#7372).
+    hook_docs = [root / name for name in configs] + [
+        Path(path) for path in created + changed if path.endswith(".json")
+    ]
+    unproven += _unmatched_records(hook_docs, sidecar, slug)
     # Fail closed (#7372): while any entry here is unproven, every file the bundle placed
     # here stays and is listed with it, however a live hook spells its script.
     kept = created if unproven else []
     created = [] if unproven else created
     sidecar_step = str(sidecar) if has_ours or only_ours else None
     return created, merged, changed, sidecar_step, unproven + kept
+
+
+def _unmatched_records(docs: list[Path], sidecar: Path, slug: str) -> list[str]:
+    """*slug*'s ``apm-hooks.json`` records that no entry of the hook *docs* (the merged
+    configs sharing the root and the bundle's own hook files) is, as written, by *slug*'s
+    inline marker, or holding the record's handlers beside others: each by event and place."""
+    from ...integration.hook_ownership import (
+        PER_FILE_BUNDLE_RECORDS,
+        parse_local_bundle_hook_source,
+    )
+
+    def slug_of(entry: Any) -> str | None:
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        return (parse_local_bundle_hook_source(marker) or (None,))[0]
+
+    def plain(entry: dict) -> dict:
+        return {key: value for key, value in entry.items() if key != "_apm_source"}
+
+    disk: dict[str, list] = {}
+    for doc in docs:
+        hooks = (_read_hook(doc) or {}).get("hooks")
+        for event, entries in hooks.items() if isinstance(hooks, dict) else ():
+            disk.setdefault(event, []).extend(e for e in entries or () if isinstance(e, dict))
+    data = _read_hook(sidecar, sidecar=True) or {}
+    missing = []
+    for event, records in data.items() if isinstance(data, dict) else ():
+        if event == PER_FILE_BUNDLE_RECORDS:
+            continue  # the per-file hook configs a bundle placed, not a hook entry
+        for k, record in enumerate(records if isinstance(records, list) else (), 1):
+            if not isinstance(record, dict) or slug_of(record) != slug:
+                continue
+            if not any(
+                slug_of(entry) == slug or plain(entry) == plain(record) or _fits(entry, record)
+                for entry in disk.get(event, ())
+            ):
+                missing.append(f"{sidecar} {event} record {k}")
+    return missing
 
 
 def _placed_runner(placed: list[str], root: Path):

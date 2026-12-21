@@ -1260,6 +1260,49 @@ def test_a_users_star_matcher_entry_is_never_named_for_an_unmatched_record(
     assert settings.read_bytes() == kept and sidecar.read_bytes() == records
 
 
+def test_a_record_no_entry_is_keeps_every_file_the_bundle_placed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372, fail closed: CLAUDE_CONFIG_DIR is a link whose folder became a package; the
+    user rewrote the bundle's hook to reach its script through a folder of their own
+    (`cd ~/hk && ./nb-hooked/scripts/start.sh`). No entry is the bundle's record any
+    more, so the root is unproven: one line says so, no file or record is named for
+    removal, and run as printed, the live hook's script is still there."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    real = tmp_path / "elsewhere/claude-real"
+    real.mkdir(parents=True)
+    (home / "claude-link").symlink_to(real)
+    world.env["CLAUDE_CONFIG_DIR"] = str(home / "claude-link")
+    world.apm("install", "-g", "--target", "claude", str(_hooked_bundle(world, tmp_path)))
+    script = real / "hooks" / _NAME / "scripts" / "start.sh"
+    assert script.is_file(), sorted(p.as_posix() for p in real.rglob("*"))
+    (home / "hk").symlink_to(real / "hooks")
+    settings = real / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    (entry,) = data["hooks"]["SessionStart"]
+    entry["hooks"][0]["command"] = f"cd ~/hk && ./{_NAME}/scripts/start.sh"
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    before = _snapshot(home, real)
+    kept = {path: path.read_bytes() for path in (settings, script, real / "apm-hooks.json")}
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    unproven = [line for line in said.splitlines() if "cannot prove which local bundle" in line]
+    assert len(unproven) == 1 and "SessionStart record 1" in unproven[0], said
+    assert str(script) in unproven[0], said
+    found = _ROOT_PLACED.search(" ".join(said.split()))
+    assert found and not found.group(3) and not found.group(6), said
+    for config, named in _REMOVE.findall(found.group(7)):
+        _drop_handlers(Path(config), named)
+    assert {path: path.read_bytes() for path in kept} == kept
+
+
 def test_two_edited_entries_never_name_another_bundles_handler(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
