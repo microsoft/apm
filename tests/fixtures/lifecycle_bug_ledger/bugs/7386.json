@@ -1,0 +1,20 @@
+{
+  "issue": 7386,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "DownloadDelegate._declared_https_origin_ctx called AuthResolver.resolve without path=dep_ref.repo_url for explicit https://host:PORT generic Git dependencies, so credential.useHttpPath helpers could not select per-repository credentials. Passing path=dep_ref.repo_url scopes the credential fill request to the repository while preserving host-level behavior when useHttpPath is disabled.",
+  "failure_modes": [
+    "auth"
+  ],
+  "properties": [
+    "auth.use_http_path_scoped"
+  ],
+  "regression_tests": [
+    "tests/unit/deps/test_declared_https_origin_ctx.py::test_declared_https_origin_ctx_passes_repo_path",
+    "tests/unit/deps/test_declared_https_origin_ctx.py::test_declared_https_origin_ctx_returns_none_for_ssh_or_default_port",
+    "tests/unit/deps/test_declared_https_origin_ctx.py::test_use_http_path_helper_selects_per_repo_account",
+    "tests/unit/deps/test_declared_https_origin_ctx.py::test_helper_without_use_http_path_keeps_host_token"
+  ],
+  "why_missed": "Existing #7236 tests checked port propagation on the host authority without testing two accounts on the same https://host:PORT behind a credential.useHttpPath helper.",
+  "negative_control": "Without path=dep_ref.repo_url in DownloadDelegate._declared_https_origin_ctx, test_declared_https_origin_ctx_passes_repo_path fails because resolve() omits path=, and test_use_http_path_helper_selects_per_repo_account fails because git credential fill receives no path= line."
+}
