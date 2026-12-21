@@ -281,6 +281,43 @@ def test_a_pre_compile_script_that_adds_a_refused_target_is_refused(
     assert str(policy) in " ".join(_text(status).split()), _text(status)
 
 
+def test_watch_under_a_warn_policy_warns_once_at_startup(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``compile --watch`` under warn with a refused team target: the command's entry
+    check and the watch's own startup check print the warning once between them, then
+    the first render writes as the one-shot compile does (1bb6da33 printed it twice)."""
+    import signal
+    import time
+
+    scenario, project, _ = _world(
+        tmp_path, apm_binary_path, rules=_ALLOW_COPILOT, enforcement="warn"
+    )
+    _git(project, scenario.env, "init", "-q")
+    log = tmp_path / "watch.log"
+    with log.open("w", encoding="ascii") as sink:
+        watch = subprocess.Popen(
+            (str(apm_binary_path), "compile", "--watch"),
+            cwd=project,
+            env=scenario.env,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            time.sleep(8)
+            alive = watch.poll() is None
+        finally:
+            watch.send_signal(signal.SIGINT)
+            watch.wait(timeout=30)
+
+    printed = log.read_text(encoding="ascii")
+    assert alive, printed
+    warnings = [ln for ln in printed.splitlines() if "Policy violation" in ln]
+    assert len(warnings) == 1 and warnings[0].lstrip().startswith("[!]"), printed
+    assert "not in allowed list ['copilot']" in warnings[0], printed
+    assert (project / "CLAUDE.md").is_file(), printed
+
+
 def test_a_watch_rebuild_that_adds_a_refused_target_is_skipped(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

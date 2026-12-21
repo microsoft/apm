@@ -66,6 +66,14 @@ _TARGET_ARGS = "_apm_compile_target_args"
 _WITHHELD = "_apm_compile_withheld"
 
 
+def carry_policy_warnings(source: CommandLogger, target: CommandLogger) -> None:
+    """Let *target* know the policy warnings *source* already printed, so a later check
+    in the same command (watch startup) does not print them again (#7520)."""
+    warned = getattr(source, "_apm_policy_warned", None)
+    if isinstance(warned, set):
+        target._apm_policy_warned = warned
+
+
 def _warn_once(logger: CommandLogger, message: str) -> None:
     """One ``[!]`` per message per compile: the entry check and each recheck before a
     render judge the same targets (``_forget_compile_policy`` starts a watch rebuild)."""

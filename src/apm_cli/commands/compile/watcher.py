@@ -345,6 +345,7 @@ def _watch_mode(
     target_label_user: str | list[str] | None = None,
     target_label_config: str | list[str] | None = None,
     cli_target: str | list[str] | None = None,
+    entry_logger: CommandLogger | None = None,
 ) -> None:
     """Watch for changes in .apm/ directories and auto-recompile.
 
@@ -360,6 +361,10 @@ def _watch_mode(
     the watcher.
     """
     logger = CommandLogger("compile-watch", verbose=verbose, dry_run=dry_run)
+    if entry_logger is not None:
+        from .target_policy import carry_policy_warnings
+
+        carry_policy_warnings(entry_logger, logger)  # the entry check already warned
 
     try:
         from watchdog.events import FileSystemEventHandler

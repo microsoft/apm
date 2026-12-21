@@ -976,6 +976,7 @@ def _run_watch_mode(
         target_label_user=target,
         target_label_config=config_target,
         cli_target=target,
+        entry_logger=logger,
     )
 
 
