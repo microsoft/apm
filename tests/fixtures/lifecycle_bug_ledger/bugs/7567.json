@@ -1,0 +1,17 @@
+{
+  "issue": 7567,
+  "pr": 7580,
+  "fixed_in": "Unreleased",
+  "summary": "With CLAUDE_CONFIG_DIR set to the home folder, Claude's folder contains APM's package store (APM_HOME/apm_modules). The audit replay walked the scratch store under Claude's governed root, so apm audit --ci reported its packages as 'unintegrated: apm_modules/...' and exited 1 while apm install -g --frozen passed. The harness walker (drift_replay_support._walk_managed) now never descends into the walk root's package store or, at -g, APM_HOME's.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "every user-scope audit cell ran with CLAUDE_CONFIG_DIR unset, so no governed harness root contained the package store and the walker never met it.",
+  "regression_tests": [
+    "tests/integration/test_audit_claude_config_dir_home_lifecycle.py::test_audit_agrees_with_frozen_when_claude_folder_holds_the_package_store"
+  ],
+  "negative_control": "On main 3b47f627 (the walker without the store exclusion) [config-dir-home] and [config-dir-linked-home] fail: audit --ci rc 1 with 'unintegrated: apm_modules/_local/pl/.apm/skills/pl/SKILL.md' and 'unintegrated: apm_modules/_local/pl/apm.yml'; [config-dir-unset] passes on main and on the fix (control). On the fix, removing the deployed skill still fails audit naming skills/pl/SKILL.md."
+}
