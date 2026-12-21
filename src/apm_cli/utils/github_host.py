@@ -875,6 +875,15 @@ def ssh_failure_cause(text: str | None, ssh_host: str, port: int | None = None) 
     return "the SSH connection failed"
 
 
+def ssh_failure_names_cause(host: str | None) -> bool:
+    """Whether a strict SSH failure on *host* that is not a key failure names its cause.
+
+    GitHub, GitLab and Azure DevOps (#7307 B5, #7448); any other Git host keeps its
+    generic message, host and port included (record v3, G5).
+    """
+    return is_github_hostname(host) or is_gitlab_hostname(host) or is_azure_devops_hostname(host)
+
+
 def ssh_connection_failure(host: str, text: str | None, port: int | None = None) -> str:
     """The one headline of an SSH failure that is not a key failure (#7307 B5)."""
     cause = ssh_failure_cause(text, ssh_host_for(host), port)

@@ -1114,3 +1114,33 @@ def test_strict_ssh_empty_repository_is_a_validation_miss_as_on_main(
     assert "acme/empty" in result.stderr, output
     locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
     assert [row["repo_url"] for row in locked] == ["acme/tools"], locked
+
+
+@pytest.mark.parametrize("declared", ["argument", "manifest"], ids=["validation", "download"])
+def test_generic_host_strict_ssh_non_key_failure_keeps_mains_message(
+    failure_world: _FailureWorld, declared: str
+) -> None:
+    """Control (record v3, G5): a strict SSH failure that is not a key failure on a
+    Git host other than GitHub, GitLab or Azure DevOps keeps main's message, its
+    host:port line included; only the key remedy extends to every host."""
+    w = failure_world
+    spec = "ssh://git@bitbucket.example.com:7999/project/repo.git"
+    env = _failing_env(w, f"generic-{declared}", "Host key verification failed.")
+    project = _project(
+        w.isolated, f"generic-hk-{declared}", [spec] if declared == "manifest" else None
+    )
+    argv = ("install",) if declared == "manifest" else ("install", spec)
+
+    result = w.run(argv, project, env, f"generic-hk-{declared}")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "SSH connection for" not in output, output
+    assert "no https request was made" not in output.lower(), output
+    assert "ssh-keyscan" not in output, output
+    if declared == "manifest":
+        assert (
+            "For private repositories on bitbucket.example.com:7999, configure SSH keys or "
+            "a git credential helper. APM delegates authentication to git for "
+            "non-GitHub/ADO hosts. Last error:"
+        ) in result.stderr, output

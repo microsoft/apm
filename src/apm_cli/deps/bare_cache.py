@@ -1039,7 +1039,11 @@ def build_clone_failure_message(
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "
-    from ..utils.github_host import is_ssh_repository_not_found, ssh_connection_failure
+    from ..utils.github_host import (
+        is_ssh_repository_not_found,
+        ssh_connection_failure,
+        ssh_failure_names_cause,
+    )
 
     # A strict SSH plan sends no HTTPS request (#7307 B5, #7448): a key failure gets
     # the key remedy, any other SSH failure names its cause.
@@ -1050,6 +1054,7 @@ def build_clone_failure_message(
     if (
         strict_ssh
         and not ssh_remedy
+        and ssh_failure_names_cause(dep_host or default_host_fn())
         and not is_ssh_repository_not_found(_git_failure_text(last_error))
     ):
         headline = ssh_connection_failure(
@@ -1084,9 +1089,10 @@ def build_clone_failure_message(
             attempts=last_error.attempts,
         )
         return error_msg
-    elif strict_ssh:
+    elif strict_ssh and ssh_remedy:
         # HTTPS credential steps (az login, a PAT, a credential helper) cannot fix
-        # the key failure of a plan that sends no HTTPS request.
+        # an SSH failure the remedy or cause headline names, on a plan that sends no
+        # HTTPS request. Other strict failures keep the host's message (G5).
         error_msg = error_msg.rstrip(" ")
     elif is_ado and not has_ado_token:
         host = dep_host or "dev.azure.com"

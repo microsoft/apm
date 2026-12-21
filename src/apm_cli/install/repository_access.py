@@ -26,6 +26,7 @@ from apm_cli.utils.github_host import (
     is_ssh_key_failure_signal,
     is_ssh_repository_not_found,
     ssh_connection_failure,
+    ssh_failure_names_cause,
 )
 
 
@@ -147,10 +148,11 @@ def raise_if_managed_auth_failure(
                 ),
             )
         # Any other strict SSH failure names its cause: no HTTPS step applies (#7307 B5).
-        raise AuthenticationError(
-            ssh_connection_failure(host, stderr_text, dep_ref.port),
-            diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
-        )
+        if ssh_failure_names_cause(host):
+            raise AuthenticationError(
+                ssh_connection_failure(host, stderr_text, dep_ref.port),
+                diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
+            )
     outcome = classify_auth_outcome(
         host_info=auth_resolver.classify_host(
             host,
@@ -183,15 +185,23 @@ def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: st
     unchanged = (
         "    No files were modified.\n    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
     )
-    if not is_ssh_key_failure_signal(stderr_text, strict=True):
+    key_failure = is_ssh_key_failure_signal(stderr_text, strict=True)
+    if not key_failure and ssh_failure_names_cause(host):
         return AuthenticationError(
             ssh_connection_failure(host, stderr_text, dep_ref.port),
             diagnostic_context=f"    No HTTPS request was made.\n\n{git_output}{unchanged}",
         )
+    step = (
+        f"    {SSH_KEY_REMEDY}\n"
+        if key_failure
+        else (
+            "    Ensure your SSH key is loaded in ssh-agent (ssh-add -l) and that the\n"
+            "    public key is authorised on the server.\n"
+        )
+    )
     return AuthenticationError(
         f"SSH authentication failed for {host}",
         diagnostic_context=(
-            f"    SSH authentication was rejected by {host_display}.\n"
-            f"    {SSH_KEY_REMEDY}\n\n{git_output}{unchanged}"
+            f"    SSH authentication was rejected by {host_display}.\n{step}\n{git_output}{unchanged}"
         ),
     )
