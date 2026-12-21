@@ -20,7 +20,11 @@ from ..utils.atomic_io import write_text_lf
 from .attest import verify_attested_file
 from .credential_files import refuse_credential_files
 from .formats import BundleFormat, coerce_bundle_format
-from .lockfile_enrichment import _filter_files_by_target, enrich_lockfile_for_pack
+from .lockfile_enrichment import (
+    _filter_files_by_target,
+    enrich_lockfile_for_pack,
+    pack_timestamp,
+)
 
 
 @dataclass
@@ -410,7 +414,12 @@ def pack_bundle(
             )
 
     # 8. Enrich lockfile copy and write to bundle
-    enriched_yaml = enrich_lockfile_for_pack(lockfile, bundle_format.lock_value, effective_target)
+    enriched_yaml = enrich_lockfile_for_pack(
+        lockfile,
+        bundle_format.lock_value,
+        effective_target,
+        packed_at=pack_timestamp(project_root, output_dir),
+    )
     write_text_lf(bundle_dir / "apm.lock.yaml", enriched_yaml)
 
     result = PackResult(

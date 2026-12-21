@@ -80,7 +80,9 @@ def special_hook_config_refusal(
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     shown = shown_config_path(path, project_root, user_scope=user_scope)
-    remedy = (
+    from apm_cli.install.argv import as_invoked_install
+
+    remedy = as_invoked_install(
         HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
         if user_scope
         else HOOK_CONFIG_NOT_REGULAR

@@ -37,6 +37,7 @@ from apm_cli.native_plugins.layout import (
     discard_replaced,
     plugins_root,
     prune_empty,
+    refuse_linked_native_state,
     restore_replaced,
     retire_plugin,
     write_attributes,
@@ -332,6 +333,25 @@ def _refuse_binding(change: SettingsChange, settings_path: Path, marketplace: st
         )
 
 
+def _refuse_linked_declaration(
+    deploy_root: Path, user_scope: bool, prepared: Mapping[str, ClaudeNativePlugin] | None
+) -> None:
+    """The native link preflight's owner (layout), for the harnesses this run declares its
+    admitted plugins to, before any root or settings write and in the dry run alike."""
+    harnesses = {
+        harness
+        for plugin in (prepared or {}).values()
+        if not plugin.parked
+        for harness in plugin.harnesses
+    }
+    if not harnesses:
+        return
+    try:
+        refuse_linked_native_state(deploy_root, user_scope=user_scope, harnesses=harnesses)
+    except NativeLayoutError as exc:
+        raise ClaudeNativePluginError(f"Native plugin declaration failed: {exc}") from exc
+
+
 def reconcile_native_plugins(
     *,
     modules_dir: Path,
@@ -376,6 +396,7 @@ def reconcile_native_plugins(
         harness: settings_path(harness, user_scope=user_scope, project_root=deploy_root)
         for harness in HARNESSES
     }
+    _refuse_linked_declaration(deploy_root, user_scope, prepared)
     if dry_run:
         return {}
     root = plugins_root(deploy_root)
@@ -1178,8 +1199,10 @@ def verify_claude_native_cache(
         except ClaudeNativePluginError:
             observed = "unreadable"
         if observed != record.fingerprint:
-            raise AgentPluginDeploymentBoundaryError(
+            stale = AgentPluginDeploymentBoundaryError(
                 f"Native plugin '{record.name}' {label} differs from apm.lock.yaml "
                 f"({path}): expected {record.fingerprint}, observed {observed}. "
                 + CLAUDE_PLUGIN_SOURCE_STALE.with_command(hint).sentence()
             )
+            stale.stale_source = label == "source"  # the content-integrity check names it
+            raise stale

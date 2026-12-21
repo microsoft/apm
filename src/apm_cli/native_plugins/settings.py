@@ -117,10 +117,11 @@ def read_settings(path: Path) -> dict[str, Any]:
         document = json.loads(data.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         from apm_cli.core.remediation import NATIVE_SETTINGS_INVALID
+        from apm_cli.install.argv import as_invoked_install
 
         raise NativeSettingsError(
             f"Cannot read {path} as JSON; APM did not change it. "
-            + NATIVE_SETTINGS_INVALID.sentence()
+            + as_invoked_install(NATIVE_SETTINGS_INVALID).sentence()
         ) from exc
     if not isinstance(document, dict):
         raise NativeSettingsError(f"{path} must contain a JSON object; APM did not change it.")

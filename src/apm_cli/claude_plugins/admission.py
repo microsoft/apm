@@ -654,16 +654,19 @@ def native_claude_harnesses(
     )
     if package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual:
         return set()
-    if user_scope:
-        return harnesses
-    # At project scope a Claude plugin with a manifest goes native (an `apm pack`
-    # bundle's sealed root plugin.json counts, D6 = B); a skills: selection,
-    # which a whole-plugin load cannot honor, deploys loose.
-    # A packed bundle's sealed root manifest counts for a Claude target (D6 = B); with
-    # no Claude target every bundle keeps 1.0.0's route (QL 07:18).
+    # At both scopes only a Claude plugin with a manifest goes native (an `apm pack`
+    # bundle's sealed root plugin.json counts for a Claude target, D6 = B; with no
+    # Claude target every bundle keeps 1.0.0's route, QL 07:18); any other plugin
+    # deploys loose instead of parking and deploying nothing (#7152). A skills:
+    # selection, which a whole-plugin load cannot honor, deploys loose at project
+    # scope; at user scope it parks.
     sealed_root = is_local_source(package_info) and CLAUDE in harnesses - set(personal)
     manifest = claude_manifest_path(root, sealed_root=sealed_root)
-    if manifest is None or has_skill_selection(skill_subset):
+    if manifest is None:
+        return set()
+    if user_scope:
+        return harnesses
+    if has_skill_selection(skill_subset):
         return set()
     if manifest == root / "plugin.json" and getattr(package_info, "replay_recorded_loose", False):
         # Audit judges the deployment the lock records (Regent A): a bundle 1.0.0
