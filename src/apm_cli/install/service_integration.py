@@ -319,6 +319,33 @@ def run_service_integrations(  # noqa: PLR0913
     return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)
 
 
+def service_deploying_owners(lock_path: Path) -> frozenset[str]:
+    """Declaring packages whose MCP or LSP servers reconciliation left on a target (#7559).
+
+    Read from the lockfile the stage staged, or under ``--frozen`` verified: a
+    server counts when a target lists it and its provenance names a dependency.
+    Root-declared servers carry no provenance and local-bundle servers name a
+    bundle, so neither counts.
+    """
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.mcp_config_view import BUNDLE_MCP_OWNER_PREFIX
+
+    lock = LockFile.read(lock_path)
+    if lock is None:
+        return frozenset()
+    owners: set[str] = set()
+    for target_servers, provenance in (
+        (lock.mcp_target_servers, lock.mcp_config_provenance),
+        (lock.lsp_target_servers, lock.lsp_config_provenance),
+    ):
+        for name in {server for servers in target_servers.values() for server in servers}:
+            declared = provenance.get(name) or ()
+            for owner in (declared,) if isinstance(declared, str) else declared:
+                if not owner.startswith(BUNDLE_MCP_OWNER_PREFIX):
+                    owners.add(owner)
+    return frozenset(owners)
+
+
 def named_install(ctx: Any) -> bool:
     """Whether an install integrates only the named packages' MCP servers (#5555).
 
@@ -372,6 +399,8 @@ class ServiceReconciliation:
         self._options = options
         self.result: ServiceIntegrationResult | None = None
         self.failure: Exception | None = None
+        # Declaring packages whose servers the stage left on a target (#7559).
+        self.deploying_owners: frozenset[str] | None = None
 
     def settle(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
         """Return the reconciliation result, raising the failure the pipeline deferred."""
@@ -385,6 +414,11 @@ class ServiceReconciliation:
         except Exception as error:
             self.failure = error
             raise
+        self.deploying_owners = service_deploying_owners(self._options["lock_path"])
+        if install_result is not None:
+            from apm_cli.install.outcome import settle_service_deployments
+
+            settle_service_deployments(install_result, self.deploying_owners)
         return self.result
 
     def _reconcile(self, install_result: InstallResult | None) -> ServiceIntegrationResult:

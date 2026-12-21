@@ -238,6 +238,7 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
             deploy_eligible_count=deploying_package_count(ctx),
+            service_pending_count=service_pending_count(ctx),
             disposition=(
                 InstallDisposition.FAILED
                 if remote_local_path_refused(ctx)
@@ -267,17 +268,34 @@ def deploying_package_count(ctx: Any) -> int:
     """Packages this run leaves deployed to a selected target (#2796, #7512).
 
     A package counts when it owns a deployed file, written now or already current
-    (a frozen install, a replay), when its native deployment was admitted, or when a
-    selected target receives its approved MCP or LSP servers. A
+    (a frozen install, a replay), when its native deployment was admitted, or when the
+    services stage reports it left an MCP or LSP server entry on a selected target. A
     target-excluded or parked plugin, a package its own ``targets:`` skips and a
     package with no deployable content own none, so they do not count.
     """
     files = getattr(ctx, "package_deployed_files", None) or {}
     native = len(getattr(ctx, "claude_native_plugins", None) or {})
     native += len(getattr(ctx, "codex_native_plugins", None) or {})
-    # A package that deploys no file but whose MCP or LSP server is configured (#7559).
-    native += len(getattr(ctx, "service_deploying_keys", None) or ())
+    native += len(getattr(ctx, "service_deploying_owners", None) or ())
     return sum(1 for paths in files.values() if paths) + native
+
+
+def service_pending_count(ctx: Any) -> int:
+    """Packages declaring servers whose services-stage report is still to come (#7559)."""
+    if getattr(ctx, "service_deploying_owners", None) is not None:
+        return 0
+    return len(getattr(ctx, "service_candidate_keys", None) or ())
+
+
+def settle_service_deployments(result: InstallResult, owners: frozenset[str]) -> None:
+    """Replace the pending server declarations with what the services stage configured.
+
+    A ``--frozen`` install reconciles services after the pipeline returned, so the
+    command classifies its result again once this settles (#7559).
+    """
+    if result.service_pending_count:
+        result.service_pending_count = 0
+        result.deploy_eligible_count += len(owners)
 
 
 def _only_target_excluded_plugins(result: InstallResult) -> bool:
@@ -286,11 +304,13 @@ def _only_target_excluded_plugins(result: InstallResult) -> bool:
     A package whose files are already current (a replay, a frozen install) installs
     none yet a selected target receives it, so it counts: ``install --frozen`` then
     agrees with the install that skipped the plugin. A package its own ``targets:``
-    skips does not count.
+    skips does not count. A package declaring servers holds the verdict until the
+    services stage reports whether it configured one (#7559).
     """
     if not agent_plugin_target_excluded_count(result.diagnostics):
         return False
-    return not (result.installed_count or result.deploy_eligible_count)
+    pending = result.service_pending_count
+    return not (result.installed_count or result.deploy_eligible_count or pending)
 
 
 def finalize_install_result(
