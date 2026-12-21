@@ -11,7 +11,11 @@ import pytest
 from apm_cli.install.respelled_claims import respelled_claims
 from apm_cli.integration.targets import KNOWN_TARGETS
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="folder links need POSIX here")
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-LAW-marking.claims_mark_exact_files"),
+    pytest.mark.skipif(sys.platform == "win32", reason="folder links need POSIX here"),
+]
 
 
 def _claude(root_dir: str):

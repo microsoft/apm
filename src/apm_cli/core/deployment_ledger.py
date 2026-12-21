@@ -231,7 +231,6 @@ class DeploymentMaterializationSession(ReceiptRekey):
         self._destinations: dict[str, str] = {}
         self._bindings: dict[str, list[str]] = {}
         self._history = ReceiptHistory()  # earlier writes per key (#4428)
-        self._loaded: tuple = ({}, {}, {}, {})  # the receipt as read; --frozen keeps it (#7537)
         self._written: dict[str, str] = {}
         # Lockless pre-0.38 receipts adopted this run, rebound after commit (#3772).
         self._migrated: dict[str, str] = {}
@@ -369,7 +368,6 @@ class DeploymentMaterializationSession(ReceiptRekey):
             self._destinations = destinations
             self._bindings = bindings
             self._history = ReceiptHistory.load(data.get("history", {}), ledger.records)
-            self._loaded = (dict(ledger.records), dict(destinations), dict(bindings), dict(data.get("history", {})))  # fmt: skip
             self._physical_keys = {path: key for key, path in destinations.items()}
             if len(self._physical_keys) != len(destinations):
                 raise ValueError("ambiguous physical write receipts")
@@ -706,13 +704,14 @@ class DeploymentMaterializationSession(ReceiptRekey):
             self._persist(self._records, self._destinations)
             self._dirty = False
 
-    def bind_committed_claims(self, lockfile: LockFile | None) -> None:
+    def bind_committed_claims(self, lockfile: LockFile | None, targets=()) -> None:
         """Bind this batch's surviving writes to canonical post-install claims.
 
         Root-local bytes can intentionally be represented by dependency claims.
         Keep that projection separate from the actual writer; never infer a
         writer or a baseline from the committed lock.
         """
+        self.rekey_respelled_claims(lockfile, targets)  # #7537
         if not (self._written or self._migrated):
             return
         # Migrated receipts rebind like writes; written_entries() was read before the commit.
@@ -762,7 +761,7 @@ class DeploymentMaterializationSession(ReceiptRekey):
         from apm_cli.integration.write_seam import atomic_write_text, mkdir
 
         bindings, history = self._bindings, self._history.payload(records)
-        frozen = frozen_receipt_rows(self._loaded, records, destinations, bindings)
+        frozen = frozen_receipt_rows(self, records, destinations, bindings)
         if frozen == ():
             return  # a frozen run changed no recorded file (#7537)
         if frozen is not None:

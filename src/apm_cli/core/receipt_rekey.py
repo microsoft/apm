@@ -14,16 +14,24 @@ from pathlib import Path
 class ReceiptRekey:
     """Re-key receipt records whose claim was re-spelled."""
 
-    def claimed_values(self) -> frozenset[str]:
-        """The values the session's lockfile claims."""
-        return frozenset(self._claims)
-
-    def unclaimed_receipt_values(self) -> frozenset[str]:
-        """The values of receipt records no current claim names."""
+    def rekey_respelled_claims(self, lockfile, targets: Sequence) -> None:
+        """After the lock commits: move each receipt record whose claim the install
+        dropped as an old spelling to the current claim (no I/O when none is)."""
+        from apm_cli.core.claim_place import respelling_map
         from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+        from apm_cli.core.scope import InstallScope
 
-        values = (DeploymentLedgerCodec.legacy_value(r.locator) for r in self._records.values())
-        return frozenset(value for value in values if value not in self._claims)
+        if lockfile is None or not targets:
+            return
+        value = DeploymentLedgerCodec.legacy_value
+        claimed = {value(r.locator) for r in DeploymentLedgerCodec.from_lockfile(lockfile).records.values()}  # fmt: skip
+        unclaimed = {value(r.locator) for r in self._records.values()} - claimed
+        if not unclaimed:
+            return
+        user_scope = self.scope is InstallScope.USER
+        moves = respelling_map(unclaimed, claimed, targets, Path(self.root), user_scope)
+        if moves:
+            type(self)(self.root, self.scope, lockfile).rekey_respelled(moves, targets)
 
     def rekey_respelled(self, moves: Mapping[str, str], targets: Sequence) -> None:
         """Move each receipt record of an old value to its new value, when the file

@@ -102,18 +102,6 @@ def _claimed(world: World) -> list[str]:
     )
 
 
-def _frozen_writes_nothing(world: World, *, audit: bool = True) -> None:
-    """--frozen twice: rc 0, "verified", every byte of HOME unchanged; audit agrees."""
-    before = _tree(world.home)
-    for _ in range(2):
-        output = _ok(world, ["install", "--frozen"])
-        assert _VERIFIED in output, output
-        assert _tree(world.home) == before, output
-    if audit:
-        audited = driver.run(world, ["audit", "--ci"], scope="apm-home")
-        assert audited.returncode == 0, _text(audited)
-
-
 @pytest.mark.parametrize("layout", ["relinked", "unmoved", "no-config-dir"])
 def test_a_relinked_claude_folder_keeps_one_spelling_and_frozen_writes_nothing(
     lifecycle_world: World, layout: str
@@ -138,7 +126,14 @@ def test_a_relinked_claude_folder_keeps_one_spelling_and_frozen_writes_nothing(
     skill = world.home / ".claude" / "skills" / "t-plain" / "SKILL.md"
     reaching = [path for path in _claimed(world) if path.endswith("/SKILL.md")]
     assert [(world.home / path).resolve() for path in reaching] == [skill.resolve()], reaching
-    _frozen_writes_nothing(world)
+    before = _tree(world.home)
+    for _ in range(2):  # --frozen writes no byte, twice (I2)
+        frozen = driver.run(world, ["install", "--frozen"], scope="user")
+        assert frozen.returncode == 0, _text(frozen)
+        assert _VERIFIED in frozen.stdout + frozen.stderr, _text(frozen)
+        assert _tree(world.home) == before, _text(frozen)
+    audit = driver.run(world, ["audit", "--ci"], scope="apm-home")
+    assert audit.returncode == 0, _text(audit)  # I3
 
 
 @pytest.mark.parametrize("folders", ["shared", "separate"])
@@ -160,14 +155,22 @@ def test_narrowing_targets_on_a_shared_folder_leaves_frozen_nothing_to_write(
     _manifest(world, ["copilot"])
     _ok(world, ["install"])
 
-    _frozen_writes_nothing(world)
+    before = _tree(world.home)
+    for _ in range(2):  # --frozen writes no byte, twice (I2)
+        frozen = driver.run(world, ["install", "--frozen"], scope="user")
+        assert frozen.returncode == 0, _text(frozen)
+        assert _VERIFIED in frozen.stdout + frozen.stderr, _text(frozen)
+        assert _tree(world.home) == before, _text(frozen)
+    audit = driver.run(world, ["audit", "--ci"], scope="apm-home")
+    assert audit.returncode == 0, _text(audit)  # I3
 
 
 def test_a_first_frozen_deploy_records_what_it_wrote(lifecycle_world: World) -> None:
-    """A fresh checkout (lock committed, nothing deployed, no receipt on this machine):
-    --frozen deploys and records the files it wrote, so a later install that brings
-    new package bytes overwrites them with no "Kept" line. Red on a receipt writer
-    that persists nothing under --frozen."""
+    """Mutant guard (green on main by design, not a red-first trap): a fresh checkout
+    (lock committed, nothing deployed, no receipt on this machine) --frozen deploys and
+    records the files it wrote, so a later install that brings new package bytes
+    overwrites them with no "Kept" line. Red under a receipt writer that persists
+    nothing under --frozen."""
     world = lifecycle_world
     policy = world.root / "org-policy.yml"
     policy.write_text(_POLICY, encoding="utf-8")
@@ -215,4 +218,9 @@ def test_a_harness_folder_swapped_for_a_link_to_a_copy_leaves_frozen_nothing_to_
     shutil.rmtree(agents)
     os.symlink(copy, agents)
 
-    _frozen_writes_nothing(world, audit=False)
+    before = _tree(world.home)
+    for _ in range(2):  # --frozen writes no byte, twice (I2)
+        frozen = driver.run(world, ["install", "--frozen"], scope="user")
+        assert frozen.returncode == 0, _text(frozen)
+        assert _VERIFIED in frozen.stdout + frozen.stderr, _text(frozen)
+        assert _tree(world.home) == before, _text(frozen)

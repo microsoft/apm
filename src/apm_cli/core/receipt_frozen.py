@@ -12,11 +12,9 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
-Loaded = tuple[dict[str, Any], dict[str, str], dict[str, list[str]], dict[str, list[str]]]
-
 
 def frozen_receipt_rows(
-    loaded: Loaded,
+    session: Any,
     records: Mapping[str, Any],
     destinations: Mapping[str, str],
     bindings: Mapping[str, list[str]],
@@ -33,7 +31,7 @@ def frozen_receipt_rows(
 
     if _suppressed_writes.get() is None:
         return None
-    old_records, old_destinations, old_bindings, history = loaded
+    old_records, old_destinations, old_bindings, history = _on_disk(session)
     by_destination = {path: key for key, path in old_destinations.items()}
     resolved: dict[str, str] | None = None  # built only for a destination spelled anew
     kept_records, kept_destinations = dict(old_records), dict(old_destinations)
@@ -59,3 +57,18 @@ def frozen_receipt_rows(
         return ()
     kept_history = {key: value for key, value in history.items() if key in kept_records}
     return kept_records, kept_destinations, kept_bindings, kept_history
+
+
+def _on_disk(session: Any) -> tuple[dict, dict, dict, dict]:
+    """The receipt as the file holds it (read once, only when a frozen run persists)."""
+    import json
+
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.receipt_history import canonical_bindings
+
+    if not session.state_path.exists():
+        return {}, {}, {}, {}
+    data = json.loads(session.state_path.read_text(encoding="utf-8"))
+    records = dict(DeploymentLedgerCodec.from_rows(data["records"]).records)
+    bindings = canonical_bindings(data["bindings"])
+    return records, dict(data["destinations"]), dict(bindings), dict(data.get("history", {}))
