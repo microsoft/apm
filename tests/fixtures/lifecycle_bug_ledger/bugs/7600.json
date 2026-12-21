@@ -1,0 +1,18 @@
+{
+  "issue": 7600,
+  "pr": 7614,
+  "fixed_in": "Unreleased",
+  "summary": "reference/package-types.md, consumer/installing-from-marketplaces.md and the apm-usage guide said a Codex compatibility bundle needs executable approval. With the executables gate off (the default), apm install -g <package> --target codex --trust-bin registers the bundle with Codex, disabled, without any approval, as v1.0.0 does; only with the gate on is it parked until apm approve -g. The docs now state both modes; no behaviour change.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "docs.output_matches_cli"
+  ],
+  "regression_tests": [
+    "tests/integration/test_approve_parked_native_plugin_lifecycle.py::test_codex_bundle_registers_disabled_without_approval_when_the_gate_is_off",
+    "tests/integration/test_approve_parked_native_plugin_lifecycle.py::test_codex_bundle_parks_until_the_printed_command_approves_it"
+  ],
+  "why_missed": "The Codex bundle cells ran only with an executables block in the manifest (the gate on), so no installed-CLI run checked the docs' unconditional 'approval is required' against the default gate-off install.",
+  "negative_control": "The new gate-off cell passes on main e59e5e08 and on v1.0.0 behaviour (registered disabled, no approval, no Parked line); it fails if the docs' claim were true (a parked install would print 'Parked native plugin' and write no Codex config). The gate-on cell, unchanged, still parks the bundle until the printed apm approve -g."
+}
