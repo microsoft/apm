@@ -555,6 +555,9 @@ def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin_at_user_sc
 
 
 _NO_MCP_TARGET = "no effective target can accept their configuration"
+# Under a blocking org policy an untrusted transitive server is refused at the policy
+# preflight, before any write (mcp.trust_transitive defaults to false).
+_TRANSITIVE_REFUSED = "mcp.trust_transitive is false"
 
 
 @pytest.mark.parametrize(
@@ -562,8 +565,8 @@ _NO_MCP_TARGET = "no effective target can accept their configuration"
     [
         ("claude", True, "copilot", "Installation failed"),
         ("codex", True, "copilot", "Installation failed"),
-        ("claude", False, None, "Installation failed"),
-        ("codex", False, None, "Installation failed"),
+        ("claude", False, None, _TRANSITIVE_REFUSED),
+        ("codex", False, None, _TRANSITIVE_REFUSED),
         ("agent-skills", True, None, _NO_MCP_TARGET),
     ],
     ids=[
@@ -584,7 +587,7 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
 ) -> None:
     """#2796 counts a server the services stage configured, not one a package
     declares (#7559): a server whose own ``targets:`` leave out the selected target,
-    a transitive server skipped for want of --trust-transitive-mcp, or no
+    a transitive server without --trust-transitive-mcp (the blocking policy refuses it), or no
     MCP-capable selected target puts nothing on a selected target, so the install
     beside the skipped plugin fails and writes nothing, as on main."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
