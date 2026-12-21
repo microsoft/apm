@@ -237,7 +237,11 @@ def _owned_rows(raw: bytes) -> dict[str, list[str]]:
     The sidecar records rows in the config's order after ``canonical_hook_order``,
     so a reordered managed entry is an edit for frozen install as for audit.
     """
-    parsed = json.loads(raw)
+    from apm_cli.integration.hook_ownership import merged_hook_events
+
+    # A per-file harness sharing the folder keeps its bundle records in the same sidecar;
+    # they are no entry of this merged config (#7493).
+    parsed = merged_hook_events(json.loads(raw))
     return {
         event: [json.dumps(entry, sort_keys=True) for entry in rows]
         for event, rows in parsed.items()

@@ -1187,6 +1187,44 @@ def remove_hook_sidecar(path: Path) -> None:
     forget_config_file(path)
 
 
+# A folder two harnesses share (CLAUDE_CONFIG_DIR == COPILOT_HOME) holds one sidecar: a
+# merged harness's entries under event names, a per-file harness's bundle records under
+# these keys (#7493). Each side reads and writes only its own part.
+PER_FILE_RECORD_KEYS = frozenset(key for key, _files in _RECORD_KINDS.values())
+
+
+def merged_hook_events(data: Any) -> dict:
+    """A sidecar's merged-harness part: its event entries, without per-file bundle records."""
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items() if key not in PER_FILE_RECORD_KEYS}
+
+
+def write_merged_hook_sidecar(
+    path: Path, events: dict, project_root: Path | None = None, user_scope: bool = False
+) -> None:
+    """Write a merged harness's *events* to its sidecar, keeping the per-file bundle
+    records another harness keeps in the same file; remove it only when neither is left.
+    The one writer every merged-config cleanup and merge uses (#7493)."""
+    try:
+        on_disk = read_hook_object(path, regular_only=True) if path.is_file() else {}
+    except (OSError, ValueError, TypeError):
+        on_disk = {}
+    data = merged_hook_events(events)
+    data.update({key: on_disk[key] for key in PER_FILE_RECORD_KEYS if on_disk.get(key)})
+    if data and data == on_disk and project_root is None:
+        return  # a cleanup that changes nothing writes nothing (a frozen run, #7493)
+    if data:
+        write_hook_sidecar(path, data, project_root, user_scope)
+    elif path.exists():
+        remove_hook_sidecar(path)
+
+
+def remove_merged_hook_sidecar(path: Path) -> None:
+    """Drop a merged harness's part of its sidecar (the file goes when nothing is left)."""
+    write_merged_hook_sidecar(path, {})
+
+
 def remove_emptied_hook_file(
     json_path: Path, data: dict, defaults: dict[str, Any], root: Path | None, stats: Any = None
 ) -> bool:

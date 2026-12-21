@@ -41,7 +41,6 @@ import json
 from pathlib import Path
 
 from apm_cli.core.remediation import HOOK_CONFIG_UNREADABLE, HOOK_SIDECAR_UNREADABLE
-from apm_cli.integration import write_seam
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.path_security import PathTraversalError
 
@@ -179,9 +178,13 @@ def _reconcile_sidecar_only_orphan(sidecar_path: Path, stats: dict[str, int]) ->
             exc,
         )
         return
+    from .hook_ownership import remove_merged_hook_sidecar
+
     try:
-        write_seam.unlink(sidecar_path)
-        stats["files_removed"] += 1
+        # Only the merged harness's part: a per-file harness sharing the folder keeps its
+        # bundle records in the same file (#7493).
+        remove_merged_hook_sidecar(sidecar_path)
+        stats["files_removed"] += int(not sidecar_path.exists())
     except OSError as exc:
         stats["errors"] += 1
         _hi._log.warning("Failed to remove orphaned hook sidecar %s: %s", sidecar_path, exc)
