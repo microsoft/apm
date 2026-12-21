@@ -22,7 +22,8 @@ pytestmark = [
 ]
 
 
-def test_frozen_clone_keeps_compiled_rule_retired(tmp_path, apm_binary_path):
+@pytest.mark.parametrize("managed", [True, False], ids=["managed", "full"])
+def test_frozen_clone_keeps_compiled_rule_retired(tmp_path, apm_binary_path, managed):
     world = PolicyScopeWorld(tmp_path, os.environ)
     world.publish_policy(
         {
@@ -34,10 +35,11 @@ def test_frozen_clone_keeps_compiled_rule_retired(tmp_path, apm_binary_path):
     )
     with local_github_https_fixture(tmp_path / "certs", world.served_repositories()) as fixture:
         env = fixture.child_environment(world.git_env())
-        _exercise_frozen_clone(tmp_path, apm_binary_path, env)
+        _exercise_frozen_clone(tmp_path, apm_binary_path, env, managed)
+    assert not (tmp_path / "clone/.claude/rules/style.md").exists()
 
 
-def _exercise_frozen_clone(tmp_path, apm_binary_path, env):
+def _exercise_frozen_clone(tmp_path, apm_binary_path, env, managed):
     project = tmp_path / "project"
     clone = tmp_path / "clone"
 
@@ -46,6 +48,7 @@ def _exercise_frozen_clone(tmp_path, apm_binary_path, env):
             args, cwd=cwd, env=env, capture_output=True, text=True, timeout=90, check=False
         )
         assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.isascii() and result.stderr.isascii()
         return result.stdout
 
     def snapshot(root):
@@ -60,7 +63,7 @@ def _exercise_frozen_clone(tmp_path, apm_binary_path, env):
     (project / "src/a.ts").write_text("export {}\n", encoding="utf-8")
     (project / "apm.yml").write_text(
         "name: repro\nversion: 1.0.0\ntargets: [claude, codex]\nincludes: auto\n"
-        "compilation:\n  agents_md:\n    mode: managed_section\n",
+        + ("compilation:\n  agents_md:\n    mode: managed_section\n" if managed else ""),
         encoding="utf-8",
     )
     (project / ".apm/instructions/style.instructions.md").write_text(
@@ -108,7 +111,9 @@ def _exercise_frozen_clone(tmp_path, apm_binary_path, env):
     expected = lock.read_bytes()
     assert rule.encode() not in expected
     assert "RULE MARKER" in (clone / "src/AGENTS.md").read_text(encoding="utf-8")
+    tracked = {name: (clone / name).read_bytes() for name in ("src/AGENTS.md", "src/CLAUDE.md")}
     run(clone, str(apm_binary_path), "install", "--frozen")
+    assert {name: (clone / name).read_bytes() for name in tracked} == tracked
     assert not (clone / rule).exists()
     assert lock.read_bytes() == expected
     run(clone, str(apm_binary_path), "audit", "--ci")
