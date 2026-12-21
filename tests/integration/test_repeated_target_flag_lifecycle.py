@@ -59,6 +59,8 @@ _UNCOMPARED = (
 _NAMED_ONLY = ("work/proj/.apm-local/installation", "home/.apm/deployment-receipts/")
 # Wall-clock durations ("in 0.8s", "6ms") are the only bytes two runs may differ by.
 _DURATION = re.compile(r"\b\d+(?:\.\d+)?\s?m?s\b")
+# pack stamps packed_at with the current time; every other lock byte is compared.
+_PACKED_AT = re.compile(rb"^(\s*packed_at:\s*).*$", re.MULTILINE)
 
 
 def _shown(text: str) -> str:
@@ -112,7 +114,10 @@ class _World:
         for path in sorted(self.root.rglob("*")):
             rel = path.relative_to(self.root).as_posix()
             if path.is_file() and not rel.startswith(_UNCOMPARED):
-                files[rel] = b"<named>" if rel.startswith(_NAMED_ONLY) else path.read_bytes()
+                data = path.read_bytes()
+                if rel.endswith("apm.lock.yaml"):
+                    data = _PACKED_AT.sub(rb"\1<packed_at>", data)
+                files[rel] = b"<named>" if rel.startswith(_NAMED_ONLY) else data
         return files
 
 
