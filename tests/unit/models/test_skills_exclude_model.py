@@ -102,7 +102,8 @@ def test_exclude_edge_selection_carries_mode() -> None:
     assert (edge.mode, edge.skill_exclude, edge.skill_subset) == ("exclude", ("lint",), None)
     node = merge_edge_selections([edge, edge])
     assert node.mode == "exclude" and node.skill_exclude == ("lint",)
-    assert node.skill_subset is None
+    with pytest.raises(ValueError, match="exclude"):
+        node.skill_subset  # noqa: B018
 
 
 def test_empty_exclude_edge_is_exclude_mode() -> None:

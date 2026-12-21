@@ -110,9 +110,17 @@ class NodeSelection:
         """The excluded names of an exclude-mode node, else ``None``."""
         return self.contributors[0].skill_exclude if self.mode == "exclude" else None
 
+    def _refuse_exclude_mode(self) -> None:
+        if self.mode == "exclude":
+            raise ValueError(
+                "a skills exclude node has no positive selection of its own: resolve it "
+                "against the package with install.skill_exclusion.kept_skills()"
+            )
+
     @property
     def skill_subset(self) -> tuple[str, ...] | None:
-        """Union of selected skills (``None`` = all)."""
+        """Union of selected skills (``None`` = all); refused for an exclude node."""
+        self._refuse_exclude_mode()
         if self.pairing is None:
             return _merge_field(edge.skill_subset for edge in self.contributors)
         return self.pairing.skill_subset
@@ -120,6 +128,7 @@ class NodeSelection:
     @property
     def target_subset(self) -> tuple[str, ...] | None:
         """Union of selected targets (``None`` = every effective target)."""
+        self._refuse_exclude_mode()
         if self.pairing is None:
             return _merge_field(edge.target_subset for edge in self.contributors)
         return self.pairing.target_subset
@@ -127,12 +136,14 @@ class NodeSelection:
     @property
     def subset_pairings(self) -> SkillTargetSelection | None:
         """The exact pairing when the flat product would over-select, else ``None``."""
+        self._refuse_exclude_mode()
         if self.pairing is None or self.pairing.is_product:
             return None
         return self.pairing
 
     def lock_selection(self) -> SkillTargetSelection:
         """Return the selection a lock entry records for this node."""
+        self._refuse_exclude_mode()
         if self.pairing is not None:
             return self.pairing
         return SkillTargetSelection.from_lock_fields(self.skill_subset, self.target_subset)

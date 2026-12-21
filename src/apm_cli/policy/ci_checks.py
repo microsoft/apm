@@ -560,14 +560,15 @@ def _check_skill_subset_consistency(
             mismatches.append(f"{key}: {subset_mismatch}")
             continue
         selection = declared.selections.get(key)
-        expected_skills = list(selection.skill_subset or ()) if selection else []
-        expected_targets = list(selection.target_subset or ()) if selection else []
+        excluding = selection is not None and selection.mode == "exclude"
+        expected_skills = list(selection.skill_subset or ()) if selection and not excluding else []
+        expected_targets = (
+            list(selection.target_subset or ()) if selection and not excluding else []
+        )
         # An unrestricted declaration absorbs any declaration the walk could
         # not read, so only then is an incomplete walk still conclusive.
-        absorbed = (
-            selection is not None
-            and selection.skill_subset is None
-            and selection.target_subset is None
+        absorbed = selection is not None and (
+            excluding or (selection.skill_subset is None and selection.target_subset is None)
         )
         if selection is None or (not declared.complete and not absorbed):
             mismatches.append(

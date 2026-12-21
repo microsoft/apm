@@ -445,6 +445,26 @@ def _edge(ref: Any, chain: tuple[str, ...]):
     return EdgeSelection.from_dependency(ref, chain)
 
 
+def _kept_by_exclusion(pkg: _Package, node: Any, problems: list[str]) -> frozenset[str] | None:
+    """The skills a ``skills: {exclude}`` keeps, or ``None`` when the node is not an exclusion."""
+    if node.mode != "exclude":
+        return None
+    from types import SimpleNamespace
+
+    from ..install.skill_exclusion import SkillExclusionError, kept_skills
+    from ..models.validation import detect_package_type
+
+    try:
+        package_type, _plugin = detect_package_type(pkg.root)
+        info = SimpleNamespace(install_path=pkg.root, package_type=package_type)
+        return frozenset(kept_skills(pkg.label, node.skill_exclude, info))
+    except SkillExclusionError as exc:
+        problems.append(str(exc))
+    except (OSError, ValueError) as exc:
+        problems.append(f"{pkg.label}: cannot read its skills ({exc})")
+    return frozenset()
+
+
 def _selected_roots(
     pkg: _Package,
     skills: list[tuple[str, Path]],
@@ -466,7 +486,11 @@ def _selected_roots(
         skill_subset_selects_all,
     )
 
-    pairing = merge_edge_selections(pkg.edges).pairing
+    node = merge_edge_selections(pkg.edges)
+    kept = _kept_by_exclusion(pkg, node, problems)
+    if kept is not None:
+        return {folder: list(roots) if folder.name in kept else [] for _name, folder in skills}
+    pairing = node.pairing
     filtered = [(name, folder) for name, folder in skills if folder != pkg.root]
     available = frozenset(folder.name for _name, folder in filtered)
     native = any(folder == pkg.root for _name, folder in skills)
@@ -523,7 +547,8 @@ def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
             if package_type is PackageType.SKILL_BUNDLE and walks_package(root):
                 # A walked bundle resolves its sources through the selection, as
                 # install does: a path selector picks that member of a same-name set.
-                subset = merge_edge_selections(pkg.edges).skill_subset
+                node = merge_edge_selections(pkg.edges)
+                subset = None if node.mode == "exclude" else node.skill_subset
                 ambiguous = selection_ambiguities(root, subset)
                 for same in ambiguous:  # resolving would keep one of them silently
                     shown = ", ".join(printable_ascii_text(path) for path in same)
