@@ -542,7 +542,10 @@ def test_private_raw_policy_source_names_refusal_and_remedies(
     assert "private raw policy URL with no explicit credential" in output, output
     assert "explicit credential in this URL" in output, output
     assert "unset APM_POLICY_SOURCE" in output, output
-    assert "remove the user-scope policy-source setting" in output, output
+    assert (
+        "run 'apm config unset policy-source' to remove the user-scope policy-source setting"
+        in output
+    ), output
     assert "forge source (owner/repo)" in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
     assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
@@ -678,6 +681,62 @@ def test_printed_forge_remedy_loads_after_clearing_the_selection(
     assert contents, world.services.egress_log()
     for form in _secret_forms():
         assert form not in _output(loaded)
+
+
+def test_printed_user_scope_forge_remedy_loads_after_clearing_the_selection(
+    lifecycle_world: World,
+) -> None:
+    """Run the printed user-scope clear command verbatim, then load a forge source (#5793)."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    url = _serve(world, "private.yml", b"", status=401)
+    configured = _run(world, ["config", "set", "policy-source", url])
+    assert configured.returncode == 0, _output(configured)
+
+    refused = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec], scope="user")
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "HTTP 401" in output, output
+    parsed_urls = [
+        urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", output)
+    ]
+    assert any(
+        parsed.hostname == SOURCE_HOST and parsed.path == "/policies/private.yml"
+        for parsed in parsed_urls
+    ), output
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "explicit credential in this URL" in output, output
+    assert "unset APM_POLICY_SOURCE" in output, output
+    match = re.search(r"apm config unset policy-source", output)
+    assert match is not None, output
+    assert "forge source (owner/repo)" in output, output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(refused)
+    _assert_no_secret_in_cache(world)
+
+    unset = _run(world, match.group(0))
+    assert unset.returncode == 0, _output(unset)
+
+    world.services.proxy.clear()
+    _publish_forge_policy(world, "testorg/forge-policy")
+    loaded = _run(world, ["audit", "--ci", "--policy", "testorg/forge-policy"])
+
+    assert loaded.returncode == 0, _output(loaded)
+    contents = [
+        entry
+        for entry in world.services.egress_log()
+        if entry["host"] == API_HOST and entry["path"].endswith("/contents/apm-policy.yml")
+    ]
+    assert contents, world.services.egress_log()
+    assert _source_requests(world) == [], world.services.egress_log()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+    assert _assert_no_secret_in_cache(world), "the forge policy load wrote no cache to scan"
 
 
 @pytest.mark.parametrize(

@@ -80,7 +80,10 @@ def _assert_named_refusal(message: str, status: int) -> None:
     assert "private raw policy URL with no explicit credential" in message
     assert "explicit credential in this URL" in message
     assert "unset APM_POLICY_SOURCE" in message
-    assert "remove the user-scope policy-source setting" in message
+    assert (
+        "run 'apm config unset policy-source' to remove the user-scope policy-source setting"
+        in message
+    )
     assert "forge source (owner/repo)" in message
 
 
