@@ -482,10 +482,19 @@ def test_virtual_dependency_resolves_alike_under_every_ssh_spelling(
         assert _final_lines(other) == _final_lines(flag), (spelling, other.output)
     assert flag.remote_https_execs == 0, flag.git_calls
     raw = [path for host, path, _ in flag.https if host == "raw.githubusercontent.com"]
-    if spec.endswith(_PROMPT):
-        # The file is fetched at the commit SSH resolved, never at HEAD.
+    if spec == f"{_SLUG}/{_PROMPT}":
+        # The GitHub file is fetched at the commit SSH resolved, never at HEAD.
         assert raw, flag.https
         assert set(raw) == {f"/{_SLUG}/{world.commit.sha}/{_PROMPT}"}, flag.https
+    if spec.startswith("dev.azure.com/"):
+        # Control, as on #7430's head 1f682663 (main differs: it predates #7430): the
+        # Azure DevOps file never touches GitHub raw content and fails the same way.
+        assert raw == [], flag.https
+        assert _final_lines(flag) == [
+            f"[x] {spec} -- not accessible or doesn't exist (host: dev.azure.com, "
+            "no credential found in ADO_APM_PAT, az cli, git credential helper). "
+            f"Run 'apm install --verbose {spec}' to see each probe and credential."
+        ], flag.output
     if ssh_resolution:
         assert flag.ssh_targets, flag.output
         assert set(flag.ssh_targets) == {"git@github.com"}, flag.output
