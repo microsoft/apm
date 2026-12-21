@@ -21,6 +21,7 @@ import re
 import secrets
 import stat
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
@@ -562,6 +563,57 @@ def _stage_metadata(fd: int, tmp_name: str, mode: int | None, times: os.stat_res
         os.fchmod(fd, mode)
     else:
         os.chmod(tmp_name, mode)
+
+
+# A staging file untouched this long belongs to no write still in flight: an atomic
+# write stages and renames a manifest-sized file in well under a second.
+STAGING_ABANDONED_AFTER = 10.0
+
+
+def discard_staging_leftovers(folder: Path, *, unless: Path | None = None) -> list[str]:
+    """Remove the staging files an interrupted atomic write left in *folder* (#7223).
+
+    Only the exact shape an atomic write creates goes: a staging name
+    (:data:`STAGING_NAME`), a regular file (no link or reparse point) with one
+    link, owner-only permissions on POSIX (``mkstemp`` creates it 0600), and
+    unchanged for :data:`STAGING_ABANDONED_AFTER` seconds. Some writers (``apm
+    compile``) hold no lifecycle lock, so a younger file may still be renamed by
+    its write; its age counts the newest of its data and metadata changes
+    (``stat_token.written_at``). *unless* (APM home) is never listed, and nothing
+    is removed on a filesystem another host's clock stamps.
+    """
+    removed: list[str] = []
+    if unless is not None and os.path.abspath(folder) == os.path.abspath(unless):
+        return removed  # APM home: a recorded -g no-op must never list it (read set)
+    try:
+        names = [name for name in os.listdir(folder) if STAGING_NAME.fullmatch(name)]
+    except OSError:
+        return removed
+    from apm_cli.utils.stat_token import filesystem_is_local, stamp_of, written_at
+
+    if not names or not filesystem_is_local(folder):
+        return removed
+
+    oldest = time.time_ns() - int(STAGING_ABANDONED_AFTER * 1_000_000_000)
+    for name in names:
+        path = os.path.join(folder, name)
+        with contextlib.suppress(OSError):
+            info = os.lstat(path)
+            if _staging_shaped(info) and written_at(stamp_of(info)) <= oldest:
+                os.unlink(path)
+                removed.append(name)
+    return removed
+
+
+def _staging_shaped(info: os.stat_result) -> bool:
+    """A regular file with one link, as an atomic write creates it: owner-only on
+    POSIX; on Windows (no POSIX permission bits) never a reparse point."""
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    if os.name == "nt":
+        attributes = getattr(info, "st_file_attributes", 0)
+        return not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    return not info.st_mode & 0o077
 
 
 def _discard_staging(tmp_name: str) -> None:

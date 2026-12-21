@@ -281,7 +281,9 @@ class MarketplaceSource:
                 host = self.host or "github.com"
                 owner = quote(self.owner, safe="/")
                 repo = quote(self.repo, safe="/")
-                object.__setattr__(self, "url", f"https://{host}/{owner}/{repo}")
+                from ..core.host_providers import url_authority
+
+                object.__setattr__(self, "url", f"https://{url_authority(host)}/{owner}/{repo}")
             # If neither URL nor legacy fields are usable, leave url empty; callers/tests
             # that pass only name=... will fail later when something tries to use it.
 
@@ -327,6 +329,12 @@ class MarketplaceSource:
         from apm_cli.marketplace.source_identity import parse_marketplace_source
 
         return parse_marketplace_source(self.url).port
+
+    @property
+    def https_port(self) -> int | None:
+        """The port of this marketplace's HTTPS API origin: an SSH URL's port is an
+        SSH port and never names an HTTPS one (#7253)."""
+        return None if self.url.lower().startswith("ssh://") else self.port
 
     @property
     def kind(self) -> str:

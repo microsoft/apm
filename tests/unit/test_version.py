@@ -73,24 +73,25 @@ class TestGetVersionImportlibMetadata:
                 assert get_version() == "2.7.1"
             assert calls == ["apm-cli", "apm-cli"]
 
-    def test_importlib_metadata_legacy_pre38_path(self) -> None:
-        """Line 34: Python < 3.8 falls back to importlib_metadata backport."""
-        import types
+    def test_an_interrupt_while_binding_the_metadata_lookup_stays_an_interrupt(self) -> None:
+        """#7235: Ctrl-C while get_version() binds importlib.metadata reaches the
+        caller as KeyboardInterrupt (so the CLI prints "Aborted!"), never as an
+        UnboundLocalError from an except clause naming an unbound local."""
+        import builtins
 
-        fake_pkg_not_found = type("PackageNotFoundError", (Exception,), {})
-        fake_importlib_metadata = types.ModuleType("importlib_metadata")
-        fake_importlib_metadata.PackageNotFoundError = fake_pkg_not_found
-        fake_importlib_metadata.version = MagicMock(return_value="7.8.9")
+        real_import = builtins.__import__
 
-        mock_sys = MagicMock()
-        mock_sys.frozen = False
-        mock_sys.version_info = (3, 7, 0)  # triggers the else-branch
+        def interrupted(name, globals=None, locals=None, fromlist=(), level=0):
+            caller = (globals or {}).get("__name__")
+            if caller == "apm_cli.version" and name.startswith("importlib"):
+                raise KeyboardInterrupt
+            return real_import(name, globals, locals, fromlist, level)
 
         with patch.object(version_mod, "__BUILD_VERSION__", None):
-            with patch("apm_cli.version.sys", mock_sys):
-                with patch.dict("sys.modules", {"importlib_metadata": fake_importlib_metadata}):
-                    result = get_version()
-        assert result == "7.8.9"
+            with patch("sys.frozen", False, create=True):
+                with patch.object(builtins, "__import__", interrupted):
+                    with pytest.raises(KeyboardInterrupt):
+                        get_version()
 
     def test_importlib_metadata_package_not_found_falls_through(self, tmp_path: Path) -> None:
         """PackageNotFoundError triggers pyproject.toml fallback."""

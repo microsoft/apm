@@ -11,6 +11,7 @@ import pytest
 
 from apm_cli.hook_contract import _entries_to_ir
 from apm_cli.integration.hook_native_formats import (
+    _legacy_hook_entries,
     _render_nested_document,
     _to_antigravity_hook_entries,
     _to_claude_hook_entries,
@@ -73,6 +74,33 @@ def test_nested_targets_preserve_binding_metadata_and_provenance(
     expected[0]["matcher"] = matcher
 
     assert json.loads(json.dumps(render(entries))) == expected
+
+
+@pytest.mark.parametrize(
+    ("matcher", "written"),
+    [
+        ("mcp__x|mcp__x", "mcp__x|mcp__x"),
+        ("Edit|replace", "replace|replace"),
+        ("Bash|Bash", "run_shell_command|run_shell_command"),
+    ],
+)
+def test_gemini_matcher_keeps_every_alternative(matcher: str, written: str) -> None:
+    """#7270: each alternative is translated in place; none is dropped, as on main."""
+    command = {"type": "command", "command": "./scripts/check.sh"}
+    rendered = _to_gemini_hook_entries([{"matcher": matcher, "hooks": [command]}], "BeforeTool")
+
+    assert rendered[0]["matcher"] == written
+
+
+def test_gemini_legacy_rendering_keeps_the_untranslated_matcher() -> None:
+    """#7270: ownership matching still recognizes what 1.0.0 wrote (matcher 'Bash')."""
+    command = {"type": "command", "command": "./scripts/check.sh"}
+    entries = [{"matcher": "Bash", "hooks": [command]}]
+
+    assert _legacy_hook_entries(entries, "gemini", "BeforeTool") == [
+        {"matcher": "Bash", "hooks": [command]}
+    ]
+    assert _to_gemini_hook_entries(entries, "BeforeTool")[0]["matcher"] == "run_shell_command"
 
 
 def test_antigravity_flat_preserves_metadata_and_provenance() -> None:

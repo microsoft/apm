@@ -1,0 +1,22 @@
+{
+  "issue": 7241,
+  "pr": 7242,
+  "fixed_in": "Unreleased",
+  "summary": "When cleanup could not prove a deployed file lies outside a local source (a locked entry whose source folder cannot be located), apm uninstall removed the package directory and then refused, leaving the project partly changed. The same keep decision (integration/protected_sources._match) is now asked in the uninstall preflight (commands/uninstall/cli.py _refuse_unproven_cleanup over uninstall_deletion_candidates, less what the lockfile flag keeps, via protected_sources.unproven_paths), so a refused uninstall changes nothing and says so.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_an_uninstall_cleanup_cannot_prove_is_refused_before_anything_is_removed",
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_an_uninstall_cleanup_can_prove_removes_the_package_as_before",
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_an_edited_deployed_file_the_lockfile_flag_keeps_does_not_refuse_the_uninstall",
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_a_path_a_local_claim_shares_does_not_refuse_the_uninstall"
+  ],
+  "why_missed": "Every refused-uninstall cell refused in a preflight that already ran before removal (missing deployment evidence, unproven hook entries), so no cell drove a refusal that only the post-removal cleanup reaches and compared the whole tree, apm_modules included, before and after (law: a failed command preserves state).",
+  "negative_control": "On main 970ee2ed both trigger legs fail: apm_modules/_local/doc is removed, then rc 1 with 'Package directories may already have been removed'. The control and the two keep cells (an edited deployed file the lockfile flag keeps; a path a project-local claim shares) pass on main and on the fix with main's output byte for byte; the kept-file cell fails on a preflight that rebuilt its own deletion set without the consent waiver. Removing the _refuse_unproven_cleanup call from _uninstall_evidence_preflight turns both trigger legs red again."
+}

@@ -328,3 +328,40 @@ def receipt_remedy(error: BaseException) -> str:
     if isinstance(error, RecreatedRootError):
         return error.remedy
     return INVALID_RECEIPT_REMEDY
+
+
+# Naming a linked evidence path (#7284): only a refused write walks the components.
+def _link_target(link: Path) -> str:
+    """*link*'s target as the user wrote it: Windows reports it in the ``\\\\?\\``
+    extended form, which no user typed (#7284)."""
+    target = os.readlink(link)
+    if target.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + target[len("\\\\?\\UNC\\") :]
+    return target.removeprefix("\\\\?\\")
+
+
+def linked_evidence_refusal(base: Path, path: Path) -> str | None:
+    """The refusal naming the link below *base* on evidence *path*, or ``None`` (#7284)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.path_security import first_symlink_component
+
+    try:
+        link = first_symlink_component(base, path)
+        shown = f"{link.relative_to(base).as_posix()} -> {_link_target(link)}" if link else None
+    except (OSError, ValueError):
+        return None  # containment and the link check below refuse it
+    if shown is None:
+        return None
+    kind = "file" if link == path else "directory"
+    return (
+        f"Refusing symlinked materialization evidence at {path}: {printable_ascii_text(shown)} "
+        f"is a link. Replace it with a regular {kind}, then retry."
+    )
+
+
+def evidence_link_refusal(base: Path, path: Path) -> str:
+    """The refusal for evidence *path* with a linked component below *base*."""
+    return linked_evidence_refusal(base, path) or (
+        f"Refusing symlinked materialization evidence at {path}. "
+        "Restore a regular local state path before installing."
+    )

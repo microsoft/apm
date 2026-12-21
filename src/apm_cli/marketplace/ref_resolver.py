@@ -86,7 +86,9 @@ def _ado_coordinates_from_owner_repo(
     except ValueError as exc:
         if "/_git/" in owner_repo:
             try:
-                dep_ref = DependencyReference.parse(f"https://{host}/{owner_repo}")
+                from ..core.host_providers import url_authority
+
+                dep_ref = DependencyReference.parse(f"https://{url_authority(host)}/{owner_repo}")
                 return DependencyReference.canonical_ado_coordinates(
                     dep_ref.host,
                     dep_ref.repo_url,
@@ -319,8 +321,9 @@ class RefResolver:
                     host=self._host,
                     owner_repo=owner_repo,
                 )
-                ssh_host = "ssh.dev.azure.com" if self._host == "dev.azure.com" else self._host
-                canonical_ssh_url = build_ado_ssh_url(org, project, repo, host=ssh_host)
+                canonical_ssh_url = build_ado_ssh_url(
+                    org, project, repo, host=self._host, port=self._port
+                )
             else:
                 canonical_ssh_url = build_ssh_url(
                     self._host,
@@ -406,6 +409,7 @@ class RefResolver:
                 port=self._port,
             )
         from apm_cli.core.auth import AuthResolver
+        from apm_cli.core.ssh_origins import is_ssh_origin
 
         if self._git_env is not None:
             env = dict(self._git_env)
@@ -423,6 +427,11 @@ class RefResolver:
                 host_kind="ado",
                 base_env=env,
             )
+        if not use_ssh and is_ssh_origin(url):
+            # An HTTPS listing on an ssh:// port carries nothing configured (#7253).
+            from apm_cli.core.auth_chain import anonymous_git_env
+
+            env = anonymous_git_env(AuthResolver(), None)
         if use_ssh:
             from ..utils.git_env import clear_git_auth_env
 

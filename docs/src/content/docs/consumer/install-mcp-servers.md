@@ -130,7 +130,13 @@ Write secrets as references, never values:
 
 APM writes each harness's own reference syntax (Cursor gets
 `${env:LINEAR_TOKEN}`) so the harness reads the value when it starts the
-server. Static values are written as authored. Registry servers prompt once
+server. Static values are written as authored, except a registry server's
+`env:` values: OpenCode writes them as authored (a Docker package gets a
+reference), and Codex, Hermes Agent, Windsurf and user-scope Antigravity write
+the value set in `apm.yml`. Project-scope Antigravity skips the server. The
+other targets write a reference, so export the variable; when it is not set,
+Claude Code and Copilot warn that the `apm.yml` value was not written.
+Registry servers prompt once
 for required variables that are not set. With no terminal on stdin, or in CI,
 APM never prompts; a target that writes literal values names the unset required
 variables in a warning.

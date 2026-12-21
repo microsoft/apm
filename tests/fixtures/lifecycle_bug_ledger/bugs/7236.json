@@ -1,0 +1,28 @@
+{
+  "issue": 7236,
+  "pr": 7269,
+  "fixed_in": "Unreleased",
+  "summary": "Org policy discovery for a git remote on a non-default HTTPS port (https://host:8443/org/repo) looked the policy up on the host's default port, so it found no policy, or the wrong one. Discovery now uses the remote's scheme, host and port, through one owner (policy/_remote.py), for the org policy, its cached candidates, every extends: parent (a cross-port extends pin is refused) and the install verdict. The same origin keying now applies to the other API lookups that dropped the port: the directory probe and Contents API read of a virtual dependency, a marketplace's catalog fetch and its audit reads, and an Azure DevOps extends parent. A new architecture rule (transport-platform-host-lookup-port) requires every host lookup outside the core/ host resolver to pass port= explicitly.",
+  "failure_modes": [
+    "routing",
+    "outcome"
+  ],
+  "properties": [
+    "routing.requests_keep_declared_origin"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_policy_discovery_remote_port.py::test_a_ported_remote_finds_its_org_policy_on_that_port",
+    "tests/lifecycle/security/test_policy_discovery_remote_port.py::test_a_ported_policy_satisfies_fetch_failure_block",
+    "tests/lifecycle/security/test_policy_discovery_remote_port.py::test_a_default_port_remote_makes_the_same_contacts",
+    "tests/lifecycle/security/test_policy_discovery_remote_port.py::test_a_silent_ported_origin_is_waited_on_once",
+    "tests/lifecycle/security/test_policy_discovery_remote_port.py::test_every_request_for_the_ported_host_stays_on_its_origin",
+    "tests/lifecycle/security/test_policy_discovery_remote_port.py::test_a_ported_leaf_reads_its_extends_parent_on_the_same_origin",
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_a_ported_virtual_subdirectory_is_probed_on_its_port",
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_a_ported_virtual_file_is_read_on_its_port",
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_a_ported_marketplace_catalog_is_read_on_its_port",
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_a_ported_marketplace_audit_reads_plugins_on_its_port",
+    "tests/lifecycle/security/test_ported_origin_requests.py::test_a_ported_ado_leaf_reads_its_extends_parent_on_its_port"
+  ],
+  "why_missed": "Every policy discovery and API lookup cell used a remote on the default port, and the lifecycle world's proxy routed by host alone, so a request sent to host:443 for a host:8443 remote was served anyway. No cell put a front proxy in place that records the CONNECT port and refuses the default port.",
+  "negative_control": "On edcf0b0b (before the fix) every policy cell except the default-port control fails: the front proxy records a CONNECT to ghes.lifecycle.test:443 for the :8443 remote. The default-port control makes the same contacts on both. All 5 send-site cells fail on edcf0b0b src and pass on the fix, with policy on. Removing port= from a host lookup outside the core/ host resolver fails transport-platform-host-lookup-port (MutationCase)."
+}

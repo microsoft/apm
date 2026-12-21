@@ -283,6 +283,22 @@ def _refuse_native_mcp_collision(
         logger.verbose_detail(f"MCP collision preflight deferred to install: {exc}")
 
 
+def mcp_retry_args(
+    mcp_version: str | None, target: str | Sequence[str] | None, scope: InstallScope
+) -> tuple[str, ...]:
+    """The flags a printed retry of ``install --mcp`` repeats: version, target, scope."""
+    from apm_cli.core.scope import is_user_scope
+
+    args: list[str] = []
+    if mcp_version:
+        args.extend(("--mcp-version", mcp_version))
+    if target is not None:
+        args.extend(("--target", target if isinstance(target, str) else ",".join(target)))
+    if is_user_scope(scope):
+        args.append("--global")
+    return tuple(args)
+
+
 def refuse_mcp_entry_manifest(manifest_path: Path, requested, scope) -> None:
     """The ``--mcp`` entry's refusals before it reads apm.yml, each a usage error.
 

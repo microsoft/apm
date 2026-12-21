@@ -11,7 +11,9 @@ purely to keep that catalog well under the module size budget.
 from __future__ import annotations
 
 from scripts.architecture_linter.checks.install_policy_attribution import (
+    RULE_POLICY_RULE_ORIGIN,
     RULE_POLICY_VIOLATION_ATTRIBUTION,
+    check_policy_rule_origin,
     check_policy_violation_attribution,
 )
 from scripts.architecture_linter.checks.install_policy_deployment_and_ref import (
@@ -196,6 +198,16 @@ EXTRA_RULES: tuple[Rule, ...] = (
         guard_ids=(RULE_POLICY_VIOLATION_ATTRIBUTION,),
         description=("audit --ci policy_attribution rows are built only by policy/attribution.py."),
         check=check_policy_violation_attribution,
+    ),
+    Rule(
+        id=RULE_POLICY_RULE_ORIGIN,
+        group=GROUP,
+        guard_ids=(RULE_POLICY_RULE_ORIGIN,),
+        description=(
+            "The policy layer a rule owes its action to is written and cached only by "
+            "policy/attribution.py."
+        ),
+        check=check_policy_rule_origin,
     ),
     Rule(
         id=RULE_POLICY_DISABLE_SWITCH,

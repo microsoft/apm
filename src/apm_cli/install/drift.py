@@ -79,6 +79,7 @@ from apm_cli.install.drift_render import (
     render_drift_text as render_drift_text,
 )
 from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported for callers
+    ReplayBinPosture,
     _assert_scratch_bound,
     _clear_path,
     _copy_install_tree,
@@ -87,6 +88,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     _owned_entries_by_source,
     _walk_managed,
     replay_skill_winners,
+    unrecorded_bin_findings,
 )
 from apm_cli.install.errors import DirectDependencyError
 from apm_cli.install.skill_winners import ranked
@@ -642,6 +644,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         project_root, config.policy_provider, user_scope=config.user_scope, targets=targets
     )
     local_parent_index = build_local_parent_index(lock)
+    bin_posture = ReplayBinPosture(scratch_root)
     local_resolved_cache: dict[str, Path] = {}
     from apm_cli.agent_plugins.errors import AgentPluginTargetExcludedError
     from apm_cli.copilot_plugins.capability import native_registration_scope
@@ -743,7 +746,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                             # replay does not write to targets excluded by the consumer (#1923).
                             dep_target_subset=selection.target_subset,
                             allow_executables=replay_allow,
+                            trust_bin=bin_posture.trust(lock_dep, install_path),  # #7286
                         )
+                        bin_posture.prune()
                     except AgentPluginTargetExcludedError:
                         continue
                     finish_replayed_package(
@@ -959,15 +964,19 @@ def diff_scratch_against_project(
         )
         unmanaged = unmanaged_skill or claims.unclaimed(rel)
         try:
+            from apm_cli.utils.path_security import read_regular_file as _read
+
+            # A project file is read only if it is regular: a FIFO is a finding, never a hang.
             s_bytes = _normalize(scratch_path.read_bytes())
-            p_bytes = _normalize(project_path.read_bytes())
+            p_bytes = _normalize(_read(project_path, follow_links=True))
             if projection_spec := merge_config_specs.get(rel):
                 from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
 
                 sidecar_rel, key = projection_spec
                 # This scope's rows only, before the duplicate check (#5658).
                 rows = [
-                    _normalize((r / sidecar_rel).read_bytes()) for r in (scratch_root, project_root)
+                    _normalize(_read(r / sidecar_rel, follow_links=True))
+                    for r in (scratch_root, project_root)
                 ]
                 rows = own_scope(tuple(rows), targets, sidecar_rel, project_root)
                 s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], key)
@@ -1044,4 +1053,4 @@ def diff_scratch_against_project(
             if item.path in local_bundle_paths
         )
 
-    return findings
+    return findings + unrecorded_bin_findings(project_root, lockfile, findings)

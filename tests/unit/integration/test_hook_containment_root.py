@@ -1,4 +1,4 @@
-"""The containment-root decision for Claude hook bundles (#4772)."""
+"""The containment-root decision for Claude and Copilot hook bundles (#4772, #7229)."""
 
 from __future__ import annotations
 
@@ -19,9 +19,25 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
         ("claude", None, False),
         ("claude", "/", False),
         ("claude", "home-parent", False),
-        ("codex", "outside", False),
+        ("copilot", "outside", True),
+        ("copilot", None, False),
+        ("copilot", "/", False),
+        ("copilot", "home-parent", False),
+        ("codex", "outside", True),
+        ("hermes", "outside", False),
     ],
-    ids=["claude-outside-home", "claude-default", "filesystem-root", "home-parent", "other"],
+    ids=[
+        "claude-outside-home",
+        "claude-default",
+        "filesystem-root",
+        "home-parent",
+        "copilot-outside-home",
+        "copilot-default",
+        "copilot-filesystem-root",
+        "copilot-home-parent",
+        "codex-outside-home",
+        "other",
+    ],
 )
 def test_containment_root_is_an_absolute_claude_root_outside_home_only(
     tmp_path: Path,
@@ -97,3 +113,56 @@ def test_retiring_hooks_under_an_outside_home_claude_root_deletes_an_emptied_fil
         assert json.loads((tmp_path / "elsewhere" / "settings.json").read_text("utf-8")) == {}
     else:
         assert not settings.exists(), settings.read_text(encoding="utf-8")
+
+
+def _alias(real: Path, tmp_path: Path) -> Path | None:
+    """Another spelling of *real*: its 8.3 short name on Windows, a linked parent elsewhere."""
+    import os
+
+    if os.name == "nt":
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(real), buffer, 1024)
+        short = Path(buffer.value) if length else None
+        return short if short is not None and str(short) != str(real) else None
+    link = tmp_path / "alias"
+    link.symlink_to(real.parent, target_is_directory=True)
+    return link / real.name
+
+
+def test_a_relocated_root_contains_its_files_however_the_root_is_spelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both sides are resolved before they are compared (#7229)."""
+    from apm_cli.utils.path_security import ensure_path_within
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    real = tmp_path / "copilot-profile-long-name"
+    (real / "hooks" / "scripts").mkdir(parents=True)
+    alias = _alias(real, tmp_path)
+    if alias is None:
+        pytest.skip("this volume keeps no short names")
+    for root, spelled in ((real, alias), (alias, real)):
+        target = SimpleNamespace(name="copilot", managed_deploy_root=root)
+        containment = hook_containment_root(target, home)
+        assert containment == root
+        script = spelled / "hooks" / "scripts" / "x.sh"
+        assert ensure_path_within(script, containment) == script.resolve()
+
+
+def test_the_relocated_hook_roots_are_every_user_root_variable_with_user_hooks() -> None:
+    """The set comes from the user-root variable list and the target registry (#7267)."""
+    from apm_cli.integration.hook_bundle import relocatable_hook_targets
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
+
+    for name in USER_ROOT_VARIABLES:
+        hooks = name in KNOWN_TARGETS and KNOWN_TARGETS[name].supports_at_user_scope("hooks")
+        assert (name in relocatable_hook_targets()) == hooks, name
+    assert relocatable_hook_targets() <= set(USER_ROOT_VARIABLES)
+    # Pinned: a new user-root variable on a hook target widens containment; review it here.
+    assert relocatable_hook_targets() == frozenset({"claude", "codex", "copilot"})

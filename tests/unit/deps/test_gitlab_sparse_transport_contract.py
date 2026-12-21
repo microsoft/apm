@@ -223,15 +223,21 @@ def test_unmanaged_transports_strip_pat(
 def test_opt_in_fallback_order_port_and_warning(
     downloader: GitHubPackageDownloader, successful_attempt: int | None
 ) -> None:
-    """P4: opt-in preserves port, short-circuits success, and warns once."""
+    """P4: opt-in preserves port, short-circuits success, and warns once. The HTTPS
+    leg on the ssh:// port is anonymous and never authorizes REST on that port (#7253),
+    so when both Git legs fail the read fails without a REST request."""
     downloader._allow_fallback = True
     outcomes = [GitFileTransportError("unavailable"), GitFileTransportError("unavailable")]
     if successful_attempt is not None:
         outcomes[successful_attempt] = b"Git"
     attempts, api = _capture(downloader, outcomes)
     with patch("apm_cli.deps.download_strategies._rich_warning") as warning:
-        result = downloader._download_github_file(_dep(), "agents/spec.agent.md", "main")
-        assert result == (b"REST" if successful_attempt is None else b"Git")
+        if successful_attempt is None:
+            with pytest.raises(RuntimeError, match="REST is not authorized"):
+                downloader._download_github_file(_dep(), "agents/spec.agent.md", "main")
+        else:
+            result = downloader._download_github_file(_dep(), "agents/spec.agent.md", "main")
+            assert result == b"Git"
         if successful_attempt == 0:
             assert downloader._download_github_file(_dep(), "other.md", "main") == b"Git"
     assert [_components(remote)[0] for remote, _, _ in attempts] == (
@@ -243,7 +249,7 @@ def test_opt_in_fallback_order_port_and_warning(
     notices = [call.args[0] for call in warning.call_args_list]
     assert len([notice for notice in notices if notice.startswith("Custom port ")]) == 1
     assert len(notices) == (1 if successful_attempt == 0 else 2)
-    assert api.call_count == (1 if successful_attempt is None else 0)
+    assert api.call_count == 0
 
 
 @pytest.mark.parametrize("scheme", ["ssh", "https"])

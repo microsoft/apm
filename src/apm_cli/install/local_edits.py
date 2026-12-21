@@ -42,18 +42,19 @@ def local_edit_hint(count: int, *, overwritten: int | None = None) -> str:
     ``apm install``; edited skills are kept (RA-009) but can still be
     exported upstream.
     """
-    from apm_cli.core.remediation import LOCAL_EDITS_EXPORT
+    from apm_cli.core.remediation import LOCAL_EDITS_EXPORT, scoped_command
 
     overwritten = count if overwritten is None else overwritten
+    install = scoped_command("apm install")
     if overwritten == count:
         return (
-            f"{count} local edit(s) to managed files that the next 'apm install' overwrites; "
+            f"{count} local edit(s) to managed files that the next '{install}' overwrites; "
             f"first {LOCAL_EDITS_EXPORT.clause()}"
         )
     if overwritten:
         return (
             f"{count} local edit(s) to managed files ({overwritten} of them the next "
-            f"'apm install' overwrites); first {LOCAL_EDITS_EXPORT.clause()}"
+            f"'{install}' overwrites); first {LOCAL_EDITS_EXPORT.clause()}"
         )
     return f"{count} local edit(s) to managed files; {LOCAL_EDITS_EXPORT.clause()}"
 
@@ -393,7 +394,9 @@ def merged_entry_remediation(path: str, marker: str, deploy_root: Path, user_sco
         first = shared_entry_next_step(marker, path)  # the R143a owner text
     else:
         first = f"Remove or restore the entry {marker} in {path} yourself; keep the file."
-    command = "apm install -g" if user_scope else "apm install"
+    from apm_cli.core.remediation import scoped_command
+
+    command = scoped_command("apm install", user_scope=user_scope)
     return f"{first} Then run '{command}' to restore a removed entry."
 
 

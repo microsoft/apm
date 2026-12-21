@@ -1,0 +1,18 @@
+{
+  "issue": 7100,
+  "pr": 7200,
+  "fixed_in": "Unreleased",
+  "summary": "The parent policy note blamed a child exclusion even when the child only narrowed the checked directories. The report now distinguishes the two causes without changing the findings.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "The three-layer install case checked the refusal and the reported file, but never checked the explanation against the child rule.",
+  "negative_control": "The exclusion case keeps the existing note. An unrelated glob does not trigger it, and a mixed set of findings reports both causes.",
+  "regression_tests": [
+    "tests/integration/policy/test_unmanaged_floor_e2e.py::test_install_explains_why_the_parent_still_checks_a_file",
+    "tests/unit/policy/test_unmanaged_floor.py::test_floor_notes_only_explain_rules_that_hid_a_finding"
+  ]
+}

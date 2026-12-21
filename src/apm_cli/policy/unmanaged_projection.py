@@ -52,6 +52,8 @@ def _unclaimed_projected_writes(
     deployed: set[str],
     deployed_prefixes: tuple[str, ...],
     flagged: set[str],
+    *,
+    excluded: set[str] | None = None,
 ) -> list[str]:
     """Projected config writes in a governed directory that nothing claims or excludes."""
     from .matcher import first_matching_pattern
@@ -66,4 +68,6 @@ def _unclaimed_projected_writes(
             continue
         if first_matching_pattern(rel, exclude) is None:
             unclaimed.append(rel)
+        elif excluded is not None:
+            excluded.add(rel)
     return unclaimed

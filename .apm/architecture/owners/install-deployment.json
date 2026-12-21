@@ -60,8 +60,8 @@
     },
     {
       "id": "legacy-mcp-ownership-key-migration",
-      "decision": "MCP native connection baseline comparison, actual-write fingerprints, exact-key safe removal (every MCP native-entry removal, including each stale-removal cleaner, is proven by install/mcp/removal_proof.py mcp_removal_conflicts, refused by ownership.py require_removable_mcp_connections, #4792) and deferred claim preservation, plus legacy target ownership migration and adoption; machine-local per-entry MCP write evidence and its use when apm.lock.yaml is absent",
-      "owner": "install/mcp/ownership.py (native_comparison_clients selects compared runtimes; written_native_hash records fingerprints) + install/mcp/fingerprint.py (single owner of an entry fingerprint: MCPClientAdapter.managed_fingerprint, final through adapters/client/fingerprint_final.py, asks managed_fingerprint_of; a row whose entries may hold values resolved at install masks them first, #5911) + install/mcp/write_receipts.py (per-entry write evidence bound like the deployment receipts through DeploymentMaterializationSession.binds/binding; without a lockfile it retires only entries it proves unchanged and keeps and reports the rest, read by apm audit --ci kept-mcp-entries; install/mcp/receipt_removal.py is its one exact-key remover, proven by install/mcp/removal_proof.py proves_recorded_mcp_write; install/mcp/selected_config.py is its lazily imported selected-config side (a record proves a config only when it is the one the runtime selects now, by path identity when containment refuses the lookup, #6472); install/mcp/unowned_writes.py is its #4864 side: with a lockfile, an entry a refused deselection left unclaimed is retired only on that proof, otherwise kept and reported; install/mcp/cleanup_evidence.py is its lazily imported cleanup side: after a cleanup it drops the records of entries no longer present and of entries kept as the user's; install/mcp/adopted_entries.py is its lazily imported #6408 side: an identical shared user-wide entry install found and did not write is recorded as adopted, never as a write, so it never authorizes removal and only feeds the shared-mcp-entries warning; install/mcp/pending_retirement.py retires the lockfile's own pending-retirement rows (a refused deselection's fingerprint kept outside mcp_target_servers) on that fingerprint alone, on any machine; install/mcp/mcp_destinations.py is the one owner of where an active claim or declaration sits (resolved config file and native key), so neither a pending row nor a write receipt is ever retired at a destination one holds, #6655) + integration/config_file_provenance.py (single owner of deleting a native MCP or hook config file APM emptied: delete_emptied_config deletes only a file this machine recorded APM creating, still a bare skeleton, with the record outside any VCS tree; recorded_config_write records creation at each write, #4867) + integration/user_config_reader.py (single owner of parsing a user-owned hook or MCP config APM merges into or cleans: a parse error raises UnparseableUserConfigError naming the file and position and the caller keeps the bytes; a leading UTF-8 BOM is accepted and written back, #5596)",
+      "decision": "MCP native connection baseline comparison, actual-write fingerprints, exact-key safe removal (every MCP native-entry removal, including each stale-removal cleaner, is proven by install/mcp/removal_proof.py mcp_removal_conflicts, refused by ownership.py require_removable_mcp_connections, #4792) and deferred claim preservation, plus legacy target ownership migration and adoption; machine-local per-entry MCP write evidence and its use when apm.lock.yaml is absent; a bundle MCP server name owned by another dependency is refused only by install/mcp/ownership.py refuse_mcp_owner_conflicts (its LSP twin by install/lsp/integration.py refuse_bundle_lsp_owner_conflicts), which the local bundle install calls before it writes anything (#7232)",
+      "owner": "install/mcp/ownership.py (native_comparison_clients selects compared runtimes; written_native_hash records fingerprints) + install/mcp/fingerprint.py (single owner of an entry fingerprint: MCPClientAdapter.managed_fingerprint, final through adapters/client/fingerprint_final.py, asks managed_fingerprint_of; a row whose entries may hold values resolved at install masks them first, #5911) + install/mcp/write_receipts.py (per-entry write evidence bound like the deployment receipts through DeploymentMaterializationSession.binds/binding; without a lockfile it retires only entries it proves unchanged and keeps and reports the rest, read by apm audit --ci kept-mcp-entries; install/mcp/receipt_removal.py is its one exact-key remover, proven by install/mcp/removal_proof.py proves_recorded_mcp_write; install/mcp/selected_config.py is its lazily imported selected-config side (a record proves a config only when it is the one the runtime selects now, by path identity when containment refuses the lookup, #6472); install/mcp/unowned_writes.py is its #4864 side: with a lockfile, an entry a refused deselection left unclaimed is retired only on that proof, otherwise kept and reported; install/mcp/cleanup_evidence.py is its lazily imported cleanup side: after a cleanup it drops the records of entries no longer present and of entries kept as the user's; install/mcp/adopted_entries.py is its lazily imported #6408 side: an identical shared user-wide entry install found and did not write is recorded as adopted, never as a write, so it never authorizes removal and only feeds the shared-mcp-entries warning; install/mcp/pending_retirement.py retires the lockfile's own pending-retirement rows (a refused deselection's fingerprint kept outside mcp_target_servers) on that fingerprint alone, on any machine; install/mcp/mcp_destinations.py is the one owner of where an active claim or declaration sits (resolved config file and native key), so neither a pending row nor a write receipt is ever retired at a destination one holds, #6655; install/mcp/user_wide_notice.py is its project-scope side: the writes journal_mcp_writes records that reached a user-wide config (Hermes, Windsurf) are named once, by absolute path, #7323) + integration/config_file_provenance.py (single owner of deleting a native MCP or hook config file APM emptied: delete_emptied_config deletes only a file this machine recorded APM creating, still a bare skeleton, with the record outside any VCS tree; recorded_config_write records creation at each write, #4867) + integration/user_config_reader.py (single owner of parsing a user-owned hook or MCP config APM merges into or cleans: a parse error raises UnparseableUserConfigError naming the file and position and the caller keeps the bytes; a leading UTF-8 BOM is accepted and written back, #5596)",
       "selectors": [
         "src/apm_cli/adapters/client/fingerprint_final.py",
         "src/apm_cli/install/mcp/fingerprint.py",
@@ -78,6 +78,7 @@
         "src/apm_cli/install/mcp/adopted_entries.py",
         "src/apm_cli/install/mcp/cleanup_evidence.py",
         "src/apm_cli/install/mcp/write_receipts.py",
+        "src/apm_cli/install/mcp/user_wide_notice.py",
         "src/apm_cli/integration/config_file_provenance.py",
         "src/apm_cli/integration/user_config_reader.py",
         "src/apm_cli/policy/kept_mcp_audit.py",
@@ -85,6 +86,7 @@
         "src/apm_cli/policy/shared_mcp_audit.py"
       ],
       "guards": [
+        "install-deployment-bundle-server-name-owner",
         "install-deployment-mcp-ownership-migration",
         "install-deployment-mcp-native-comparison",
         "install-deployment-mcp-native-comparison-closed",
@@ -119,7 +121,7 @@
         "src/apm_cli/install/helpers/gitattributes.py",
         "src/apm_cli/install/helpers/gitattributes_claims.py"
       ],
-      "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history", "install-deployment-stat-token-racy", "registry-delegation-deny-refusal-owner", "registry-delegation-skill-copy-collision"]
+      "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history", "install-deployment-stat-token-racy", "install-deployment-filesystem-locality", "registry-delegation-deny-refusal-owner", "registry-delegation-skill-copy-collision"]
     },
     {
       "id": "target-scoped-deployed-file-contraction",
@@ -261,7 +263,8 @@
         "src/apm_cli/install/transaction_journal.py",
         "src/apm_cli/integration/write_seam.py",
         "src/apm_cli/policy/depth_check.py",
-        "src/apm_cli/policy/unmanaged_scan.py"
+        "src/apm_cli/policy/unmanaged_scan.py",
+        "src/apm_cli/policy/unmanaged_remedy.py"
       ],
       "guards": ["install-deployment-install-commit-order", "install-deployment-install-transactional-pipeline", "install-deployment-deploy-write-seam", "install-deployment-install-lockfile-preflight", "install-deployment-uninstall-preflight", "install-deployment-uninstall-preflight-consent-kept-link-route", "install-deployment-uninstall-preflight-hook-sync-consent-route", "install-deployment-uninstall-preflight-hook-sync-route", "install-deployment-unfinished-gate-liveness", "install-deployment-journal-fs-safety"]
     },
@@ -353,13 +356,14 @@
     },
     {
       "id": "project-manifest-discovery",
-      "decision": "Project-root discovery for apm update and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448); a manifest the stop passed over is refused once, for every caller",
-      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/update.py (with its --format json runner commands/_update_json.py and report commands/_update_report.py), commands/lock.py",
+      "decision": "Project-root discovery for apm update and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448); a manifest the stop passed over is refused once, for every caller; apm audit run in the home directory without apm.yml says it audits a project, never suggesting apm init there (#7234)",
+      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/update.py (with its --format json runner commands/_update_json.py and report commands/_update_report.py), commands/lock.py; policy/manifest_missing_check.py (manifest_missing_check) owns audit's manifest-missing finding",
       "selectors": [
         "src/apm_cli/commands/lock.py",
         "src/apm_cli/commands/update.py",
         "src/apm_cli/commands/_update_json.py",
-        "src/apm_cli/commands/_update_report.py"
+        "src/apm_cli/commands/_update_report.py",
+        "src/apm_cli/policy/manifest_missing_check.py"
       ],
       "guards": ["install-deployment-project-manifest-discovery"]
     },
@@ -611,14 +615,17 @@
     {
       "id": "policy-violation-attribution",
       "decision": "Which composed policy authored the rule behind each failed or warned apm audit --ci policy violation (checks[].policy_attribution), from rule hits the checks record and evidence the policy merge composes and the cache binds to its exact composition",
-      "owner": "policy/attribution.py (RuleHit, RuleOrigins, single_origins, compose_origins, origins_to_cache, origins_from_cache, attach_policy_attribution) fed by policy/parser.py (authored_paths) and policy/discovery.py (_resolve_and_persist_chain, _write_cache, _read_cache_entry); policy/registry_source_check.py, policy/trust_transitive_check.py and policy/explicit_targets_check.py record their hits like policy/policy_checks.py",
+      "owner": "policy/attribution.py (RuleHit, RuleOrigins, single_origins, compose_origins, origins_to_cache, origins_from_cache, attach_policy_attribution) fed by policy/parser.py (authored_paths) and policy/discovery.py (_resolve_and_persist_chain, _write_cache, _read_cache_entry); policy/registry_source_check.py, policy/trust_transitive_check.py and policy/explicit_targets_check.py record their hits like policy/policy_checks.py; the layer an unmanaged-files rule and each ancestor floor owe their action to is written only by policy/attribution.py (with_origin, with_floors) and kept through the policy cache (unmanaged_to_cache, with_cached_unmanaged), so a cached chain names the same policy as a fresh one (#7210)",
       "selectors": [
         "src/apm_cli/policy/attribution.py",
         "src/apm_cli/policy/registry_source_check.py",
         "src/apm_cli/policy/trust_transitive_check.py",
         "src/apm_cli/policy/explicit_targets_check.py"
       ],
-      "guards": ["install-deployment-policy-violation-attribution"]
+      "guards": [
+        "install-deployment-policy-rule-origin-owner",
+        "install-deployment-policy-violation-attribution"
+      ]
     },
     {
       "id": "skills-root-derivation",
@@ -714,8 +721,8 @@
     },
     {
       "id": "frontmatter-hooks",
-      "decision": "Whether a Markdown file's frontmatter declares hooks, and which SKILL.md files of a package are hooks items under the executables gate: a hooked skill deploys only on the package's hooks approval and its own pin, otherwise the whole skill is parked and named",
-      "owner": "security/frontmatter_hooks.py (markdown_declares_hooks, hooked_skill_files); consumers: install/deployable_source_plan.py (DeployableSourcePlan.create admission), security/executables.py (scan_package_executables inventory), security/trust.py (hook_item_files, hook_subject, package_pins), security/trust_fingerprint.py (skill_hook_fingerprint), install/local_bundle_paths.py and install/local_bundle_markdown_hooks.py (packed bundle Markdown)",
+      "decision": "Whether a Markdown file's frontmatter declares hooks, and which SKILL.md files of a package are hooks items under the executables gate: a hooked skill deploys only on the package's hooks approval and its own pin, otherwise the whole skill is parked and named; on the local bundle route every file of its folder waits with it",
+      "owner": "security/frontmatter_hooks.py (markdown_declares_hooks, hooked_skill_files, hooked_skill_folder); consumers: install/deployable_source_plan.py (DeployableSourcePlan.create admission), security/executables.py (scan_package_executables inventory), security/trust.py (hook_item_files, hook_subject, package_pins), security/trust_fingerprint.py (skill_hook_fingerprint), install/local_bundle_paths.py and install/local_bundle_markdown_hooks.py (packed bundle Markdown)",
       "selectors": ["src/apm_cli/security/frontmatter_hooks.py"],
       "guards": ["install-deployment-frontmatter-hooks-owner"]
     },
