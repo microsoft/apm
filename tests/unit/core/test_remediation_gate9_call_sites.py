@@ -88,8 +88,8 @@ def test_pending_bundle_names_the_allow_step(capsys) -> None:
     out = " ".join(capsys.readouterr().out.split())
     assert (
         "Review each bundle, run its approve command (the same grant as its key under "
-        "executables.allow in apm.yml), then run 'apm install <bundle>' to deploy its "
-        "executables."
+        "executables.allow in apm.yml), then rerun the same install command you used for "
+        "each bundle to deploy it."
     ) in out
 
 

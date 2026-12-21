@@ -1292,15 +1292,6 @@ PROJECT_MANIFEST_BOOTSTRAP = _entry(
     "project-manifest-bootstrap", "apm install <org/repo>", "create apm.yml with that package"
 )
 UPDATE_UNDECLARED_PACKAGE = _entry("update-undeclared-package", "apm install {package}", "add it")
-BUNDLE_EXECUTABLES_ALLOW = _entry(
-    "bundle-executables-allow",
-    "apm install <bundle>",
-    "deploy its executables",
-    before=(
-        "review each bundle, run its approve command (the same grant as its key under "
-        "executables.allow in {manifest})"
-    ),
-)
 LOCKFILE_UNMANAGED_PATHS = _entry(
     "lockfile-unmanaged-paths", "apm install", "repair it", then="retry"
 )

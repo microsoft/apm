@@ -78,11 +78,16 @@ def test_approve_all_approves_exactly_what_pending_lists(
     world.apm(consumer, "install", str(bundle))
     pending = world.apm(consumer, "approve", "--pending")
     assert re.findall(r"apm approve '([^']+)'", pending.stdout) == [key], pending.stdout
+    # No step is a template to fill in: APM records no install path for a bundle.
+    rerun = "rerun the same install command you used for each bundle to deploy it."
+    assert rerun in output(pending) and not re.search(r"<\w+>", pending.stdout), pending.stdout
 
     approved = world.apm(consumer, "approve", "--all")
 
     text = output(approved)
     assert approved.returncode == 0, text
+    assert "Rerun the same install command you used for each bundle to deploy it." in text
+    assert not re.search(r"<\w+>", approved.stdout), approved.stdout
     assert text.count("[+] Approved local bundle 'hookpkg': hooks") == 1, text
     assert load_yaml(consumer / "apm.yml")["executables"] == {"allow": {key: {"hooks": True}}}
     pending = output(world.apm(consumer, "approve", "--pending"))

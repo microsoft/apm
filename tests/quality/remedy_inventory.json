@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 872,
+  "unmapped_ceiling": 871,
   "ceiling_history": [
     {
       "from": 848,
@@ -575,16 +575,6 @@
       ],
       "catalog": [
         "executables-unapproved"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/approve.py::_show_pending_bundles | apm install <bundle>",
-      "command": "apm install <bundle>",
-      "placeholders": [
-        "<bundle>"
-      ],
-      "catalog": [
-        "bundle-executables-allow"
       ]
     },
     {

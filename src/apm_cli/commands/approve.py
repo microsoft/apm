@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING
 import click
 
 from apm_cli.core.remediation import (
-    BUNDLE_EXECUTABLES_ALLOW,
     EXECUTABLES_APPROVED,
     EXECUTABLES_DENIED,
     EXECUTABLES_UNAPPROVED,
@@ -790,10 +789,11 @@ def _show_pending_bundles(
     _rich_echo("")
     if not approvable:
         return
+    # APM records no install path for a bundle, so the step is a sentence, never a
+    # template the user would have to fill in (#7371; the exact command is #7516).
     _rich_info(
-        BUNDLE_EXECUTABLES_ALLOW.bind(manifest=manifest.name)
-        .with_command(f"{_install_command(manifest)} <bundle>")
-        .sentence(),
+        "Review each bundle, run its approve command (the same grant as its key under "
+        f"executables.allow in {manifest.name}), then {_BUNDLE_RERUN}.",
         symbol="info",
     )
 
@@ -961,6 +961,9 @@ def _grant_bundles(allow: dict, bundles: Sequence[PendingBundle]) -> None:
         allow[bundle.approval_key] = grant
 
 
+_BUNDLE_RERUN = "rerun the same install command you used for each bundle to deploy it"
+
+
 def _report_bundle_grants(
     manifest: Path, user_scope: bool, bundles: Sequence[PendingBundle], *, updated: bool = True
 ) -> None:
@@ -974,7 +977,7 @@ def _report_bundle_grants(
         return
     _rich_info(
         f"Updated {_store_label(user_scope)} ({len(bundles)} approved). "
-        f"Rerun '{_install_command(manifest)} <bundle>' to deploy.",
+        f"{_BUNDLE_RERUN[:1].upper()}{_BUNDLE_RERUN[1:]}.",
         symbol="info",
     )
 
@@ -1432,7 +1435,7 @@ def _record_and_save(
                 f"{len(successes) + len(bundles)} approved: {len(bundles)} bundle(s), "
                 f"{len(successes)} package(s)"
             )
-            rerun = f" Rerun '{install} <bundle>' to deploy each bundle."
+            rerun = f" {_BUNDLE_RERUN[:1].upper()}{_BUNDLE_RERUN[1:]}."
         _rich_info(
             f"Updated {_store_label(user_scope)} ({counted}). "
             f"{EXECUTABLES_APPROVED.with_command(install).sentence()}{rerun}{share}",
