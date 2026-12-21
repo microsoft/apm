@@ -482,6 +482,6 @@ def test_a_path_that_cannot_print_losslessly_asks_to_repeat_the_command(
     output = upgraded.stdout + upgraded.stderr
     named = [ln for ln in output.splitlines() if _WITHHELD in ln]
     assert upgraded.returncode == 0 and len(named) == 1, evidence(upgraded)
-    assert "repeat the apm install command you ran" in named[0], named
+    assert "then repeat the install command you ran." in named[0], named
     assert "run 'apm install" not in named[0] and "?" not in named[0], named
     assert output.isascii(), evidence(upgraded)

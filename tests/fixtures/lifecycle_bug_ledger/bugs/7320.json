@@ -10,7 +10,7 @@
     "ownership.preserve_unowned"
   ],
   "why_missed": "the unreadable-record cells ran a package install, whose route passes a diagnostics collector, and asserted the entries were kept, never that a reinstall left one live copy; no cell drove a local bundle's next version over an unreadable record",
-  "negative_control": "Mutation: hook_merge_keeps.withhold_beside_unproven_copy returns None before naming the config -> test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges fails at len(named) == 1 (no [!] line) and at one live copy (v1 and v2 both live), as on main da8fda53; Mutation: _name_withheld keeps only the latest package name (names = [name]) -> test_two_packages_kept_in_one_config_share_one_line fails at 'the new hooks of p, q' (q withheld silently); Mutation: the withheld-merge fix names only the bundle path (no --as <alias>, as at 4d50c69e) -> test_an_aliased_bundles_printed_fix_keeps_its_alias fails (printed fix ['apm', 'install', <v2>] != [..., '--as', 'custom'])",
+  "negative_control": "Mutation: hook_merge_keeps.withhold_beside_unproven_copy returns None before naming the config -> test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges fails at len(named) == 1 (no [!] line) and at one live copy (v1 and v2 both live), as on main da8fda53; Mutation: _name_withheld keeps only the latest package name (names = [name]) -> test_two_packages_kept_in_one_config_share_one_line fails at 'the new hooks of p, q' (q withheld silently); Mutation: the withheld-merge fix names only the bundle path (no --as <alias>, as at 4d50c69e) -> test_an_aliased_bundles_printed_fix_keeps_its_alias fails (printed fix ['apm', 'install', <v2>] != [..., '--as', 'custom']); at 08e5c2a3 (before the review fold): the edited-script cells keep two live hooks, the --target/--root fixes omit the flag, the accented path prints '?', and a twin notice then a withheld package raises TypeError (install fails)",
   "regression_tests": [
     "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges",
     "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_readable_record_upgrades_to_one_copy",
@@ -22,6 +22,11 @@
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_update_to_a_new_commit_names_the_kept_entry_once",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_two_packages_kept_in_one_config_share_one_line",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_same_version_reinstall_adopts_its_exact_twin",
-    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_an_aliased_bundles_printed_fix_keeps_its_alias"
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_an_aliased_bundles_printed_fix_keeps_its_alias",
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_an_edited_script_with_an_unproven_record_keeps_one_live_hook",
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_the_printed_fix_repeats_the_install_target",
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_the_printed_fix_repeats_the_install_root",
+    "tests/integration/test_bundle_hook_unreadable_record_lifecycle.py::test_a_path_that_cannot_print_losslessly_asks_to_repeat_the_command",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_a_twin_notice_then_a_withheld_package_share_one_config"
   ]
 }

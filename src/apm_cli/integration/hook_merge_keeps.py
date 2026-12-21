@@ -607,8 +607,7 @@ def _name_withheld(
         f"{printable_ascii_text(', '.join(names))} were not added beside them",
         f"Remove the old entries from it yourself, then run '{rerun}' again."
         if lossless
-        else "Remove the old entries from it yourself, then repeat the apm install "
-        "command you ran.",
+        else "Remove the old entries from it yourself, then repeat the install command you ran.",
     )
     earlier = named.get(shown) if named is not None else None
     old = prior[0] if prior is not None else (earlier[0][0] if earlier and earlier[0] else None)
