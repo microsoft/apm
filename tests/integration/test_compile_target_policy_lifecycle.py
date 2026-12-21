@@ -236,6 +236,16 @@ def _on_a_developer_box(scenario: Scenario) -> None:
     scenario.env.update(developer)
 
 
+def _save_in_one_write(path: Path, text: str) -> None:
+    """Rewrite *path* with one write and no truncation, so a watcher never reads a
+    half-saved apm.yml (a shorter text is padded with spaces to the old length)."""
+    old = path.stat().st_size
+    if len(text) < old:
+        text = text[:-1] + " " * (old - len(text)) + "\n"
+    with path.open("r+", encoding="ascii") as handle:
+        handle.write(text)
+
+
 def _compiled(project: Path) -> list[str]:
     return sorted(name for name in _COMPILED if (project / name).exists())
 
@@ -294,12 +304,16 @@ def test_a_watch_rebuild_that_adds_a_refused_target_is_skipped(
             time.sleep(8)
             before = tree_digest(project)
             started = len(log.read_text(encoding="ascii"))
-            write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot, claude]\n")
+            _save_in_one_write(
+                project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot, claude]\n"
+            )
             time.sleep(6)
             refused = log.read_text(encoding="ascii")[started:]
             alive = watch.poll() is None
             after = {k: v for k, v in tree_digest(project).items() if k != "apm.yml"}
-            write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+            _save_in_one_write(
+                project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n"
+            )
             time.sleep(6)
         finally:
             watch.send_signal(signal.SIGINT)
@@ -501,10 +515,14 @@ def test_a_watch_target_removed_then_restored_rebuilds_again(
         )
         try:
             time.sleep(8)
-            write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+            _save_in_one_write(
+                project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n"
+            )
             time.sleep(6)
             removed = log.read_text(encoding="ascii")
-            write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+            _save_in_one_write(
+                project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+            )
             time.sleep(6)
             alive = watch.poll() is None
         finally:
