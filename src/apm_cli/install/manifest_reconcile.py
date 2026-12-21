@@ -43,6 +43,7 @@ from .helpers.reconciliation_scope import (
     _scoped_known_targets_for_reconciliation,
 )
 from .presentation import surface_target_cleanup
+from .respelled_claims import respelled_claims, without_values
 from .selected_cleanup import SelectedCleanupOutcome
 from .target_governance import install_governance, is_governed_by_install, own_hook_script_rows
 
@@ -616,6 +617,13 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
         dropped |= (set(prior_files) & prior_owned) - surviving
     # Absence permits only metadata retirement, never a later unlink if a file appears.
     dropped -= verified_absent
+    carried = (dropped | set(files)) - set(current_files)  # prior values not produced now
+    if carried and (respelled := respelled_claims(carried, current_files, active_targets, project_root, user_scope)):  # fmt: skip
+        # The old spelling of a file a current claim names: claim-only, never on disk (#7537).
+        dropped -= respelled
+        files = [path for path in files if path not in respelled]
+        hashes = {path: value for path, value in hashes.items() if path not in respelled}
+        ledger = without_values(ledger, respelled)
     if prior_ledger is not None and dropped:
         from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 

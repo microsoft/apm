@@ -28,7 +28,9 @@ from apm_cli.core.deployment_state import (
     validate_deployment_rows,
 )
 from apm_cli.core.legacy_lock_evidence import RowProjection, legacy_bytes_owned, legacy_lock_hashes
+from apm_cli.core.receipt_frozen import frozen_receipt_rows
 from apm_cli.core.receipt_history import ReceiptHistory, canonical_bindings, owner_key
+from apm_cli.core.receipt_rekey import ReceiptRekey
 from apm_cli.core.receipt_root import rebinds, receipt_remedy, unbound_receipt_error
 from apm_cli.core.remediation import DEPLOYMENT_OWNERS_INVALID
 from apm_cli.utils.path_security import (
@@ -217,6 +219,9 @@ class DeploymentMaterializationSession:
     canonical records. Neither a checked-out lock nor copied source bytes can
     create a prior-local baseline.
     """
+
+    rekey_respelled_claims = ReceiptRekey.rekey_respelled_claims  # #7537
+    rekey_respelled = ReceiptRekey.rekey_respelled
 
     def __init__(self, project_root: Path, scope: InstallScope, lockfile: LockFile | None) -> None:
         self.root = resolve_path(Path(project_root))  # a loop raises on every Python (#6472)
@@ -710,6 +715,7 @@ class DeploymentMaterializationSession:
         Keep that projection separate from the actual writer; never infer a
         writer or a baseline from the committed lock.
         """
+        self.rekey_respelled_claims(lockfile)  # #7537
         if not (self._written or self._migrated):
             return
         # Migrated receipts rebind like writes; written_entries() was read before the commit.
@@ -757,12 +763,18 @@ class DeploymentMaterializationSession:
     def _persist(self, records: dict[str, DeploymentRecord], destinations: dict[str, str]) -> None:
         from apm_cli.integration.write_seam import atomic_write_text, mkdir
 
+        bindings, history = self._bindings, self._history.payload(records)
+        frozen = frozen_receipt_rows(self, records, destinations, bindings, history)
+        if frozen == ():
+            return  # a frozen run changed no recorded file (#7537)
+        if frozen is not None:
+            records, destinations, bindings, history = frozen
         data = {**self.binding(), "destinations": destinations}
         mkdir(self.state_path.parent, mode=0o700, parents=True, exist_ok=True)
         self._validate_paths()
         data["records"] = DeploymentLedgerCodec.rows(DeploymentLedger(records))
-        data["bindings"] = {key: self._bindings[key] for key in records}
-        if history := self._history.payload(records):
+        data["bindings"] = {key: bindings[key] for key in records}
+        if history:
             data["history"] = history
         atomic_write_text(
             self.state_path,

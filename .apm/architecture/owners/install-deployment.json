@@ -108,6 +108,9 @@
         "src/apm_cli/core/legacy_lock_evidence.py",
         "src/apm_cli/core/receipt_history.py",
         "src/apm_cli/core/receipt_root.py",
+        "src/apm_cli/core/receipt_rekey.py",
+        "src/apm_cli/core/receipt_frozen.py",
+        "src/apm_cli/core/claim_place.py",
         "src/apm_cli/core/deployment_reanchor.py",
         "src/apm_cli/core/deployment_personal.py",
         "src/apm_cli/core/deployment_rebind.py",
@@ -129,6 +132,7 @@
       "owner": "install/manifest_reconcile.py routes target contraction, survivor claims and absent dependency claims through core/deployment_state.py (DeploymentReconciler)",
       "selectors": [
         "src/apm_cli/install/manifest_reconcile.py",
+        "src/apm_cli/install/respelled_claims.py",
         "src/apm_cli/install/target_governance.py",
         "src/apm_cli/install/helpers/absence_observation.py",
         "src/apm_cli/install/helpers/dropped_targets.py",
