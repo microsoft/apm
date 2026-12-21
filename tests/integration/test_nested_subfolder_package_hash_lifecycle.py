@@ -628,17 +628,9 @@ def _nested_hash(root: Path) -> str | None:
     return next((r.get("content_hash") for r in rows if r.get("virtual_path") == "plugins/y"), None)
 
 
-@pytest.mark.parametrize(
-    ("existing", "pinned"),
-    [(True, True), (True, False), (False, True)],
-    ids=["beside-a-dependency", "beside-a-dependency-unpinned", "empty-project"],
-)
-def test_a_named_add_records_a_new_nested_package_as_a_fresh_install_does(
-    tmp_path: Path, apm_binary_path: Path, existing: bool, pinned: bool
-) -> None:
-    """``apm install <outer>`` adding a package that declares its own plugin.json-only
-    subfolder records that nested row's hash as a fresh install of the same apm.yml
-    does, beside an existing dependency or in an empty project (I1, I2, I3)."""
+def _plugin_catalog_world(tmp_path: Path, apm_binary_path: Path):
+    """``demo-catalog`` declaring its plugin.json-only ``plugins/y`` folder, plus a flat
+    ``flat-kit``; policy ON (an enforcing org policy)."""
     scenario = _new_scenario(tmp_path / "nested", apm_binary_path)
     source = scenario.isolated.package_root / _NAME
     _write(source / ".apm/skills/root-skill/SKILL.md", _skill("root-skill"))
@@ -665,11 +657,30 @@ def test_a_named_add_records_a_new_nested_package_as_a_fresh_install_does(
     )
     scenario.environment["CLAUDE_CONFIG_DIR"] = str(scenario.isolated.home / ".claude")
     scenario.environment["APM_POLICY_SOURCE"] = str(_write(tmp_path / "policy.yml", _POLICY))
+    return scenario, catalog, sha, flat_sha
+
+
+@pytest.mark.parametrize(
+    ("existing", "pinned"),
+    [(True, True), (True, False), (False, True)],
+    ids=["beside-a-dependency", "beside-a-dependency-unpinned", "empty-project"],
+)
+def test_a_named_add_records_a_new_nested_package_as_a_fresh_install_does(
+    tmp_path: Path, apm_binary_path: Path, existing: bool, pinned: bool
+) -> None:
+    """``apm install <outer>`` adding a package that declares its own plugin.json-only
+    subfolder records that nested row's hash as a fresh install of the same apm.yml
+    does, beside an existing dependency or in an empty project (I1, I2, I3)."""
+    scenario, _catalog, sha, flat_sha = _plugin_catalog_world(tmp_path, apm_binary_path)
     manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
     deps = [f"{_OWNER}/flat-kit#{flat_sha}"] if existing else []
     root = scenario.isolated.work_root / "consumer"
     root.mkdir(parents=True)
     dump_yaml({**manifest, "dependencies": {"apm": deps}}, root / "apm.yml")
+    status = _apm(scenario, root, "policy", "status", "--json", label="policy")
+    assert json.loads(status.stdout[status.stdout.find("{") :])["enforcement"] == "block", (
+        _result_evidence(status)
+    )
     if existing:
         first = _install(scenario, root, user=False, label="install")
         assert first.returncode == 0, _result_evidence(first)
@@ -701,3 +712,43 @@ def test_a_named_add_records_a_new_nested_package_as_a_fresh_install_does(
     out = again.stdout + again.stderr
     assert again.returncode == 0 and _MISMATCH not in out, _result_evidence(again)
     _assert_unchanged(after_add, _state(scenario, root))
+
+
+def test_a_locked_nested_row_refetches_when_its_outer_commit_moves(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for the moved-commit rule (#5525): a nested row the lock records at one
+    commit is fetched again when apm.yml moves its package to another commit, and
+    records what a fresh install of that apm.yml records (I1, I2, I3)."""
+    scenario, catalog, sha, _ = _plugin_catalog_world(tmp_path, apm_binary_path)
+    root = scenario.isolated.work_root / "consumer"
+    root.mkdir(parents=True)
+    manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
+    dump_yaml({**manifest, "dependencies": {"apm": [f"{_KEY}#{sha}"]}}, root / "apm.yml")
+    first = _install(scenario, root, user=False, label="install")
+    assert first.returncode == 0, _result_evidence(first)
+    plugin_json = catalog.worktree / "plugins/y/.claude-plugin/plugin.json"
+    plugin = {"name": "y", "version": "1.0.1", "description": "Nested plugin, moved"}
+    plugin_json.write_text(json.dumps(plugin), encoding="utf-8")
+    moved = scenario.repositories.commit(catalog, message="move").sha
+
+    dump_yaml({**manifest, "dependencies": {"apm": [f"{_KEY}#{moved}"]}}, root / "apm.yml")
+    again = _install(scenario, root, user=False, label="moved")
+    assert again.returncode == 0, _result_evidence(again)
+    installed = root / "apm_modules" / _KEY / "plugins/y/.claude-plugin/plugin.json"
+    assert "moved" in installed.read_text(encoding="utf-8"), _result_evidence(again)
+    rows = load_yaml(root / "apm.lock.yaml")["dependencies"]
+    nested = next(r for r in rows if r.get("virtual_path") == "plugins/y")
+    assert nested["resolved_commit"] == moved, nested
+    fresh = scenario.isolated.work_root / "fresh"
+    fresh.mkdir()
+    (fresh / "apm.yml").write_bytes((root / "apm.yml").read_bytes())
+    clean = _install(scenario, fresh, user=False, label="fresh")
+    assert clean.returncode == 0, _result_evidence(clean)
+    assert _nested_hash(root) == _nested_hash(fresh), (_nested_hash(root), _nested_hash(fresh))
+    after = _state(scenario, root)
+    audited, payload = _audit(scenario, root, label="audit")
+    assert audited.returncode == 0 and payload["passed"] is True, _result_evidence(audited)
+    rerun = _install(scenario, root, user=False, label="rerun")
+    assert rerun.returncode == 0, _result_evidence(rerun)
+    _assert_unchanged(after, _state(scenario, root))
