@@ -127,6 +127,33 @@ def test_a_mode_the_user_changed_takes_the_full_run(
         assert stat.S_IMODE((project / target).stat().st_mode) == mode
 
 
+def test_a_kept_mode_change_never_lowers_the_mode_a_later_install_restores(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    """The user makes the executable plain and the full run keeps it; once the package's
+    deployed files are deleted, the next install restores the script as a full run
+    copies it (executable), never as the plain mode the kept change showed."""
+    with _installed(tmp_path, apm_binary_path, "0022") as (
+        world,
+        project,
+        deployed,
+        _,
+        executable,
+    ):
+        (project / executable).chmod(0o644)
+        kept = _install(apm_binary_path, project, world.env, "0022")
+        assert kept == "full run (deployed file mode)", kept
+        assert stat.S_IMODE((project / executable).stat().st_mode) == 0o644
+        (owned,) = [rels for rels in deployed.values() if executable in rels]
+        for rel in owned:
+            (project / rel).unlink()
+
+        decision = _install(apm_binary_path, project, world.env, "0022")
+
+        assert all((project / rel).is_file() for rel in owned), decision
+        assert stat.S_IMODE((project / executable).stat().st_mode) == 0o755, decision
+
+
 @pytest.mark.parametrize("deleted", [False, True], ids=["present", "deleted"])
 def test_a_record_claiming_an_executable_mode_never_grants_it(
     apm_binary_path: Path, tmp_path: Path, deleted: bool

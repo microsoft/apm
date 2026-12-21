@@ -103,10 +103,15 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
                 version,
                 ctx.scope,
             )
-            if body is None:
+            earlier = None if body is not None else _earlier_record(dep, ctx, version)
+            if earlier is not None and set(earlier.get("modes") or ()) - set(modes):
+                # A kept mode change: an earlier full run deployed a file executable that
+                # is plain now. Keep that record, never one restoring the file plain.
+                continue
+            if body is None and earlier is not None and earlier.get("files") == files:
                 # A converged re-run prints no render body; keep the one the
                 # first render of these exact files recorded under this key.
-                body = _recorded_body(dep, ctx, version, files)
+                body = earlier.get("body")
             record = {"v": 2 if modes else 1, "files": files, "ascii_only": ascii_only}
             record["body"] = body
             if modes:  # only a package with an executable file needs the v2 record (#7352)
@@ -124,8 +129,8 @@ def _file_mode(path: Path) -> int | None:
         return None
 
 
-def _recorded_body(dep: Any, ctx: Any, version: str, files: dict) -> list[str] | None:
-    """The body an earlier record of this exact package, setup and files carries."""
+def _earlier_record(dep: Any, ctx: Any, version: str) -> dict | None:
+    """The record an earlier run of this exact package and setup staged, if any."""
     from apm_cli.cache.deploy_store import DeployStore
 
     try:
@@ -144,9 +149,7 @@ def _recorded_body(dep: Any, ctx: Any, version: str, files: dict) -> list[str] |
         )
     except Exception:
         return None
-    if not record or record.get("files") != files:
-        return None
-    return record.get("body")
+    return record or None
 
 
 def stage_instruction_records(ctx: InstallContext, lockfile: LockFile) -> None:
