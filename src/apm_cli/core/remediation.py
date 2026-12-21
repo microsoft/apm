@@ -48,16 +48,19 @@ def bind_remedy_scope(*, user_scope: bool) -> None:
     command's click context, so an in-process caller never inherits it.
     """
     token = _RENDER_USER_SCOPE.set(user_scope)
-    _COMMAND_USER_SCOPE.append(user_scope)
     import click
+
+    ctx = click.get_current_context(silent=True)
+    if ctx is None:
+        return
+    # Recorded only where the command's close removes it again: nothing outlives it.
+    _COMMAND_USER_SCOPE.append(user_scope)
 
     def _unbind() -> None:
         _RENDER_USER_SCOPE.reset(token)
         _COMMAND_USER_SCOPE.pop()
 
-    ctx = click.get_current_context(silent=True)
-    if ctx is not None:
-        ctx.call_on_close(_unbind)
+    ctx.call_on_close(_unbind)
 
 
 def _render_user_scope() -> bool:
@@ -93,7 +96,7 @@ def _converging_command(command: str) -> str:
         words = shlex.split(command)
     except ValueError:
         return command
-    if words[:2] != ["apm", "install"] or _INSTALL_RESOLVES & set(words):
+    if words[:1] != ["apm"] or words[1:2] != ["install"] or _INSTALL_RESOLVES & set(words):
         return command
     rest = words[2:]
     for index, word in enumerate(rest):
