@@ -613,3 +613,81 @@ def test_strict_ssh_key_failure_on_github_and_gitlab_names_only_the_ssh_remedy(
     if not (host == "gitlab.com" and declared == "update"):
         # A GitLab shorthand's --update preflight still probes HTTPS: #7454 moves it.
         assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()
+
+
+_ADO_SERVER = "ado.corp.test"
+_SERVER_UPLOAD = "git-upload-pack '/acmeorg/proj/_git/tools'"
+
+
+@pytest.mark.parametrize(
+    ("deps", "args"),
+    [
+        (None, ("--ssh", f"{_ADO_SERVER}/acmeorg/proj/_git/tools")),
+        ([f"{_ADO_SERVER}/acmeorg/proj/_git/tools"], ("--ssh",)),
+        ([f"ssh://git@{_ADO_SERVER}/acmeorg/proj/tools"], ()),
+    ],
+    ids=["validation", "download", "ssh-url"],
+)
+def test_ado_server_strict_ssh_key_failure_names_only_the_ssh_remedy(
+    failure_world: _FailureWorld, deps: list[str] | None, args: tuple[str, ...]
+) -> None:
+    """An Azure DevOps Server strict SSH key failure prints the one SSH remedy and no
+    PAT, az or credential-manager step, and converges once the key is accepted.
+    Transport control, byte-equal to #7430's head 6c70ff91: every SSH call asks
+    git@ado.corp.test for /acmeorg/proj/_git/tools and no HTTPS reaches the server;
+    only the message changes (#7448)."""
+    w = failure_world
+    project = _project(w.isolated, f"server-{len(args)}-{bool(deps)}-{args[-1][:3]}", deps)
+    argv = ("install", *args)
+    server = {"ADO_HOST": _ADO_SERVER}
+
+    refused = w.run(argv, project, {**w.refusing, **server}, f"server-refused-{argv}")
+
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert len([line for line in output.splitlines() if "ssh-add <key-file>" in line]) == 1, output
+    for https_step in (*_HTTPS_CREDENTIAL_STEPS, "Azure DevOps Server requires", "Create a PAT"):
+        assert https_step not in output, (https_step, output)
+    events = _read_ssh_events(w.ssh_log)
+    assert events, output
+    assert all(e == {"target": f"git@{_ADO_SERVER}", "cmd": _SERVER_UPLOAD} for e in events), events
+    assert not any(t.rsplit(":", 1)[0] == _ADO_SERVER for t in _proxy_targets()), _proxy_targets()
+
+    converged = w.run(argv, project, {**w.serving, **server}, f"server-converges-{argv}")
+
+    output = converged.stdout + converged.stderr
+    assert converged.returncode == 0, output
+    assert w.ssh_targets() == {f"git@{_ADO_SERVER}"}, output
+
+
+def test_explicit_ssh_url_key_failure_names_only_the_ssh_remedy_unless_fallback(
+    failure_world: _FailureWorld,
+) -> None:
+    """A declared ssh:// dependency is a strict SSH plan without --ssh (#7253): its key
+    failure prints only the SSH remedy and converges once the key is accepted. With
+    --allow-protocol-fallback the output stays byte-equal to #7430's head 6c70ff91:
+    the host's credential advice, then the SSH remedy after it on the same line."""
+    w = failure_world
+    spec = "ssh://git@gitlab.com/acme/tools.git"
+    strict = _project(w.isolated, "ssh-url-strict", [spec])
+
+    refused = w.run(("install",), strict, w.refusing, "ssh-url-strict")
+
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    remedy = [line for line in output.splitlines() if "ssh-add <key-file>" in line]
+    assert len(remedy) == 1 and remedy[0].lstrip().startswith("SSH key authentication"), output
+    assert "credential helper" not in output, output
+    converged = w.run(("install",), strict, w.serving, "ssh-url-converges")
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+    assert w.ssh_targets() == {"git@gitlab.com"}
+
+    fallback = _project(w.isolated, "ssh-url-fallback", [spec])
+    result = w.run(("install", "--allow-protocol-fallback"), fallback, w.refusing, "fallback")
+
+    stderr = result.stderr
+    assert result.returncode == 1, result.stdout + stderr
+    assert (
+        "configure SSH keys or a git credential helper. APM delegates authentication to git "
+        "for non-GitHub/ADO hosts. SSH key authentication failed"
+    ) in stderr, stderr
