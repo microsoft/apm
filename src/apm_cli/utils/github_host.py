@@ -795,6 +795,46 @@ _SSH_CONNECTIVITY_SIGNALS = (
 )
 
 
+# Key failures: the SSH key remedy (load the key) applies (#7307 B5).
+_SSH_KEY_FAILURE_SIGNALS = (
+    "enter passphrase for key",
+    "incorrect passphrase supplied",
+    "bad passphrase",
+    "read_passphrase",
+    "permission denied (publickey)",
+    # OpenSSH BatchMode=yes output when all keys are skipped (e.g. an
+    # encrypted key with no ssh-agent loaded).
+    "no supported authentication methods remain",
+    "no more authentication methods to try",
+)
+
+# Other SSH failure causes, named in the failure message instead of the key remedy.
+_SSH_FAILURE_CAUSES = (
+    ("host key verification failed", "host key verification failed"),
+    ("remote host identification has changed", "host key verification failed"),
+    ("connection refused", "connection refused"),
+    ("timed out", "connection timed out"),
+    ("could not resolve hostname", "host name not resolved"),
+    ("network is unreachable", "network unreachable"),
+    ("agent refused operation", "the SSH agent refused the operation"),
+)
+
+
+def is_ssh_key_failure_signal(text: str | None) -> bool:
+    """Whether SSH *text* reports a key failure (passphrase or public key refused)."""
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _SSH_KEY_FAILURE_SIGNALS)
+
+
+def ssh_failure_cause(text: str | None) -> str:
+    """The cause an SSH failure *text* names, for a message that is not the key remedy."""
+    lowered = (text or "").lower()
+    for marker, cause in _SSH_FAILURE_CAUSES:
+        if marker in lowered:
+            return cause
+    return "the SSH connection failed"
+
+
 def is_ado_auth_failure_signal(text: str | BaseException | None) -> bool:
     """Return True if ``text`` classifies as an Azure DevOps auth failure.
 
