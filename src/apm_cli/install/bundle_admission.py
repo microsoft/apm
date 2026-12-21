@@ -537,12 +537,49 @@ def record_unpacked_files(output_dir: Path, files: Sequence[str], logger: Any) -
     lockfile.write(lockfile_path)
 
 
+def bundle_integrity_refusal(bundle_info: Any) -> str | None:
+    """The integrity refusal of a plugin bundle with a lockfile, or None when intact.
+
+    One text for every route a bundle is installed by: the path argument and a
+    path its manifest declares.
+    """
+    from ..bundle.local_bundle import verify_bundle_integrity
+
+    errors = verify_bundle_integrity(bundle_info.source_dir, bundle_info.lockfile)
+    if not errors:
+        return None
+    from ..core.remediation import BUNDLE_INTEGRITY_FAILED
+
+    return "\n".join(
+        (
+            "Bundle integrity check failed:",
+            *(f"  {err}" for err in errors),
+            f"The bundle changed after it was packed. {BUNDLE_INTEGRITY_FAILED.sentence()}",
+        )
+    )
+
+
+def declared_bundle_integrity_refusal(source: Path) -> str | None:
+    """The integrity refusal of a packed bundle directory a manifest declares, or None.
+
+    A declared path is admitted as the path argument is: a directory carrying the
+    ``pack`` manifest of ``apm pack`` meets the same check. Any other local
+    package is not a bundle and is not checked here.
+    """
+    from ..bundle.local_bundle import _has_pack_manifest, detect_local_bundle
+
+    if not source.is_dir() or not _has_pack_manifest(source):
+        return None
+    info = detect_local_bundle(source)
+    if info is None or info.lockfile is None:
+        return None
+    return bundle_integrity_refusal(info)
+
+
 def plugin_bundle_integrity(bundle_info: Any, logger: Any) -> IntegrityCheck:
     """Integrity check for a plugin bundle: its ``pack.bundle_files`` manifest."""
 
     def check(require_hashes: bool) -> None:
-        from ..bundle.local_bundle import verify_bundle_integrity
-
         if bundle_info.lockfile is None:
             if require_hashes:
                 from .errors import InstallFailureAlreadyRendered
@@ -561,22 +598,12 @@ def plugin_bundle_integrity(bundle_info: Any, logger: Any) -> IntegrityCheck:
                 "repack it with 'apm pack' to embed an integrity manifest."
             )
             return
-        errors = verify_bundle_integrity(bundle_info.source_dir, bundle_info.lockfile)
-        if errors:
-            from ..core.remediation import BUNDLE_INTEGRITY_FAILED
+        refusal = bundle_integrity_refusal(bundle_info)
+        if refusal:
             from .errors import InstallFailureAlreadyRendered
 
             # One refusal, one stream: headline, reasons and remedy all on stderr.
-            logger.refusal(
-                "\n".join(
-                    (
-                        "Bundle integrity check failed:",
-                        *(f"  {err}" for err in errors),
-                        f"The bundle changed after it was packed. "
-                        f"{BUNDLE_INTEGRITY_FAILED.sentence()}",
-                    )
-                )
-            )
+            logger.refusal(refusal)
             raise InstallFailureAlreadyRendered("Bundle integrity check failed")
         logger.verbose_detail("Bundle integrity verified")
 

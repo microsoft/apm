@@ -253,6 +253,10 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
     try:
         local = selected.resolve(strict=True)
         if local.is_dir():
+            from apm_cli.install.bundle_admission import declared_bundle_integrity_refusal
+
+            if refusal := declared_bundle_integrity_refusal(local):
+                raise LocalPackageError(refusal)
             if (
                 manifest_file(local).exists()
                 or (local / "SKILL.md").exists()
@@ -652,6 +656,10 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     )
     if source_dir is None:
         return False
+    from apm_cli.install.bundle_admission import declared_bundle_integrity_refusal
+
+    if declared_bundle_integrity_refusal(Path(source_dir)):
+        return False  # copied, so its admission refuses it
     return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
     ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
