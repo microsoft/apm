@@ -1,6 +1,6 @@
 {
   "issue": 7557,
-  "pr": 0,
+  "pr": 7611,
   "fixed_in": "Unreleased",
   "summary": "apm compile --watch handled only modify events, so an editor that saves by writing a temp file and renaming it onto apm.yml or a primitive (vim, JetBrains safe write, atomic writers), or a primitive that arrives by rename, never rebuilt: the watcher kept serving stale output with no line. The watcher now routes created events (their path) and moved events (where the file landed) through the same filter, debounce and rebuild as a modify; a created or moved event for a path already gone again, and editor swap, backup and probe files, never rebuild. The truncate-then-write staleness the leading-edge debounce leaves stays deferred.",
   "failure_modes": [
