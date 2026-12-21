@@ -51,9 +51,29 @@ _LOOSE_ROUTE_HINT = (
 )
 
 
-def native_route_notice(*, loose_route: bool) -> str:
-    """The native-route notice, with the loose-route hint where that route exists."""
-    return NATIVE_ROUTE_NOTICE + _LOOSE_ROUTE_HINT if loose_route else NATIVE_ROUTE_NOTICE
+# A whole-plugin load cannot honor a skills: selection: the reason and remedy are
+# shared by the Claude park (``_intact_source``) and the Agent Plugin notice (#7513).
+REMOVE_SKILL_SELECTION = "Remove the skills: selection"
+
+
+def whole_plugin_selection_reason(host: str) -> str:
+    """Why *host*, which loads whole plugins, cannot honor a skills: selection."""
+    return f"{host} loads whole plugins, so its skills: selection cannot be honored"
+
+
+def native_route_notice(*, loose_route: bool, dropped_selection: bool = False) -> str:
+    """The native-route notice, with the loose-route hint where that route exists.
+
+    *dropped_selection*: an Agent Plugin loaded whole although its dependency
+    selects skills (#7513); the notice says so and names the remedy.
+    """
+    notice = NATIVE_ROUTE_NOTICE
+    if dropped_selection:
+        notice += (
+            f" {whole_plugin_selection_reason('GitHub Copilot')}: every skill in the plugin"
+            f" is deployed. {REMOVE_SKILL_SELECTION} from this dependency in apm.yml."
+        )
+    return notice + _LOOSE_ROUTE_HINT if loose_route else notice
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +107,8 @@ class ClaudeNativePlugin:
     # Kept without --trust-bin: the registrar writes nothing, bin/ included, and a
     # copy changed before its write refuses with this remedy (#6825).
     keep_only: str | None = None
+    # An Agent Plugin loaded whole although its dependency selects skills (#7513).
+    dropped_selection: bool = False
 
 
 def has_loose_route(plugin: ClaudeNativePlugin, *, user_scope: bool) -> bool:
@@ -470,8 +492,8 @@ def _intact_source(
         )
     if has_skill_selection(skill_subset):
         return _Ineligible(
-            "Claude loads whole plugins, so its skills: selection cannot be honored",
-            f"Remove the skills: selection to install the complete plugin, {_EXCLUDE_CLAUDE}",
+            whole_plugin_selection_reason("Claude"),
+            f"{REMOVE_SKILL_SELECTION} to install the complete plugin, {_EXCLUDE_CLAUDE}",
         )
     if root.is_symlink() or has_symlink_component(root, manifest_path):
         return _Ineligible(

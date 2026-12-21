@@ -148,6 +148,24 @@ def native_skill_selection(skill_subset: Any, skill_pairing: Any, targets: Any) 
     return tuple(sorted(restricted)) or skill_subset
 
 
+def drops_skill_selection(dep_ref: Any, ctx: Any = None) -> bool:
+    """Whether a whole Agent Plugin load drops *dep_ref*'s skills: selection (#7513).
+
+    GitHub Copilot loads the plugin whole, so a selection naming skills cannot be
+    honored (``["*"]`` selects every skill, so it is); install and replay ask here.
+
+    cost: no filesystem call; reads the dependency's declared selection.
+    """
+    from apm_cli.install.package_resolution import effective_dependency_selection
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
+    selection = effective_dependency_selection(dep_ref, ctx)
+    subset = native_skill_selection(
+        selection.skill_subset, selection.skill_pairing, [KNOWN_TARGETS[COPILOT]]
+    )
+    return skill_subset_filter_tokens(subset) is not None
+
+
 def _install_scope_of(package_info: Any) -> Any:
     """The scope whose ``apm_modules`` holds *package_info*: user scope when it is under
     ``$APM_HOME``'s modules, else ``None`` (project). A replay (``apm install -g``,

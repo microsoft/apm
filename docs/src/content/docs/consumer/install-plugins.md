@@ -295,7 +295,10 @@ Work down this list:
    scope, the notice also says how to deploy its skills loose instead: set
    `skills: ["*"]` on that dependency in `apm.yml`. That does not apply with
    `-g` (a `skills:` selection parks the plugin), to Agent Plugins (they stay
-   native) or to a plugin without skills, so their notice omits it.
+   native) or to a plugin without skills, so their notice omits it. An Agent
+   Plugin deploys whole at both scopes, so when its dependency selects skills
+   the notice says the selection cannot be honored; remove the `skills:`
+   selection to silence it.
 
 :::tip[Other options]
 Packaging your own plugin: [Build a plugin](../../producer/build-a-plugin/).

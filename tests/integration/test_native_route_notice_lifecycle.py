@@ -288,3 +288,127 @@ def test_reload_hint_says_start_a_new_session_once(
     assert "native plugin(s) deployed" not in loose.stdout, _evidence(loose)
     assert not (project / ".agents" / "plugins" / "kit").exists(), _evidence(loose)
     assert (project / ".claude" / "skills" / "alpha" / "SKILL.md").is_file(), _evidence(loose)
+
+
+# #7513: an Agent Plugin loads whole, so a skills: selection on it is not honored.
+# The clause shares its reason and remedy with the Claude park text (admission.py).
+_SELECTION_CLAUSE = (
+    " GitHub Copilot loads whole plugins, so its skills: selection cannot be honored:"
+    " every skill in the plugin is deployed. Remove the skills: selection from this"
+    " dependency in apm.yml."
+)
+_AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+
+
+def _agent_plugin(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "plugin.json").write_text(
+        json.dumps({"$schema": _AGENT_PLUGIN_SCHEMA, "name": "kit", "version": "1.0.0"}),
+        encoding="ascii",
+    )
+    for skill in ("one", "two"):
+        path = root / "skills" / skill / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: {skill}\ndescription: {skill}\n---\n# {skill}\n", "ascii")
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _notices(result: CommandResult) -> list[str]:
+    lines = [" ".join(line.split()) for line in (result.stdout + result.stderr).splitlines()]
+    return [line for line in lines if "installed as a native plugin" in line]
+
+
+@pytest.mark.parametrize(
+    ("scope", "targets", "source"),
+    [
+        ("project", ["copilot"], "local"),
+        ("project", ["claude", "copilot"], "local"),
+        ("user", ["copilot"], "local"),
+        ("user", ["copilot"], "git"),
+    ],
+)
+def test_agent_plugin_skills_selection_notice_names_the_whole_load(
+    tmp_path: Path, apm_binary_path: Path, scope: str, targets: list[str], source: str
+) -> None:
+    """#7513: an Agent Plugin with skills: [two] deploys whole at both scopes; the one
+    native-route notice says the selection cannot be honored, once per run, and its
+    printed remedy, run verbatim, silences the clause without changing a deployed byte."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    user = scope == "user"
+    root = isolated.home / ".apm" if user else isolated.work_root / "consumer"
+    root.mkdir(parents=True, exist_ok=True)
+    env = isolated.subprocess_env(overrides={"COLUMNS": "400"})
+    if source == "git":
+        factory = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+        repository = factory.create("kit")
+        _agent_plugin(repository.worktree)
+        factory.commit(repository, message="kit")
+        env = factory.url_rewrite_subprocess_env(repository, "https://github.com/fixture/kit.git")
+        env["COLUMNS"] = "400"
+        source_root = repository.worktree
+        dependency: dict[str, object] = {"git": "fixture/kit", "ref": "main"}
+        key = "fixture/kit"
+    else:
+        source_root = root / "vendor" / "kit"
+        _agent_plugin(source_root)
+        path = str(source_root) if user else "./vendor/kit"
+        dependency = {"path": path}
+        key = path
+
+    def install(skills: list[str] | None) -> CommandResult:
+        entry = dict(dependency, skills=skills) if skills else dependency
+        manifest = {"name": "consumer", "version": "1.0.0", "targets": targets}
+        manifest["dependencies"] = {"apm": [entry]}
+        (root / "apm.yml").write_text(json.dumps(manifest), encoding="ascii")
+        # --policy is project-only; -g loads the configured policy-source below.
+        argv = ("install", "-g") if user else ("install", "--policy", str(policy))
+        cwd = isolated.work_root if user else root
+        return runner.run(argv, cwd=cwd, env=env)
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    policy = isolated.work_root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    if user:
+        configured = runner.run(
+            ("config", "set", "policy-source", str(policy)), cwd=isolated.home, env=env
+        )
+        assert configured.returncode == 0, _evidence(configured)
+    deployed = (isolated.home if user else root) / ".agents" / "plugins" / "kit"
+    expected_bytes = {
+        name: data
+        for name, data in _tree_bytes(source_root).items()
+        if not name.startswith(".git/")
+    }
+
+    selected = install(["two"])
+
+    assert selected.returncode == 0, _evidence(selected)
+    assert "enforcement=block" in selected.stdout + selected.stderr, _evidence(selected)
+    assert (selected.stdout + selected.stderr).isascii(), _evidence(selected)
+    assert _notices(selected) == [f"[!] [{key}] {_NOTICE}{_SELECTION_CLAUSE}"], _evidence(selected)
+    # Native plugins ship whole: both skills, byte-equal to the source (as on main).
+    assert _tree_bytes(deployed) == expected_bytes, _evidence(selected)
+    lock = (root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "skill_subset:\n  - two\n" in lock, lock
+
+    rerun = install(["two"])
+
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert _notices(rerun) == [f"[!] [{key}] {_NOTICE}{_SELECTION_CLAUSE}"], _evidence(rerun)
+    assert _tree_bytes(deployed) == expected_bytes, _evidence(rerun)
+
+    # The printed remedy, run verbatim: remove the skills: selection.
+    whole = install(None)
+
+    assert whole.returncode == 0, _evidence(whole)
+    assert _notices(whole) == [f"[!] [{key}] {_NOTICE}"], _evidence(whole)
+    assert "skills: selection" not in whole.stdout + whole.stderr, _evidence(whole)
+    assert _tree_bytes(deployed) == expected_bytes, _evidence(whole)
+    assert "skill_subset" not in (root / "apm.lock.yaml").read_text(encoding="utf-8")
