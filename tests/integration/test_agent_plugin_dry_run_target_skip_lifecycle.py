@@ -430,9 +430,12 @@ _MCP_ONLY = (
 _MCP_CONFIG = {"claude": ".mcp.json", "codex": ".codex/config.toml"}
 
 
-def _mcp_world(project: Path, target: str, *, with_plugin: bool) -> None:
+def _mcp_world(
+    project: Path, target: str, *, with_plugin: bool, server_targets: str | None = None
+) -> None:
     _world(project, target, deps=())
-    _write(project / "vendor" / "mcp-only" / "apm.yml", _MCP_ONLY)
+    server = _MCP_ONLY + (f"      targets: [{server_targets}]\n" if server_targets else "")
+    _write(project / "vendor" / "mcp-only" / "apm.yml", server)
     deps = ("    - ./vendor/ap-kit\n" if with_plugin else "") + "    - ./vendor/mcp-only\n"
     (project / "apm.yml").write_text(
         f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\ndependencies:\n  apm:\n{deps}",
@@ -530,3 +533,58 @@ def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin_at_user_sc
         again = runner.run(args, cwd=home, env=env)
         assert again.returncode == 0, _evidence(again)
         assert _home_tree(home) == converged, _evidence(again)
+
+
+_NO_MCP_TARGET = "no effective target can accept their configuration"
+
+
+@pytest.mark.parametrize(
+    ("target", "trust", "server_targets", "failure"),
+    [
+        ("claude", True, "copilot", "Installation failed"),
+        ("codex", True, "copilot", "Installation failed"),
+        ("claude", False, None, "Installation failed"),
+        ("codex", False, None, "Installation failed"),
+        ("agent-skills", True, None, _NO_MCP_TARGET),
+    ],
+    ids=[
+        "claude-server-targets-elsewhere",
+        "codex-server-targets-elsewhere",
+        "claude-untrusted-transitive",
+        "codex-untrusted-transitive",
+        "no-mcp-adapter",
+    ],
+)
+def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    trust: bool,
+    server_targets: str | None,
+    failure: str,
+) -> None:
+    """#2796 counts a server the services stage configured, not one a package
+    declares (#7559): a server whose own ``targets:`` leave out the selected target,
+    a dependency's server skipped for want of --trust-transitive-mcp, or no
+    MCP-capable selected target puts nothing on a selected target, so the install
+    beside the skipped plugin fails and writes nothing, as on main."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, target, with_plugin=True, server_targets=server_targets)
+    before = _tree_bytes(project)
+    args = ("install", "--trust-transitive-mcp") if trust else ("install",)
+
+    installed = runner.run(_with_policy(args, policy), cwd=project, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert text.isascii(), _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert failure in text, _evidence(installed)
+    assert _tree_bytes(project) == before, _evidence(installed)
+    assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
+    assert not (project / "apm_modules").exists(), _evidence(installed)
