@@ -1988,7 +1988,7 @@ journeys:
     oracles:
     - O5
   - n: 30
-    cmd: user policy-source is a private raw URL returning 401; apm install -g --target claude refuses; follow 'apm config unset policy-source'
+    cmd: user policy-source is a private raw URL returning 401; apm install -g --target claude refuses; remedy names only an explicit credential in this URL
     argv:
     - - apm
       - install
@@ -1999,13 +1999,12 @@ journeys:
     exit: 1
     key_lines:
     - private raw policy URL with no explicit credential
-    - run 'apm config unset policy-source' to remove the user-scope policy-source setting
+    - put an explicit credential in this URL
     forbidden_lines: []
     files: []
     oracles:
     - O5
     - O6
-    - O8a
     - O9
 - id: J11
   persona: consumer

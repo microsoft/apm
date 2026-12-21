@@ -153,12 +153,6 @@ USER_POLICY_SOURCE_UNSET = _entry(
     "apm config set policy-source <file-or-https-url>",
     "enforce an org policy on user-scope (-g) commands",
 )
-# A refused private raw policy URL with no explicit credential (#5793).
-USER_POLICY_SOURCE_CLEAR = _entry(
-    "user-policy-source-clear",
-    "apm config unset policy-source",
-    "remove the user-scope policy-source setting",
-)
 # apm compile while org policy denies an installed dependency (its content
 # would be rendered into agent context).
 COMPILE_DEPENDENCY_DENIED = _entry(

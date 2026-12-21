@@ -6423,16 +6423,6 @@
       "outcome": "claude deploys at user scope ($HOME/.claude/skills/p-skill/SKILL.md)"
     },
     {
-      "id": "src/apm_cli/policy/discovery_support.py::raw_policy_url_credential_refusal | apm config unset policy-source",
-      "command": "apm config unset policy-source",
-      "placeholders": [],
-      "catalog": [
-        "user-policy-source-clear"
-      ],
-      "step": "J10:28",
-      "outcome": "apm config unset policy-source removes policy_source from $APM_HOME/config.json and user-scope install succeeds"
-    },
-    {
       "id": "src/apm_cli/policy/install_preflight.py::render_dry_run_verdicts | apm audit",
       "command": "apm audit",
       "placeholders": []
