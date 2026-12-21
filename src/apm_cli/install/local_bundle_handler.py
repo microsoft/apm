@@ -326,12 +326,10 @@ def install_local_bundle(  # noqa: PLR0913
         )
 
         if dry_run:
-            logger.dry_run_notice(
-                f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
-            )
             list_dry_run(
                 logger,
                 (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
+                deploys=len(deployed) + len(staged_instructions),
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
