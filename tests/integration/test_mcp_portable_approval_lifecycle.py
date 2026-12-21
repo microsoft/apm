@@ -410,7 +410,7 @@ def test_legacy_type_approval_warns_with_the_pin_remedy(
     output = _text(result)
     assert _deployed_script(chain).exists()
     assert output.count("not pinned to content") == 1
-    assert "apm approve --list" in output and "apm approve <package>" in output
+    assert "apm approve --list" in output and "Pin: apm approve ./pkgs/hk" in output  # #7541
 
     narrowed = _approve(chain, "./pkgs/hk")
     assert "was approved for any content; now pinned to 1 hook file" in narrowed
@@ -574,7 +574,7 @@ def test_native_plugin_legacy_hook_grant_registers_and_warns(
     output = _text(chain.ok("install", "--no-policy"))
     assert _registered(chain)
     assert "not pinned to content: ./pkgs/np (hooks)" in output
-    assert "Pin: apm approve <package>" in output
+    assert "Pin: apm approve ./pkgs/np" in output  # the concrete key (#7541)
 
 
 _STDIO_SERVER = {"type": "stdio", "command": "npx", "args": ["-y", "np-server@1"]}

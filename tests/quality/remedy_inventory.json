@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 867,
+  "unmapped_ceiling": 864,
   "ceiling_history": [
     {
       "from": 848,
@@ -6445,20 +6445,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve {pkg}",
-      "command": "apm approve {pkg}",
-      "placeholders": [
-        "{pkg}"
-      ]
-    },
-    {
       "id": "src/apm_cli/policy/policy_checks.py::_check_required_packages_deployed | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -6752,13 +6738,6 @@
       "id": "src/apm_cli/security/trust.py::warn_content_blind_grants_once | apm approve --list",
       "command": "apm approve --list",
       "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/security/trust.py::warn_content_blind_grants_once | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
     },
     {
       "id": "src/apm_cli/security/trust.py::warn_one_off_trust | apm approve {first_package}",

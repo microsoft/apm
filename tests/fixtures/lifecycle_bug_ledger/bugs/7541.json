@@ -1,0 +1,17 @@
+{
+  "issue": 7541,
+  "fixed_in": "Unreleased",
+  "summary": "Printed approve remedies whose package keys APM knows still printed an 'apm approve <package>' template: install's content-blind grant warning ('Pin: apm approve <package>') and audit --ci's required-executable-untrusted check ('apm approve <package>' per package). Both now render through security/trust.approve_keys_command, the owner apm approve's own printed commands use (#7371): the concrete keys, shell-quoted, -g at user scope, a deny approving cannot lift left out, so the command runs verbatim.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_approve_remedy_concrete_keys_lifecycle.py::test_install_names_the_command_that_pins_a_content_blind_grant",
+    "tests/integration/test_approve_remedy_concrete_keys_lifecycle.py::test_audit_names_the_command_that_trusts_a_required_executable"
+  ],
+  "why_missed": "The remedy-runs-verbatim oracle covered apm approve's own output (#7371) and the catalog proofs substituted <package> before running, so no cell ran install's pin hint or audit's trust hint exactly as printed.",
+  "negative_control": "With security/trust.py and policy/policy_checks.py from 27411ca9 (main's text for these sites) both cells fail: the install warning prints '<package>', and audit's remedy has no concrete 'apm approve <key>'."
+}
