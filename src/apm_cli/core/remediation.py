@@ -18,6 +18,7 @@ anywhere else under ``src/apm_cli``.
 from __future__ import annotations
 
 import contextvars
+import os
 import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
@@ -88,6 +89,10 @@ def _converging_command(command: str) -> str:
     ``--update``, ``--refresh``, ``--mcp``) or names its frozen mode is left as written,
     as is every other command.
     """
+    # No CI value freezes nothing (req-lk-018); the owner's predicate is loaded only
+    # when there is one, so a command that renders a remedy imports nothing more.
+    if not os.environ.get("CI"):
+        return command
     from apm_cli.install.ci_frozen import ci_selects_frozen
 
     if not ci_selects_frozen():

@@ -180,31 +180,68 @@ def test_every_remedy_of_a_ci_frozen_refusal_converges_as_printed(
     assert again.returncode == 0, _output(again)
 
 
+# Run inside the CLI: right after p-skill's ref is admitted, its origin is force-pushed
+# and the admitted commit pruned, as a rewrite between admission and fetch does (#5138).
+_FORCE_PUSH_AFTER_ADMISSION = """
+import subprocess
+import apm_cli.cache.commit_reachability as admission
+
+_BARE = {bare!r}
+_record_tip = admission._record_tip
+_done = []
+
+
+def _git(*args):
+    return subprocess.run(
+        ("git", "-C", _BARE, *args), check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _admit_then_force_push(downloader, dep_ref, sha):
+    _record_tip(downloader, dep_ref, sha)
+    if _done or "p-skill" not in str(getattr(dep_ref, "repo_url", "")):
+        return
+    _done.append(sha)
+    tree = _git("rev-parse", "refs/heads/main^{{tree}}")
+    rewritten = _git(
+        "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "rewritten"
+    )
+    _git("update-ref", "refs/heads/main", rewritten)
+    _git("update-ref", "refs/tags/v1.0.0", rewritten)
+    _git("reflog", "expire", "--expire=now", "--all")
+    _git("gc", "-q", "--prune=now")
+
+
+admission._record_tip = _admit_then_force_push
+"""
+
+
 @pytest.mark.parametrize(
     ("scope", "printed"), [("user", "apm update -g"), ("project", "apm update")]
 )
 def test_a_parallel_download_failure_names_the_update_of_its_scope(
     lifecycle_world: World, tmp_path: Path, scope: str, printed: str
 ) -> None:
-    """Two git dependencies load in the resolver's worker threads; one's locked commit
-    is gone from its origin. The failure names the update of the command's scope, and
-    run as printed from that scope's folder it re-locks and the install then passes.
-    Red on main 6f0a7b47 at user scope: the worker renders `apm update`, which fails
-    outside a project. The project twin prints and converges as before."""
+    """Two git dependencies load in the resolver's worker threads; p-skill's origin is
+    rewritten between its admission and its fetch, so its admitted commit is gone. The
+    failure names the update of the command's scope, and run as printed from that
+    scope's folder it admits the current commit and the install then passes. Red on
+    main 6f0a7b47 at user scope: the worker renders `apm update`, which fails outside a
+    project. The project twin prints and converges as before."""
     world = lifecycle_world
+    # A private origin for p-skill: the rewrite never touches the world's shared one.
+    private = tmp_path / "p-skill-origin"
+    shutil.copytree(world.packages["p-skill"].spec, private)
+    bare = world.services.override_repository(f"{ORG}/p-skill", private)
     _declare(world, scope, "p-skill:git", "p-lsp:git")
-    installed = driver.run(world, ["install"], scope=scope)
-    assert installed.returncode == 0, _output(installed)
-    # The origin's history is replaced: the locked commit can no longer be fetched.
-    rewritten = tmp_path / "p-skill-rewritten"
-    shutil.copytree(world.packages["p-skill"].spec, rewritten)
-    (rewritten / "REWRITTEN.md").write_text("rewritten\n", encoding="ascii")
-    world.services.override_repository(f"{ORG}/p-skill", rewritten)
-    # Nothing local holds the locked commit any more: the install must fetch it.
-    shutil.rmtree(_root(world, scope) / "apm_modules", ignore_errors=True)
-    shutil.rmtree(Path(world.env["APM_CACHE_DIR"]), ignore_errors=True)
 
-    failed = driver.run(world, ["install"], scope=scope)
+    failed = driver.run(
+        world,
+        ["install"],
+        scope=scope,
+        preload=_FORCE_PUSH_AFTER_ADMISSION.format(bare=str(bare)),
+        fault=True,
+    )
 
     output = _output(failed)
     assert failed.returncode != 0, output
