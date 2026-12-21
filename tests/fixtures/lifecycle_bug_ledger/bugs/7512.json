@@ -1,0 +1,17 @@
+{
+  "issue": 7512,
+  "fixed_in": "Unreleased",
+  "summary": "With an Agent Plugin dependency that targets: skips (no native host among the project's targets) beside a dependency that deploys, apm install exited 0 but apm install --frozen on the same lockfile exited 1 with 'Installation failed ... No install transaction changes were committed' and no cause. The #2796 rule (fail when target exclusion deploys nothing) read installed_count, and a package whose files are already current (frozen, or any replay) installs 0 files. install/outcome.py now fails only when no package but the excluded Agent Plugins took part (package_types), so frozen and audit --ci agree with install; an install whose only dependency is the excluded plugin still fails.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_frozen_install_and_audit_agree_with_the_install_that_skipped_the_plugin",
+    "tests/unit/install/test_agent_plugin_deployment_boundary.py::test_every_materialization_shape_fails_when_target_exclusion_deploys_nothing"
+  ],
+  "why_missed": "The target-skip cells ran install and --dry-run only, never --frozen or a second run where the deployable dependency is already current, so installed_count was always 1 when the rule was read.",
+  "negative_control": "On main 6f0a7b47 (red-first commit 6c5bed65) all four frozen legs ([claude|codex] x [whole-plugin|skills-selected]) fail: frozen exits 1 with 'Installation failed ... No install transaction changes were committed'. The #2796 unit cell (an install that deploys nothing because the only package is target-excluded) still exits 1 on the fix. Mutation: read installed_count alone again in _only_target_excluded_plugins; the four frozen legs go red."
+}

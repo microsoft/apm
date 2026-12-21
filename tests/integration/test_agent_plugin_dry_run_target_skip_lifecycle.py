@@ -23,6 +23,7 @@ import pytest
 
 from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
 from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -35,6 +36,12 @@ pytestmark = [
 ]
 
 _SKIP = "No selected target received this package"
+# audit --ci reads a skipped plugin's recorded skills selection as missing files.
+_SELECTED_SKILLS_AUDIT = KnownFailure(
+    "#7511",
+    "audit --ci reports an Agent Plugin dependency's selected skills as missing",
+    r"recorded skill subset path\(s\) not found",
+)
 
 
 def _evidence(result: CommandResult) -> str:
@@ -156,5 +163,26 @@ def test_frozen_install_and_audit_agree_with_the_install_that_skipped_the_plugin
     assert "Installation failed" not in frozen.stdout + frozen.stderr, _evidence(frozen)
     assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
     assert (project / "apm.lock.yaml").read_bytes() == lock
-    audit = apm("audit", "--ci")
+    if not selected:  # a selected plugin's audit is #7511's cell below
+        audit = apm("audit", "--ci")
+        assert audit.returncode == 0, _evidence(audit)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+@_SELECTED_SKILLS_AUDIT.mark()
+def test_audit_agrees_with_the_install_that_skipped_a_skills_selected_plugin(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """``audit --ci`` passes after the install that skipped a ``skills:``-selected
+    Agent Plugin for its targets (ideal output; tracked by #7511)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    _world(project, target, selected=True)
+    installed = runner.run(("install",), cwd=project, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+
+    audit = runner.run(("audit", "--ci"), cwd=project, env=env)
+
     assert audit.returncode == 0, _evidence(audit)

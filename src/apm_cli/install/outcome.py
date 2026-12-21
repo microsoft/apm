@@ -262,6 +262,19 @@ def remote_local_path_refused(ctx: InstallContext) -> bool:
     return True
 
 
+def _only_target_excluded_plugins(result: InstallResult) -> bool:
+    """Whether no package but a target-excluded Agent Plugin took part (#2796, #7512).
+
+    A package whose files are already current (a replay, a frozen install) installs
+    none yet takes part, so it counts: ``install --frozen`` then agrees with the
+    install that skipped the plugin.
+    """
+    excluded = agent_plugin_target_excluded_count(result.diagnostics)
+    if not excluded or result.installed_count:
+        return False
+    return len(result.package_types or {}) <= excluded
+
+
 def finalize_install_result(
     result: InstallResult,
     *,
@@ -282,7 +295,7 @@ def finalize_install_result(
     if (
         result.disposition is InstallDisposition.FAILED
         or diagnostic_error_count(diagnostics) > 0
-        or (result.installed_count == 0 and agent_plugin_target_excluded_count(diagnostics) > 0)
+        or _only_target_excluded_plugins(result)
         or (has_critical and not force)
     ):
         result.disposition = InstallDisposition.FAILED
