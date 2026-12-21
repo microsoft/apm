@@ -1524,11 +1524,25 @@ def _unliftable_denies(
     remaining deny keys count; an org deny or a deny in the other store stays.
     The one decision approve's refusal and its printed commands share (#4923, #7371).
     """
-    lifted = {key for decl in declarations for key in _same_store_denies(deny, decl)}
-    remaining = {key: value for key, value in deny.items() if key not in lifted}
-    return _still_denied(
-        manifest, list(declarations), logger=logger, user_scope=user_scope, deny=remaining
+    from dataclasses import replace
+
+    from ..security.executables import _deny_types
+    from ..security.trust import unliftable_deny
+
+    if not declarations:
+        return []
+    store = "user_deny" if user_scope else "project_deny"
+    ctx = replace(
+        _effective_trust_context(manifest, logger=logger, migrate_user_legacy=False),
+        **{store: _deny_types(deny)},
     )
+    blocked = []
+    for decl in declarations:
+        keys = (decl.package_key, _identity(decl))
+        layer = unliftable_deny(ctx, keys, decl.exec_types, user_store=user_scope)
+        if layer:
+            blocked.append((decl, layer))
+    return blocked
 
 
 def _refuse_still_denied(

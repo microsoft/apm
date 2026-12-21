@@ -79,6 +79,11 @@ def _scope_quoted(text: str | None) -> str | None:
     return _QUOTED_COMMAND.sub(lambda m: f"'{_user_scope_command(m.group(1))}'", text)
 
 
+def bound_user_scope() -> bool:
+    """Whether the running command is bound to user scope (``-g``)."""
+    return _RENDER_USER_SCOPE.get()
+
+
 def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
     """*command* in its scope's form, for a command named inside prose (#7365).
 

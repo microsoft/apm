@@ -626,6 +626,36 @@ def approve_command(argument: str, *, user_scope: bool = False, user_store: bool
     return f"apm approve {flags}{_shell_argument(argument)}"
 
 
+def unliftable_deny(
+    ctx: ExecTrustContext, keys: Iterable[str], exec_types: Iterable[str], *, user_store=False
+) -> str | None:
+    """The layer of a deny an ``apm approve`` of *keys* cannot lift, else ``None``.
+
+    The one liftability predicate (#7371, #7541): approve's refusal, its printed
+    commands, install's pin hint and audit's trust hint read it. Approving clears a
+    deny of these keys in the store it writes (``apm.yml``, or ``--user``); a deny
+    in any other layer (org, the other store) stays and wins.
+    """
+    from dataclasses import replace
+
+    from .executables import canonical_exec_identity
+
+    names = {canonical_exec_identity(_strip_version(key)) for key in keys}
+    store = "user_deny" if user_store else "project_deny"
+    kept = {
+        key: value
+        for key, value in getattr(ctx, store).items()
+        if _is_content_bound_key(key) or canonical_exec_identity(_strip_version(key)) not in names
+    }
+    lifted = replace(ctx, gate_enabled=True, **{store: kept})
+    for key in keys:
+        for exec_type in exec_types:
+            decision = resolve_exec_decision(lifted, key, exec_type)
+            if decision.trust_state == TRUST_DENIED:
+                return decision.deciding_layer
+    return None
+
+
 def approve_keys_command(keys: Iterable[str], *, user_scope: bool | None = None) -> str | None:
     """The one concrete ``apm approve`` naming *keys*, or ``None`` with none (#7371, #7541).
 
@@ -1561,6 +1591,7 @@ def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) ->
         for package, exec_type in content_blind_grants(ctx)
         if ctx is not None and resolve_exec_decision(ctx, package, exec_type).allowed
     ]
+    pinnable = [p for p, t in grants if ctx is not None and not unliftable_deny(ctx, (p,), (t,))]
     if _CONTENT_BLIND_WARNED or not grants or logger is None:
         return
     _CONTENT_BLIND_WARNED = True
@@ -1571,7 +1602,7 @@ def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) ->
         f"{len(grants)} executable {noun} not pinned to content: {shown}{more}. "
         "Upstream changes deploy without review.\n"
         "    Review: apm approve --list  |  Pin: "
-        f"{approve_keys_command(p for p, _t in grants)}",
+        f"{approve_keys_command(pinnable)}",
         symbol="warning",
     )
 
