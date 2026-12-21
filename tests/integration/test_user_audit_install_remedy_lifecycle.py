@@ -1,4 +1,4 @@
-"""Audit remedies use the same scope as the drift they diagnose.
+"""Project installs protect the user workspace before writing.
 
 PROMISE: filesystem.open_world_observation, outcome.status_matches_state
 CELL: OP=install|audit SCOPE=user GATE=policy NET=offline
@@ -24,7 +24,8 @@ pytestmark = [
 ]
 
 
-def test_user_audit_remedy_and_project_install_guard(tmp_path, apm_binary_path):
+@pytest.mark.parametrize("redirect", [False, True], ids=["fast", "root"])
+def test_user_audit_remedy_and_project_install_guard(tmp_path, apm_binary_path, redirect):
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=os.environ)
     env = isolated.subprocess_env()
     workspace = isolated.home / ".apm"
@@ -50,16 +51,17 @@ def test_user_audit_remedy_and_project_install_guard(tmp_path, apm_binary_path):
         encoding="utf-8",
     )
 
-    def run(*args):
+    def run(*args, cwd=workspace):
         result = subprocess.run(
             [str(apm_binary_path), *args],
-            cwd=workspace,
+            cwd=cwd,
             env=env,
             text=True,
             capture_output=True,
             timeout=90,
             check=False,
         )
+        assert result.stdout.isascii() and result.stderr.isascii()
         return result.returncode, result.stdout + result.stderr
 
     def snapshot():
@@ -75,23 +77,38 @@ def test_user_audit_remedy_and_project_install_guard(tmp_path, apm_binary_path):
     )
     rc, output = run("config", "set", "policy-source", str(policy))
     assert rc == 0, output
-    rc, output = run("install", "-g")
+    env["APM_INSTALL_FAST_PATH"] = "1"
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "apm.yml").write_bytes((workspace / "apm.yml").read_bytes())
+    before = snapshot()
+    if redirect:
+        rc, output = run("install", "--root", str(workspace), cwd=project)
+    else:
+        rc, output = run("install")
+    assert rc != 0 and "'apm install -g'" in output, output
+    assert snapshot() == before
+    remedy = re.search(r"Run 'apm (install[^']*)'", output)
+    assert remedy, output
+    rc, output = run(*shlex.split(remedy.group(1)))
+    assert rc == 0, output
+    rc, output = run("audit", "--ci")
     assert rc == 0, output
     before = snapshot()
     rc, output = run("install")
     assert rc != 0 and "'apm install -g'" in output, output
     assert snapshot() == before
 
-    deployed = isolated.home / ".agents/skills/scope-test/SKILL.md"
-    deployed.unlink()
-    rc, output = run("audit", "--ci")
-    assert rc == 1, output
-    remedies = re.findall(r"'apm (install[^']*)'", output)
-    assert remedies, output
-    for command in dict.fromkeys(remedies):
-        args = shlex.split(command)
-        assert "-g" in args, output
-        rc, output = run(*args)
-        assert rc == 0, output
-    rc, output = run("audit", "--ci")
+    rc, output = run("install", cwd=project)
     assert rc == 0, output
+    project_skill = project / ".agents/skills/scope-test/SKILL.md"
+    expected = project_skill.read_bytes()
+    project_skill.unlink()
+    rc, output = run("audit", "--ci", cwd=project)
+    assert rc == 1 and "Run 'apm install' to re-sync deployed files with the lockfile." in " ".join(
+        output.split()
+    ), output
+    assert "apm install -g" not in output
+    rc, output = run("install", cwd=project)
+    assert rc == 0, output
+    assert project_skill.read_bytes() == expected

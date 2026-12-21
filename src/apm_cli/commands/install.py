@@ -130,6 +130,7 @@ from apm_cli.install.phases.lockfile import compute_deployed_hashes as _hash_dep
 from apm_cli.install.pipeline_entry import install_pipeline_options, pipeline_preview
 from apm_cli.install.reference_support import _reject, _scoped_lockfile
 from apm_cli.install.repository_access import probe_failure_reason
+from apm_cli.install.scope_guards import refuse_project_install_in_apm_home
 
 # Re-export DI-seam helpers from the install services module so that test
 # patches against ``apm_cli.commands.install._integrate_*`` keep working.
@@ -833,25 +834,6 @@ def _handle_mcp_install(  # noqa: PLR0913
     logger.render_summary()
 
 
-def _refuse_project_install_in_apm_home(run):
-    """Refuse before the lifecycle lock or generated-file marking can write."""
-    from functools import wraps
-
-    @wraps(run)
-    def guarded(*args, **kwargs):
-        from ..core.remediation import RESYNC_DEPLOYED
-        from ..core.scope import is_user_workspace
-
-        if not kwargs.get("global_") and is_user_workspace(Path.cwd()):
-            remedy = RESYNC_DEPLOYED.for_scope(user_scope=True)
-            raise click.UsageError(
-                f"APM_HOME is the user installation, not a project. {remedy.sentence()}"
-            )
-        return run(*args, **kwargs)
-
-    return guarded
-
-
 @click.command(
     help="Install APM, MCP, and LSP dependencies (supports APM packages, Claude skills (SKILL.md), and plugin collections (plugin.json); auto-creates apm.yml; use --allow-insecure for http:// packages)",
     short_help="Install APM, MCP, and LSP dependencies",
@@ -1124,7 +1106,7 @@ def _refuse_project_install_in_apm_home(run):
 )
 @click.pass_context
 @refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
-@_refuse_project_install_in_apm_home
+@refuse_project_install_in_apm_home
 @serialized_lifecycle_unless_fresh_preview("dry_run")
 @keeps_generated_marking(defer_to_frozen=True)
 def install(  # noqa: PLR0913
