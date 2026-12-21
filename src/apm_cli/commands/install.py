@@ -195,6 +195,8 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
 )
 from ._helpers import (
     explicit_policy_option,
+    mcp_options,
+    transport_options,
     trust_transitive_mcp_option,
 )
 
@@ -914,34 +916,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     default=False,
     help="Install to the APM user home ($APM_HOME, default ~/.apm) instead of the current project. Direct MCP installs create or update the user manifest. APM_HOME controls metadata but not target deployment. Mixed selections warn and skip workspace-only runtimes; selections with no global-capable runtime exit 2 before changing the user manifest, lockfile, or runtime configuration. Runtimes without user-scope support are skipped with a warning that lists the supported ones.",
 )
-@click.option(
-    "--ssh",
-    "use_ssh",
-    is_flag=True,
-    default=False,
-    help="Prefer SSH transport for shorthand (owner/repo) dependencies. Mutually exclusive with --https.",
-)
-@click.option(
-    "--https",
-    "use_https",
-    is_flag=True,
-    default=False,
-    help="Prefer HTTPS transport for shorthand (owner/repo) dependencies. Mutually exclusive with --ssh.",
-)
-@click.option(
-    "--allow-protocol-fallback",
-    "allow_protocol_fallback",
-    is_flag=True,
-    default=False,
-    help="Restore the legacy permissive cross-protocol fallback chain (escape hatch for migrating users; also: APM_ALLOW_PROTOCOL_FALLBACK=1). Caveat: fallback reuses the same port across schemes; on servers that use different SSH and HTTPS ports, omit this flag and pin the dependency with an explicit ssh:// or https:// URL.",
-)
-@click.option(
-    "--auth-first",
-    "auth_first",
-    is_flag=True,
-    default=False,
-    help="Skip the anonymous-first HTTPS attempt for github.com and use your resolved credentials immediately (also: APM_GITHUB_AUTH_FIRST=1, apm config set github-auth-first true). Escape hatch for TLS-inspecting proxies the isolated anonymous attempt cannot pass. Trade-off: forwards credentials on the first attempt.",
-)
+@transport_options
 @click.option(
     "--mcp",
     "mcp_name",
@@ -954,51 +929,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         "(only when no higher-priority selection exists); writes only for active targets."
     ),
 )
-@click.option(
-    "--transport",
-    type=click.Choice(["stdio", "http", "sse", "streamable-http"]),
-    default=None,
-    help="MCP transport (stdio, http, sse, streamable-http). Inferred from --url or post-- command when omitted (requires --mcp).",
-)
-@click.option(
-    "--url",
-    "url",
-    default=None,
-    help="MCP server URL for http/sse/streamable-http transports (requires --mcp).",
-)
-@click.option(
-    "--env",
-    "env_pairs",
-    multiple=True,
-    metavar="KEY=VALUE",
-    help="Environment variable for stdio MCP, repeatable (requires --mcp).",
-)
-@click.option(
-    "--header",
-    "header_pairs",
-    multiple=True,
-    metavar="KEY=VALUE",
-    help="HTTP header for remote MCP, repeatable (requires --mcp and --url).",
-)
-@click.option(
-    "--mcp-version",
-    "mcp_version",
-    default=None,
-    help="Pin MCP registry entry to a specific version (requires --mcp).",
-)
-@click.option(
-    "--registry",
-    "registry_url",
-    default=None,
-    metavar="URL",
-    help=(
-        "MCP registry URL (http:// or https://) for resolving --mcp NAME. "
-        "Precedence: this flag, MCP_REGISTRY_URL, apm config, then the public "
-        "default. Captured in apm.yml on the entry's "
-        "'registry:' field for auditability. Not valid with --url "
-        "or a stdio command (self-defined entries)."
-    ),
-)
+@mcp_options
 @click.option(
     "--skill",
     "skill_names",
