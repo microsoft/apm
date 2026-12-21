@@ -20,9 +20,11 @@ import os
 import re
 import shutil
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import driver, law_c
 from tests.lifecycle.known import KnownFailure
@@ -397,10 +399,6 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
     other = world.root / "elsewhere" / "home"
     if settings == "whole-home":
         shutil.copytree(world.home, other, symlinks=True)
-        # The user's own edit in the carried plugin root must survive the remedy.
-        mine_file = other / ".agents/plugins" / name / "skills" / name / "SKILL.md"
-        mine_file.write_text(mine_file.read_text(encoding="ascii") + "My note.\n", "ascii")
-        mine_bytes = mine_file.read_bytes()
     else:
         (other / ".apm").mkdir(parents=True)
         seed_home_harnesses_once(other)
@@ -432,6 +430,10 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
         named = _REMOVE_KEYS.search(sentence)
         assert bool(named) == (settings != "left-behind"), sentence
         assert (len(_MOVE_ASIDE.findall(sentence)) > 1) == (settings == "whole-home"), sentence
+        if settings == "whole-home":
+            # A file of the user's own in the carried plugin root survives the remedy.
+            mine_bytes = b"My notes on this plugin.\n"
+            (other / ".agents/plugins" / name / "MY-NOTES.md").write_bytes(mine_bytes)
         named, lock, aside = _run_remedy(other, sentence)
         repaired = driver.run(world, tuple(command.split()[1:]), scope="user")
         assert repaired.returncode == 0, _said(repaired)
@@ -447,8 +449,8 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
     assert lock.read_bytes() == rewritten != written
     assert aside.read_bytes() == written, "the moved lock is kept as it was"
     if settings == "whole-home":
-        moved = other / ".agents/plugins" / f"{name}.moved" / "skills" / name / "SKILL.md"
-        assert moved.read_bytes() == mine_bytes, "the user's edit survives, moved aside"
+        moved = other / ".agents/plugins" / f"{name}.moved" / "MY-NOTES.md"
+        assert moved.read_bytes() == mine_bytes, "the user's file survives, moved aside"
     assert (other / ".agents/plugins" / name / ".claude-plugin/plugin.json").is_file()
     declared = json.loads((other / ".claude/settings.json").read_text(encoding="utf-8"))
     enabled = declared.get("enabledPlugins") or {}
@@ -514,6 +516,14 @@ def _assert_links_reach(world, spellings) -> None:
 _WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="a Windows spelling of HOME")
 
 
+def _apm_home_is_home(world):
+    """APM_HOME set to HOME itself: the user manifest and lock sit in HOME."""
+    for entry in world.apm_home.iterdir():
+        shutil.move(str(entry), world.home / entry.name)
+    world.apm_home.rmdir()
+    return replace(world, apm_home=world.home, env={**world.env, "APM_HOME": str(world.home)})
+
+
 def _short_names(path: Path) -> Path | None:
     """*path* spelled with its Windows short (8.3) names, or None where it has none."""
     import ctypes
@@ -564,6 +574,7 @@ def _spelling(world, form: str) -> Path:
         "ancestor-link",
         "system-link",
         "home-link-apm-home-outside",
+        "home-link-apm-home-is-home",
         pytest.param("junction-home", marks=_WINDOWS_ONLY),
         pytest.param("short-name-home", marks=_WINDOWS_ONLY),
     ),
@@ -576,16 +587,18 @@ def test_a_home_reached_through_a_link_writes_the_same_bytes(lifecycle_world, fo
     world = lifecycle_world
     if form == "home-link-apm-home-outside":
         world = apm_home_outside_home(world)
+    if form == "home-link-apm-home-is-home":
+        world = _apm_home_is_home(world)
     use_policy(world, "allow")
     spec = _publish_linked(world)
-    linked = _spelling(world, form.removesuffix("-apm-home-outside"))
+    linked = _spelling(world, form.partition("-apm-home-")[0])
     spellings = [linked, world.home] if first == "link-first" else [world.home, linked]
 
     with _home(world, spellings[0]):
         installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
     assert installed.returncode == 0, _said(installed)
     deployed = (world.home / _LINKED_SKILL).read_text(encoding="ascii")
-    if not form.endswith("-apm-home-outside"):
+    if "-apm-home-" not in form:
         assert "Read [the guide](../../../.apm/apm_modules/" in deployed, deployed
     before = _user_state(world)
 
@@ -751,6 +764,98 @@ def test_a_linked_harness_root_gets_links_that_reach_their_files(lifecycle_world
     for link in links:
         assert os.path.exists(os.path.join(skill.resolve().parent, link)), link
         assert os.path.exists(os.path.join(skill.parent, link)), link
+
+
+def _project_state(world) -> dict[str, bytes]:
+    files = [world.project / "apm.lock.yaml"]
+    for root in (".github", ".claude", ".agents"):
+        files += sorted((world.project / root).rglob("*.md"))
+    return {str(path.relative_to(world.project)): path.read_bytes() for path in files}
+
+
+def _link_away(path: Path, real: Path) -> None:
+    real.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        shutil.move(str(path), real)
+    else:
+        real.mkdir()
+    path.symlink_to(real, target_is_directory=True)
+
+
+def _project_through(world, roots) -> str:
+    """A project deploying to copilot and claude whose *roots* are symbolic links."""
+    use_policy(world, "allow")
+    spec = _publish_linked(world)
+    manifest = world.project / "apm.yml"
+    declared = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    declared["targets"] = ["copilot", "claude"]
+    manifest.write_text(yaml.safe_dump(declared), encoding="utf-8")
+    for root in roots:
+        _link_away(world.project / root, world.root / "dotfiles" / f"project-{root}")
+    return spec
+
+
+@pytest.mark.parametrize("linked", ("harness-folders", "apm-modules"))
+def test_a_project_through_linked_folders_keeps_the_bytes_it_had(lifecycle_world, linked) -> None:
+    """#7410 stays at user scope (#7498 tracks project scope). A project whose .github
+    and .claude are symbolic links is refused before any write, as before. A project
+    whose apm_modules is a link keeps the bytes the earlier rule wrote: install changes
+    no byte and --frozen passes."""
+    world = lifecycle_world
+    if linked == "harness-folders":
+        spec = _project_through(world, (".github", ".claude"))
+        state = law_c.world_roots(world)
+        before = law_c.capture(state)
+        refused = driver.run(world, ("install", spec), scope="project")
+        assert refused.returncode == 1, _said(refused)
+        assert "Refusing deployment through a symlinked path component" in _said(refused)
+        assert not law_c.unexempt(before, law_c.capture(state), result=refused), _said(refused)
+        return
+
+    spec = _project_through(world, ("apm_modules",))
+    earlier = driver.run(world, ("install", spec), scope="project", preload=_EARLIER_LINK_ROOT)
+    assert earlier.returncode == 0, _said(earlier)
+    before = _project_state(world)
+    skills = [rel for rel in before if rel.endswith(f"{_LINKED}/SKILL.md")]
+    assert len(skills) == 2, sorted(before)
+    for rel in skills:
+        links = _LINKS.findall(before[rel].decode("ascii"))
+        assert len(links) == 2, links
+        for link in links:
+            assert os.path.exists(os.path.join((world.project / rel).parent, link)), link
+
+    again = driver.run(world, ("install",), scope="project")
+    assert again.returncode == 0, _said(again)
+    assert _project_state(world) == before, _said(again)
+    frozen = driver.run(world, ("install", "--frozen"), scope="project")
+    assert frozen.returncode == 0, _said(frozen)
+    assert _project_state(world) == before, _said(frozen)
+
+
+_AUDIT_REPLAYS_A_LINKED_PROJECT_APM_MODULES = KnownFailure(
+    "#7506",
+    "audit --ci renders links from a linked project apm_modules unlike install",
+    r"audit --ci reported drift after a clean install",
+    kind="bug",
+)
+
+
+@_AUDIT_REPLAYS_A_LINKED_PROJECT_APM_MODULES.mark()
+def test_audit_agrees_with_an_install_through_a_linked_project_apm_modules(
+    lifecycle_world,
+) -> None:
+    """I3: right after a clean project install whose apm_modules is a symbolic link,
+    apm audit --ci finds no drift in the skills whose links leave their folder."""
+    world = lifecycle_world
+    spec = _project_through(world, ("apm_modules",))
+    installed = driver.run(world, ("install", spec), scope="project")
+    assert installed.returncode == 0, _said(installed)
+
+    audited = driver.run(world, ("audit", "--ci"), scope="project")
+
+    assert audited.returncode == 0, (
+        f"audit --ci reported drift after a clean install: {_said(audited)}"
+    )
 
 
 _REFUSAL_LEAVES = (

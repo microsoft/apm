@@ -551,3 +551,30 @@ def test_a_moved_binding_remedy_names_only_the_steps_that_apply_here(
         "~/.agents/plugins/p.moved, "
     )
     assert steps["cleanup"] == (expected if declared else "")
+
+
+def test_a_moved_binding_remedy_names_a_linked_root_and_an_unused_aside_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7408: a plugin root that is a link is named itself, never the folder it points
+    to, and an earlier recovery's ``.moved`` file is never the place a step moves to."""
+    home = tmp_path / "home"
+    plugins = home / ".agents/plugins"
+    plugins.mkdir(parents=True)
+    (home / "personal-documents").mkdir()
+    (plugins / "p").symlink_to(home / "personal-documents", target_is_directory=True)
+    (home / ".apm").mkdir()
+    (home / ".apm/apm.lock.yaml.moved").write_text("earlier\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    record = NativePluginRecord("p", "sha256:" + "0" * 64, _NAME, "/elsewhere/.agents/plugins")
+
+    steps = registrar._binding_moved_steps(
+        {"o/p": registrar.NativeOwnership(record, "pin", False)},
+        [],
+        plugins,
+        home / ".apm/apm_modules",
+        True,
+    )
+
+    assert steps["cleanup"] == "move ~/.agents/plugins/p aside to ~/.agents/plugins/p.moved, "
+    assert steps["kept"] == "~/.apm/apm.lock.yaml.moved-2"

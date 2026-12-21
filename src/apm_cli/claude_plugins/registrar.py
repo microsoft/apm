@@ -1045,7 +1045,6 @@ def _binding_moved_steps(
     another home names a marketplace nothing here declares, so only the lock moves.
     """
     lockfile = Path(modules_dir).parent / "apm.lock.yaml"
-    shown = _display_path(lockfile, Path.home(), True) if user_scope else lockfile.name
     base = Path.home() if user_scope else root.parent.parent
     steps = []
     for old in sorted({own.record.marketplace for own in prior.values()}):
@@ -1061,10 +1060,26 @@ def _binding_moved_steps(
     for path in stale:
         if path.exists() or path.is_symlink():
             # Existence is not ownership: move aside, never delete (a carried home may hold edits).
-            shown_path = _display_path(path, base, user_scope)
-            steps.append(f"move {shown_path} aside to {shown_path}.moved")
+            steps.append("move {} aside to {}".format(*_aside(path, base, user_scope)))
     cleanup = "".join(f"{step}, " for step in steps)
-    return {"cleanup": cleanup, "lockfile": shown, "kept": f"{shown}.moved"}
+    shown, kept = _aside(lockfile, base, user_scope)
+    return {"cleanup": cleanup, "lockfile": shown, "kept": kept}
+
+
+def _aside(path: Path, base: Path, user_scope: bool) -> tuple[str, str]:
+    """*path* and an unused ``.moved`` name beside it, as users name them.
+
+    The link itself is named, never what it points to, and an earlier ``.moved``
+    is never overwritten.
+    """
+    kept = next(
+        name
+        for name in (f"{path.name}.moved", *(f"{path.name}.moved-{n}" for n in range(2, 1000)))
+        if not os.path.lexists(path.parent / name)
+    )
+    parent = _display_path(path.parent, base, user_scope)
+    prefix = "" if parent == "." else f"{parent}/"
+    return f"{prefix}{path.name}", f"{prefix}{kept}"
 
 
 def _display_root(root: Path, user_scope: bool) -> str:

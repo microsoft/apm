@@ -891,9 +891,15 @@ def _user_scope_source(source: Path) -> Path | None:
 
 @functools.lru_cache(maxsize=8)
 def _apm_home_spellings(apm_home: str) -> tuple[Path, Path]:
-    """``(real APM_HOME, APM_HOME by its own name below its real parent)``, once per run."""
+    """``(real APM_HOME, APM_HOME by its own name below its real parent)``, once per run.
+
+    An APM_HOME that is HOME itself keeps no name: its name would be a linked HOME's.
+    """
     home = Path(apm_home)
-    return home.resolve(), home.parent.resolve() / home.name
+    real = home.resolve()
+    if real == Path.home().resolve():
+        return real, real
+    return real, home.parent.resolve() / home.name
 
 
 def instruction_link_inliner(
