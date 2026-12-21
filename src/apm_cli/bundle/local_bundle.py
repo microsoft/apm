@@ -342,12 +342,12 @@ def _extract_zip_bundle(path: Path) -> LocalBundleInfo | None:
 
 
 def looks_like_local_bundle(path: Path) -> bool:
-    """Cheap shape check for a local bundle path, without extracting archives."""
+    """Cheap shape check for a local bundle path, without extracting archives: one stat
+    for a folder (its root ``plugin.json``), one more only for an archive-named path."""
     path = Path(path)
-    if path.is_dir():
-        return (path / "plugin.json").is_file()
-    name = path.name.lower()
-    return path.is_file() and name.endswith((".zip", ".tar.gz", ".tgz"))
+    if (path / "plugin.json").is_file():
+        return True
+    return path.name.lower().endswith((".zip", ".tar.gz", ".tgz")) and path.is_file()
 
 
 def detect_local_bundle(path: Path) -> LocalBundleInfo | None:

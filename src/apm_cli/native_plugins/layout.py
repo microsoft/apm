@@ -91,13 +91,22 @@ def refuse_linked_native_state(
     harness in *harnesses* (Claude's when ``None``). A user's settings linked into dotfiles
     is written through. At both scopes, a settings file that cannot be read is refused.
     """
-    root = plugins_root(deploy_root)
-    _checked(root, root / CATALOG_RELATIVE)
+    from apm_cli.core.invocation_memo import invocation_memo
+
     from .scopes import CLAUDE, settings_path
     from .settings import NativeSettingsError, read_settings
 
     project = Path(deploy_root).absolute()
-    for harness in sorted({CLAUDE} if harnesses is None else set(harnesses)):
+    names = tuple(sorted({CLAUDE} if harnesses is None else set(harnesses)))
+    # One preflight per command for the same state: the route, the resolved-link check
+    # and the registrar ask alike, and each write still runs _checked itself.
+    memo = invocation_memo("native_plugins.layout.refuse_linked_native_state")
+    key = (str(project), user_scope, names)
+    if memo is not None and key in memo:
+        return
+    root = plugins_root(deploy_root)
+    _checked(root, root / CATALOG_RELATIVE)
+    for harness in names:
         settings = settings_path(harness, user_scope=user_scope, project_root=project)
         link = None if user_scope else _linked_at(project, settings)
         if link is not None:
@@ -106,6 +115,8 @@ def refuse_linked_native_state(
             read_settings(settings)
         except NativeSettingsError as exc:
             raise NativeLayoutError(str(exc)) from exc
+    if memo is not None:
+        memo[key] = True
 
 
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:

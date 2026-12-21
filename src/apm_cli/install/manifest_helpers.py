@@ -74,9 +74,11 @@ def _merge_packages_into_yml(
 ):
     """Append *validated_packages* to the dependency list and write apm.yml."""
     dep_label = "devDependencies" if dev else "apm.yml"
-    from apm_cli.install.bundle_route import drop_superseded_declarations
-
-    drop_superseded_declarations(current_deps)
+    # Only a bundle route this command took records a superseded path, and it imported
+    # its module: any other install neither loads nor asks it.
+    route = sys.modules.get("apm_cli.install.bundle_route")
+    if route is not None:
+        route.drop_superseded_declarations(current_deps)
     for package in validated_packages:
         current_deps.append(apm_yml_entries.get(package, package))
         if logger:
