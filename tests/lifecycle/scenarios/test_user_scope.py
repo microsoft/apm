@@ -511,9 +511,34 @@ def _assert_links_reach(world, spellings) -> None:
         assert os.path.exists(os.path.normpath(os.path.join(real, link))), link
 
 
+_WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="a Windows spelling of HOME")
+
+
+def _short_names(path: Path) -> Path | None:
+    """*path* spelled with its Windows short (8.3) names, or None where it has none."""
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer)):
+        return None
+    return None if buffer.value == str(path) else Path(buffer.value)
+
+
 def _spelling(world, form: str) -> Path:
     """HOME spelled through a symbolic link: HOME itself (A), an ancestor (B1), or a link
-    the system already has above it, such as macOS /var -> /private/var (B2)."""
+    the system already has above it, such as macOS /var -> /private/var (B2). On Windows
+    also through a directory junction, or with the short (8.3) names a TEMP path carries."""
+    if form == "junction-home":
+        import _winapi
+
+        alias = world.root / "home-junction"
+        _winapi.CreateJunction(str(world.home), str(alias))
+        return alias
+    if form == "short-name-home":
+        short = _short_names(world.home)
+        if short is None:
+            pytest.skip("this world's path has no Windows short names")
+        return short
     if form == "home-link":
         alias = world.root / "home-link"
         alias.symlink_to(world.home, target_is_directory=True)
@@ -533,7 +558,15 @@ def _spelling(world, form: str) -> Path:
 
 @pytest.mark.parametrize("first", ("link-first", "real-first"))
 @pytest.mark.parametrize(
-    "form", ("home-link", "ancestor-link", "system-link", "home-link-apm-home-outside")
+    "form",
+    (
+        "home-link",
+        "ancestor-link",
+        "system-link",
+        "home-link-apm-home-outside",
+        pytest.param("junction-home", marks=_WINDOWS_ONLY),
+        pytest.param("short-name-home", marks=_WINDOWS_ONLY),
+    ),
 )
 def test_a_home_reached_through_a_link_writes_the_same_bytes(lifecycle_world, form, first) -> None:
     """#7410: the same user-scope install writes one canonical link, and so the same
