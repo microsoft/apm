@@ -23,11 +23,12 @@ def free_port():
 
 class _Proxy(http.server.BaseHTTPRequestHandler):
     rec = []
+    rec_t = []
     lock = threading.Lock()
 
     def _log(self, m):
         with self.lock:
-            self.rec.append(f"{m} {self.path}")
+            _Proxy.rec_t.append(time.time()) or self.rec.append(f"{m} {self.path}")
         self.send_error(502, "recorded refusal")
 
     ctx = None  # ssl.SSLContext when MITM is on
@@ -36,14 +37,14 @@ class _Proxy(http.server.BaseHTTPRequestHandler):
         if self.ctx is None:
             return self._log("CONNECT")
         with self.lock:
-            self.rec.append(f"CONNECT {self.path}")
+            _Proxy.rec_t.append(time.time()) or self.rec.append(f"CONNECT {self.path}")
         host = self.path.rsplit(":", 1)[0]
         self.send_response(200, "Connection established"); self.end_headers(); self.wfile.flush()
         try:
             tls = self.ctx.wrap_socket(self.connection, server_side=True)
         except Exception as e:  # client refused our CA: only host:port is known
             with self.lock:
-                self.rec.append(f"TLS-REJECT {self.path} {type(e).__name__}")
+                _Proxy.rec_t.append(time.time()) or self.rec.append(f"TLS-REJECT {self.path} {type(e).__name__}")
             self.close_connection = True; return
         f = tls.makefile("rb")
         try:
@@ -57,11 +58,11 @@ class _Proxy(http.server.BaseHTTPRequestHandler):
             if n: f.read(n)
             parts = line.split(" ")
             with self.lock:
-                self.rec.append(f"REQ {parts[0] if parts else '?'} https://{host}{parts[1] if len(parts) > 1 else ''}")
+                _Proxy.rec_t.append(time.time()) or self.rec.append(f"REQ {parts[0] if parts else '?'} https://{host}{parts[1] if len(parts) > 1 else ''}")
             tls.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         except Exception as e:
             with self.lock:
-                self.rec.append(f"TLS-ERR {self.path} {type(e).__name__}")
+                _Proxy.rec_t.append(time.time()) or self.rec.append(f"TLS-ERR {self.path} {type(e).__name__}")
         finally:
             try: tls.close()
             except Exception: pass
@@ -231,7 +232,7 @@ class World:
         """Run apm under strace; return a record of the command and every request it made."""
         for f in ("client.jsonl", "server.jsonl"):
             (self.sshd_dir / f).unlink(missing_ok=True)
-        _Proxy.rec.clear()
+        _Proxy.rec.clear(); _Proxy.rec_t.clear()
         st = self.root / "cells" / cell / "strace.log"
         st.parent.mkdir(parents=True, exist_ok=True)
         sl0 = (self.sshd_dir / "sshd.log").stat().st_size if (self.sshd_dir / "sshd.log").exists() else 0
@@ -255,10 +256,11 @@ class World:
         rem_https = sorted(set(m for ln in trace.splitlines() if "trace: exec: git-remote-http" in ln for m in re.findall(r"(https?://\S+)", ln)))
         return {"cell": cell, "argv": ["apm", *argv], "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr,
                 "secs": round(time.time() - t0, 1),
-                "ssh_client": [{k: r.get(k) for k in ("target", "cmd", "port", "key", "kind")} for r in rd("client.jsonl")],
+                "ssh_client": [{k: r.get(k) for k in ("target", "cmd", "port", "key", "kind", "t")} for r in rd("client.jsonl")],
+                "ssh_server_t": [(r["t"], r["cmd"]) for r in rd("server.jsonl")],
                 "ssh_server": [r["cmd"] for r in rd("server.jsonl")],
                 "sshd_auth": re.findall(r"(Accepted publickey[^\n]*|Connection closed by authenticating[^\n]*|Failed publickey[^\n]*)", sshd_log),
-                "https": list(_Proxy.rec), "connects": conns, "git_remote_https": rem_https}
+                "https": list(_Proxy.rec), "https_t": list(_Proxy.rec_t), "connects": conns, "git_remote_https": rem_https}
 
     def norm(self, s, binary):
         s = s.replace(str(self.root), "<W>").replace(binary, "<apm>")

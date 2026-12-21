@@ -13,13 +13,21 @@ ADO_HOSTS = ("dev.azure.com", "acmeorg.visualstudio.com")
 CELLS = [("gh-flag", ["install", "--ssh", GH_VF], {}, False), ("gh-env", ["install", GH_VF], {"APM_GIT_PROTOCOL": "ssh"}, False),
          ("ado-flag", ["install", "--ssh", ADO_VF], {}, False), ("ado-env", ["install", ADO_VF], {"APM_GIT_PROTOCOL": "ssh"}, False),
          ("gh-user-g", ["install", "-g", "--ssh", GH_VF], {}, True), ("ado-user-g", ["install", "-g", "--ssh", ADO_VF], {}, True),
-         ("gh-nopref", ["install", GH_VF], {}, False)]
+         ("gh-nopref", ["install", GH_VF], {}, False),
+         ("gh-pkg-ctl", ["install", "--ssh", "acme/tools"], {}, False),
+         ("ado-pkg-ctl", ["install", "--ssh", "dev.azure.com/acmeorg/proj/_git/tools"], {}, False),
+         ("gh-flag-secret", ["install", "--ssh", GH_VF], {"GITHUB_TOKEN": "ghp_VERSECRET" + "1" * 32, "GITHUB_APM_PAT": "ghp_VERSECRET" + "2" * 32}, False),
+         ("ado-flag-secret", ["install", "--ssh", ADO_VF], {"ADO_APM_PAT": "VERSECRETADO".ljust(52, "3")}, False)]
+SECRETS = ("ghp_VERSECRET" + "1" * 32, "ghp_VERSECRET" + "2" * 32, "VERSECRETADO".ljust(52, "3"))
 
 def fin(w, b, r):
     r["file_api"] = [h for h in r["https"] if h.startswith("REQ") and FILE_API.search(h)]
     r["dep_https"] = [h for h in r["https"] if h.startswith("REQ") and "releases/latest" not in h]
     r["ado_https"] = [h for h in r["https"] if h.split()[0] in ("CONNECT", "REQ") and any(a in h for a in ADO_HOSTS)]
     r["norm_stdout"] = w.norm(r["stdout"], b); r["norm_stderr"] = w.norm(r["stderr"], b)
+    r["secret_leak"] = [t[:16] for t in SECRETS if t in r["stdout"] + r["stderr"]]
+    r["stderr_sha"] = __import__("hashlib").sha256(re.sub(r"/tmp/tmp[a-z0-9_]{8}", "/tmp/<TMP>", r["norm_stderr"]).encode()).hexdigest()[:16]
+    r["stdout_sha"] = __import__("hashlib").sha256(re.sub(r"/tmp/tmp[a-z0-9_]{8}", "/tmp/<TMP>", r["norm_stdout"]).encode()).hexdigest()[:16]
     r["remedy_lines"] = [l.strip() for l in (r["norm_stdout"] + "\n" + r["norm_stderr"]).splitlines() if "file API" in l or "apm install" in l]
     return r
 
@@ -53,4 +61,5 @@ if __name__ == "__main__":
                                   "world": str(w.root), "cells": cells(w, b)}
         finally:
             w.close()
+            import safe_rm; safe_rm.rm(safe_rm.OWNER_ID, str(w.root))
     json.dump(res, open(sys.argv[1], "w"), indent=1); print("wrote", sys.argv[1])
