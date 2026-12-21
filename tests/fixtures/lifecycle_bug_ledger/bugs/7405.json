@@ -1,0 +1,18 @@
+{
+  "issue": 7405,
+  "pr": 7411,
+  "fixed_in": "Unreleased",
+  "summary": "A repeated --target flag kept only its last value, so `apm install -t claude -t codex` deployed to codex alone. Every command that takes --target (install, update, compile, lock, init, plugin init and the deprecated deps update and pack spellings) now merges repeated flags exactly like the comma form through TargetParamType, deduped, and `-t all -t X` is refused like `all,X`.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [],
+  "regression_tests": [
+    "tests/integration/test_repeated_target_flag_lifecycle.py::test_a_repeated_target_flag_writes_and_prints_what_the_comma_form_does",
+    "tests/integration/test_repeated_target_flag_lifecycle.py::test_all_with_another_repeated_target_is_refused_like_the_comma_form",
+    "tests/integration/test_repeated_target_flag_lifecycle.py::test_a_repeated_deprecated_alias_warns_once",
+    "tests/unit/core/test_target_detection.py::TestMergeRepeatedTargetOption"
+  ],
+  "why_missed": "Every CLI cell passed one --target value, comma-separated when it needed several; no cell repeated the flag, and Click's default for a non-multiple option silently keeps the last occurrence, so the help text documented the loss instead of a test catching it.",
+  "negative_control": "On 6f0a7b47 (the PR base) the repeated-form cells fail: install and compile print 'Targets: codex' where the comma form prints 'Targets: claude, codex' and deploy codex only, and `compile -t all -t claude` exits 0 instead of 2."
+}

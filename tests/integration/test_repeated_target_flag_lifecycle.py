@@ -1,0 +1,216 @@
+"""A repeated ``--target`` flag means what the comma form means (#7405).
+
+PROMISE: P-INV-I8 -- ``-t X -t Y`` is ``-t X,Y`` on every command that takes
+``--target``: the same files, apm.yml, lockfile and output, and ``all`` mixed
+with another target is refused the same way (source: #7405 scope record; the
+install help "Use commas or repeat the flag").
+CELL: OP={install,update,compile,lock,init} SRC=local PRIM={skill,instruction}
+      SCOPE=project TGT=claude+codex FORM={repeated,comma}
+OWNER: core/target_detection.merge_repeated_target_option (the one place a
+       repeated flag becomes the comma form's value, through parse_target_field)
+
+Each form runs in its own world built at the SAME path, so the two worlds are
+compared byte for byte with nothing masked. Policy is on (no ``--no-policy``).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_package import LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I8"),
+    pytest.mark.promise("P-INV-I5"),
+]
+
+_SKILL = "---\nname: kit\ndescription: Kit skill\n---\nVersion one.\n"
+_SKILL_V2 = "---\nname: kit\ndescription: Kit skill\n---\nVersion two.\n"
+_RULE = '---\napplyTo: "**/*.py"\ndescription: Style\n---\nPrefer small functions.\n'
+# Per-world secrets and caches: random by design, never a target decision.
+_UNCOMPARED = (
+    "cache",
+    "tmp",
+    "network_guard",
+    "home/.apm/verdicts",
+    "home/.apm/verdict.key",
+    "home/.cache/apm/last_version_check",
+)
+# Per-world identity: a random installation id, and receipts that bind the run's
+# mtimes and inodes. Their names (the receipt key) are compared, not their bytes.
+_NAMED_ONLY = ("work/proj/.apm-local/installation", "home/.apm/deployment-receipts/")
+# Wall-clock durations ("in 0.8s", "6ms") are the only bytes two runs may differ by.
+_DURATION = re.compile(r"\b\d+(?:\.\d+)?\s?m?s\b")
+
+
+def _shown(text: str) -> str:
+    return _DURATION.sub("<t>", text)
+
+
+def _evidence(result: CommandResult) -> str:
+    return (
+        f"command={result.command!r}\nexit={result.returncode}\n"
+        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    )
+
+
+class _World:
+    """One project depending on one local package (a skill and an instruction)."""
+
+    def __init__(self, root: Path, apm_binary_path: Path, *, manifest: bool = True) -> None:
+        self.root = root
+        self.isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
+        self.env = self.isolated.subprocess_env()
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+        self.project = self.isolated.work_root / "proj"
+        self.project.mkdir()
+        packages = LocalPackageFactory(self.isolated.package_root)
+        package = packages.create("kit-pkg")
+        self.skill = packages.add_skill(package, "kit", _SKILL)
+        packages.add_instruction(package, "style", _RULE)
+        if manifest:
+            (self.project / "apm.yml").write_text(
+                "name: proj\nversion: 1.0.0\ndependencies:\n"
+                f"  apm:\n    - {package.root.as_posix()}\n",
+                encoding="utf-8",
+            )
+
+    def apm(self, *args: str) -> CommandResult:
+        return self.runner.run(args, cwd=self.project, env=self.env)
+
+    def ok(self, *args: str) -> CommandResult:
+        result = self.apm(*args)
+        assert result.returncode == 0, _evidence(result)
+        return result
+
+    def tree(self) -> dict[str, bytes]:
+        files = {}
+        for path in sorted(self.root.rglob("*")):
+            rel = path.relative_to(self.root).as_posix()
+            if path.is_file() and not rel.startswith(_UNCOMPARED):
+                files[rel] = b"<named>" if rel.startswith(_NAMED_ONLY) else path.read_bytes()
+        return files
+
+
+def _installed(world: _World) -> None:
+    world.ok("install", "-t", "claude,codex")
+
+
+def _installed_then_changed(world: _World) -> None:
+    _installed(world)
+    world.skill.write_text(_SKILL_V2, encoding="utf-8")
+
+
+def _nothing(world: _World) -> None:
+    return None
+
+
+# (command, setup, needs apm.yml, short flag): every command family that takes --target.
+_FAMILIES: dict[str, tuple[tuple[str, ...], Callable[[_World], None], bool, str]] = {
+    "install": (("install",), _nothing, True, "-t"),
+    "update": (("update", "--yes"), _installed_then_changed, True, "-t"),
+    "compile": (("compile",), _installed, True, "-t"),
+    "lock": (("lock",), _nothing, True, "-t"),
+    "init": (("init", "--yes"), _nothing, False, "--target"),
+}
+
+
+def _flags(family: str, *values: str) -> tuple[str, ...]:
+    """*values* as repeated flags, alternating the short and long spelling."""
+    short = _FAMILIES[family][3]
+    return tuple(
+        token
+        for index, value in enumerate(values)
+        for token in ((short if index % 2 == 0 else "--target"), value)
+    )
+
+
+def _run_form(
+    root: Path, apm_binary_path: Path, family: str, targets: tuple[str, ...]
+) -> tuple[CommandResult, dict[str, bytes], dict[str, bytes]]:
+    """Build the family's world at *root*, run it with *targets*; return the
+    result and the world's bytes before and after."""
+    command, setup, manifest, _short = _FAMILIES[family]
+    if root.exists():
+        shutil.rmtree(root)
+    world = _World(root, apm_binary_path, manifest=manifest)
+    setup(world)
+    before = world.tree()
+    result = world.apm(*command, *targets)
+    return result, before, world.tree()
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+def test_a_repeated_target_flag_writes_and_prints_what_the_comma_form_does(
+    tmp_path: Path, apm_binary_path: Path, family: str
+) -> None:
+    root = tmp_path / "world"
+    comma, _, comma_after = _run_form(root, apm_binary_path, family, _flags(family, "claude,codex"))
+    assert comma.returncode == 0, _evidence(comma)
+    repeated, _, repeated_after = _run_form(
+        root, apm_binary_path, family, _flags(family, "claude", "codex")
+    )
+
+    assert repeated.returncode == comma.returncode == 0, _evidence(repeated)
+    assert _shown(repeated.stdout) == _shown(comma.stdout), _evidence(repeated)
+    assert _shown(repeated.stderr) == _shown(comma.stderr), _evidence(repeated)
+    assert repeated_after == comma_after
+    # Both targets took effect: the last flag did not win (#7405).
+    project = root / "work" / "proj"
+    if family == "init":
+        manifest = (project / "apm.yml").read_text(encoding="utf-8")
+        assert "claude" in manifest and "codex" in manifest, manifest
+    if family == "install":
+        assert (project / ".claude/skills/kit/SKILL.md").is_file()
+        assert (project / ".agents/skills/kit/SKILL.md").is_file()
+    if family == "compile":
+        assert (project / "CLAUDE.md").is_file() and (project / "AGENTS.md").is_file()
+    assert "Targets: claude, codex" in repeated.stdout or family in ("init", "lock")
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+def test_all_with_another_repeated_target_is_refused_like_the_comma_form(
+    tmp_path: Path, apm_binary_path: Path, family: str
+) -> None:
+    root = tmp_path / "world"
+    comma, comma_before, comma_after = _run_form(
+        root, apm_binary_path, family, _flags(family, "all,claude")
+    )
+    repeated, repeated_before, repeated_after = _run_form(
+        root, apm_binary_path, family, _flags(family, "all", "claude")
+    )
+
+    assert comma.returncode == 2, _evidence(comma)
+    assert repeated.returncode == comma.returncode, _evidence(repeated)
+    assert _shown(repeated.stdout) == _shown(comma.stdout), _evidence(repeated)
+    assert _shown(repeated.stderr) == _shown(comma.stderr), _evidence(repeated)
+    assert "all" in repeated.stderr, _evidence(repeated)
+    # I7: a refused command writes nothing.
+    assert comma_after == comma_before
+    assert repeated_after == repeated_before
+
+
+def test_a_repeated_deprecated_alias_warns_once(tmp_path: Path, apm_binary_path: Path) -> None:
+    root = tmp_path / "world"
+    comma, _, comma_after = _run_form(root, apm_binary_path, "install", ("-t", "vscode,claude"))
+    repeated, _, repeated_after = _run_form(
+        root, apm_binary_path, "install", ("-t", "vscode", "-t", "vscode", "-t", "claude")
+    )
+
+    assert comma.returncode == repeated.returncode == 0, _evidence(repeated)
+    warnings = [line for line in repeated.stderr.splitlines() if "vscode" in line]
+    assert len(warnings) == 1, _evidence(repeated)
+    assert _shown(repeated.stderr) == _shown(comma.stderr), _evidence(repeated)
+    assert _shown(repeated.stdout) == _shown(comma.stdout), _evidence(repeated)
+    assert repeated_after == comma_after
