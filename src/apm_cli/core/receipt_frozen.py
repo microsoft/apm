@@ -9,13 +9,8 @@ run that changed no deployed file therefore leaves the receipt byte-identical.
 from __future__ import annotations
 
 import os
-import time
 from collections.abc import Mapping
 from typing import Any
-
-# Imported with the receipt owner, early in every command: a file whose inode
-# changed after this was written by this run, not adopted as it was (#7537).
-_STARTED_NS = time.time_ns()
 
 
 def frozen_receipt_rows(
@@ -43,6 +38,7 @@ def frozen_receipt_rows(
     kept_records, kept_destinations = dict(old_records), dict(old_destinations)
     kept_bindings = dict(old_bindings)
     changed: set[str] = set()
+    wrote = _authored_writes()
     for key, record in records.items():
         physical = destinations.get(key)
         previous = by_destination.get(physical) if physical is not None else None
@@ -53,7 +49,7 @@ def frozen_receipt_rows(
             previous = resolved.get(os.path.realpath(physical))
         if previous is not None and old_records[previous].content_hash == record.content_hash:
             continue  # the same bytes under another key or binding: never persisted
-        if not _written_this_run(physical):
+        if not wrote(physical):
             continue  # identical bytes adopted as they were: nothing was written
         if previous is not None:
             for table in (kept_records, kept_destinations, kept_bindings):
@@ -87,11 +83,21 @@ def _on_disk(session: Any) -> tuple[dict, dict, dict, dict]:
     return records, dict(data["destinations"]), dict(bindings), dict(data.get("history", {}))
 
 
-def _written_this_run(physical: str | None) -> bool:
-    """Whether the file at *physical* changed (written or replaced) during this run."""
-    if physical is None:
-        return False
-    try:
-        return os.stat(physical).st_ctime_ns >= _STARTED_NS
-    except OSError:
-        return False
+def _authored_writes():
+    """Whether this command wrote a path, by the write seam's own record (no timestamps)."""
+    from apm_cli.integration.write_seam import finished_writes
+
+    written = finished_writes()
+    resolved: set[str] | None = None
+
+    def wrote(physical: str | None) -> bool:
+        nonlocal resolved
+        if physical is None:
+            return False
+        if os.path.abspath(physical) in written:
+            return True
+        if resolved is None:  # the writer's spelling may pass through a linked folder
+            resolved = {os.path.realpath(path) for path in written}
+        return os.path.realpath(physical) in resolved
+
+    return wrote

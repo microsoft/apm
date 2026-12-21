@@ -311,17 +311,30 @@ def record_after_write(
     """Report that the write to *path* finished, so the journal seals its bytes (#4863).
 
     *follow* and *target* report a symlink's destination too, as
-    :func:`record_before_write` does.
+    :func:`record_before_write` does. The path joins this command's finished
+    writes (:func:`finished_writes`), the authorship a receipt is judged by.
     """
     from apm_cli.utils.path_security import forget_named
 
     forget_named(path)
+    _finished.add(os.path.abspath(path))
+    if target is not None:
+        _finished.add(os.path.abspath(target))
     after = _after
     if after is not None:
         after(Path(path))
         followed = _followed_destination(path, follow, target)
         if followed is not None:
             after(followed)
+
+
+# Every path whose write finished in this process: what this command wrote (#7537).
+_finished: set[str] = set()
+
+
+def finished_writes() -> frozenset[str]:
+    """The absolute paths this command finished writing through the seam."""
+    return frozenset(_finished)
 
 
 def record_before_mkdir(path: str | os.PathLike[str]) -> None:
