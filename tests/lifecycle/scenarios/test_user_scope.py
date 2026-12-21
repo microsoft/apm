@@ -881,6 +881,75 @@ def test_linked_agents_and_apm_homes_install_and_audit_alike(lifecycle_world) ->
     _assert_links_reach(world, [world.home])
 
 
+def _homes_linked_after_install(world) -> None:
+    """#7523: a user scope installed with plain ~/.agents and ~/.apm, both then moved
+    into a dotfiles folder and linked back."""
+    use_policy(world, "allow")
+    spec = _publish_linked(world)
+    driver.seed_world_homes(world)
+    installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
+    assert installed.returncode == 0, _said(installed)
+    for name in (".apm", ".agents"):
+        _link_away(world.home / name, world.root / "dotfiles" / name.lstrip("."))
+
+
+_BASELINE_REFUSAL = re.compile(
+    rf"(Skipped {re.escape(_LINKED_SKILL)}: no trustworthy local deployment baseline\. "
+    r".*?keeps edited files elsewhere\.)"
+)
+_SKILL_ASIDE = re.compile(
+    r"move (\S+/) aside \(or delete it if it holds no edits\), then run '([^']+)'"
+)
+
+
+def test_linked_homes_moved_after_install_refuse_alike_and_the_tip_converges(
+    lifecycle_world,
+) -> None:
+    """#7523 (I3): ~/.agents and ~/.apm moved into dotfiles after install. install -g
+    --frozen and apm audit --ci refuse with the same cause and tip; the tip run as
+    printed converges install, --frozen and audit, and a repeat changes no byte."""
+    world = lifecycle_world
+    _homes_linked_after_install(world)
+
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    assert frozen.returncode == 1, _said(frozen)
+    refusal = _BASELINE_REFUSAL.search(_said(frozen))
+    assert refusal is not None, _said(frozen)
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    # main: audit exits 0 with a stale-render warning whose own tip install refuses.
+    assert audited.returncode == 1, _said(audited)
+    assert refusal.group(1) in _said(audited), _said(audited)
+
+    aside, command = _SKILL_ASIDE.search(refusal.group(1)).groups()
+    assert command == "apm install -g", refusal.group(1)
+    shutil.move(aside, world.root / "aside")
+    tip = driver.run(world, ("install",), scope="user")
+    assert tip.returncode == 0, _said(tip)
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    assert frozen.returncode == 0, _said(frozen)
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    # main: drift on the skill, rendered through the resolved ~/.apm.
+    assert audited.returncode == 0, _said(audited)
+    before = _user_state(world)
+    again = driver.run(world, ("install", "--frozen"), scope="user")
+    assert again.returncode == 0, _said(again)
+    assert _user_state(world) == before, _said(again)
+    _assert_links_reach(world, [world.home])
+
+    # One link rule feeds install and the audit replay: a replay with its own (earlier)
+    # rule reports the converged state as drift.
+    split = driver.run(
+        world, ("audit", "--ci"), scope="apm-home", preload=_EARLIER_LINK_ROOT + _LINK_PROOF_OFF
+    )
+    assert split.returncode == 1, _said(split)
+    assert _LINKED_SKILL in _said(split), _said(split)
+    skill = world.home / _LINKED_SKILL
+    skill.write_text(skill.read_text(encoding="ascii") + "My own note.\n", encoding="ascii")
+    edited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert edited.returncode == 1, _said(edited)
+    assert _LINKED_SKILL in _said(edited), _said(edited)
+
+
 _CLAUDE_SKILL = f".claude/skills/{_LINKED}/SKILL.md"
 
 
@@ -1128,6 +1197,18 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world) -> None:
 
     said = _said(installed)
     assert installed.returncode == 0, said
+    assert "Skipped symlinked agent source" not in said, (
+        f"install -g warned about a symlinked agent source: {said}"
+    )
+
+
+@_PHANTOM_AGENT_SOURCE.mark()
+def test_linked_homes_moved_after_install_warn_about_no_agent_source(lifecycle_world) -> None:
+    """I9 (#7523, #7490): the user's own linked ~/.apm is no symlinked agent source."""
+    world = lifecycle_world
+    _homes_linked_after_install(world)
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    said = _said(frozen)
     assert "Skipped symlinked agent source" not in said, (
         f"install -g warned about a symlinked agent source: {said}"
     )
