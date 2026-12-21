@@ -2,6 +2,8 @@
 $ apm audit --ci
 [exit 1]
 --- stdout
+[i] config-consistency: not run -- deployed MCP config files: this check compares the MCP servers apm.yml declares with apm.lock.yaml and does not read the config files the servers were written to
+
                                                [>] APM Policy Compliance
 +----------------------------------------------------------------------------------------------------------------------+
 | Status   | Check                      | Message                                                                      |
