@@ -80,7 +80,8 @@ _REMOTE_HTTPS = re.compile(r"(exec|run_command): git-remote-https ")
 def _ssh_shim(helper: Path, *, log: Path, origin: Path, git: str) -> None:
     """Write an ``ssh`` stand-in that logs the target and serves *origin*.
 
-    It refuses the key when ``APM_TEST_SSH_REFUSE`` is set in its environment and
+    It refuses the key when ``APM_TEST_SSH_REFUSE`` is set in its environment, fails
+    host-key checking when ``APM_TEST_SSH_HOST_KEY`` is ``unknown`` or ``changed``, and
     hangs past APM's 30 s probe timeout when ``APM_TEST_SSH_HANG`` is set.
     """
     helper.write_text(
@@ -93,6 +94,15 @@ def _ssh_shim(helper: Path, *, log: Path, origin: Path, git: str) -> None:
         "    stream.write(json.dumps({'target': target, 'cmd': remote_cmd}) + '\\n')\n"
         "if os.environ.get('APM_TEST_SSH_HANG'):\n"
         "    time.sleep(40)\n"
+        "    sys.exit(255)\n"
+        "host_key = os.environ.get('APM_TEST_SSH_HOST_KEY')\n"
+        "if host_key == 'unknown':\n"
+        "    sys.stderr.write(f'No ED25519 host key is known for {target} and you have '\n"
+        "                     'requested strict checking.\\nHost key verification failed.\\n')\n"
+        "    sys.exit(255)\n"
+        "if host_key == 'changed':\n"
+        "    sys.stderr.write('@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\\n'\n"
+        "                     'Host key verification failed.\\n')\n"
         "    sys.exit(255)\n"
         "if os.environ.get('APM_TEST_SSH_REFUSE'):\n"
         "    sys.stderr.write(f'{target}: Permission denied (publickey).\\n')\n"
@@ -425,6 +435,39 @@ def test_ssh_update_with_protocol_fallback_tries_ssh_then_https(world: _World) -
     first_https = next(i for i, url in enumerate(urls) if url.startswith("https://gitlab.com/"))
     assert urls[0].startswith("git@gitlab.com:"), urls
     assert all(url.startswith("git@gitlab.com:") for url in urls[:first_https]), urls
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+@pytest.mark.parametrize("host_key", ["unknown", "changed"])
+@pytest.mark.parametrize(
+    "spec",
+    ["gitea.example.org/acme/tools", "ssh://git@bitbucket.example.com:7999/acme/tools.git"],
+    ids=["shorthand", "ssh-port"],
+)
+def test_ssh_update_host_key_failure_is_not_reported_as_a_key_failure(
+    world: _World, spec: str, host_key: str
+) -> None:
+    """``install --ssh --update`` with an unknown or changed host key on a generic host
+    fails as main does: the SSH clone failure with git's host-key line, no SSH
+    authentication claim, no ssh-add step, no HTTPS Git request, nothing written
+    (#7454). Only a refused key is reported by the preflight off Azure DevOps."""
+    project = world.project(f"host-key-{host_key}-{spec.split(':', 1)[0]}", [spec])
+    _ok(world.run(("install", "--ssh", "--policy", str(world.policy)), project))
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    failed = world.run(
+        ("install", "--ssh", "--update", "--policy", str(world.policy)),
+        project,
+        APM_TEST_SSH_HOST_KEY=host_key,
+    )
+
+    output = failed.output
+    assert failed.result.returncode == 1, output
+    assert "Failed to clone repository acme/tools via SSH." in failed.result.stderr, output
+    assert "Host key verification failed." in output, output
+    assert "SSH authentication" not in output, output
+    assert "ssh-add" not in output, output
+    assert failed.remote_https_execs == 0, failed.git_calls
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
 

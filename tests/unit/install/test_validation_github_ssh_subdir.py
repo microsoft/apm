@@ -30,6 +30,8 @@ from apm_cli.marketplace.models import (
 from apm_cli.marketplace.resolver import resolve_marketplace_plugin
 from apm_cli.models.apm_package import DependencyReference
 
+_VIRTUAL_PROBE = "apm_cli.install.virtual_validation._validate_virtual_package"
+
 pytestmark = pytest.mark.unit
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -96,7 +98,7 @@ def test_ssh_github_marketplace_subdir_probes_over_ssh_only(registered_url: str)
     assert dep_ref.is_virtual_subdirectory()
 
     with (
-        patch.object(validation, "_validate_virtual_package", return_value=False) as https_probe,
+        patch(_VIRTUAL_PROBE, return_value=False) as https_probe,
         patch("subprocess.run", return_value=_run_result(0)) as mock_run,
     ):
         ok = validation._validate_package_exists(
@@ -121,7 +123,7 @@ def test_ssh_github_marketplace_subdir_ignores_available_token() -> None:
     failure = _run_result(128, "fatal: Could not read from remote repository.")
 
     with (
-        patch.object(validation, "_validate_virtual_package", return_value=True) as https_probe,
+        patch(_VIRTUAL_PROBE, return_value=True) as https_probe,
         patch("subprocess.run", return_value=failure) as mock_run,
     ):
         try:
@@ -143,7 +145,7 @@ def test_ssh_github_marketplace_subdir_auth_failure_still_fails() -> None:
     failure = _run_result(128, "git@github.com: Permission denied (publickey).")
 
     with (
-        patch.object(validation, "_validate_virtual_package", return_value=True) as https_probe,
+        patch(_VIRTUAL_PROBE, return_value=True) as https_probe,
         patch("subprocess.run", return_value=failure) as mock_run,
     ):
         try:
@@ -167,7 +169,7 @@ def test_https_github_marketplace_subdir_keeps_downloader_probe() -> None:
     assert dep_ref.explicit_scheme != "ssh"
 
     with (
-        patch.object(validation, "_validate_virtual_package", return_value=True) as https_probe,
+        patch(_VIRTUAL_PROBE, return_value=True) as https_probe,
         patch.object(validation, "_validate_ado_git_package") as git_probe,
     ):
         ok = validation._validate_package_exists(
