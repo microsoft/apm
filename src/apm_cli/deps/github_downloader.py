@@ -321,7 +321,7 @@ class GitHubPackageDownloader:
         from .transport_selection import initial_transport_scheme
 
         if dep_ref.artifactory_prefix or (
-            initial_transport_scheme(dep_ref, self._protocol_pref) != "ssh"
+            initial_transport_scheme(dep_ref, getattr(self, "_protocol_pref", None)) != "ssh"
         ):
             return None
         contact = self._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)

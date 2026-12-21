@@ -141,6 +141,7 @@ selected for SSH connects to `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>`.
 The three SSH spellings behave the same. Under SSH, APM also checks the
 repository and runs the `--update` check over SSH, so a private github.com
 repository installs with an SSH key and no token.
+The persistent cache is filled over the same transport.
 
 Same-host git `insteadOf` rewrites still apply; rewrites that add
 credentials, downgrade to `http://` or change host are refused. Use

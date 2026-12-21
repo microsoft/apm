@@ -151,6 +151,7 @@ class _World:
         *,
         private: bool = False,
         tags_only: bool = False,
+        cache: bool = False,
     ) -> None:
         self._stack = ExitStack()
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
@@ -207,6 +208,8 @@ class _World:
             APM_DISABLE_UPDATE_CHECK="1",
             ADO_HOST=_ADO_SERVER,
         )
+        if cache:
+            env.pop("APM_NO_CACHE")
         self.env = env
         self.runner = ApmLifecycleRunner((str(apm_binary_path),))
 
@@ -264,6 +267,15 @@ class _World:
 @pytest.fixture
 def world(tmp_path: Path, apm_binary_path: Path):
     w = _World(tmp_path, apm_binary_path)
+    try:
+        yield w
+    finally:
+        w.close()
+
+
+@pytest.fixture
+def cache_world(tmp_path: Path, apm_binary_path: Path):
+    w = _World(tmp_path, apm_binary_path, cache=True)
     try:
         yield w
     finally:
@@ -738,3 +750,71 @@ def test_https_probe_timeout_without_ssh_preference_keeps_its_outcome(world: _Wo
     assert timed_out.ssh_targets == (), timed_out.output
     assert "git ls-remote over SSH failed" not in timed_out.output, timed_out.output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+_HOSTS = [("github.com", "git@github.com"), ("gitlab.com", "git@gitlab.com")]
+
+
+def _locked_rows(project: Path) -> list[dict[str, object]]:
+    return load_yaml(project / "apm.lock.yaml")["dependencies"]
+
+
+@pytest.mark.parametrize(("host", "ssh_target"), _HOSTS, ids=["github", "gitlab"])
+def test_ssh_install_fills_the_persistent_cache_over_ssh(
+    cache_world: _World, host: str, ssh_target: str
+) -> None:
+    """With the persistent cache on, ``install --ssh`` fills a cold cache over SSH and
+    sends no HTTPS Git request (#7483); the cache keeps its canonical key, so the same
+    install with APM_NO_CACHE locks and deploys the same bytes, and a warm ``--ssh``
+    install contacts SSH only."""
+    w = cache_world
+    spec = f"{host}/{_SLUG}"
+    cold_project = w.project(f"cold-{host.split('.')[0]}", [spec])
+
+    cold = w.run(("install", "--ssh", "--policy", str(w.policy)), cold_project)
+
+    _ok(cold)
+    assert set(cold.ssh_targets) == {ssh_target}, cold.output
+    assert cold.remote_https_execs == 0, cold.git_calls
+    assert not cold.connects_to(host), cold.https
+    assert all(not url.startswith("https://") for _, url in cold.git_calls), cold.git_calls
+    assert any(sub == "clone" for sub, _ in cold.git_calls), cold.git_calls
+
+    warm_project = w.project(f"warm-{host.split('.')[0]}", [spec])
+    warm = w.run(("install", "--ssh", "--policy", str(w.policy)), warm_project)
+
+    _ok(warm)
+    assert warm.remote_https_execs == 0, warm.git_calls
+    assert all(not url.startswith("https://") for _, url in warm.git_calls), warm.git_calls
+    assert set(warm.ssh_targets) <= {ssh_target}, warm.output
+    assert _locked_rows(warm_project) == _locked_rows(cold_project)
+
+    nocache_project = w.project(f"nocache-{host.split('.')[0]}", [spec])
+    nocache = w.run(
+        ("install", "--ssh", "--policy", str(w.policy)), nocache_project, APM_NO_CACHE="1"
+    )
+
+    _ok(nocache)
+    assert nocache.remote_https_execs == 0, nocache.git_calls
+    assert _locked_rows(nocache_project) == _locked_rows(cold_project)
+    assert (nocache_project / ".agents" / "skills" / _SKILL / "SKILL.md").read_bytes() == (
+        cold_project / ".agents" / "skills" / _SKILL / "SKILL.md"
+    ).read_bytes()
+
+
+def test_cache_filled_over_ssh_is_contacted_over_https_without_a_preference(
+    cache_world: _World,
+) -> None:
+    """Control: after an SSH fill, the same cache with no SSH preference contacts the
+    host over HTTPS only (the cache never stores SSH as its transport, #7483)."""
+    w = cache_world
+    spec = f"gitlab.com/{_SLUG}"
+    _ok(w.run(("install", "--ssh", "--policy", str(w.policy)), w.project("fill", [spec])))
+
+    plain = w.run(("install", "--policy", str(w.policy)), w.project("plain", [spec]))
+
+    # HTTPS is refused here, so the install fails; it never falls back to SSH.
+    assert plain.result.returncode == 1, plain.output
+    assert plain.ssh_targets == (), plain.output
+    assert plain.git_calls, plain.output
+    assert all(url.startswith("https://") for _, url in plain.git_calls), plain.git_calls
