@@ -63,7 +63,9 @@ def test_install_creates_modules_when_materializing_package(
     package = tmp_path / "classic"
     write_legacy_package(package, name="classic")
     (workspace / "apm.yml").write_text(
-        json.dumps({"name": "consumer", "version": "1.0.0", "dependencies": {"apm": [str(package)]}}),
+        json.dumps(
+            {"name": "consumer", "version": "1.0.0", "dependencies": {"apm": [str(package)]}}
+        ),
         encoding="utf-8",
     )
 
