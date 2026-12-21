@@ -216,6 +216,8 @@ class ProspectiveInstallPlan:
                 scope=ctx.scope,
                 logger=_SilentLogger(),
                 console=None,
+                # A preview creates nothing, not even an empty target root (#7492).
+                materialize=False,
             )
         except (KeyError, RuntimeError, ValueError):
             return self
