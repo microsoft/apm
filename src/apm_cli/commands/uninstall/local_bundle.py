@@ -822,10 +822,13 @@ def _apm_hook_handlers(
     return bool(ours) and not theirs, ours
 
 
-def _entry_owners(hooks: dict, recorded: dict) -> dict[tuple[str, int], tuple[str, set[int]]]:
+def _entry_owners(
+    hooks: dict, recorded: dict
+) -> dict[tuple[str, int], tuple[str | frozenset[str], set[int]]]:
     """``{(event, 1-based entry): (owner slug, its 1-based handler places)}`` for every disk
     entry an owner provably holds: inline markers, then exact records through the canonical
-    owner, then a left-over record's handlers inside a mixed entry."""
+    owner, then a left-over record's handlers inside a mixed entry. An entry that may be
+    several bundles' (or one's, unproven) maps to the frozenset of them and no place."""
     import copy
 
     from ...integration.hook_event_validation import reinject_apm_source_from_sidecar
@@ -872,9 +875,18 @@ def _entry_owners(hooks: dict, recorded: dict) -> dict[tuple[str, int], tuple[st
             i: [(n, places) for n, record in enumerate(left) if (places := _fits(entry, record))]
             for i, entry in loose
         }
-        for i, _entry in loose:
+        for i, entry in loose:
             candidates = fits[i]
             if not candidates:
+                # Equal to a record only once matchers are spelled alike (a shared root keeps
+                # one harness's shape, #7372): no record proves it, so it is kept, never named.
+                maybe = frozenset(
+                    slug_of(record.get("_apm_source"))
+                    for record in left
+                    if _respelled(entry, record)
+                )
+                if maybe:
+                    found[(event, i)] = (maybe, set())
                 continue
             n, places = candidates[0]
             unique = (
@@ -910,31 +922,33 @@ def _left_records(records: Any, slug_of: Any, plain: Any) -> list[dict]:
     return left
 
 
+def _respelled(entry: Any, record: dict) -> bool:
+    """Whether *entry* equals *record* once matchers are spelled alike (absent, empty and
+    ``*`` match every tool): it may be the record's, but nothing proves it (#7372)."""
+    from ...integration.hook_shared_scope import _matcher_key
+
+    if not isinstance(entry, dict):
+        return False
+
+    def spelled(node: dict) -> dict:
+        kept = {k: v for k, v in node.items() if k != "_apm_source"}
+        return {**kept, "matcher": _matcher_key(kept.get("matcher"))}
+
+    return spelled(entry) == spelled(record)
+
+
 def _fits(entry: Any, record: dict) -> set[int]:
     """The 1-based places of *record*'s handlers inside *entry* when it holds them beside
     others (a user's), else an empty set; an entry equal to a record is the canonical
-    owner's to prove, never this fallback's. Matchers compare in one spelling (absent,
-    empty and ``*``): a root two harnesses share keeps one record per entry in one
-    harness's shape, and Claude's merge writes ``*`` where Codex writes none (#7372)."""
-    from ...integration.hook_shared_scope import _matcher_key
-
+    owner's to prove, never this fallback's."""
     if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
         return set()
     handlers = entry["hooks"]
     wanted = record.get("hooks")
-
-    def shape(node: dict) -> dict:
-        kept = {k: v for k, v in node.items() if k not in ("hooks", "_apm_source")}
-        return {**kept, "matcher": _matcher_key(kept.get("matcher"))}
-
-    if not isinstance(wanted, list) or len(wanted) > len(handlers):
+    shape = {k: v for k, v in entry.items() if k not in ("hooks", "_apm_source")}
+    if not isinstance(wanted, list) or len(wanted) >= len(handlers):
         return set()
-    if shape(record) != shape(entry):
-        return set()
-    respelled = {k: v for k, v in record.items() if k != "_apm_source"} != {
-        k: v for k, v in entry.items() if k != "_apm_source"
-    }
-    if len(wanted) == len(handlers) and not respelled:
+    if {k: v for k, v in record.items() if k not in ("hooks", "_apm_source")} != shape:
         return set()
     places, free = set(), list(enumerate(handlers, 1))
     for handler in wanted:

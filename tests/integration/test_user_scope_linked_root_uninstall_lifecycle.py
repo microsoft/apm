@@ -1123,13 +1123,10 @@ def test_two_links_spelling_one_root_both_name_their_config_and_variable(
     assert set(found.group(8).split(" and ")) == {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}, said
 
 
-def test_a_default_root_another_harness_links_to_names_its_config_too(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """#7372: Claude uses its default ~/.claude (CLAUDE_CONFIG_DIR unset) and CODEX_HOME
-    is a link to it. Once that folder is a package, the refusal names Claude's
-    settings.json and the shared records, and CODEX_HOME as the variable to point
-    elsewhere. Run as printed, no hook stays live without its ownership record."""
+def _default_claude_root_codex_links_to(tmp_path: Path, apm_binary_path: Path):
+    """Claude on its default ~/.claude (CLAUDE_CONFIG_DIR unset), CODEX_HOME a link to it,
+    one bundle installed for both: the shared apm-hooks.json keeps Codex's shape (no
+    matcher) while Claude's settings.json entry has matcher "*"."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, codex]\n")
@@ -1137,30 +1134,82 @@ def test_a_default_root_another_harness_links_to_names_its_config_too(
     real = home / ".claude"
     real.mkdir()
     world.env.pop("CLAUDE_CONFIG_DIR", None)
-    link = home / "codex-link"
-    link.symlink_to(real)
-    world.env["CODEX_HOME"] = str(link)
+    (home / "codex-link").symlink_to(real)
+    world.env["CODEX_HOME"] = str(home / "codex-link")
     bundle = _hooks_bundle(world, tmp_path, _NAME, {"SessionStart": [{"hooks": [_COMMON]}]})
     world.apm("install", "-g", "--target", "claude,codex", str(bundle))
-    assert "echo common" in (real / "settings.json").read_text(encoding="utf-8")
+    return world, home, real
+
+
+def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372: Claude uses its default ~/.claude and CODEX_HOME is a link to it. Once that
+    folder is a package, the refusal reads Claude's settings.json too: Codex's entry and
+    the shared records are named, CODEX_HOME is the variable to point elsewhere, and
+    Claude's entry, which no record proves (its matcher is spelled "*"), is kept and said
+    to be unproven (fail closed), byte for byte through the printed steps."""
+    world, home, real = _default_claude_root_codex_links_to(tmp_path, apm_binary_path)
+    settings = real / "settings.json"
+    assert "echo common" in settings.read_text(encoding="utf-8")
     write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
     before = _snapshot(home, real)
+    kept = settings.read_bytes()
 
     refused = world.apm("uninstall", "-g", _NAME, expect=1)
 
-    said = " ".join((refused.stdout + refused.stderr).split())
+    said = refused.stdout + refused.stderr
     assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
-    found = _ROOT_PLACED.search(said)
+    unproven = [line for line in said.splitlines() if "cannot prove which local bundle" in line]
+    assert len(unproven) == 1 and f"{settings} SessionStart entry 1" in unproven[0], said
+    found = _ROOT_PLACED.search(" ".join(said.split()))
     assert found, said
     edits = _REMOVE.findall(found.group(7))
-    assert real / "settings.json" in [Path(config) for config, _p in edits], said
+    assert [Path(config) for config, _p in edits] == [real / "hooks.json"], said
     assert found.group(6) == str(real / "apm-hooks.json") and found.group(8) == "CODEX_HOME", said
     for config, named in edits:
         _drop_handlers(Path(config), named)
     _drop_recorded(Path(found.group(6)), _NAME)
-    for name in ("settings.json", "hooks.json"):
-        text = (real / name).read_text(encoding="utf-8") if (real / name).exists() else ""
-        assert "echo common" not in text, (name, text)
+    assert "echo common" not in (real / "hooks.json").read_text(encoding="utf-8")
+    assert settings.read_bytes() == kept
+
+
+@pytest.mark.parametrize("bundle_entry", ["gone", "beside"])
+def test_a_users_star_matcher_entry_is_never_named_for_an_unmatched_record(
+    tmp_path: Path, apm_binary_path: Path, bundle_entry: str
+) -> None:
+    """#7372, fail closed: the shared root's record has no matcher. The user's own entry
+    in settings.json has matcher "*" and the same handlers, alone (the bundle's entry gone)
+    or beside the bundle's. No record proves it, so it is never named, one line says its
+    owner cannot be proven, and settings.json stays byte for byte through the steps."""
+    world, home, real = _default_claude_root_codex_links_to(tmp_path, apm_binary_path)
+    settings = real / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    entries = data["hooks"]["SessionStart"]
+    assert entries == [{"matcher": "*", "hooks": [_COMMON]}], entries
+    users = {"matcher": "*", "hooks": [dict(_COMMON)]}
+    data["hooks"]["SessionStart"] = [*entries, users] if bundle_entry == "beside" else [users]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    before = _snapshot(home, real)
+    kept = settings.read_bytes()
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    unproven = [line for line in said.splitlines() if "cannot prove which local bundle" in line]
+    assert len(unproven) == 1 and f"{settings} SessionStart entry 1" in unproven[0], said
+    if bundle_entry == "beside":
+        assert f"{settings} SessionStart entry 2" in unproven[0], said
+    found = _ROOT_PLACED.search(" ".join(said.split()))
+    assert found, said
+    edits = _REMOVE.findall(found.group(7))
+    assert settings not in [Path(config) for config, _p in edits], said
+    for config, named in edits:
+        _drop_handlers(Path(config), named)
+    _drop_recorded(Path(found.group(6)), _NAME)
+    assert settings.read_bytes() == kept
 
 
 def test_two_edited_entries_never_name_another_bundles_handler(
