@@ -954,8 +954,7 @@ def test_a_file_reached_through_a_home_link_is_judged_by_its_home_spelling(tmp_p
     (home / "notes.md").write_bytes(_MINE)
 
     files = law_a._walk(home, law_a._SKIPPED_HOME)
-    managed = (".agents/skills/p/SKILL.md",)
-    spelled = law_a._through_home_links(home, files, law_a._SKIPPED_HOME, managed)
+    spelled = law_a._through_home_links(home, files, law_a._SKIPPED_HOME)
 
     assert spelled[".agents/skills/p/SKILL.md"] == skill.read_bytes()
     assert not any(rel.startswith(("dots/", ".apm/")) for rel in spelled), sorted(spelled)
@@ -965,7 +964,7 @@ def test_a_file_reached_through_a_home_link_is_judged_by_its_home_spelling(tmp_p
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory links")
 def test_a_user_file_under_a_linked_dotfiles_folder_stays_the_users(tmp_path) -> None:
-    """QL 20:35: only APM-managed HOME links (.apm, claimed roots) are respelled. A file
+    """QL 20:35: only APM-managed HOME links (.apm, target roots) are respelled. A file
     of the user's under ~/dots, beside or behind a link APM does not manage, keeps its
     own spelling, and rewriting it, or a user file inside a managed root, fails Law A."""
     home = tmp_path / "home"
@@ -979,11 +978,10 @@ def test_a_user_file_under_a_linked_dotfiles_folder_stays_the_users(tmp_path) ->
     }
     for path in mine:
         path.write_bytes(_MINE)
-    managed = (".agents/skills/p/SKILL.md",)
 
     def state():
         files = law_a._walk(home, law_a._SKIPPED_HOME)
-        return _state(law_a._through_home_links(home, files, law_a._SKIPPED_HOME, managed))
+        return _state(law_a._through_home_links(home, files, law_a._SKIPPED_HOME))
 
     before = state()
     assert set(mine.values()) <= set(before.files), sorted(before.files)
@@ -991,3 +989,31 @@ def test_a_user_file_under_a_linked_dotfiles_folder_stays_the_users(tmp_path) ->
         path.write_bytes(_MINE + b"rewritten\n")
     found = law_a.judge(before, state(), ())
     assert sorted(found) == sorted(f"A1 rewrote user-owned {rel}" for rel in mine.values())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links")
+def test_a_users_file_keeps_its_spelling_as_the_first_claim_arrives_and_the_last_goes(
+    tmp_path,
+) -> None:
+    """#7449 review: with ~/.agents -> ~/dots/agents, the user's untouched mine.md is
+    spelled the same before APM's first claim under .agents and after its last one
+    goes, so neither install nor uninstall reads as removing or adding the user's file."""
+    home = tmp_path / "home"
+    (home / "dots" / "agents").mkdir(parents=True)
+    (home / ".agents").symlink_to(home / "dots" / "agents", target_is_directory=True)
+    (home / "dots" / "agents" / "mine.md").write_bytes(_MINE)
+    skill = home / "dots" / "agents" / "skills" / "p" / "SKILL.md"
+    claim = {".agents/skills/p/SKILL.md": _sha(_TEAM)}
+
+    def state(team):
+        files = law_a._walk(home, law_a._SKIPPED_HOME)
+        return _state(law_a._through_home_links(home, files, law_a._SKIPPED_HOME), team=team)
+
+    unclaimed = state({})
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(_TEAM)
+    claimed = state(claim)
+    assert unclaimed.files[".agents/mine.md"] == claimed.files[".agents/mine.md"] == _MINE
+    assert law_a.judge(unclaimed, claimed, ()) == []
+    skill.unlink()
+    assert law_a.judge(claimed, state({}), ()) == []
