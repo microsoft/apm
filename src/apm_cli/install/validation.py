@@ -863,9 +863,12 @@ def _github_url_is_rewritten(dep_ref) -> bool:
     """
     from apm_cli.deps.transport_selection import GitConfigInsteadOfResolver
 
-    if dep_ref.is_virtual or (dep_ref.host or default_host()) != "github.com":
+    to_url = getattr(dep_ref, "to_github_url", None)
+    if getattr(dep_ref, "is_virtual", False) or not callable(to_url):
         return False
-    url = dep_ref.to_github_url()
+    if (getattr(dep_ref, "host", None) or default_host()) != "github.com":
+        return False
+    url = to_url()
     resolver = GitConfigInsteadOfResolver()
     return any(resolver.resolve(candidate) is not None for candidate in (url, f"{url}.git"))
 
