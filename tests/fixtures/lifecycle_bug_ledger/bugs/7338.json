@@ -1,0 +1,22 @@
+{
+  "issue": 7338,
+  "pr": 7536,
+  "fixed_in": "Unreleased",
+  "summary": "With a named pipe where APM keeps a hook ownership record (.claude/apm-hooks.json), apm audit --ci told the user to run 'apm install', and that install failed with shutil's raw '... is a named pipe' from the deployment snapshot's copy, naming no next step, so the printed chain never converged. The snapshot's record step (deploy_snapshot.record) now judges the path with one lstat (deploy_state.snapshot_kind) in place of the lexists / is_symlink / is_dir probes, and refuses a FIFO, socket or device before any writer copies or opens it, with the existing special_file_refusal message; the hook sidecar writer (hook_ownership.write_hook_sidecar) maps that refusal to the existing hook-config-not-regular remedy, so install names the file and the step ('Replace it with a regular file or remove it, then run 'apm install' ...', 'apm install -g' at user scope) and changes nothing on disk.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "filesystem.regular_files_only",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_sidecar_special_file_lifecycle.py::test_a_fifo_hook_sidecar_is_refused_with_a_remedy_that_converges[none]",
+    "tests/integration/test_hook_sidecar_special_file_lifecycle.py::test_a_fifo_hook_sidecar_is_refused_with_a_remedy_that_converges[block]",
+    "tests/integration/test_hook_sidecar_special_file_lifecycle.py::test_a_regular_hook_sidecar_reinstalls_unchanged",
+    "tests/integration/test_hook_sidecar_fifo_remedy_lifecycle.py::test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remedy",
+    "tests/integration/test_hook_sidecar_fifo_remedy_lifecycle.py::test_install_g_with_a_fifo_hook_record_converges_through_the_printed_remedy"
+  ],
+  "why_missed": "The special-file cells for hook configs planted the FIFO at the merged settings file, which the hook reader refuses itself; none planted it at the ownership sidecar, which the reader treats as empty and the writer reaches only through the deployment snapshot's copy, and no cell ran the 'apm install' that audit prints, verbatim, against a FIFO sidecar (law: every printed hint runs as printed to its stated outcome).",
+  "negative_control": "On main 6f0a7b4 the four FIFO cells fail: install exits 1 with 'Failed to integrate primitives from local package: ... apm-hooks.json is a named pipe' and no remedy, at project scope, under a blocking policy and with -g. test_a_regular_hook_sidecar_reinstalls_unchanged passes on main and with this change: a regular sidecar reinstalls byte-identical with no refusal."
+}
