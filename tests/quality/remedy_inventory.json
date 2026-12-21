@@ -1192,16 +1192,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/commands/install.py::install | apm config",
-      "command": "apm config",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm config set github-auth-first true",
-      "command": "apm config set github-auth-first true",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/commands/install.py::install | apm config set target",
       "command": "apm config set target",
       "placeholders": []
@@ -3618,6 +3608,16 @@
       "catalog": [
         "remote-dependency-unpinned"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/cli_options.py::<module> | apm config",
+      "command": "apm config",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/install/cli_options.py::<module> | apm config set github-auth-first true",
+      "command": "apm config set github-auth-first true",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/deployable_source_plan.py::DeployableSourcePlan.create.warn_agent_symlink | apm install",

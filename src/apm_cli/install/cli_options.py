@@ -1,7 +1,7 @@
 """Grouped ``apm install`` options, applied in declaration order.
 
 Each group is one decorator: ``@transport_options`` adds the Git transport flags
-and ``@mcp_options`` the ``--mcp`` entry flags, in the order ``--help`` lists them.
+and ``@mcp_options`` the flags an ``--mcp`` entry takes, in the order ``--help`` lists them.
 """
 
 from __future__ import annotations
@@ -43,18 +43,6 @@ _TRANSPORT_OPTIONS = (
 )
 
 _MCP_OPTIONS = (
-    click.option(
-        "--mcp",
-        "mcp_name",
-        default=None,
-        metavar="NAME",
-        help=(
-            "Add an MCP server entry to apm.yml. Use with --transport, --url, --env, "
-            "--header, --mcp-version, or a stdio command after `--`. Resolves active "
-            "targets as --runtime/--target > apm.yml targets: > apm config set target ... > auto-detect "
-            "(only when no higher-priority selection exists); writes only for active targets."
-        ),
-    ),
     click.option(
         "--transport",
         type=click.Choice(["stdio", "http", "sse", "streamable-http"]),
@@ -117,5 +105,5 @@ def transport_options(func: Any) -> Any:
 
 
 def mcp_options(func: Any) -> Any:
-    """``--mcp`` and the entry flags it takes (``--transport`` ... ``--registry``)."""
+    """The flags an ``--mcp`` entry takes (``--transport`` ... ``--registry``)."""
     return _apply(_MCP_OPTIONS, func)

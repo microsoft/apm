@@ -926,6 +926,18 @@ def _handle_mcp_install(  # noqa: PLR0913
     help="Install to the APM user home ($APM_HOME, default ~/.apm) instead of the current project. Direct MCP installs create or update the user manifest. APM_HOME controls metadata but not target deployment. Mixed selections warn and skip workspace-only runtimes; selections with no global-capable runtime exit 2 before changing the user manifest, lockfile, or runtime configuration. Runtimes without user-scope support are skipped with a warning that lists the supported ones.",
 )
 @transport_options
+@click.option(
+    "--mcp",
+    "mcp_name",
+    default=None,
+    metavar="NAME",
+    help=(
+        "Add an MCP server entry to apm.yml. Use with --transport, --url, --env, "
+        "--header, --mcp-version, or a stdio command after `--`. Resolves active "
+        "targets as --runtime/--target > apm.yml targets: > apm config set target ... > auto-detect "
+        "(only when no higher-priority selection exists); writes only for active targets."
+    ),
+)
 @mcp_options
 @click.option(
     "--skill",
