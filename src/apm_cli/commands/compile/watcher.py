@@ -237,8 +237,8 @@ class APMFileHandler:
 
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
-        read = _save_signature(changed_file)
         with self.rebuilding:  # the observer and a settled re-check never rebuild at once
+            read = _save_signature(changed_file)
             try:
                 if self.dry_run and self.recheck is not None:
                     self.recheck()  # a dry run takes no lock, but reads only a finished install
