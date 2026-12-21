@@ -1,0 +1,21 @@
+{
+  "issue": 7598,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "At user scope, uninstalling one local bundle rebuilt the lockfile's compatibility rows and lost the target of every surviving bundle row, so the user lockfile wrote a sibling bundle's target-relative row (agents/other-agent.agent.md under COPILOT_HOME) as an absolute path in a project-relative row. #7303 made uninstall -g reach that rebuild through a dotfiles-linked hooks folder. The rebuild (core/_deployment_legacy.rebuild_from_legacy) now restores each surviving bundle row's prior target, as it already restored its scope (#3995), so uninstall writes only the removed bundle's rows.",
+  "failure_modes": [
+    "idempotency",
+    "outcome"
+  ],
+  "properties": [
+    "transaction.previous_user_state_kept",
+    "ownership.preserve_unowned",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstalling_one_bundle_writes_no_other_bundles_lock_rows[linkhooks]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstalling_one_bundle_writes_no_other_bundles_lock_rows[plain]"
+  ],
+  "why_missed": "The #7289 cells installed one bundle per world and asserted that bundle's traces were gone; no cell kept a second bundle's lock rows and compared them byte for byte after the first one's uninstall.",
+  "negative_control": "On #7387's head a9a398b0 src (main plus #7387): the [linkhooks] cell is red (the sibling agent row is respelled from agents/other-agent.agent.md to an absolute path under COPILOT_HOME); [plain] is the control."
+}

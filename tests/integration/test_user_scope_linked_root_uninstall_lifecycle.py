@@ -1807,11 +1807,19 @@ def test_uninstalling_one_bundle_writes_no_other_bundles_lock_rows(
     agent = roots["copilot"] / "agents/other-agent.agent.md"
     agent_bytes = agent.read_bytes()
 
+    def gates() -> tuple[int, int]:
+        frozen = world.apm("install", "-g", "--frozen", expect=None)
+        audit = world.apm("audit", "--ci", cwd=home / ".apm", expect=None)
+        return frozen.returncode, audit.returncode
+
+    verdicts = gates()
     world.apm("uninstall", "-g", "scripts")
     assert _rows_naming(lock, "other") == sibling  # sibling rows byte-equal, never absolute
     assert agent.read_bytes() == agent_bytes
-    world.apm("install", "-g", "--frozen")
-    world.apm("audit", "--ci", cwd=home / ".apm")
+    # Frozen and audit judge the sibling as before the uninstall (I3); unlinked, both pass.
+    assert gates() == verdicts
+    if layout == "plain":
+        assert verdicts == (0, 0)
     state = lock.read_bytes()
     again = world.apm("uninstall", "-g", "scripts", expect=1)
     assert "scripts is not installed" in again.stdout + again.stderr
