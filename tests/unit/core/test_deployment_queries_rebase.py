@@ -8,6 +8,7 @@ the batch's ``CallRoots``, so a batch of N files resolves each root once.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +17,12 @@ import pytest
 from apm_cli.core._deployment_queries import CallRoots, locator_path, write_locator
 from apm_cli.utils.path_security import following_user_links
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-PERF-count-budgets"),
+    # The user-link allowance (and so the HOME rebase) is POSIX-only.
+    pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink"),
+]
 
 
 class _CountingRoots(CallRoots):

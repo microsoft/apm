@@ -1885,6 +1885,7 @@ def test_frozen_refuses_an_edited_skill_under_a_linked_claude_root_at_a_symlinke
     deployed = skill.read_bytes()
     skill.write_bytes(deployed + b"\nMy own note.\n")
     before = _home_state(dotfiles)
+    before_home = _home_state(real_home)
 
     refused = world.apm("install", "-g", "--frozen", cwd=sym_home, expect=1)
 
@@ -1897,6 +1898,7 @@ def test_frozen_refuses_an_edited_skill_under_a_linked_claude_root_at_a_symlinke
     )
     assert tip in text, text
     assert _home_state(dotfiles) == before, "the refused --frozen wrote"
+    assert _home_state(real_home) == before_home, "the refused --frozen wrote under HOME"
     # The tip, verbatim: move the edited file aside, then run 'apm install -g'.
     skill.rename(tmp_path / "SKILL.md.mine")
     world.apm("install", "-g", cwd=sym_home)
