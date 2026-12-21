@@ -47,8 +47,10 @@ _HOOK_BOOKKEEPING = (
 _STAYS = re.compile(r"\[i\] ([^\[]*?) from local bundles stay installed: ")
 
 
-def _bundle(world: MarketplacePackWorld, tmp_path: Path, *, extras: bool) -> tuple[Path, str]:
-    """Pack a bundle with hooks; *extras* adds an MCP server and a skill."""
+def _bundle(
+    world: MarketplacePackWorld, tmp_path: Path, *, skill: bool, mcp: bool
+) -> tuple[Path, str]:
+    """Pack a bundle with hooks, plus a skill and an MCP server when asked."""
     root = world.isolated.work_root / "keptpkg"
     write(
         root / "apm.yml",
@@ -58,8 +60,9 @@ def _bundle(world: MarketplacePackWorld, tmp_path: Path, *, extras: bool) -> tup
     hook = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "./scripts/x.sh"}]}]}}
     write(root / ".apm" / "hooks" / "hooks.json", json.dumps(hook))
     write(root / ".apm" / "hooks" / "scripts" / "x.sh", "#!/bin/sh\necho kept\n").chmod(0o755)
-    if extras:
+    if skill:
         write(root / ".apm" / "skills" / "ks" / "SKILL.md", skill_md("ks"))
+    if mcp:
         server = {"type": "stdio", "command": "npx", "args": ["y"]}
         write(root / ".mcp.json", json.dumps({"mcpServers": {_SERVER: server}}))
     (root / ".claude").mkdir()
@@ -79,10 +82,10 @@ def _allow(manifest_path: Path, key: str) -> None:
     dump_yaml(manifest, manifest_path)
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, scope: str, *, extras: bool):
+def _world(tmp_path: Path, apm_binary_path: Path, scope: str, *, extras: bool, mcp: bool = False):
     """The world, the bundle, the scope's root, its apm dir and the scope flag."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    bundle, key = _bundle(world, tmp_path, extras=extras)
+    bundle, key = _bundle(world, tmp_path, skill=extras, mcp=extras or mcp)
     if scope == "user":
         apm_dir = world.isolated.home / ".apm"
         write(apm_dir / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [claude]\n")
@@ -186,3 +189,34 @@ def test_uninstalling_a_hooks_only_bundle_says_nothing_stays(
     assert all(p.startswith(".apm/previous/") for p in added), sorted(added)
     assert all(_hook_owned(p) for p in modified), sorted(modified)
     assert _without_hooks(load_yaml(apm_dir / "apm.lock.yaml")) == _without_hooks(lock_before)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_an_aliased_bundle_with_only_an_mcp_server_left_names_it(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """Installed under another name (--as), the bundle's MCP server is owned by its
+    package id, not its installed name, and no other file stays: the line still names
+    the server, once, and the server's MCP config is untouched."""
+    world, bundle, root, apm_dir, flag = _world(
+        tmp_path, apm_binary_path, scope, extras=False, mcp=True
+    )
+    _run(world, scope, root, "install", *flag, str(bundle), "--as", "kept-alias")
+    lock_before = load_yaml(apm_dir / "apm.lock.yaml")
+    assert lock_before["mcp_config_provenance"] == {_SERVER: "bundle:keptpkg"}, lock_before
+    before = tree_bytes(root)
+    mcp_files = [p for p in before if p.endswith((".mcp.json", ".claude.json"))]
+    assert mcp_files, sorted(before)
+
+    removed = _run(world, scope, root, "uninstall", *flag, str(bundle))
+
+    text = output(removed)
+    assert removed.returncode == 0, text
+    assert removed.stdout.isascii() and removed.stderr.isascii(), text
+    assert "Removed hooks from local bundle 'kept-alias'" in text, text
+    assert _STAYS.findall(text) == [f"MCP server(s) {_SERVER}"], text
+    after = tree_bytes(root)
+    assert all(after.get(p) == before[p] for p in mcp_files), mcp_files
+    assert load_yaml(apm_dir / "apm.lock.yaml")["mcp_config_provenance"] == {
+        _SERVER: "bundle:keptpkg"
+    }
