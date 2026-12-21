@@ -45,7 +45,6 @@ from apm_cli.install.argv import (
     _split_argv_at_double_dash,
 )
 from apm_cli.install.artifactory_resolver import _resolve_artifactory_boundary
-from apm_cli.install.cli_options import mcp_options, transport_options
 from apm_cli.install.command_context import InstallContext
 from apm_cli.install.dry_run_plan import ProspectiveInstallPlan
 from apm_cli.install.errors import (
@@ -202,6 +201,8 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
 )
 from ._helpers import (
     explicit_policy_option,
+    mcp_options,
+    transport_options,
     trust_transitive_mcp_option,
 )
 
