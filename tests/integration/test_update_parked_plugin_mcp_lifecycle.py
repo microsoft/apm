@@ -379,8 +379,13 @@ def test_mixed_targets_configure_the_server_for_the_harness_it_deploys_to_loose(
 ) -> None:
     """#7465: at [claude, copilot] the parked plugin is routed to Claude alone, so
     Copilot, where its skills and hooks deploy loose, gets its MCP server and Claude
-    does not. install, update, --frozen and audit --ci agree; uninstall removes it."""
+    does not: the first install configures the server for exactly the harnesses it
+    deploys to. A second install and update change no byte; --frozen and audit --ci
+    agree; uninstall removes it from Copilot only, Claude's config byte-equal."""
     world = _UserWorld(tmp_path, apm_binary_path)
+    claude_config = world.home / ".claude.json"
+    claude_config.write_text('{"theme": "dark"}\n', encoding="utf-8")
+    claude_bytes = claude_config.read_bytes()
     world.declare(world.bundle, targets=_MIXED_TARGETS)
     expected = (set(), {_SERVER})
 
@@ -388,18 +393,22 @@ def test_mixed_targets_configure_the_server_for_the_harness_it_deploys_to_loose(
 
     assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
     assert _servers_by_harness(world.home) == expected, _evidence(installed)
-    assert not (world.home / ".claude.json").exists(), _evidence(installed)
+    assert claude_config.read_bytes() == claude_bytes, _evidence(installed)
+    after_install = world.snapshot()
+    again = world.run("install", "-g")
+    assert _changed(after_install, world.snapshot()) == set(), _evidence(again)
     _assert_frozen_and_audit_agree(world, expected)
 
     updated = world.run("update", "-g", "-y")
 
     assert _servers_by_harness(world.home) == expected, _evidence(updated)
+    assert _changed(after_install, world.snapshot()) <= set(_UPDATE_BOOKKEEPING), _evidence(updated)
     _assert_frozen_and_audit_agree(world, expected)
 
     removed = world.run("uninstall", "-g", world.bundle.as_posix())
 
     assert _servers_by_harness(world.home) == (set(), set()), _evidence(removed)
-    assert not (world.home / ".claude.json").exists(), _evidence(removed)
+    assert claude_config.read_bytes() == claude_bytes, _evidence(removed)
 
 
 def test_an_admitted_plugin_at_mixed_targets_writes_the_same_servers_on_every_run(
@@ -418,6 +427,26 @@ def test_an_admitted_plugin_at_mixed_targets_writes_the_same_servers_on_every_ru
     assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(again)
     updated = world.run("update", "-g", "-y")
     assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(updated)
+
+
+@pytest.mark.parametrize(
+    ("targets", "expected"),
+    [("[claude]", (set(), set())), ("[copilot]", (set(), {_SERVER}))],
+    ids=["claude", "copilot"],
+)
+def test_single_target_installs_configure_the_server_as_on_main(
+    tmp_path: Path, apm_binary_path: Path, targets: str, expected: tuple[set[str], set[str]]
+) -> None:
+    """Control (#7465): one target routes the bundle as before, so install and update
+    configure its server exactly as main does (parked for Claude, loose for Copilot)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle, targets=targets)
+
+    installed = world.run("install", "-g")
+
+    assert _servers_by_harness(world.home) == expected, _evidence(installed)
+    updated = world.run("update", "-g", "-y")
+    assert _servers_by_harness(world.home) == expected, _evidence(updated)
 
 
 def test_the_printed_unpark_step_lets_install_and_update_load_the_server(
