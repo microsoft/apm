@@ -60,13 +60,23 @@ _BY_NAME = [
     "bwrap --chdir {scripts} ./start.sh",
     "systemd-run --working-directory={scripts} ./start.sh",
     "start.sh",
+    "run-parts {scripts}",
+    "make -C {bundle}",
+    "make --directory={bundle}",
 ]
 
 
 @pytest.mark.parametrize("command", _BY_NAME)
 def test_a_command_reaching_a_placed_file_by_its_name_runs_it(tmp_path, command: str) -> None:
-    """A word naming a placed file's basename may run it, wherever it changes to (#7372)."""
+    """A word naming a placed file's name, or a folder holding it, may run it (#7372)."""
     scripts = tmp_path / "hooks" / "nb-hooked" / "scripts"
     runs = _placed_runner([str(scripts / "start.sh")], tmp_path)
-    assert runs([command.format(scripts=scripts)], tmp_path) is True
+    assert runs([command.format(scripts=scripts, bundle=scripts.parent)], tmp_path) is True
     assert runs(["echo user-own"], tmp_path) is False
+
+
+def test_a_command_naming_no_path_into_the_bundle_is_read_as_not_running_it(tmp_path) -> None:
+    """The accepted bound: the user's own wrapper names no path into the bundle (#7372)."""
+    scripts = tmp_path / "hooks" / "nb-hooked" / "scripts"
+    runs = _placed_runner([str(scripts / "start.sh")], tmp_path)
+    assert runs(["~/bin/wrap.sh", f"{tmp_path}/hooks/other/run.sh"], tmp_path) is False

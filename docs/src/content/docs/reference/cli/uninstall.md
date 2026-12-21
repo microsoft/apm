@@ -352,6 +352,13 @@ change and named: point it back at its directory, then retry. The same holds for
 linked hook config holding APM's entries (such as `~/.gemini/settings.json`): point it
 back at its file, then retry.
 
+When a relocated user root (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`) links into
+a package, uninstalling a local bundle is refused before any change and prints the steps
+to take its files out by hand. While any hook there may run a bundle file and APM cannot
+prove whose it is, every file the bundle placed there stays and is named once. A hook
+that reaches a bundle script only through your own wrapper is not detected, so review the
+printed delete list.
+
 Uninstalling a package that is not installed exits 1, names it, and changes nothing.
 
 ## Related
