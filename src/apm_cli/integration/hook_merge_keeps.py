@@ -533,26 +533,51 @@ def withhold_beside_unproven_copy(
     pattern = _claimed_script_pattern(
         claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
     )
-    if not _unadoptable(hooks, marker, pattern):
+    # Only a claim a reinstall may overwrite (managed_files) lets a twin be adopted; one
+    # that runs only an edited script cannot be, so it is withheld, never duplicated.
+    eligible = {p for p in map(str, managed_files or ()) if p.startswith(scripts)}
+    adoptable = (
+        _claimed_script_pattern(
+            eligible | _rendered_claims(eligible, target, user_scope),
+            _root_forms(target, project_root, user_scope),
+            bare=not user_scope,
+        )
+        if eligible
+        else None
+    )
+    if not _unadoptable(hooks, marker, pattern, adoptable):
         return None
     sink = diagnostics if diagnostics is not None else _WarningSink()
     bundle_source = getattr(package_info, "local_bundle_source", None)
     _name_withheld(sink, name, json_path, target, config, user_scope, bundle_source)
-    return [project_root / path for path in owned if (project_root / path).is_file()]
+    # An edited claim counts for detection only: it is never returned as a deployment,
+    # so its recorded hash stays and the edit is never overwritten without --force.
+    return [project_root / p for p in sorted(eligible) if (project_root / p).is_file()]
 
 
-def _unadoptable(hooks: dict, marker: str, pattern: re.Pattern[str]) -> bool:
-    """Whether an unmarked entry runs a claimed script with no exact twin to adopt it."""
+def _unadoptable(
+    hooks: dict, marker: str, pattern: re.Pattern[str], adoptable: re.Pattern[str] | None
+) -> bool:
+    """Whether an unmarked entry runs a claimed script with no exact twin to adopt it.
+
+    An exact twin is adopted only through a claim a reinstall may overwrite
+    (*adoptable*); a twin running only an edited script cannot be.
+    """
     for event, entries in hooks.items():
         if not isinstance(entries, list):
             continue
         dicts = [e for e in entries if isinstance(e, dict)]
         fresh = {_body(e) for e in dicts if e.get("_apm_source") == marker}
         for entry in dicts:
-            if "_apm_source" in entry or _body(entry) in fresh:
+            if "_apm_source" in entry:
                 continue
-            if any(pattern.search(c) for c in _ho._entry_commands(event, entry)):
-                return True
+            commands = _ho._entry_commands(event, entry)
+            if not any(pattern.search(c) for c in commands):
+                continue
+            twin = _body(entry) in fresh
+            if twin and adoptable is not None and any(adoptable.search(c) for c in commands):
+                continue
+            return True
     return False
 
 
@@ -736,7 +761,7 @@ def _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, di
         return
     lines = list(_ho._unrecorded_notice(twins, shown, target.root_dir, "has no record of it"))
     if named is not None:
-        named[shown] = (lines, [])  # the memo's (lines, kept) shape, which others read
+        named[shown] = (lines, twins)  # the memo's (lines, kept) shape, which others read
     for line in lines:
         diagnostics.warn(line)
 
