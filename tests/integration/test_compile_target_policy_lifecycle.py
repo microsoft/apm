@@ -208,3 +208,161 @@ def test_enforce_judges_the_inferred_team_as_install_does(
     installed = scenario.run("install", "-t", "claude", cwd=project, expect=None)
     assert installed.returncode == 0, _text(installed)
     assert "Policy violation" not in _text(installed), _text(installed)
+
+
+# -- #7468: the policy judges every render -------------------------------------
+
+_GEN_SCRIPT = (
+    "#!/bin/sh\ncat > /dev/null\n"
+    'sed "s/targets: \\[copilot\\]/targets: [copilot, claude]/" apm.yml > apm.yml.new\n'
+    "mv apm.yml.new apm.yml\n"
+)
+_COMPILED = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".github")
+
+
+def _git(project: Path, env: dict[str, str], *argv: str) -> None:
+    git_env = {**env, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid"}
+    git_env |= {"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    subprocess.run(("git", *argv), cwd=project, env=git_env, check=True, capture_output=True)
+
+
+def _compiled(project: Path) -> list[str]:
+    return sorted(name for name in _COMPILED if (project / name).exists())
+
+
+def test_a_pre_compile_script_that_adds_a_refused_target_is_refused(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A trusted pre-compile script adds claude to ``targets:``: the check right before the
+    render judges it, exit 1, nothing compiled (#7458 head: exit 0 with the stale targets).
+    The printed ``apm policy status`` hint runs."""
+    scenario, project, policy = _world(tmp_path, apm_binary_path, rules=_ALLOW_COPILOT)
+    write(
+        project / "apm.yml",
+        "name: proj\nversion: 1.0.0\ntargets: [copilot]\n"
+        'lifecycle:\n  pre-compile:\n    - type: command\n      run: "./gen.sh"\n',
+    )
+    write(project / "gen.sh", _GEN_SCRIPT)
+    (project / "gen.sh").chmod(0o755)
+    scenario.run("lifecycle", "trust", cwd=project)
+
+    result = scenario.run("compile", cwd=project, expect=None)
+
+    assert result.returncode == 1, _text(result)
+    assert "targets: [copilot, claude]" in (project / "apm.yml").read_text(encoding="ascii")
+    lines = [line.strip() for line in _text(result).splitlines()]
+    assert lines.count(_REFUSAL) == 1, _text(result)
+    assert sum(1 for line in lines if line.startswith("[x] Policy violation")) == 1, lines
+    assert _compiled(project) == [], _text(result)
+    assert _text(result).isascii(), _text(result)
+    status = scenario.run("policy", "status", cwd=project, expect=None)
+    assert status.returncode == 0, _text(status)
+    assert str(policy) in " ".join(_text(status).split()), _text(status)
+
+
+def test_a_watch_rebuild_that_adds_a_refused_target_is_skipped(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``compile --watch``: an edit adding claude refuses that rebuild with one [x], writes
+    nothing and keeps watching; reverting the edit compiles again."""
+    import signal
+    import time
+
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=_ALLOW_COPILOT)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+    _git(project, scenario.env, "init", "-q")
+    log = tmp_path / "watch.log"
+    with log.open("w", encoding="ascii") as sink:
+        watch = subprocess.Popen(
+            (str(apm_binary_path), "compile", "--watch"),
+            cwd=project,
+            env=scenario.env,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            time.sleep(8)
+            before = tree_digest(project)
+            started = len(log.read_text(encoding="ascii"))
+            write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot, claude]\n")
+            time.sleep(6)
+            refused = log.read_text(encoding="ascii")[started:]
+            alive = watch.poll() is None
+            after = {k: v for k, v in tree_digest(project).items() if k != "apm.yml"}
+            write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+            time.sleep(6)
+        finally:
+            watch.send_signal(signal.SIGINT)
+            watch.wait(timeout=30)
+
+    assert alive, refused
+    assert sum(1 for line in refused.splitlines() if line.lstrip().startswith("[x]")) == 1
+    assert "not in allowed list ['copilot']" in refused, refused
+    assert after == {k: v for k, v in before.items() if k != "apm.yml"}, refused
+    assert not (project / "CLAUDE.md").exists(), refused
+    assert log.read_text(encoding="ascii").count("Recompiled to") == 1, log.read_text("ascii")
+
+
+@pytest.mark.parametrize("saved", ["claude", "copilot"])
+def test_outside_git_a_saved_target_is_what_compile_renders_and_judges(
+    tmp_path: Path, apm_binary_path: Path, saved: str
+) -> None:
+    """Outside git, ``apm config target`` picks the targets for install and compile alike:
+    a saved claude is refused with no CLAUDE.md; a saved copilot compiles copilot even
+    beside a ``.claude/`` folder (#7458 head: auto-detect wrote CLAUDE.md, unjudged)."""
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=_ALLOW_COPILOT)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\n")
+    (project / ".claude").mkdir()
+    scenario.run("config", "set", "target", saved, cwd=project)
+
+    result = scenario.run("compile", cwd=project, expect=None)
+
+    assert not (project / "CLAUDE.md").exists(), _text(result)
+    flat = " ".join(_text(result).split())
+    if saved == "claude":
+        assert result.returncode == 1, flat
+        assert "(source: apm config target)" in flat, flat
+        assert [ln.strip() for ln in _text(result).splitlines()].count(_REFUSAL) == 1
+    else:
+        assert result.returncode == 0, flat
+        assert "Targets: copilot (source: apm config target)" in flat, flat
+        assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("rules", ["block", "warn", "none"])
+def test_a_refused_personal_harness_gets_no_claude_local_md(
+    tmp_path: Path, apm_binary_path: Path, rules: str
+) -> None:
+    """Team copilot, a personal claude (``targets add claude --local``): under block its
+    CLAUDE.local.md is withheld with one [!] and the team compile proceeds (as install
+    withholds it; #7458 head wrote it); warn writes it with one [!]; no policy, as before."""
+    enforcement = "warn" if rules == "warn" else "block"
+    scenario, project, _ = _world(
+        tmp_path,
+        apm_binary_path,
+        rules=None if rules == "none" else _ALLOW_COPILOT,
+        enforcement=enforcement,
+    )
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+    write(project / "CLAUDE.md", "# My notes\n")
+    _git(project, scenario.env, "init", "-q")
+    _git(project, scenario.env, "add", "apm.yml", "CLAUDE.md")
+    _git(project, scenario.env, "commit", "-q", "-m", "team")
+    scenario.run("targets", "add", "claude", "--local", cwd=project)
+
+    result = scenario.run("compile", cwd=project, expect=None)
+
+    assert result.returncode == 0, _text(result)
+    assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    lines = [line.strip() for line in _text(result).splitlines()]
+    warned = [line for line in lines if line.startswith("[!]") and "claude" in line]
+    if rules == "block":
+        assert not (project / "CLAUDE.local.md").exists(), _text(result)
+        assert len(warned) == 1 and "Not writing CLAUDE.local.md" in warned[0], lines
+    elif rules == "warn":
+        assert (project / "CLAUDE.local.md").is_file(), _text(result)
+        assert len(warned) == 1 and "Policy violation: claude" in warned[0], lines
+    else:
+        assert (project / "CLAUDE.local.md").is_file(), _text(result)
+        assert warned == [], lines
+    assert _text(result).isascii(), _text(result)

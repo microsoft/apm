@@ -232,7 +232,11 @@ class APMFileHandler:
 
         effective_target = self.effective_target
         if os.path.basename(changed_file) == APM_YML_FILENAME:
+            from ...models.apm_package import invalidate_apm_yml_cache_entry
             from .cli import _resolve_effective_target
+
+            # The edit is what this rebuild and its policy check judge (#7468).
+            invalidate_apm_yml_cache_entry(Path(changed_file))
 
             effective_target, _reason, _config_target = _resolve_effective_target(self.cli_target)
             self.effective_target = effective_target
