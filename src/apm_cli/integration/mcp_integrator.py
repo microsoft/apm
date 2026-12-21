@@ -162,7 +162,7 @@ def _config_display(config_path: Path, label: str) -> str:
     from apm_cli.utils.paths import portable_relpath
 
     rel = portable_relpath(config_path, Path.cwd())
-    if not rel.startswith(".."):
+    if not rel.startswith("..") and not Path(rel).is_absolute():
         return rel
     try:
         return "~/" + config_path.resolve().relative_to(Path.home().resolve()).as_posix()
