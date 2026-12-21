@@ -449,7 +449,7 @@ def _run_linking_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     shared document outside their folder (#7410: link text costs per path, not per link);
     then a frozen install where Claude and Copilot share one root (CLAUDE_CONFIG_DIR ==
     COPILOT_HOME, outside HOME), whose lock keys resolve through the same memo."""
-    runs = _linking_runs(
+    runs = _linking_journeys(
         work,
         apm,
         "world-linking",
@@ -460,7 +460,7 @@ def _run_linking_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
         ),
     )
     runs.update(
-        _linking_runs(
+        _linking_journeys(
             work,
             apm,
             "world-linking-shared",
@@ -478,7 +478,7 @@ def _run_linking_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     return runs
 
 
-def _linking_runs(
+def _linking_journeys(
     work: Path, apm: list[str], name: str, steps: tuple, *, shared: bool = False
 ) -> dict[str, tuple]:
     with serve_offline((), work / name) as world:
@@ -505,7 +505,9 @@ def _linking_runs(
         if shared:
             root = isolated.work_root / "shared-harness"
             env.update(CLAUDE_CONFIG_DIR=str(root), COPILOT_HOME=str(root))
-        (root / "skills").mkdir(parents=True, exist_ok=True)
+            (root / "skills").mkdir(parents=True)
+        else:
+            root.mkdir(parents=True, exist_ok=True)  # the world the plain rows were measured in
         runs: dict[str, tuple] = {}
         for journey, args, from_config in steps:
             world.reset_traffic()
