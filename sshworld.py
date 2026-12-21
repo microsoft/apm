@@ -124,7 +124,15 @@ while i < len(pre):
     opts.append(pre[i]); i += 1
 rec["target"], rec["cmd"] = a[-2], a[-1]
 with open(W + "/sshd/client.jsonl", "a") as f: f.write(json.dumps(rec) + "\n")
-os.execvp("ssh", [*base, *opts, "-p", %(port)r, "-l", %(user)r, "127.0.0.1", a[-1]])
+mode = os.environ.get("VER_SSH_MODE", "")  # hostkey-unknown | hostkey-changed | refused
+port = %(port)r
+if mode.startswith("hostkey-"):
+    base = [("StrictHostKeyChecking=yes" if x == "StrictHostKeyChecking=no" else
+             (("UserKnownHostsFile=" + W + "/sshd/kh_" + mode.split("-", 1)[1]) if x == "UserKnownHostsFile=/dev/null" else x)) for x in base]
+if mode == "refused":
+    port = %(closed)r
+with open(W + "/sshd/client.jsonl", "a") as f: f.write(json.dumps({"mode": mode, "port_used": port, "t": time.time()}) + "\n")
+os.execvp("ssh", [*base, *opts, "-p", port, "-l", %(user)r, "127.0.0.1", a[-1]])
 '''
 
 POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
@@ -177,8 +185,11 @@ class World:
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(s / k)], check=True)
         (s / "authorized_keys").write_text((s / "good_key.pub").read_text())
         self.port = free_port()
+        self.closed_port = free_port()  # nothing listens here: "Connection refused"
         (s / "srv.py").write_text(SRV % {"w": str(self.root), "git": GIT}); (s / "srv.py").chmod(0o755)
-        (s / "cli.py").write_text(CLI % {"w": str(self.root), "port": str(self.port), "user": self.user}); (s / "cli.py").chmod(0o755)
+        (s / "cli.py").write_text(CLI % {"w": str(self.root), "port": str(self.port), "user": self.user, "closed": str(self.closed_port)})
+        (s / "kh_unknown").write_text("")
+        (s / "kh_changed").write_text(f"[127.0.0.1]:{self.port} " + " ".join((s / "bad_key.pub").read_text().split()[:2]) + "\n"); (s / "cli.py").chmod(0o755)
         (s / "sshd_config").write_text(
             f"Port {self.port}\nListenAddress 127.0.0.1\nHostKey {s}/host_key\nPidFile {s}/sshd.pid\n"
             f"AuthorizedKeysFile {s}/authorized_keys\nStrictModes no\nUsePAM no\nPasswordAuthentication no\n"
