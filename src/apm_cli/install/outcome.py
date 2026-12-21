@@ -6,7 +6,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import PurePath
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from apm_cli.models.results import InstallDisposition, InstallResult
 
@@ -237,6 +237,7 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
+            deploy_eligible_count=int(getattr(ctx, "deploy_eligible_count", 0)),
             disposition=(
                 InstallDisposition.FAILED
                 if remote_local_path_refused(ctx)
@@ -262,17 +263,35 @@ def remote_local_path_refused(ctx: InstallContext) -> bool:
     return True
 
 
+def deploy_eligible(ctx: Any, dep_key: str, deltas: dict, replays: dict, plans: dict) -> int:
+    """1 when a selected target receives *dep_key*, its files changed or not (#7512).
+
+    Read from the package's own target selection (the deployment plan services
+    deploys from, or a verified replay's targets), never from files written, so an
+    unchanged or frozen package counts and one its ``targets:`` skips does not.
+    """
+    if dep_key in ctx.target_excluded_keys:
+        return 0
+    if deltas.get("installed", 0):
+        return 1
+    replay = replays.get(dep_key)
+    if replay is not None:
+        return int(bool(replay.targets))
+    plan = plans.get(dep_key)
+    return int(plan is not None and bool(plan.target_selection.targets))
+
+
 def _only_target_excluded_plugins(result: InstallResult) -> bool:
-    """Whether no package but a target-excluded Agent Plugin took part (#2796, #7512).
+    """Whether target exclusion left no package a selected target receives (#2796, #7512).
 
     A package whose files are already current (a replay, a frozen install) installs
-    none yet takes part, so it counts: ``install --frozen`` then agrees with the
-    install that skipped the plugin.
+    none yet a selected target receives it, so it counts: ``install --frozen`` then
+    agrees with the install that skipped the plugin. A package its own ``targets:``
+    skips does not count.
     """
-    excluded = agent_plugin_target_excluded_count(result.diagnostics)
-    if not excluded or result.installed_count:
+    if not agent_plugin_target_excluded_count(result.diagnostics):
         return False
-    return len(result.package_types or {}) <= excluded
+    return not (result.installed_count or result.deploy_eligible_count)
 
 
 def finalize_install_result(

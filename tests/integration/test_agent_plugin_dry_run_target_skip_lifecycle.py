@@ -76,7 +76,11 @@ def _skill(name: str) -> str:
 
 
 def _world(
-    project: Path, target: str, selected: bool = False, deps: tuple[str, ...] = ("kit", "plain")
+    project: Path,
+    target: str,
+    selected: bool = False,
+    deps: tuple[str, ...] = ("kit", "plain"),
+    plain_targets: str | None = None,
 ) -> None:
     """The #5781 reporter's batch: one Agent Plugins kit and one ordinary package."""
     kit = project / "vendor" / "ap-kit"
@@ -104,7 +108,15 @@ def _world(
             if "kit" in deps
             else ""
         )
-        + ("    - ./vendor/plain\n" if "plain" in deps else ""),
+        + (
+            (
+                f"    - path: ./vendor/plain\n      targets: [{plain_targets}]\n"
+                if plain_targets
+                else "    - ./vendor/plain\n"
+            )
+            if "plain" in deps
+            else ""
+        ),
     )
 
 
@@ -215,13 +227,19 @@ def test_audit_agrees_with_the_install_that_skipped_a_skills_selected_plugin(
     assert audit.returncode == 0, _evidence(audit)
 
 
-def _runner(tmp_path: Path, apm_binary_path: Path, target: str, deps: tuple[str, ...]):
+def _runner(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    deps: tuple[str, ...],
+    plain_targets: str | None = None,
+):
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
     project = isolated.work_root / "repro"
     policy = _policy_file(isolated.work_root)
-    _world(project, target, deps=deps)
+    _world(project, target, deps=deps, plain_targets=plain_targets)
 
     def apm(*args: str) -> CommandResult:
         result = runner.run(_with_policy(args, policy), cwd=project, env=env)
@@ -274,3 +292,27 @@ def test_an_install_whose_only_dependency_is_a_skipped_plugin_still_fails(
     assert "Installation failed" in text, _evidence(installed)
     assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
     assert not (project / "apm.lock.yaml").exists()
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_skipped_plugin_beside_a_dependency_its_own_targets_skip_still_fails(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#2796 with a sibling: the other dependency's own ``targets:`` keeps it from every
+    selected target, so nothing deploys and install fails as when the plugin is alone;
+    ``install --frozen`` fails too (#7512 counts only packages a target receives)."""
+    other = "codex" if target == "claude" else "claude"
+    project, apm = _runner(tmp_path, apm_binary_path, target, ("kit", "plain"), other)
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+
+    installed = apm("install")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+    frozen = apm("install", "--frozen")
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
