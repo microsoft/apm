@@ -1,0 +1,18 @@
+{
+  "issue": 7410,
+  "pr": 7449,
+  "fixed_in": "Unreleased",
+  "summary": "A user-scope skill that links to a file outside its own folder was rewritten from the resolved package root against the target folder as HOME spells it. When HOME passed through a symbolic link (HOME itself, an ancestor, or macOS /var -> /private/var), the relative link took a detour through the real path, so the deployed SKILL.md and the lock's deployed_file_hashes changed with the spelling of HOME, and apm install -g --frozen failed under the other spelling. BaseIntegrator.canonical_root_copy now keeps the link projection root in the coordinates the target paths use; for a HOME with no symbolic link the bytes are unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "portability.byte_deterministic",
+    "idempotency.byte_stable"
+  ],
+  "why_missed": "every user-scope cell ran with HOME spelled one way and a resolved world path, so the resolved package root and the unresolved target always agreed; no cell compared the bytes one install writes under two spellings of the same HOME, and the link fixtures never linked outside the skill folder at user scope.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_home_reached_through_a_link_writes_the_same_bytes"
+  ],
+  "negative_control": "on main 6f0a7b47 src the home-link and ancestor-link legs fail on Linux (Cloud F, binary driver) and macOS, at the canonical-link assert (link-first) or the byte-equality assert (real-first); the macOS system-link legs fail with a link embedding /private/...; restoring the resolved projection root in BaseIntegrator.canonical_root_copy turns them red again."
+}
