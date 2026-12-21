@@ -660,7 +660,7 @@ def test_a_user_local_skill_with_apm_home_outside_home_writes_the_same_bytes(
 # The link rule before #7410: the relative path between the ends as spelled.
 _EARLIER_LINK_ROOT = (
     "import apm_cli.compilation.link_resolver as o\n"
-    "o.canonical_link_relpath = lambda source, target, user_scope: (\n"
+    "o.canonical_link_relpath = lambda source, target, *_, **__: (\n"
     "    o.portable_link_relpath(source, target)\n"
     ")\n"
 )
