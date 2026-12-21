@@ -679,6 +679,15 @@ class CompiledCoverage:
         if directory not in self._texts:
             self._texts[directory] = _read_text(directory / "AGENTS.md", self.project_root)
         compiled = self._texts[directory]
+        if compiled is not None and _agents_md_managed_section(self.project_root):
+            from .managed_section import ManagedSectionError, validate_managed_section
+
+            start, end = _managed_section_markers(self.project_root)
+            try:
+                validate_managed_section(compiled, start, end)
+            except ManagedSectionError:
+                return None
+            compiled = compiled.split(start, 1)[1].split(end, 1)[0]
         carries = (
             compiled is not None
             and _section_carries_block(compiled, apply_to, text)
