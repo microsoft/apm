@@ -40,7 +40,7 @@ from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.builder import seed_home_harnesses_once
 from tests.lifecycle.world.packages import INERT_COMMAND
 from tests.lifecycle.world.scopes import apm_home_outside_home
-from tests.lifecycle.world.services import ORG, REGISTRY_SERVER
+from tests.lifecycle.world.services import ORG, REGISTRY_SERVER, policy_documents
 
 pytestmark = [
     pytest.mark.e2e,
@@ -465,6 +465,19 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
     assert law_c.capture(roots) == mine, _said(again)
 
 
+def _user_policy_on(world) -> None:
+    """User scope runs policy-ON: a block-mode org policy through ``policy-source``."""
+    policy = world.root / "user-org-policy.yml"
+    policy.write_text(yaml.safe_dump(policy_documents()["allow"]), encoding="utf-8")
+    configured = driver.run(
+        world, ("config", "set", "policy-source", str(policy)), scope="apm-home"
+    )
+    assert configured.returncode == 0, _said(configured)
+    status = driver.run(world, ("policy", "status", "--json", "-g"), scope="apm-home")
+    assert status.returncode == 0, _said(status)
+    assert json.loads(status.stdout)["enforcement"] == "block", status.stdout
+
+
 _LINKED = "p-linked"
 _LINKED_SKILL = f".agents/skills/{_LINKED}/SKILL.md"
 
@@ -590,6 +603,7 @@ def test_a_home_reached_through_a_link_writes_the_same_bytes(lifecycle_world, fo
     if form == "home-link-apm-home-is-home":
         world = _apm_home_is_home(world)
     use_policy(world, "allow")
+    _user_policy_on(world)
     spec = _publish_linked(world)
     linked = _spelling(world, form.partition("-apm-home-")[0])
     spellings = [linked, world.home] if first == "link-first" else [world.home, linked]
@@ -625,6 +639,7 @@ def test_a_user_local_skill_with_apm_home_outside_home_writes_the_same_bytes(
     under either spelling of a linked HOME and reaches the file from both."""
     world = apm_home_outside_home(lifecycle_world)
     use_policy(world, "allow")
+    _user_policy_on(world)
     local = world.home / ".apm"
     skill = local / "skills" / "mine" / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -660,7 +675,7 @@ def test_a_user_local_skill_with_apm_home_outside_home_writes_the_same_bytes(
 # The link rule before #7410: the relative path between the ends as spelled.
 _EARLIER_LINK_ROOT = (
     "import apm_cli.compilation.link_resolver as o\n"
-    "o.canonical_link_relpath = lambda source, target, user_scope: (\n"
+    "o.canonical_link_relpath = lambda source, target, *_, **__: (\n"
     "    o.portable_link_relpath(source, target)\n"
     ")\n"
 )
@@ -680,6 +695,7 @@ def _kept_lines(result) -> list[str]:
 def _earlier_state(world, form: str) -> tuple[Path, dict[str, bytes]]:
     """A user lock and skill the link rule before #7410 wrote through HOME spelled *form*."""
     use_policy(world, "allow")
+    _user_policy_on(world)
     spec = _publish_linked(world)
     alias = _spelling(world, form)
     with _home(world, alias):
@@ -808,6 +824,7 @@ def test_a_linked_apm_home_installs_audits_and_verifies_alike(lifecycle_world) -
     dotfiles.parent.mkdir()
     shutil.move(str(world.apm_home), dotfiles)
     world.apm_home.symlink_to(dotfiles, target_is_directory=True)
+    _user_policy_on(world)
 
     installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
     assert installed.returncode == 0, _said(installed)
@@ -864,6 +881,7 @@ def test_linked_agents_and_apm_homes_install_and_audit_alike(lifecycle_world) ->
     driver.seed_world_homes(world)
     for name in (".apm", ".agents"):
         _link_away(world.home / name, world.root / "dotfiles" / name.lstrip("."))
+    _user_policy_on(world)
 
     installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
     assert installed.returncode == 0, _said(installed)
@@ -900,6 +918,7 @@ def test_a_linked_harness_root_gets_links_that_reach_their_files(lifecycle_world
 
     manifest = world.apm_home / "apm.yml"
     manifest.write_text("name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
+    _user_policy_on(world)
     installed = driver.run(world, ("install", spec), scope="user")
     assert installed.returncode == 0, _said(installed)
     skill = world.home / _CLAUDE_SKILL
@@ -1043,6 +1062,7 @@ def _dotfiles_state_by_the_earlier_rule(world) -> tuple[str, Path]:
     dotfiles.parent.mkdir()
     shutil.move(str(world.apm_home), dotfiles)
     world.apm_home.symlink_to(dotfiles, target_is_directory=True)
+    _user_policy_on(world)
     earlier = driver.run(
         world, ("install", spec, "--target", "copilot"), scope="user", preload=_EARLIER_LINK_ROOT
     )
@@ -1082,6 +1102,65 @@ def test_an_earlier_dotfiles_lock_is_kept_until_its_one_step(lifecycle_world) ->
     again = driver.run(world, ("install", "--frozen"), scope="user")
     assert again.returncode == 0, _said(again)
     assert _user_state(world) == before, _said(again)
+    _assert_links_reach(world, [world.home])
+
+
+_KEPT_STEP = re.compile(r"[Rr]un '(apm install -g --no-frozen)'")
+
+
+@pytest.mark.parametrize("relinked", ("none", "agents-to-a-copy", "agents-and-apm-moved"))
+def test_a_relinked_home_agrees_on_an_earlier_lock_and_its_step_converges(
+    lifecycle_world, relinked
+) -> None:
+    """#7410 single owner (A3 shape B, #7523): an older release installs into a plain
+    HOME; then ~/.agents is replaced by a link to a byte-identical copy, or ~/.agents and
+    ~/.apm both move into dotfiles behind links. --frozen, install and audit --ci agree
+    on the file (one owner proves the earlier link spelling): --frozen keeps it with one
+    line, audit passes, and the printed step, run as written, renders today's links even
+    though the move left no trustworthy baseline. Then --frozen, audit and a rerun change
+    nothing. A home nobody moved behaves as before: no line, no stale file."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_linked(world)
+    earlier = driver.run(
+        world, ("install", spec, "--target", "copilot"), scope="user", preload=_EARLIER_LINK_ROOT
+    )
+    assert earlier.returncode == 0, _said(earlier)
+    if relinked == "agents-to-a-copy":
+        copy = world.root / "dots-b" / "agents"
+        shutil.copytree(world.home / ".agents", copy, symlinks=True)
+        shutil.rmtree(world.home / ".agents")
+        (world.home / ".agents").symlink_to(copy, target_is_directory=True)
+    elif relinked == "agents-and-apm-moved":
+        for name in (".agents", ".apm"):
+            _link_away(world.home / name, world.root / "dotfiles" / name.lstrip("."))
+    written = _user_state(world)
+
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert frozen.returncode == 0, _said(frozen)
+    assert audited.returncode == 0, _said(audited)
+    assert _user_state(world) == written, _said(frozen)
+    kept = _kept_lines(frozen)
+    stale = "rendered by an older apm" in _said(audited)
+    if relinked == "none":
+        assert not kept and not stale, (_said(frozen), _said(audited))
+    else:
+        assert len(kept) == 1 and stale, (_said(frozen), _said(audited))
+        (step,) = _KEPT_STEP.findall(kept[0])
+        stepped = driver.run(world, tuple(step.split()[1:]), scope="user")
+        assert stepped.returncode == 0, _said(stepped)
+        settled = driver.run(world, ("install", "--frozen"), scope="user")
+        assert settled.returncode == 0, _said(settled)
+        assert not _kept_lines(settled), _said(settled)
+        clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
+        assert clean.returncode == 0, _said(clean)
+        assert "rendered by an older apm" not in _said(clean), _said(clean)
+    after = _user_state(world)
+    rerun = driver.run(world, ("install",), scope="user")
+    assert rerun.returncode == 0, _said(rerun)
+    assert _user_state(world) == after, _said(rerun)
     _assert_links_reach(world, [world.home])
 
 

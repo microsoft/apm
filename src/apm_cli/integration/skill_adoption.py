@@ -65,6 +65,12 @@ def render_skill_markdown(
     """
     if is_license_file_name(source_file.name):
         return "", 0
+    from apm_cli.core.scope import link_paths_cache
+
+    cache = link_paths_cache()
+    key = f"render:{source_file}\0{target_file}"
+    if cache is not None and key in cache:
+        return cache.pop(key)  # the frozen keep check rendered it moments ago (#7410)
     from apm_cli.utils.sealed_probe import read_package_text
 
     content = read_package_text(source_file)  # a sealed member's verified bytes (#5838)
@@ -74,15 +80,22 @@ def render_skill_markdown(
 def keeps_earlier_link_spelling(integrator, source: Path, destination: Path, member: str) -> bool:
     """Whether a frozen user-scope install keeps *member* as an earlier link spelling
     wrote it (#7410): renders it only then, and the proof writes nothing."""
+    from apm_cli.core.scope import link_paths_cache
     from apm_cli.install.retired_renders import frozen_user_scope, keeps_link_spelling
 
     if not frozen_user_scope() or getattr(integrator, "link_resolver", None) is None:
         return False
     target, origin = destination / member, source / member
-    if not origin.is_file() or origin.is_symlink() or not target.is_file():
+    try:  # an admitted member; the proof itself checks the deployed file
+        rendered, count = render_skill_markdown(integrator.resolve_links, origin, target, source)
+    except (OSError, UnicodeDecodeError):
         return False
-    rendered, count = render_skill_markdown(integrator.resolve_links, origin, target, source)
-    return bool(count) and keeps_link_spelling(target, rendered)
+    if bool(count) and keeps_link_spelling(target, rendered):
+        return True
+    cache = link_paths_cache()
+    if cache is not None:  # the copy renders this member next: hand it over, once
+        cache[f"render:{origin}\0{target}"] = (rendered, count)
+    return False
 
 
 def _expected_bytes(
@@ -155,11 +168,14 @@ def adoptable_skill_members(
     ignore: Callable[[str, list[str]], list[str]],
     resolve_links: ResolveLinks,
     trusted: Callable[[Path], str | None] | None = None,
+    earlier_spellings: bool = False,
 ) -> frozenset[Path]:
     """Return destination members when the tree equals this install's output, else empty.
 
     A member matches when its bytes equal the render or its own *trusted*
-    receipt (bytes this installation wrote there). Call before
+    receipt (bytes this installation wrote there), or, with *earlier_spellings*
+    at user scope, the render with links an earlier APM spelled through a HOME or
+    APM_HOME alias (``retired_renders.trusts_earlier_spelling``, #7410). Call before
     copying so earlier writes in the same pass cannot complete a tree that
     was not identical on disk.
     """
@@ -180,11 +196,24 @@ def adoptable_skill_members(
             receipted = trusted(target) if trusted is not None else None
             if receipted is not None and compute_file_hash(target) == receipted:
                 continue
-            if target.read_bytes() != _expected_bytes(resolve_links, member, target, source):
+            deployed = target.read_bytes()
+            rendered = _expected_bytes(resolve_links, member, target, source)
+            if deployed != rendered and not (
+                earlier_spellings and _earlier_spelling(rendered, deployed, target)
+            ):
                 return frozenset()
     except (OSError, UnicodeError):
         return frozenset()
     return frozenset(expected)
+
+
+def _earlier_spelling(rendered: bytes, deployed: bytes, target: Path) -> bool:
+    """*deployed* is *rendered* with an earlier link spelling (#7410)."""
+    from apm_cli.install.retired_renders import trusts_earlier_spelling
+
+    if target.suffix != ".md":
+        return False
+    return trusts_earlier_spelling(rendered.decode("utf-8"), deployed, target)
 
 
 def tree_equals_install_output(
@@ -211,10 +240,13 @@ def adoption_baselines(
     resolve_links: ResolveLinks,
     owned: Callable[[Path], bool],
     trusted: Callable[[Path], str | None] | None = None,
+    earlier_spellings: bool = False,
 ) -> dict[Path, str]:
     """Map adoptable members to verified on-disk hashes when every member is claimed.
 
-    Identical files without an ownership claim never gain local authority.
+    Identical files without an ownership claim never gain local authority. At user
+    scope (*earlier_spellings*) a member an earlier APM wrote with another spelling of
+    HOME or APM_HOME in its links is adopted too, so install rewrites it (#7410).
     """
     members = adoptable_skill_members(
         source,
@@ -223,6 +255,7 @@ def adoption_baselines(
         ignore=ignore,
         resolve_links=resolve_links,
         trusted=trusted,
+        earlier_spellings=earlier_spellings,
     )
     if not all(owned(path) for path in members):
         return {}
@@ -525,7 +558,11 @@ def _render_baselines(
     """Whole-tree adoption against the current render, then the locked source's."""
     session = integrator._materialization_session
     compare = partial(
-        adoption_baselines, walk_source=integrator.walk_source_tree, owned=owned, trusted=trusted
+        adoption_baselines,
+        walk_source=integrator.walk_source_tree,
+        owned=owned,
+        trusted=trusted,
+        earlier_spellings=integrator.install_user_scope(),
     )
     adopted = compare(source, destination, ignore=ignore, resolve_links=integrator.resolve_links)
     legacy = integrator.legacy_resolve_links()

@@ -58,6 +58,7 @@ from tests.fixtures.perf.count_budgets import (
     FLOOR_TABLE_PATH,
     IMPORT_MODULES,
     JOURNAL_JOURNEYS,
+    LINKING_SKILL_JOURNEYS,
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
     NATIVE_JOURNEYS,
@@ -439,7 +440,89 @@ def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     runs["install-g-50-skills-linked"], runs["uninstall-g-50-skills-linked"] = (
         _run_linked_skill_journey(work, apm)
     )
+    runs.update(_run_linking_skill_journeys(work, apm))
     return runs
+
+
+def _run_linking_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """install -g, audit --ci and install -g --frozen of 50 skills that each link to one
+    shared document outside their folder (#7410: link text costs per path, not per link);
+    then a frozen install where Claude and Copilot share one root (CLAUDE_CONFIG_DIR ==
+    COPILOT_HOME, outside HOME), whose lock keys resolve through the same memo."""
+    runs = _linking_runs(
+        work,
+        apm,
+        "world-linking",
+        (
+            ("install-g-50-linking-skills", ("install", "-g"), False),
+            ("audit-g-50-linking-skills", ("audit", "--ci"), True),
+            ("install-g-50-linking-skills-frozen", ("install", "-g", "--frozen"), False),
+        ),
+    )
+    runs.update(
+        _linking_runs(
+            work,
+            apm,
+            "world-linking-shared",
+            (
+                ("install-g-50-linking-skills-shared-root-setup", ("install", "-g"), False),
+                (
+                    "install-g-50-linking-skills-shared-root-frozen",
+                    ("install", "-g", "--frozen"),
+                    False,
+                ),
+            ),
+            shared=True,
+        )
+    )
+    return runs
+
+
+def _linking_runs(
+    work: Path, apm: list[str], name: str, steps: tuple, *, shared: bool = False
+) -> dict[str, tuple]:
+    with serve_offline((), work / name) as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        for skill in (package / ".apm" / "skills").iterdir():
+            text = (skill / "SKILL.md").read_text(encoding="utf-8")
+            (skill / "SKILL.md").write_text(
+                text + "Read [the guide](../../../docs/guide.md) first.\n", encoding="utf-8"
+            )
+        (package / "docs").mkdir()
+        (package / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+        dump_yaml(
+            {
+                "name": "skills50-user",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"] if shared else ["claude"],
+                "dependencies": {"apm": [str(package)]},
+            },
+            isolated.config_root / "apm.yml",
+        )
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        root = isolated.home / ".claude"
+        if shared:
+            root = isolated.work_root / "shared-harness"
+            env.update(CLAUDE_CONFIG_DIR=str(root), COPILOT_HOME=str(root))
+        (root / "skills").mkdir(parents=True, exist_ok=True)
+        runs: dict[str, tuple] = {}
+        for journey, args, from_config in steps:
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, *args],
+                cwd=isolated.config_root if from_config else isolated.home,
+                env=env,
+                log=work / f"{journey}.jsonl",
+            )
+            linked = [
+                path
+                for path in (root / "skills").glob("*/SKILL.md")
+                if "](../../../" in path.read_text(encoding="utf-8")
+            ]
+            done = result.returncode == 0 and len(linked) == _SKILLS
+            runs[journey] = (result, done, flatten(counts, world.traffic().as_dict()))
+        return runs
 
 
 def _uninstall_skills(
@@ -1075,9 +1158,10 @@ def test_each_install_phase_is_at_its_floor_or_names_a_faster_design(plugin_runs
     )
 
 
-@pytest.mark.parametrize("journey", SKILL_JOURNEYS)
+@pytest.mark.parametrize("journey", SKILL_JOURNEYS + LINKING_SKILL_JOURNEYS)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
-    """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
+    """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install
+    and uninstall; 50 linking skills cost per distinct path, not per link (#7410)."""
     _assert_within_budget(journey, *skill_runs[journey])
 
 

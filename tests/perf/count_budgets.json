@@ -2360,6 +2360,278 @@
         "reason": "#7128: the repeat no-op replays the verified-state record (the attested replay, no full install); measured on the tree it lands on, T2 a8fe1e7e + #7128 87d838b2: CI Lifecycle Smoke Shard 4 job 155694177580 (run 50459060123), Linux; 0.42.0 has no comparable replay (its counted third install runs the full no-op: 792 modules on the Linux release PyPI lane, run 50363613551), so no excess; re-adding the eager discovery_support import in policy/admin_source.py raises it by 30 (290 -> 320, macOS harness), past this budget",
         "pr": "#7128"
       }
+    },
+    "install-g-50-linking-skills": {
+      "fs.files_written": {
+        "budget": 349,
+        "measured": 332,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.hash_objects": {
+        "budget": 560,
+        "measured": 533,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.hashed_bytes": {
+        "budget": 230352,
+        "measured": 219382,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.lockfile_reads": {
+        "budget": 7,
+        "measured": 6,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.lstat_calls": {
+        "budget": 3879,
+        "measured": 3694,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.open_reads": {
+        "budget": 838,
+        "measured": 798,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.realpath_calls": {
+        "budget": 276,
+        "measured": 262,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.scandir_calls": {
+        "budget": 624,
+        "measured": 594,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.stat_calls": {
+        "budget": 10234,
+        "measured": 9746,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      }
+    },
+    "audit-g-50-linking-skills": {
+      "fs.files_written": {
+        "budget": 217,
+        "measured": 206,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.hash_objects": {
+        "budget": 272,
+        "measured": 259,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.hashed_bytes": {
+        "budget": 33984,
+        "measured": 32365,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.lockfile_reads": {
+        "budget": 14,
+        "measured": 13,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.lstat_calls": {
+        "budget": 6550,
+        "measured": 6238,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.open_reads": {
+        "budget": 937,
+        "measured": 892,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.realpath_calls": {
+        "budget": 596,
+        "measured": 567,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.scandir_calls": {
+        "budget": 781,
+        "measured": 743,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.stat_calls": {
+        "budget": 11594,
+        "measured": 11041,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      }
+    },
+    "install-g-50-linking-skills-frozen": {
+      "fs.files_written": {
+        "budget": 282,
+        "measured": 268,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.hash_objects": {
+        "budget": 982,
+        "measured": 935,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.hashed_bytes": {
+        "budget": 399780,
+        "measured": 380742,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.lockfile_reads": {
+        "budget": 34,
+        "measured": 32,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.lstat_calls": {
+        "budget": 9746,
+        "measured": 9281,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.open_reads": {
+        "budget": 1679,
+        "measured": 1599,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.realpath_calls": {
+        "budget": 911,
+        "measured": 867,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.scandir_calls": {
+        "budget": 956,
+        "measured": 910,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.stat_calls": {
+        "budget": 13956,
+        "measured": 13291,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd (13441 less the 3 per-skill member checks the fold dropped, 50 skills); 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      }
+    },
+    "install-g-50-linking-skills-shared-root-frozen": {
+      "fs.files_written": {
+        "budget": 439,
+        "measured": 418,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.hash_objects": {
+        "budget": 1770,
+        "measured": 1685,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.hashed_bytes": {
+        "budget": 823225,
+        "measured": 784023,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.lockfile_reads": {
+        "budget": 34,
+        "measured": 32,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.lstat_calls": {
+        "budget": 23526,
+        "measured": 23522,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627; jitter + 1: guards the retired_renders _locked_key memo, whose revert adds +450 lstat (QL 17:58)",
+        "pr": "#7449"
+      },
+      "fs.open_reads": {
+        "budget": 2466,
+        "measured": 2348,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.realpath_calls": {
+        "budget": 2772,
+        "measured": 2771,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627; exact (+1): guards the retired_renders _locked_key memo, whose revert adds +50 realpath and +450 lstat (QL 17:58)",
+        "pr": "#7449"
+      },
+      "fs.scandir_calls": {
+        "budget": 1285,
+        "measured": 1223,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.stat_calls": {
+        "budget": 24708,
+        "measured": 23531,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      }
     }
   },
   "imports": {
