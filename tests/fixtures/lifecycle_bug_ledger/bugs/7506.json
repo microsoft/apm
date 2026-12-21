@@ -1,6 +1,6 @@
 {
   "issue": 7506,
-  "pr": 0,
+  "pr": 7528,
   "fixed_in": "Unreleased",
   "summary": "In a project whose apm_modules is a symbolic link, apm install --frozen and apm audit --ci disagreed on a skill whose links leave its folder. Install renders dependency asset links from apm_modules' real location; the audit replay used the spelled project/apm_modules path. Linked before install, --frozen passed and audit reported drift; linked after install, --frozen refused and audit passed. install/audit_target_roots.replay_deployment_frame now gives the project-scope replay apm_modules' real location, as install uses it; project deployed bytes are unchanged. The AGENTS.md check of audit --ci still fails for an apm_modules linked outside the project, a compile refusal tracked as #7508.",
   "failure_modes": [

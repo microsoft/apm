@@ -1,6 +1,6 @@
 {
   "issue": 7490,
-  "pr": 0,
+  "pr": 7528,
   "fixed_in": "Unreleased",
   "summary": "With ~/.apm a dotfiles link, apm install -g printed '[!] [_local] Skipped symlinked agent source: .apm/agents' although the package ships no agents. The user scope's local package is rooted at HOME, so install/deployable_source_plan._is_safe_source_path saw the user's ~/.apm link as a link above every source it reads. A link component that is exactly the user's APM home (the documented alias, #7284) is now followed and containment is judged below it; a real link at or below ~/.apm/agents still warns once and deploys nothing.",
   "failure_modes": [
