@@ -1105,6 +1105,65 @@ def test_an_earlier_dotfiles_lock_is_kept_until_its_one_step(lifecycle_world) ->
     _assert_links_reach(world, [world.home])
 
 
+_KEPT_STEP = re.compile(r"[Rr]un '(apm install -g --no-frozen)'")
+
+
+@pytest.mark.parametrize("relinked", ("none", "agents-to-a-copy", "agents-and-apm-moved"))
+def test_a_relinked_home_agrees_on_an_earlier_lock_and_its_step_converges(
+    lifecycle_world, relinked
+) -> None:
+    """#7410 single owner (A3 shape B, #7523): an older release installs into a plain
+    HOME; then ~/.agents is replaced by a link to a byte-identical copy, or ~/.agents and
+    ~/.apm both move into dotfiles behind links. --frozen, install and audit --ci agree
+    on the file (one owner proves the earlier link spelling): --frozen keeps it with one
+    line, audit passes, and the printed step, run as written, renders today's links even
+    though the move left no trustworthy baseline. Then --frozen, audit and a rerun change
+    nothing. A home nobody moved behaves as before: no line, no stale file."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_linked(world)
+    earlier = driver.run(
+        world, ("install", spec, "--target", "copilot"), scope="user", preload=_EARLIER_LINK_ROOT
+    )
+    assert earlier.returncode == 0, _said(earlier)
+    if relinked == "agents-to-a-copy":
+        copy = world.root / "dots-b" / "agents"
+        shutil.copytree(world.home / ".agents", copy, symlinks=True)
+        shutil.rmtree(world.home / ".agents")
+        (world.home / ".agents").symlink_to(copy, target_is_directory=True)
+    elif relinked == "agents-and-apm-moved":
+        for name in (".agents", ".apm"):
+            _link_away(world.home / name, world.root / "dotfiles" / name.lstrip("."))
+    written = _user_state(world)
+
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert frozen.returncode == 0, _said(frozen)
+    assert audited.returncode == 0, _said(audited)
+    assert _user_state(world) == written, _said(frozen)
+    kept = _kept_lines(frozen)
+    stale = "rendered by an older apm" in _said(audited)
+    if relinked == "none":
+        assert not kept and not stale, (_said(frozen), _said(audited))
+    else:
+        assert len(kept) == 1 and stale, (_said(frozen), _said(audited))
+        (step,) = _KEPT_STEP.findall(kept[0])
+        stepped = driver.run(world, tuple(step.split()[1:]), scope="user")
+        assert stepped.returncode == 0, _said(stepped)
+        settled = driver.run(world, ("install", "--frozen"), scope="user")
+        assert settled.returncode == 0, _said(settled)
+        assert not _kept_lines(settled), _said(settled)
+        clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
+        assert clean.returncode == 0, _said(clean)
+        assert "rendered by an older apm" not in _said(clean), _said(clean)
+    after = _user_state(world)
+    rerun = driver.run(world, ("install",), scope="user")
+    assert rerun.returncode == 0, _said(rerun)
+    assert _user_state(world) == after, _said(rerun)
+    _assert_links_reach(world, [world.home])
+
+
 @_REFUSAL_UNDER_A_LINKED_APM_HOME_WRITES.mark()
 def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecycle_world) -> None:
     """I7 (#7473): a refused --frozen under a linked ~/.apm changes no byte under HOME or
