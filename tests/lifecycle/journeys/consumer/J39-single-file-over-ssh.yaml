@@ -1,0 +1,44 @@
+# J39 A single file under --ssh that the HTTPS file API does not serve, then the
+# printed route that installs its repository over SSH (#7435, nightly).
+# Schema: test_journeys.py. The world serves acme/release-kit over SSH as well
+# (world.ssh). A single-file dependency is downloaded over HTTPS even when SSH is
+# selected, so a file the HTTPS file API does not serve is refused, naming that
+# fetch and printing the package route. Step 2 runs that route as printed with
+# HTTPS to the repository down: it installs, so the route goes over SSH.
+schema: 1
+id: J39
+persona: consumer
+title: A single file under --ssh, then its printed SSH route
+docs: [consumer/install-packages.md]
+world:
+  project: empty
+  git: init
+  policy: deny-pkg
+  ssh: [acme/release-kit]
+  setup:
+    - "apm init -y --target claude"
+steps:
+  - n: 1
+    run: [apm install --ssh github.com/acme/release-kit/prompts/missing.prompt.md]
+    exit: 1
+    files: []
+    key_lines:
+      - "github.com's HTTPS file API did not serve this file"
+      - "ships: apm install --ssh github.com/acme/release-kit"
+    forbidden_lines: ["not accessible or doesn't exist"]
+    note: the refusal names the HTTPS file fetch and the route; nothing changes on disk
+  - n: 2
+    edit:
+      - {unreachable: acme/release-kit}
+    hint:
+      from: 1
+      advice: apm install --ssh github.com/acme/release-kit
+      outcome:
+        has: {apm.lock.yaml: ["repo_url: acme/release-kit"]}
+    run: [apm install --ssh github.com/acme/release-kit]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, apm_modules/]
+    forbidden_lines: ["[x]"]
+    note: >-
+      step 1's printed route, run as printed while HTTPS to acme/release-kit answers
+      503, installs the repository: it went over SSH

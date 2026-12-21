@@ -6526,6 +6526,50 @@ journeys:
     - O5
     - O6
     - O9
+- id: J39
+  persona: consumer
+  title: A single file under --ssh, then its printed SSH route
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/install-packages.md
+  fixtures:
+  - 'acme/release-kit served over HTTPS and SSH; a file it does not ship'
+  steps:
+  - n: 1
+    cmd: apm install --ssh github.com/acme/release-kit/prompts/missing.prompt.md
+    argv:
+    - - apm
+      - install
+      - --ssh
+      - github.com/acme/release-kit/prompts/missing.prompt.md
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O9
+  - n: 2
+    cmd: apm install --ssh github.com/acme/release-kit (step 1's printed route, run as printed)
+    argv:
+    - - apm
+      - install
+      - --ssh
+      - github.com/acme/release-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O9
 - id: J37
   persona: consumer
   title: User scope target change with MCP

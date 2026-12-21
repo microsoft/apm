@@ -32,7 +32,7 @@ INDEX = _ROOT / "tests" / "lifecycle" / "journeys" / "index.yaml"
 DOCS = _ROOT / "docs" / "src" / "content" / "docs"
 PERSONA_DIRS = ("consumer", "producer", "enterprise")
 _ID = re.compile(
-    r"^(E01|E02|E03|E04|E05|E06|E07|E08|J01|J02|J03|J04|J05|J06|J07|J08|J09|J10|J11|J12|J13|J14|J15|J26|J27|J28|J29|J30|J31|J32|J33|J34|J35|J36|J37|J38|P01|P02|P03|P04)$"
+    r"^(E01|E02|E03|E04|E05|E06|E07|E08|J01|J02|J03|J04|J05|J06|J07|J08|J09|J10|J11|J12|J13|J14|J15|J26|J27|J28|J29|J30|J31|J32|J33|J34|J35|J36|J37|J38|J39|P01|P02|P03|P04)$"
 )
 _ORACLE_ID = re.compile(r"^O([1-9]|1[0-3])$")
 _NORMALIZER_ID = re.compile(r"^N[1-7]$")

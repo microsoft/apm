@@ -19,6 +19,8 @@ Journey YAML schema (``schema: 1``)
       project: empty             # keep (default) | empty: drop the world's apm.yml
       git: init                  # none (default) | init: git init the project
       policy: allow              # org policy variant (world.scopes.use_policy)
+      ssh: [owner/repo]          # also serve these repositories over SSH (an ssh
+                                 # running git upload-pack on the served repository)
       setup: [<line>]            # command lines run before step 1; each must exit 0
       env: {K: V}                # added to the world env for the whole journey
       home_harnesses: [codex]    # harness homes this developer has (default: none);
@@ -142,6 +144,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -758,6 +761,21 @@ def _personal_copies(project: Path) -> set[str]:
     return copies
 
 
+# The ``ssh`` of a world that serves repositories over SSH (``world: {ssh: [...]}``).
+_SSH_SHIM = """import shlex, subprocess, sys
+repos = {repos!r}
+args = sys.argv[1:]
+if "-G" in args:
+    sys.exit(0)
+command = shlex.split(args[-1])
+slug = command[-1].strip("/").removesuffix(".git")
+if command[0] != "git-upload-pack" or slug not in repos:
+    sys.stderr.write("ERROR: Repository not found.\\n")
+    sys.exit(128)
+sys.exit(subprocess.run(["git", "upload-pack", repos[slug]]).returncode)
+"""
+
+
 @dataclass
 class JourneyRun:
     world: object
@@ -799,12 +817,27 @@ class JourneyRun:
             self._shell("git init -q --initial-branch=main")
         if world.get("policy"):
             use_policy(self.world, world["policy"])
+        if world.get("ssh"):
+            self._serve_over_ssh(world["ssh"])
         for line in world.get("setup") or ():
             # A failing setup line is a world fault; never let it surface later as a product step.
             cmd = self._execute(line)
             assert cmd.result.returncode == 0, (
                 f"setup {line!r} -> {cmd.result.returncode}\n{cmd.stdout}\n{cmd.stderr}"
             )
+
+    def _serve_over_ssh(self, slugs: list[str]) -> None:
+        """Serve *slugs* over SSH as well (``world: {ssh: [owner/repo]}``): an ``ssh``
+        that runs ``git upload-pack`` on each served bare repository, and git may use
+        ssh. Any other repository answers "not found", as a host does."""
+        repos = {slug: str(self.world.services.served_repository(slug)) for slug in slugs}
+        shim = Path(self.world.root) / "journey-ssh.py"
+        shim.write_text(_SSH_SHIM.format(repos=repos), encoding="utf-8")
+        self.world.env["GIT_SSH_COMMAND"] = (
+            f'"{Path(sys.executable).as_posix()}" "{shim.as_posix()}"'
+        )
+        self.world.env["GIT_SSH_VARIANT"] = "ssh"
+        self.world.env["GIT_ALLOW_PROTOCOL"] = "file:https:ssh"
 
     def replay(self, other: dict) -> None:
         """Run another journey's steps as setup: exit codes only, no oracles."""
