@@ -107,3 +107,47 @@ def test_an_absent_local_key_is_not_installed_and_changes_nothing(
     assert "local-pkg" in removed.stdout, _evidence(removed)
     deployed = home if user else root
     assert not (deployed / ".claude" / "skills" / "s0" / "SKILL.md").exists(), _evidence(removed)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_declared_local_alias_without_a_lockfile_keeps_the_mapping_message(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """Control: a ``_local/`` alias a declared dependency answers to, with no lockfile to
+    map it, keeps main's mapping guidance byte for byte and changes nothing (#7534)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    policy = isolated.work_root / "org-policy.yml"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text(_POLICY, encoding="utf-8")
+    env = isolated.subprocess_env(overrides={"APM_POLICY_SOURCE": str(policy)})
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    user = scope == "user"
+    home = isolated.home
+    root = home / ".apm" if user else isolated.work_root / "project"
+    cwd = home if user else root
+    root.mkdir(parents=True, exist_ok=True)
+    if user:
+        configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=cwd, env=env)
+        assert configured.returncode == 0, _evidence(configured)
+    (root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ../packages/local-pkg\n",
+        encoding="utf-8",
+    )
+    roots = {"home": home} if user else {"home": home, "project": root}
+    before = ArtifactSnapshotSet.capture(roots)
+
+    result = runner.run(
+        ("uninstall", *(("-g",) if user else ()), "_local/local-pkg"), cwd=cwd, env=env
+    )
+
+    assert result.returncode == 1, _evidence(result)
+    assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+    said = " ".join((result.stdout + result.stderr).split())
+    assert (
+        "_local/local-pkg could not be mapped to one declared local dependency. "
+        f"Run '{'apm install -g' if user else 'apm install'}' to regenerate apm.lock.yaml, "
+        "or use one exact path from apm.yml."
+    ) in said, _evidence(result)
+    assert "is not installed" not in said, _evidence(result)
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
