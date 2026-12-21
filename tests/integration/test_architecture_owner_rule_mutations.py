@@ -3353,6 +3353,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Cleanup rebuilds the sidecar itself and drops another owner's kept record (R179).",
     ),
     MutationCase(
+        guard_id="hooks-integrations-sidecar-writer-owner",
+        rule_id="mutation_writes.sidecar_writer_owner",
+        path="src/apm_cli/integration/hook_source_cleanup.py",
+        old="                write_merged_hook_sidecar(sidecar_path, sidecar_out)\n",
+        new="                write_hook_sidecar(sidecar_path, sidecar_out)\n",
+        intent="Cleanup rewrites a shared sidecar raw and drops Copilot's records (#7493).",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-user-hook-home-reference",
         rule_id="mutation_writes.user_hook_home_reference",
         path="src/apm_cli/integration/hook_integrator.py",

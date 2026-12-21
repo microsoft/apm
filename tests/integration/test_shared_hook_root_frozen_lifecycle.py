@@ -173,21 +173,47 @@ def test_frozen_right_after_narrowing_the_shared_folder_writes_nothing(
     _frozen_twice_writes_nothing(world, home)
 
 
+def _bundle_hook_problems(said: str) -> list[str]:
+    """The lines audit lists under its local-bundle-hooks details."""
+    _head, _found, rest = said.partition("local-bundle-hooks details:\n")
+    lines = []
+    for line in rest.splitlines():
+        if not line.startswith("    - "):
+            break
+        lines.append(line.removeprefix("    - "))
+    return lines
+
+
+class _Issue7524(AssertionError):
+    """The one known failure of the #7524 cell: audit --ci exits 1 where frozen passes."""
+
+
 @pytest.mark.xfail(
     strict=True,
+    raises=_Issue7524,
     reason="#7524: on a folder Claude and Copilot share, audit --ci re-checks the Copilot "
     "bundle's hooks as Claude's and fails local-bundle-hooks while frozen passes (as on main)",
 )
 def test_audit_ci_agrees_with_frozen_on_a_copilot_only_shared_folder(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """I3 for world T: `apm audit --ci` in the user workspace passes where frozen does."""
+    """I3 for world T: `apm audit --ci` in the user workspace passes where frozen does.
+
+    Until #7524, audit lists exactly main's two local-bundle-hooks problems; any other
+    line set fails this cell outright instead of hiding behind the known failure."""
     world, home, _shared = _shared_world(tmp_path, apm_binary_path, "copilot", False)
     world.apm("install", "-g", "--target", "copilot", str(_bundle(world, tmp_path)))
     _frozen_twice_writes_nothing(world, home)
 
     audit = world.apm("audit", "--ci", cwd=home / ".apm", expect=None)
-    assert audit.returncode == 0, audit.stdout + audit.stderr
+    said = audit.stdout + audit.stderr
+    if audit.returncode != 0:
+        assert _bundle_hook_problems(said) == [
+            f"{_NAME}: a deployed hook entry was changed outside APM",
+            "scripts: agent-shared/settings.json has no ownership record for the bundle's "
+            "deployed hooks",
+        ], said
+        raise _Issue7524(said)
 
 
 def test_a_copilot_bundle_beside_the_users_claude_settings_is_not_a_claude_edit(
