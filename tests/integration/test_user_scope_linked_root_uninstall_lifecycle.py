@@ -709,11 +709,11 @@ def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles
     assert found, output
     _package, link, files, folders, _changed, sidecar, removals, variables = found.groups()
     assert Path(link) == root, link
-    assert set(variables.split(" and ")) == {"CLAUDE_CONFIG_DIR", "COPILOT_HOME"}, variables
     named = {Path(name).relative_to(real).as_posix() for name in files.split(", ")}
     assert named <= removed, sorted(named - removed)  # never more than the real uninstall
     assert not named & set(others), sorted(named & set(others))
     assert sidecar == str(real / "apm-hooks.json"), output
+    assert set(variables.split(" and ")) == {"CLAUDE_CONFIG_DIR", "COPILOT_HOME"}, variables
     for name in named:
         (real / name).unlink()
     for name in folders.split(", ") if folders else ():
