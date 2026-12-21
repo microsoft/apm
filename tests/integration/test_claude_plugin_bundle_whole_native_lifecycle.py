@@ -264,6 +264,35 @@ def test_uninstalling_a_whole_native_bundle_retires_its_plugin_and_catalog_entry
     assert _PLUGIN not in [entry["name"] for entry in listed]
 
 
+def test_uninstalling_in_one_checkout_leaves_another_checkouts_native_plugin_intact(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I5 (#6847's two-checkouts promise): two projects under one HOME install the same
+    bundle natively, each through its own marketplace. Uninstalling it in one retires
+    only that one's plugin and declaration: the other project's tree stays byte-equal,
+    its plugin stays declared, and its next install, audit and frozen install converge."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    first, other = _Scope(world, "project", name="first"), _Scope(world, "project", name="other")
+    bundle, _key = world.pack()
+    _assert_whole_native(first, first.install(bundle))
+    _assert_whole_native(other, other.install(bundle))
+    kept = _tree(other.root)
+    declared = _ours(other.settings)
+    assert declared, _tree(other.root)
+
+    removed = first.apm("uninstall", str(bundle))
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert not (first.root / ".agents" / "plugins" / _PLUGIN).exists(), _evidence(removed)
+    assert _tree(other.root) == kept, _evidence(removed)
+    assert _ours(other.settings) == declared
+    for argv in (("install",), ("audit", "--ci"), ("install", "--frozen")):
+        settled = other.apm(*argv)
+        assert settled.returncode == 0, _evidence(settled)
+    assert _tree(other.root) == kept
+    assert (other.root / ".agents" / "plugins" / _PLUGIN / ".claude-plugin").is_dir()
+
+
 _FM_HOOKS = (
     "hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n"
     f"        - type: command\n          command: {_VARIABLE}/skills/s/run.sh\n"
