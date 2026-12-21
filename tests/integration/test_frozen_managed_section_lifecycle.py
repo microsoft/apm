@@ -4,30 +4,40 @@ PROMISE: filesystem.open_world_observation
 CELL: OP=install-frozen SCOPE=project GATE=policy NET=offline
 """
 
+import json
 import os
 import subprocess
 
 import pytest
 
+from tests.integration._policy_scope_kit import ORG, PolicyScopeWorld
+from tests.utils.local_github_https_fixture import local_github_https_fixture, openssl_executable
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
+    pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available"),
     pytest.mark.promise("P-LAW-filesystem.open_world_observation"),
 ]
 
 
 def test_frozen_clone_keeps_compiled_rule_retired(tmp_path, apm_binary_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    env = dict(
-        os.environ,
-        HOME=str(home),
-        USERPROFILE=str(home),
-        APM_HOME=str(home / ".apm"),
-        APM_E2E_TESTS="1",
-        APM_NO_CACHE="1",
+    world = PolicyScopeWorld(tmp_path, os.environ)
+    world.publish_policy(
+        {
+            "name": "contoso-policy",
+            "version": "1.0.0",
+            "enforcement": "block",
+            "dependencies": {"deny": ["contoso/blocked"]},
+        }
     )
+    with local_github_https_fixture(tmp_path / "certs", world.served_repositories()) as fixture:
+        env = fixture.child_environment(world.git_env())
+        _exercise_frozen_clone(tmp_path, apm_binary_path, env)
+
+
+def _exercise_frozen_clone(tmp_path, apm_binary_path, env):
     project = tmp_path / "project"
     clone = tmp_path / "clone"
 
@@ -36,6 +46,7 @@ def test_frozen_clone_keeps_compiled_rule_retired(tmp_path, apm_binary_path):
             args, cwd=cwd, env=env, capture_output=True, text=True, timeout=90, check=False
         )
         assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
 
     def snapshot(root):
         return {
@@ -61,6 +72,8 @@ def test_frozen_clone_keeps_compiled_rule_retired(tmp_path, apm_binary_path):
     )
 
     run(project, "git", "init", "-q")
+    remote = f"https://github.com/{ORG}/consumer.git"
+    run(project, "git", "remote", "add", "origin", remote)
     rule = ".claude/rules/style.md"
     run(project, str(apm_binary_path), "install")
     assert (project / rule).is_file()
@@ -83,6 +96,13 @@ def test_frozen_clone_keeps_compiled_rule_retired(tmp_path, apm_binary_path):
         "Compile the scoped rule",
     )
     run(project, "git", "clone", "-q", ".", str(clone))
+
+    run(clone, "git", "remote", "set-url", "origin", remote)
+    policy = run(clone, str(apm_binary_path), "policy", "status", "--json")
+    status = json.loads(policy)
+    assert status["source"] == f"org:{ORG}/.github"
+    assert status["enforcement"] == "block"
+    assert status["rule_counts"]["dependencies_deny"] == 1
 
     lock = clone / "apm.lock.yaml"
     expected = lock.read_bytes()
