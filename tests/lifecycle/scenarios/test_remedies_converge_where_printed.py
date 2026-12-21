@@ -327,96 +327,121 @@ def _set_manifest(world: World, scope: str, **updates: object) -> None:
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
-@pytest.mark.parametrize("scope", ["project", "user"])
-def test_audit_ci_names_the_install_that_locks_a_new_dependency_under_ci(
-    lifecycle_world: World, scope: str
-) -> None:
-    """A dependency declared after the last install is unlocked: under CI, audit --ci's
-    ref-consistency remedy is the scoped `apm install --no-frozen` (`-g` when audit runs
-    in APM_HOME for the user installation); every printed step run verbatim where audit
-    ran converges and the next audit --ci is clean (#7471). Red on main: it prints
-    `apm install`, which CI runs frozen and refuses."""
-    world = lifecycle_world
+def _audit_world(world: World, scope: str, *, ci: bool) -> tuple[str, str]:
+    """Policy on, CI as given; return where audit runs and the install it should name.
+
+    apm audit has no -g: the user installation is audited from APM_HOME, where every
+    remedy names its -g form; under CI an install names --no-frozen (#7471).
+    """
     use_policy(world, "allow")
-    world.env["CI"] = "1"
+    if ci:
+        world.env["CI"] = "1"
+    else:
+        world.env.pop("CI", None)
+    install = "apm install -g" if scope == "user" else "apm install"
+    return ("apm-home" if scope == "user" else "project"), (
+        f"{install} --no-frozen" if ci else install
+    )
+
+
+_SCOPES_AND_CI = (
+    pytest.mark.parametrize("ci", [True, False], ids=["ci", "no-ci"]),
+    pytest.mark.parametrize("scope", ["project", "user"]),
+)
+
+
+def _cells(test):
+    for mark in _SCOPES_AND_CI:
+        test = mark(test)
+    return test
+
+
+@_cells
+def test_audit_ci_names_the_install_that_locks_a_new_dependency(
+    lifecycle_world: World, scope: str, ci: bool
+) -> None:
+    """A dependency declared after the last install is unlocked: audit --ci's
+    ref-consistency remedy is the scoped install (`--no-frozen` under CI, `-g` audited
+    from APM_HOME); every printed step run verbatim where audit ran converges and the
+    next audit --ci is clean (#7471). Without CI the project text is main's. Red on
+    main under CI (`apm install`, which CI runs frozen) and from APM_HOME (no -g)."""
+    world = lifecycle_world
+    where, command = _audit_world(world, scope, ci=ci)
     _declare(world, scope, "p-skill:git")
     installed = driver.run(world, ["install"], scope=scope)
     assert installed.returncode == 0, _output(installed)
     _declare(world, scope, "p-skill:git", "p-exec:git")
-    # apm audit has no -g: the user installation is audited from APM_HOME.
-    where = "apm-home" if scope == "user" else "project"
 
     audited = driver.run(world, ["audit", "--ci"], scope=where)
 
     assert audited.returncode == 1, _output(audited)
-    install = "apm install -g" if scope == "user" else "apm install"
-    expected = f"run '{install} --no-frozen' to update lockfile"
-    assert expected in _output(audited), _output(audited)
+    assert f"run '{command}' to update lockfile" in _output(audited), _output(audited)
     advised = _audit_remedies(audited)
-    assert advised, _output(audited)
+    assert command in advised, advised
     for line in advised:
-        assert not line.startswith("apm install") or "--no-frozen" in line, advised
         ran = _run_verbatim(world, line, where)
         assert ran.returncode == 0, (line, _output(ran))
     clean = driver.run(world, ["audit", "--ci"], scope=where)
     assert clean.returncode == 0, _output(clean)
 
 
-def test_audit_ci_names_the_install_that_regenerates_a_skill_subset_under_ci(
-    lifecycle_world: World,
+@_cells
+def test_audit_ci_names_the_install_that_regenerates_a_skill_subset(
+    lifecycle_world: World, scope: str, ci: bool
 ) -> None:
-    """A local package's declared skills subset grows after the last install: under CI,
-    audit --ci's skill-subset remedy is `apm install --no-frozen`; run verbatim it
-    converges and the next audit --ci is clean (#7471)."""
+    """A local package's declared skills subset grows after the last install: audit
+    --ci's skill-subset remedy names the scoped install; run verbatim where audit ran it
+    converges and the next audit --ci is clean (#7471). Without CI the project text is
+    main's."""
     world = lifecycle_world
-    use_policy(world, "allow")
-    world.env["CI"] = "1"
-    _multi_skill_package(world)
-    _set_manifest(world, "project", apm=[{"path": "../multi", "skills": ["first"]}])
-    installed = driver.run(world, ["install"], scope="project")
+    where, command = _audit_world(world, scope, ci=ci)
+    package = _multi_skill_package(world)
+    _declare(world, scope)
+    _set_manifest(world, scope, apm=[{"path": str(package), "skills": ["first"]}])
+    installed = driver.run(world, ["install"], scope=scope)
     assert installed.returncode == 0, _output(installed)
-    _set_manifest(world, "project", apm=[{"path": "../multi", "skills": ["first", "second"]}])
+    _set_manifest(world, scope, apm=[{"path": str(package), "skills": ["first", "second"]}])
 
-    audited = driver.run(world, ["audit", "--ci"], scope="project")
+    audited = driver.run(world, ["audit", "--ci"], scope=where)
 
     assert audited.returncode == 1, _output(audited)
-    assert "regenerate lockfile (apm install --no-frozen)" in _output(audited), _output(audited)
+    assert f"regenerate lockfile ({command})" in _output(audited), _output(audited)
     advised = _audit_remedies(audited)
+    assert command in advised, advised
     for line in advised:
-        assert not line.startswith("apm install") or "--no-frozen" in line, advised
-        ran = _run_verbatim(world, line, "project")
+        ran = _run_verbatim(world, line, where)
         assert ran.returncode == 0, (line, _output(ran))
-    clean = driver.run(world, ["audit", "--ci"], scope="project")
+    clean = driver.run(world, ["audit", "--ci"], scope=where)
     assert clean.returncode == 0, _output(clean)
 
 
-def test_audit_ci_names_the_install_that_reconciles_an_mcp_server_under_ci(
-    lifecycle_world: World,
+@_cells
+def test_audit_ci_names_the_install_that_reconciles_an_mcp_server(
+    lifecycle_world: World, scope: str, ci: bool
 ) -> None:
-    """An MCP server declared after the last install is not in the lockfile: under CI,
-    audit --ci's config-consistency remedy names `apm install --no-frozen`; run verbatim
-    it converges and the next audit --ci is clean (#7471)."""
+    """An MCP server declared after the last install is not in the lockfile: audit
+    --ci's config-consistency remedy names the scoped install; run verbatim where audit
+    ran it converges and the next audit --ci is clean (#7471). Without CI the project
+    text is main's."""
     world = lifecycle_world
-    use_policy(world, "allow")
-    world.env["CI"] = "1"
-    _declare(world, "project", "p-skill:git")
-    installed = driver.run(world, ["install"], scope="project")
+    where, command = _audit_world(world, scope, ci=ci)
+    _declare(world, scope, "p-skill:git")
+    installed = driver.run(world, ["install"], scope=scope)
     assert installed.returncode == 0, _output(installed)
     server = {"name": "late-srv", "registry": False, "transport": "stdio", "command": "echo"}
-    _set_manifest(world, "project", mcp=[server])
+    _set_manifest(world, scope, mcp=[server])
 
-    audited = driver.run(world, ["audit", "--ci"], scope="project")
+    audited = driver.run(world, ["audit", "--ci"], scope=where)
 
     assert audited.returncode == 1, _output(audited)
-    assert "repeat 'apm install --no-frozen' with the intended selection" in _output(audited), (
-        _output(audited)
-    )
+    expected = f"repeat '{command}' with the intended selection"
+    assert expected in _output(audited), _output(audited)
     advised = _audit_remedies(audited)
+    assert command in advised, advised
     for line in advised:
-        assert not line.startswith("apm install") or "--no-frozen" in line, advised
-        ran = _run_verbatim(world, line, "project")
+        ran = _run_verbatim(world, line, where)
         assert ran.returncode == 0, (line, _output(ran))
-    clean = driver.run(world, ["audit", "--ci"], scope="project")
+    clean = driver.run(world, ["audit", "--ci"], scope=where)
     assert clean.returncode == 0, _output(clean)
 
 
