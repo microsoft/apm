@@ -1344,6 +1344,7 @@ _USERS_OWN_RUNNER = [
     "env --chdir={home}/hk ./{name}/scripts/start.sh",
     "bash -x -c 'cd ~/hk && ./{name}/scripts/start.sh'",
     "env bash -e -c 'cd ~/hk && ./{name}/scripts/start.sh'",
+    "find {home}/hk/{name}/scripts -name start.sh -execdir ./start.sh +",
 ]
 
 

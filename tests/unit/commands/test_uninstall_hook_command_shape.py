@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from apm_cli.commands.uninstall.local_bundle import _moves_or_hides
+from apm_cli.commands.uninstall.local_bundle import _moves_or_hides, _placed_runner
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
 
@@ -53,3 +53,20 @@ def test_a_command_that_may_run_any_file_is_unproven(command: str) -> None:
 @pytest.mark.parametrize("command", _PLAIN)
 def test_a_plain_command_is_read(command: str) -> None:
     assert _moves_or_hides([command]) is False
+
+
+_BY_NAME = [
+    "find {scripts} -name start.sh -execdir ./start.sh +",
+    "bwrap --chdir {scripts} ./start.sh",
+    "systemd-run --working-directory={scripts} ./start.sh",
+    "start.sh",
+]
+
+
+@pytest.mark.parametrize("command", _BY_NAME)
+def test_a_command_reaching_a_placed_file_by_its_name_runs_it(tmp_path, command: str) -> None:
+    """A word naming a placed file's basename may run it, wherever it changes to (#7372)."""
+    scripts = tmp_path / "hooks" / "nb-hooked" / "scripts"
+    runs = _placed_runner([str(scripts / "start.sh")], tmp_path)
+    assert runs([command.format(scripts=scripts)], tmp_path) is True
+    assert runs(["echo user-own"], tmp_path) is False
