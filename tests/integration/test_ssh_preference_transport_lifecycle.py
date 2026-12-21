@@ -95,6 +95,8 @@ def _ssh_shim(helper: Path, *, log: Path, origin: Path, git: str) -> None:
         "if os.environ.get('APM_TEST_SSH_HANG'):\n"
         "    time.sleep(40)\n"
         "    sys.exit(255)\n"
+        "if os.environ.get('APM_TEST_SSH_DEBUG'):\n"
+        "    sys.stderr.write('debug1: Authentications that can continue: publickey\\n')\n"
         "host_key = os.environ.get('APM_TEST_SSH_HOST_KEY')\n"
         "if host_key == 'unknown':\n"
         "    sys.stderr.write(f'No ED25519 host key is known for {target} and you have '\n"
@@ -123,6 +125,7 @@ class _Egress:
     ssh_targets: tuple[str, ...]
     git_calls: tuple[tuple[str, str], ...]
     ls_remote_args: tuple[str, ...]
+    credential_fills: int
     remote_https_execs: int
     https: tuple[tuple[str, str, int], ...]
 
@@ -265,6 +268,7 @@ class _World:
             ssh_targets=ssh,
             git_calls=tuple(calls),
             ls_remote_args=tuple(ls_remote_args),
+            credential_fills=sum(1 for line in lines if "built-in: git credential" in line),
             remote_https_execs=sum(1 for line in lines if _REMOTE_HTTPS.search(line)),
             https=tuple(
                 (o.host, o.path, o.status)
@@ -626,6 +630,9 @@ def test_private_github_repository_installs_over_ssh_from_a_cli_argument(
     assert installed.output.isascii(), installed.output
     assert scope == "user" or "enforcement=block" in installed.result.stdout, installed.output
     assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
+    if token is None:
+        # A strict SSH plan never looks up an HTTPS credential (no helper runs).
+        assert installed.credential_fills == 0, installed.output
     assert installed.git_urls("ls-remote")[0] == "git@github.com:acme/tools.git"
     assert installed.remote_https_execs == 0, installed.git_calls
     assert not [row for row in installed.https if row[0] == "api.github.com"], installed.https
@@ -776,3 +783,28 @@ def test_https_probe_timeout_without_ssh_preference_keeps_its_outcome(world: _Wo
     assert timed_out.ssh_targets == (), timed_out.output
     assert "git ls-remote over SSH failed" not in timed_out.output, timed_out.output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_ssh_update_of_a_tags_only_repository_with_ssh_debug_output(
+    tags_only_world: _World,
+) -> None:
+    """``install --ssh --update`` of a tags-only GitLab repository, with SSH debug
+    output naming ``publickey`` on stderr, is not reported as a key failure: the
+    preflight's ``--heads --exit-code`` exit 2 means it authenticated (#7454 review)."""
+    w = tags_only_world
+    project = w.project("tags-only-update", [f"gitlab.com/{_SLUG}#release"])
+    _ok(w.run(("install", "--ssh", "--policy", str(w.policy)), project, APM_TEST_SSH_DEBUG="1"))
+
+    updated = w.run(
+        ("install", "--ssh", "--update", "--policy", str(w.policy)),
+        project,
+        APM_TEST_SSH_DEBUG="1",
+    )
+
+    _ok(updated)
+    assert "SSH authentication" not in updated.output, updated.output
+    assert "ssh-add" not in updated.output, updated.output
+    assert updated.ls_remote_urls("--heads", "--exit-code") == ["git@gitlab.com:acme/tools.git"], (
+        updated.ls_remote_args
+    )
+    assert updated.remote_https_execs == 0, updated.git_calls
