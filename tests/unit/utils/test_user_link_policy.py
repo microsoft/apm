@@ -92,15 +92,6 @@ def test_a_home_harness_root_follows_only_its_deployment_destinations(
         assert first_symlink_component(home, skills / "demo" / "SKILL.md") is None
         assert first_symlink_component(home, source / "SKILL.md") == source
 
-    # A root naming HOME through a symlinked parent must not add resolved HOME
-    # itself to USER_LINK_ROOTS (only roots strictly below HOME are rebased).
-    sym_home = tmp_path / "sym-home"
-    sym_home.symlink_to(home, target_is_directory=True)
-    unrelated = home / "unrelated-link"
-    unrelated.symlink_to(tmp_path / "out", target_is_directory=True)
-    with following_user_links([sym_home]):
-        assert first_symlink_component(home, unrelated / "x") == unrelated
-
 
 def test_a_tree_removal_never_goes_through_a_user_link(home: Path) -> None:
     """Writing through a -g user link is allowed; deleting through one never is (S113)."""
@@ -1058,3 +1049,40 @@ def test_a_link_that_resolves_is_not_refused(home: Path, tmp_path: Path) -> None
     os.symlink(target, link)
 
     assert unresolved_link_refusal(link) is None
+
+
+def test_logical_home_path_handles_symlinked_home_and_root_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.utils.path_security import _home_spellings, logical_home_path
+
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    resolved_real = real_home.resolve()
+
+    # HOME set to symlink: roots strictly below real HOME rebase; HOME itself
+    # rebases only when allow_home=True; unrelated paths stay None.
+    monkeypatch.setenv("HOME", str(sym_home))
+    with following_user_links([sym_home / ".claude"]):
+        assert logical_home_path(resolved_real / ".claude" / "skills") == (
+            sym_home / ".claude" / "skills"
+        )
+        assert logical_home_path(resolved_real) is None
+        assert logical_home_path(resolved_real, allow_home=True) == sym_home
+        assert logical_home_path(tmp_path / "elsewhere") is None
+        # Unrelated link under the resolved home remains refused.
+        other = real_home / "elsewhere"
+        other.symlink_to(tmp_path, target_is_directory=True)
+        assert first_symlink_component(resolved_real, other / "file") == other
+
+    # HOME=/ from a non-root working directory never rebases against cwd.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("HOME", "/")
+    assert _home_spellings() == ("", "")
+    with following_user_links([cwd / ".claude"]):
+        assert logical_home_path(cwd / ".claude" / "skills") is None
+        assert logical_home_path(cwd, allow_home=True) is None

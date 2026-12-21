@@ -61,23 +61,73 @@ class CallRoots:
         return self._resolved[key]
 
 
+def _rebased_target(
+    candidate: Path,
+    checked: Sequence[tuple[Any, Path]],
+) -> Any | None:
+    """Retry *checked* (target, root) pairs with resolved HOME rebased to configured HOME.
+
+    Called only after every normal root check missed, so normal (non-symlinked
+    HOME) calls do zero extra HOME lookups or ``realpath`` calls.
+    """
+    from apm_cli.utils.path_security import _home_spellings, user_link_policy_active
+
+    if not checked or not user_link_policy_active():
+        return None
+    home, real_home = _home_spellings()
+    if not home or not real_home or home == real_home:
+        return None
+    prefix = real_home + os.sep
+    for target, root in checked:
+        text = os.path.abspath(root)
+        if not text.startswith(prefix):
+            continue
+        logical_root = Path(home + text[len(real_home) :])
+        if resolved_relative_within(candidate, locator_path(logical_root)) is not None:
+            return target
+    return None
+
+
+def _skills_checked(ledger: Any, targets: Sequence[Any]) -> list[tuple[Any, Path]]:
+    return [
+        (target, target.skills_deploy_path(ledger.root))
+        for target in targets
+        if target.supports("skills")
+    ]
+
+
+def _write_checked(ledger: Any, targets: Sequence[Any]) -> list[tuple[Any, Path]]:
+    checked: list[tuple[Any, Path]] = []
+    for target in targets:
+        checked.append((target, target.deploy_path(ledger.root)))
+        if target.resolved_deploy_root is None:
+            checked.extend(
+                (target, ledger.root / mapping.deploy_root)
+                for mapping in target.primitives.values()
+                if mapping.deploy_root
+            )
+    return checked
+
+
 def skills_locator(
     ledger: Any,
     path: Path,
     targets: Sequence[Any],
     roots: Callable[[Path], Path] | None = None,
     candidate: Path | None = None,
+    *,
+    _allow_rebase: bool = True,
 ) -> Any:
     """Locate *path* under a target's skills root (*candidate*: *path* resolved now)."""
     resolve_root = roots or locator_path
     if candidate is None:
         candidate = locator_path(path)
-    for target in targets:
-        if not target.supports("skills"):
-            continue
-        skills_root = resolve_root(target.skills_deploy_path(ledger.root))
-        if resolved_relative_within(candidate, skills_root) is not None:
+    checked = _skills_checked(ledger, targets)
+    for target, skills_root in checked:
+        if resolved_relative_within(candidate, resolve_root(skills_root)) is not None:
             return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
+    if _allow_rebase and (target := _rebased_target(candidate, checked)) is not None:
+        return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
     return None
 
 
@@ -92,18 +142,15 @@ def write_locator(
     resolve_root = roots or locator_path
     if candidate is None:
         candidate = locator_path(path)
-    locator = skills_locator(ledger, path, targets, roots, candidate)
+    locator = skills_locator(ledger, path, targets, roots, candidate, _allow_rebase=False)
     if locator is not None:
         return locator
-    for target in targets:
-        target_roots = [target.deploy_path(ledger.root)]
-        if target.resolved_deploy_root is None:
-            target_roots.extend(
-                ledger.root / mapping.deploy_root
-                for mapping in target.primitives.values()
-                if mapping.deploy_root
-            )
-        for root in target_roots:
-            if resolved_relative_within(candidate, resolve_root(root)) is not None:
-                return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
+    checked = _write_checked(ledger, targets)
+    for target, root in checked:
+        if resolved_relative_within(candidate, resolve_root(root)) is not None:
+            return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
+    if (
+        target := _rebased_target(candidate, [*_skills_checked(ledger, targets), *checked])
+    ) is not None:
+        return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
     return None

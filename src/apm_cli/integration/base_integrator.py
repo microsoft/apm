@@ -26,6 +26,7 @@ from apm_cli.utils.path_security import (
     ensure_path_within,
     escapes_through_user_link,
     has_symlink_component,
+    logical_home_path,
 )
 from apm_cli.utils.paths import is_within, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
@@ -1404,18 +1405,33 @@ class BaseIntegrator:
             return False
         target = project_root / rel_path
         try:
+            logical_root: Path | None = None
             if has_symlink_component(project_root, target.parent):
-                return False
+                logical_root = logical_home_path(project_root, allow_home=True)
+                if logical_root is None or has_symlink_component(
+                    logical_root, (logical_root / rel_path).parent
+                ):
+                    return False
+                project_root = logical_root
+                target = project_root / rel_path
             root = resolved_project_root or resolve_path(project_root)
             containment_target = target.parent if allow_final_symlink else target
             resolved = resolve_path(containment_target)
-            if not is_within(resolved, root) and not escapes_through_user_link(
+            if is_within(resolved, root) or escapes_through_user_link(
                 containment_target, resolved, root
             ):
-                return False
+                return True
+            if logical_root is None and (
+                (logical_root := logical_home_path(project_root, allow_home=True)) is not None
+            ):
+                rebased = logical_root / rel_path
+                rebased_target = rebased.parent if allow_final_symlink else rebased
+                return not has_symlink_component(
+                    logical_root, rebased.parent
+                ) and escapes_through_user_link(rebased_target, resolved, root)
         except (ValueError, OSError):
             return False
-        return True
+        return False
 
     @staticmethod
     def resolve_deploy_path(

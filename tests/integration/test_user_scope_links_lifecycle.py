@@ -1783,6 +1783,7 @@ def test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link(
     assert deployed_skill.read_bytes() == before_skill
     assert _home_state(real_home) == before_state
     if before_dotfiles is not None:
+        assert link.is_symlink() and os.readlink(link) == pointer
         assert _home_state(dotfiles_dir) == before_dotfiles
 
     frozen = world.apm("install", "-g", "--frozen", cwd=effective_home)
@@ -1790,6 +1791,7 @@ def test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link(
     assert deployed_skill.read_bytes() == before_skill
     assert _home_state(real_home) == before_state
     if before_dotfiles is not None:
+        assert link.is_symlink() and os.readlink(link) == pointer
         assert _home_state(dotfiles_dir) == before_dotfiles
 
     config_cwd = (
