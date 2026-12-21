@@ -223,13 +223,14 @@ write. A run whose `--target` excludes a native plugin leaves it exactly as
 deployed, keeps its previous lock entry, and says the update waits.
 To choose which harness loads a plugin, set the dependency's `targets:`. A
 `false` you write for a plugin APM declares only to Copilot, or in Claude's
-file, is kept. The plugin's MCP servers reach a harness in one of two ways.
-Claude Code and Copilot read them from the plugin itself when they load it, so
-`targets:` decides which of them get the servers; one that `targets:` excludes
-gets no separate MCP entry either. Any other active target (for example Codex,
-or Claude Code when a project-scope `skills: ["*"]` selection makes APM split
-the plugin) gets the servers in its own MCP config if its client supports their
-transport, and `targets:` does not limit that: a Claude Code plugin with
+file, is kept. The plugin's MCP servers reach a harness in one of two ways. A
+harness that loads the plugin reads the servers from the plugin itself: Claude
+Code at either scope, and Copilot at project scope. For those, the dependency's
+`targets:` decides which of them get the servers, and one it excludes gets no
+separate MCP entry either. A harness that never loads Claude-format plugins,
+such as Codex, gets the servers in its own MCP config instead, written by APM.
+The dependency's `targets:` does not limit that, but the server's own
+`targets:` and what the client supports still apply: a Claude Code plugin with
 `targets: [claude]` still gets its servers in Codex's config when `codex` is
 active. A harness the plugin is parked for gets no servers. Today, a user-scope
 install of a packed bundle with `skills: ["*"]` and both Claude Code and Copilot
