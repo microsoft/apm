@@ -30,7 +30,42 @@ class _Proxy(http.server.BaseHTTPRequestHandler):
             self.rec.append(f"{m} {self.path}")
         self.send_error(502, "recorded refusal")
 
-    def do_CONNECT(self): self._log("CONNECT")
+    ctx = None  # ssl.SSLContext when MITM is on
+
+    def do_CONNECT(self):
+        if self.ctx is None:
+            return self._log("CONNECT")
+        with self.lock:
+            self.rec.append(f"CONNECT {self.path}")
+        host = self.path.rsplit(":", 1)[0]
+        self.send_response(200, "Connection established"); self.end_headers(); self.wfile.flush()
+        try:
+            tls = self.ctx.wrap_socket(self.connection, server_side=True)
+        except Exception as e:  # client refused our CA: only host:port is known
+            with self.lock:
+                self.rec.append(f"TLS-REJECT {self.path} {type(e).__name__}")
+            self.close_connection = True; return
+        f = tls.makefile("rb")
+        try:
+            line = f.readline().decode("latin-1").strip()
+            hdrs = {}
+            while True:
+                h = f.readline().decode("latin-1")
+                if h in ("\r\n", "\n", ""): break
+                k, _, v = h.partition(":"); hdrs[k.strip().lower()] = v.strip()
+            n = int(hdrs.get("content-length", "0") or 0)
+            if n: f.read(n)
+            parts = line.split(" ")
+            with self.lock:
+                self.rec.append(f"REQ {parts[0] if parts else '?'} https://{host}{parts[1] if len(parts) > 1 else ''}")
+            tls.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        except Exception as e:
+            with self.lock:
+                self.rec.append(f"TLS-ERR {self.path} {type(e).__name__}")
+        finally:
+            try: tls.close()
+            except Exception: pass
+        self.close_connection = True
     def do_GET(self): self._log("GET")
     def do_POST(self): self._log("POST")
     def do_HEAD(self): self._log("HEAD")
@@ -79,12 +114,13 @@ POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\
 
 
 class World:
-    def __init__(self, tag):
+    def __init__(self, tag, mitm=False):
+        self.mitm = mitm
         self.root = Path(tempfile.mkdtemp(prefix=f"ver-ssh-{tag}-", dir="/opt/ver"))
         (self.root / safe_rm.MARK).write_text(safe_rm.OWNER_ID + "\n")
         self.user = os.environ.get("USER") or subprocess.check_output(["id", "-un"], text=True).strip()
         self.sshd_dir = self.root / "sshd"; self.sshd_dir.mkdir()
-        self._origin(); self._az(); self._sshd(); self._proxy()
+        self._origin(); self._az(); self._sshd(); self._ca(); self._proxy()
         (self.root / "org-policy.yml").write_text(POLICY)
         self.policy = str(self.root / "org-policy.yml")
 
@@ -101,6 +137,7 @@ class World:
         (sk / "SKILL.md").write_text("---\nname: ado-ssh-skill\ndescription: ADO SSH skill\n---\nHello.\n")
         pr = wt / ".apm" / "prompts"; pr.mkdir(parents=True)
         (pr / "hello.prompt.md").write_text("---\ndescription: hello prompt\n---\nSay hello.\n")
+        (wt / "prompts").mkdir(); (wt / "prompts" / "hello.prompt.md").write_text("---\ndescription: hello prompt\n---\nSay hello.\n")
         self._git("init", "-q", "-b", "main", cwd=wt); self._git("add", "-A", cwd=wt)
         self._git("commit", "-q", "-m", "seed", cwd=wt); self._git("tag", "v1.0.0", cwd=wt)
         self.commit = self._git("rev-parse", "HEAD", cwd=wt)
@@ -132,6 +169,26 @@ class World:
         else:
             raise RuntimeError("sshd did not start: " + (s / "sshd.log").read_text()[-500:])
 
+    MITM_HOSTS = ("api.github.com", "github.com", "raw.githubusercontent.com", "codeload.github.com",
+                  "objects.githubusercontent.com", "dev.azure.com", "acmeorg.visualstudio.com", "gitlab.com")
+
+    def _ca(self):
+        _Proxy.ctx = None
+        if not self.mitm:
+            return
+        import ssl
+        d = self.root / "ca"; d.mkdir()
+        run = lambda *a: subprocess.run(["openssl", *a], check=True, capture_output=True, cwd=d)
+        run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2",
+            "-subj", "/CN=VER test CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        san = ",".join(f"DNS:{h}" for h in self.MITM_HOSTS)
+        (d / "leaf.ext").write_text(f"subjectAltName={san}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
+        run("req", "-newkey", "rsa:2048", "-nodes", "-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=ver-mitm")
+        run("x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "leaf.pem",
+            "-days", "2", "-extfile", "leaf.ext")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(d / "leaf.pem", d / "leaf.key")
+        _Proxy.ctx = ctx; self.ca_pem = str(d / "ca.pem")
+
     def _proxy(self):
         _Proxy.rec = []
         self.proxy = _TS(("127.0.0.1", 0), _Proxy)
@@ -162,6 +219,9 @@ class World:
              "HTTPS_PROXY": purl, "https_proxy": purl, "HTTP_PROXY": purl, "http_proxy": purl, "ALL_PROXY": purl,
              "APM_TEST_LOOPBACK_PORTS": str(self.pport), "APM_PROGRESS": "never", "APM_DISABLE_UPDATE_CHECK": "1",
              "GIT_TRACE": str(c / "git_trace.log")}
+        if self.mitm:
+            for k in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"):
+                e[k] = self.ca_pem
         e.update(extra or {})
         return e
 
