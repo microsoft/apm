@@ -103,10 +103,13 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
                 version,
                 ctx.scope,
             )
-            earlier = None if body is not None else _earlier_record(dep, ctx, version)
+            # Read whether or not this run rendered a body: a run without apm.lock.yaml
+            # adopts the deployed files and renders one, keeping a user's mode as well.
+            earlier = _earlier_record(dep, ctx, version)
             if earlier is not None and set(earlier.get("modes") or ()) - set(modes):
-                # A kept mode change: an earlier full run deployed a file executable that
-                # is plain now. Keep that record, never one restoring the file plain.
+                # A kept mode change: an earlier full run copied a file executable from its
+                # source, and it is plain now. Keep that record, never one restoring the
+                # file plain (the source's mode is the one a full run gives it).
                 continue
             if body is None and earlier is not None and earlier.get("files") == files:
                 # A converged re-run prints no render body; keep the one the

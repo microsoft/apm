@@ -127,12 +127,16 @@ def test_a_mode_the_user_changed_takes_the_full_run(
         assert stat.S_IMODE((project / target).stat().st_mode) == mode
 
 
+@pytest.mark.parametrize("rewritten", [False, True], ids=["alone", "beside-a-rewrite"])
+@pytest.mark.parametrize("lockfile", ["kept", "removed"])
 def test_a_kept_mode_change_never_lowers_the_mode_a_later_install_restores(
-    apm_binary_path: Path, tmp_path: Path
+    apm_binary_path: Path, tmp_path: Path, lockfile: str, rewritten: bool
 ) -> None:
-    """The user makes the executable plain and the full run keeps it; once the package's
-    deployed files are deleted, the next install restores the script as a full run
-    copies it (executable), never as the plain mode the kept change showed."""
+    """The user makes the executable plain and the full run keeps it (with apm.lock.yaml
+    kept, or removed so the run adopts the deployed files; alone, or while it rewrites
+    another file of the package); once the package's deployed files are deleted, the next
+    install restores the script with its source's mode (executable), never the plain mode
+    the kept change showed."""
     with _installed(tmp_path, apm_binary_path, "0022") as (
         world,
         project,
@@ -140,11 +144,23 @@ def test_a_kept_mode_change_never_lowers_the_mode_a_later_install_restores(
         _,
         executable,
     ):
-        (project / executable).chmod(0o644)
-        kept = _install(apm_binary_path, project, world.env, "0022")
-        assert kept == "full run (deployed file mode)", kept
-        assert stat.S_IMODE((project / executable).stat().st_mode) == 0o644
         (owned,) = [rels for rels in deployed.values() if executable in rels]
+        (project / executable).chmod(0o644)
+        if rewritten:
+            # Another primitive of the package (outside the script's skill folder): the
+            # run rewrites it, and prints the package's render body, but keeps the folder.
+            sibling = next(rel for rel in owned if rel.endswith(".instructions.md"))
+            (project / sibling).unlink()
+        if lockfile == "removed":
+            (project / "apm.lock.yaml").unlink()
+        kept = _install(apm_binary_path, project, world.env, "0022")
+        assert kept.startswith("full run"), kept
+        assert stat.S_IMODE((project / executable).stat().st_mode) == 0o644
+        # The record a replay restores from still names the script's source mode.
+        record = json.loads(_record_naming(world.cache_dir, executable).read_text("utf-8"))
+        assert record.get("modes") == {executable: 0o755}, (kept, record.get("modes"))
+        settled = _install(apm_binary_path, project, world.env, "0022")
+        assert stat.S_IMODE((project / executable).stat().st_mode) == 0o644, settled
         for rel in owned:
             (project / rel).unlink()
 
