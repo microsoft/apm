@@ -762,7 +762,9 @@ def _pending_bundles(manifest: Path, ctx) -> list:
     )
 
 
-def _show_pending_bundles(manifest: Path, bundles: list, *, logger: CommandLogger) -> None:
+def _show_pending_bundles(
+    manifest: Path, bundles: list, *, logger: CommandLogger | None = None
+) -> None:
     from ..security.trust import approve_command
 
     user_scope = _install_command(manifest).endswith("-g")
@@ -960,14 +962,16 @@ def _grant_bundles(allow: dict, bundles: Sequence[PendingBundle]) -> None:
 
 
 def _report_bundle_grants(
-    manifest: Path, user_scope: bool, bundles: Sequence[PendingBundle]
+    manifest: Path, user_scope: bool, bundles: Sequence[PendingBundle], *, updated: bool = True
 ) -> None:
-    """The lines a saved bundle grant prints."""
+    """The lines a saved bundle grant prints; *updated*: it alone wrote the store."""
     for bundle in bundles:
         _rich_success(
             f"Approved local bundle '{bundle.slug}': {', '.join(bundle.exec_types)}",
             symbol="check",
         )
+    if not updated:
+        return
     _rich_info(
         f"Updated {_store_label(user_scope)} ({len(bundles)} approved). "
         f"Rerun '{_install_command(manifest)} <bundle>' to deploy.",
@@ -1411,8 +1415,8 @@ def _record_and_save(
             sys.exit(1)
     if successes or bundles:
         _save_store(manifest, user_scope, allow, deny)
-    if bundles:
-        _report_bundle_grants(manifest, user_scope, bundles)
+    if bundles:  # one store write, one Updated line (below when packages share it)
+        _report_bundle_grants(manifest, user_scope, bundles, updated=not successes)
     if successes:
         for key in cleared:
             _rich_info(f"Cleared deny for {key} in {_store_label(user_scope)}.", symbol="info")
@@ -1421,9 +1425,17 @@ def _record_and_save(
     if successes:
         install = _install_command(manifest)
         share = "" if user_scope or install.endswith("-g") else " Commit apm.yml to share."
+        counted = f"{len(successes)} approved"
+        rerun = ""
+        if bundles:
+            counted = (
+                f"{len(successes) + len(bundles)} approved: {len(bundles)} bundle(s), "
+                f"{len(successes)} package(s)"
+            )
+            rerun = f" Rerun '{install} <bundle>' to deploy each bundle."
         _rich_info(
-            f"Updated {_store_label(user_scope)} ({len(successes)} approved). "
-            f"{EXECUTABLES_APPROVED.with_command(install).sentence()}{share}",
+            f"Updated {_store_label(user_scope)} ({counted}). "
+            f"{EXECUTABLES_APPROVED.with_command(install).sentence()}{rerun}{share}",
             symbol="info",
         )
         if share and not had_pins and has_any_pins(allow):

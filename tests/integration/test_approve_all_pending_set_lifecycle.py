@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import json
 import os
-import pty
 import re
 import select
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -243,6 +243,8 @@ def _decline_on_pty(
     world: MarketplacePackWorld, binary: Path, cwd: Path, *args: str
 ) -> tuple[int, str]:
     """Run ``apm *args`` on a pseudo-terminal, answer N to its question; ``(rc, output)``."""
+    import pty  # POSIX only: the cell that drives it skips on Windows
+
     env = dict(world.env)
     for name in (*CI_ENV_MARKERS, "APM_NON_INTERACTIVE"):
         env.pop(name, None)
@@ -282,6 +284,7 @@ def _decline_on_pty(
     return proc.returncode, output.decode("utf-8", "replace").replace("\r", "")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="drives the question on a POSIX pty")
 def test_approve_all_asks_once_before_its_first_approval_turns_the_gate_on(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -321,3 +324,12 @@ def test_approve_all_asks_once_before_its_first_approval_turns_the_gate_on(
     assert "driftpkg (hooks)" in text, text
     assert rc == 1 and "Nothing written." in text, text
     assert tree_bytes(consumer) == before, text
+
+    # Without a terminal it writes, the warning kept: one store write, one Updated line.
+    accepted = world.apm(consumer, "approve", "--all", expect=None)
+
+    text = output(accepted)
+    assert accepted.returncode == 1, text  # the unpinnable package was not approved
+    assert text.count("This approval turns on the executable gate.") == 1, text
+    assert text.count("Updated apm.yml (") == 1, text
+    assert "Updated apm.yml (2 approved: 1 bundle(s), 1 package(s))." in text, text
