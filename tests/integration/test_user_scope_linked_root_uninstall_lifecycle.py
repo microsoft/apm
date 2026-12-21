@@ -1020,3 +1020,102 @@ def test_identical_records_name_the_uninstalled_bundles_own_entry_beside_a_users
         _drop_handlers(Path(config), named)
     left = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
     assert left == [first, user], left
+
+
+def test_a_dependency_owned_entry_is_never_named_for_a_bundles_missing_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372: zeta's merged entry is gone, and its recorded handler sits inside an entry a
+    dependency's marker owns. Refusing `uninstall -g zeta` never names that entry."""
+    world, home, _root, real = _claude_root(
+        tmp_path, apm_binary_path, ("zeta", {"SessionStart": [{"hooks": [_COMMON]}]})
+    )
+    settings = real / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    dependency = {
+        "_apm_source": "acme/dependency",
+        "hooks": [_COMMON, {"type": "command", "command": "echo dependency"}],
+    }
+    data["hooks"]["SessionStart"] = [dependency]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", "zeta", expect=1)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(said)
+    assert found, said
+    assert _REMOVE.findall(found.group(7)) == [], said
+
+
+@pytest.mark.parametrize("record", ["duplicate", "alias"])
+def test_a_users_identical_copy_of_a_bundles_entry_is_never_named(
+    tmp_path: Path, apm_binary_path: Path, record: str
+) -> None:
+    """#7372: settings.json holds zeta's entry and the user's identical copy after it, and
+    apm-hooks.json records zeta's entry twice (the same marker, or a keyed and an unkeyed
+    spelling of it). Refusing `uninstall -g zeta` names only zeta's entry; run as printed,
+    the user's copy stays byte for byte."""
+    from apm_cli.integration.hook_ownership import parse_local_bundle_hook_source
+
+    world, home, _root, real = _claude_root(
+        tmp_path, apm_binary_path, ("zeta", {"SessionStart": [{"hooks": [_COMMON]}]})
+    )
+    settings = real / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    (mine,) = data["hooks"]["SessionStart"]
+    data["hooks"]["SessionStart"] = [mine, json.loads(json.dumps(mine))]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    sidecar = real / "apm-hooks.json"
+    recorded = json.loads(sidecar.read_text(encoding="utf-8"))
+    (entry,) = recorded["SessionStart"]
+    twin = dict(entry)
+    if record == "alias":
+        slug, key = parse_local_bundle_hook_source(entry["_apm_source"])
+        twin["_apm_source"] = f"local-bundle::{slug}" + ("" if key else "::other-key")
+    recorded["SessionStart"] = [entry, twin]
+    sidecar.write_text(json.dumps(recorded), encoding="utf-8")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", "zeta", expect=1)
+
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(" ".join((refused.stdout + refused.stderr).split()))
+    assert found, refused.stdout + refused.stderr
+    edits = _REMOVE.findall(found.group(7))
+    places = [(e, int(i), int(j or 0)) for _c, p in edits for e, i, j in _HANDLER.findall(p)]
+    assert places == [("SessionStart", 1, 1)], (places, refused.stdout)
+    for config, named in edits:
+        _drop_handlers(Path(config), named)
+    left = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    assert left == [mine], left
+
+
+def test_two_links_spelling_one_root_both_name_their_config_and_variable(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372: CLAUDE_CONFIG_DIR and CODEX_HOME are two links to one folder, which becomes a
+    package. Refusing the uninstall of a bundle installed for both names both variables."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, codex]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    real = tmp_path / "elsewhere/shared-real"
+    real.mkdir(parents=True)
+    claude, codex = home / "claude-link", home / "codex-link"
+    claude.symlink_to(real)
+    codex.symlink_to(real)
+    world.env["CLAUDE_CONFIG_DIR"], world.env["CODEX_HOME"] = str(claude), str(codex)
+    bundle = _hooks_bundle(world, tmp_path, _NAME, {"SessionStart": [{"hooks": [_COMMON]}]})
+    world.apm("install", "-g", "--target", "claude,codex", str(bundle))
+    write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(said)
+    assert found, said
+    assert set(found.group(8).split(" and ")) == {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}, said

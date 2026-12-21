@@ -616,10 +616,12 @@ def _configured_root_into_package(targets: Any, slug: str, rows: Any) -> tuple |
         if found is None or found.name == "apm_modules":
             continue
         top = Path(os.path.realpath(configured))
+        identities: dict = {}  # one stat per configured root this refusal compares
         sharing = [
             other.name
             for other in targets
-            if other.name in USER_ROOT_VARIABLES and _same_configured_root(other.name, configured)
+            if other.name in USER_ROOT_VARIABLES
+            and _same_configured_root(other.name, configured, identities)
         ]
         configs = _merged_configs(sharing)
         written = any(top in Path(os.path.realpath(row)).parents for row in rows)
@@ -671,15 +673,27 @@ def _marked_for(config: Path, slug: str) -> bool:
     )
 
 
-def _same_configured_root(target: str, link: Path) -> bool:
-    """Whether *target*'s configured root is *link* (one root several harnesses share)."""
+def _same_configured_root(target: str, link: Path, identities: dict) -> bool:
+    """Whether *target*'s configured root is the directory *link* reaches, by directory
+    identity (device and inode), so two links spelling one root share it (#7372);
+    *identities* caches one stat per root."""
     from ...integration.user_root_paths import configured_user_root
     from ...utils.path_security import PathTraversalError
+    from .._helpers import _directory_identity
 
     try:
-        return configured_user_root(target) == link
+        other = configured_user_root(target)
     except PathTraversalError:
         return False
+    if other is None:
+        return False
+    if other == link:
+        return True
+    for root in (link, other):
+        if str(root) not in identities:
+            identities[str(root)] = _directory_identity(root)
+    mine = identities[str(link)]
+    return mine is not None and identities[str(other)] == mine
 
 
 def _root_link_items(
@@ -800,17 +814,15 @@ def _entry_owners(hooks: dict, recorded: dict) -> dict[tuple[str, int], tuple[st
     for event, entries in marked.items():
         if not isinstance(entries, list):
             continue
-        left = [
-            record
-            for record in recorded.get(event) or ()
-            if isinstance(record, dict) and slug_of(record.get("_apm_source"))
-        ]
+        left = _left_records(recorded.get(event), slug_of, plain)
         loose = []
         for i, entry in enumerate(entries, 1):
-            owner = slug_of(entry.get("_apm_source")) if isinstance(entry, dict) else None
-            if owner is None:
-                loose.append((i, entry))
+            marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+            if not isinstance(marker, str):
+                loose.append((i, entry))  # only an unmarked entry may hold a record's handlers
                 continue
+            # A dependency's or _local marker keeps its owner too: never this bundle's.
+            owner = slug_of(marker) or marker
             size = len(entry["hooks"]) if isinstance(entry.get("hooks"), list) else 1
             found[(event, i)] = (owner, set(range(1, size + 1)))
             # The record this entry consumed is no longer free for a mixed entry.
@@ -833,6 +845,25 @@ def _entry_owners(hooks: dict, recorded: dict) -> dict[tuple[str, int], tuple[st
     return found
 
 
+def _left_records(records: Any, slug_of: Any, plain: Any) -> list[dict]:
+    """An event's local-bundle records, one per (bundle, content) in sidecar order: the
+    canonical owner's copy limit, so a duplicate record or a keyed and an unkeyed marker of
+    one bundle (#7372) proves one entry, never a second identical one."""
+    import json
+
+    seen: set = set()
+    left = []
+    for record in records or ():
+        owner = slug_of(record.get("_apm_source")) if isinstance(record, dict) else None
+        if owner is None:
+            continue
+        key = (owner, json.dumps(plain(record), sort_keys=True))
+        if key not in seen:
+            seen.add(key)
+            left.append(record)
+    return left
+
+
 def _mixed_claim(entry: Any, records: list[dict]) -> tuple[dict, set[int]] | None:
     """The first record (sidecar order) whose handlers *entry* holds beside others, with
     their 1-based places in *entry*; ``None`` when no record fits."""
@@ -846,6 +877,8 @@ def _mixed_claim(entry: Any, records: list[dict]) -> tuple[dict, set[int]] | Non
             continue
         if {k: v for k, v in record.items() if k not in ("hooks", "_apm_source")} != shape:
             continue
+        if len(wanted) >= len(handlers):
+            continue  # an entry equal to a record is the canonical owner's to prove, or no one's
         places, free = set(), list(enumerate(handlers, 1))
         for handler in wanted:
             hit = next((j for j, h in free if h == handler), None)
