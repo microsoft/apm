@@ -223,14 +223,13 @@ def _load_lockfile(ctx: InstallContext) -> None:
 
 
 def _ensure_modules_dir(ctx: InstallContext) -> None:
-    """Create the ``apm_modules/`` directory and populate ``ctx.apm_modules_dir``."""
+    """Resolve the modules path without creating it before a package write."""
     # ------------------------------------------------------------------
     # 2. apm_modules directory
     # ------------------------------------------------------------------
     from apm_cli.core.scope import get_modules_dir
 
     apm_modules_dir = get_modules_dir(ctx.scope)
-    apm_modules_dir.mkdir(parents=True, exist_ok=True)
     ctx.apm_modules_dir = apm_modules_dir
 
 
