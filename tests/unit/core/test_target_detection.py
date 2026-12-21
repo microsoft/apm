@@ -813,4 +813,4 @@ class TestMergeRepeatedTargetOption:
             None,
             (convert("all", None, None), convert("all,agent-skills", None, None)),
         )
-        assert merged == sorted(ALL_CANONICAL_TARGETS) + ["agent-skills"]
+        assert merged == [*sorted(ALL_CANONICAL_TARGETS), "agent-skills"]
