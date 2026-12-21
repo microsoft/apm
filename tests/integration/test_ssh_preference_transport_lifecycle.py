@@ -183,6 +183,7 @@ class _World:
         (repository.worktree / "prompts").mkdir()
         (repository.worktree / _PROMPT).write_text(_PROMPT_TEXT, encoding="utf-8")
         self.commit = repos.commit(repository, message="Seed SSH preference fixture")
+        self.origin = repository.origin
         git = shutil.which("git")
         assert git is not None
         if tags_only:
@@ -803,3 +804,104 @@ def test_ssh_update_of_a_tags_only_repository_with_ssh_debug_output(
         updated.ls_remote_args
     )
     assert updated.remote_https_execs == 0, updated.git_calls
+
+
+def _rewrite(target: str) -> dict[str, str]:
+    """Git config, in the environment, that rewrites ``https://github.com/acme/`` to *target*."""
+    return {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{target}.insteadOf",
+        "GIT_CONFIG_VALUE_0": "https://github.com/acme/",
+    }
+
+
+def _mirror(w: _World) -> dict[str, str]:
+    """A local mirror: ``https://github.com/acme/tools`` reaches the fixture's bare repo."""
+    return _rewrite(w.origin.parent.resolve().as_uri() + "/")
+
+
+def _rest_rows(egress: _Egress) -> list[tuple[str, str, int]]:
+    return [row for row in egress.https if row[0] == "api.github.com"]
+
+
+def test_github_repository_behind_a_mirror_rewrite_installs_from_a_cli_argument(
+    private_world: _World,
+) -> None:
+    """``apm install acme/tools`` where only an ``insteadOf`` mirror serves the
+    repository (github.com and its REST API answer 404) validates through git
+    ls-remote via the mirror, installs, and asks the REST API nothing; the GitHub
+    token never leaves for another host (#7548)."""
+    w = private_world
+    project = w.project("mirror")
+
+    installed = w.run(
+        ("install", "--policy", str(w.policy), _SLUG),
+        project,
+        GITHUB_APM_PAT=_FOREIGN_TOKEN,
+        **_mirror(w),
+    )
+
+    _ok(installed)
+    assert _rest_rows(installed) == [], installed.https
+    assert installed.ls_remote_urls("--heads", "--exit-code"), installed.ls_remote_args
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert installed.ssh_targets == (), installed.output
+    assert [
+        row["resolved_commit"] for row in load_yaml(project / "apm.lock.yaml")["dependencies"]
+    ] == [w.commit.sha]
+    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [_SLUG]
+
+
+def test_a_repository_missing_behind_the_mirror_fails_validation(private_world: _World) -> None:
+    """A typo behind the mirror still fails at validation, honestly, with no REST call
+    and nothing written (#7548)."""
+    w = private_world
+    project = w.project("mirror-typo")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = w.run(("install", "--policy", str(w.policy), "acme/toolz"), project, **_mirror(w))
+
+    assert result.result.returncode == 1, result.output
+    assert "[x] acme/toolz" in result.output, result.output
+    assert _rest_rows(result) == [], result.https
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+@pytest.mark.parametrize(
+    ("target", "refusal"),
+    [
+        ("http://github.com/acme/", "insecure HTTP"),
+        ("https://mirror.example.com/acme/", "different network host"),
+        ("https://user:secret@github.com/acme/", "must not contain credentials"),
+    ],
+    ids=["https-downgrade", "cross-host", "credentials"],
+)
+def test_an_unsafe_mirror_rewrite_is_refused_without_a_rest_pass(
+    private_world: _World, target: str, refusal: str
+) -> None:
+    """A rewrite the URL-rewrite owner refuses stays refused: the install fails naming
+    the rewrite, and the REST answer never passes it (#7548)."""
+    w = private_world
+    project = w.project(f"unsafe-{target.split(':', 1)[0]}-{len(target)}")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = w.run(("install", "--policy", str(w.policy), _SLUG), project, **_rewrite(target))
+
+    assert result.result.returncode == 1, result.output
+    assert refusal in result.output, result.output
+    assert "secret" not in result.output, result.output
+    assert _rest_rows(result) == [], result.https
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_declared_dependency_behind_a_mirror_rewrite_installs(private_world: _World) -> None:
+    """Control, as on main: a dependency declared in apm.yml installs through the mirror."""
+    w = private_world
+    project = w.project("mirror-declared", [_SLUG])
+
+    installed = w.run(("install", "--policy", str(w.policy)), project, **_mirror(w))
+
+    _ok(installed)
+    assert [
+        row["resolved_commit"] for row in load_yaml(project / "apm.lock.yaml")["dependencies"]
+    ] == [w.commit.sha]
