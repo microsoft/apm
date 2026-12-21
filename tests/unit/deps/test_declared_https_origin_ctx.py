@@ -124,3 +124,26 @@ def test_helper_without_use_http_path_keeps_host_token():
         )
 
     assert ctx_a is not None and ctx_a.token == "tok-host"
+
+
+def test_declared_https_origin_ctx_matches_resolve_for_dep_single_fill():
+    captured_stdin: list[str] = []
+    dep = _make_dep("https://git.example.test:8443/org-a/repo-a")
+    with (
+        patch.dict("os.environ", {"GIT_TERMINAL_PROMPT": "0"}, clear=True),
+        patched_credential_run(
+            side_effect=_credential_fill_handler(captured_stdin, use_http_path=True)
+        ),
+    ):
+        resolver = AuthResolver()
+        host = MagicMock()
+        host.auth_resolver = resolver
+        delegate = DownloadDelegate(host)
+
+        clone_ctx = resolver.resolve_for_dep(dep)
+        file_ctx = delegate._declared_https_origin_ctx(dep, "org-a")
+
+    assert file_ctx is not None
+    assert file_ctx.token == clone_ctx.token == "tok-a"
+    assert file_ctx.source == clone_ctx.source
+    assert len(captured_stdin) == 1

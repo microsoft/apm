@@ -1903,8 +1903,8 @@ class DownloadDelegate:
             or anonymous_https_transport(dep_ref)
         ):
             return None
-        # Repository-scoped lookup keyed on the port, so ``credential.useHttpPath``
-        # helpers select the account for this repository (#7386).
+        # Resolve the same repository-scoped account as the clone (resolve_for_dep),
+        # keyed on the declared HTTPS port (#7386).
         return self._host.auth_resolver.resolve(
             dep_ref.host,
             owner,
