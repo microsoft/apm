@@ -2,7 +2,7 @@
   "issue": 7523,
   "pr": 7544,
   "fixed_in": "Unreleased",
-  "summary": "With ~/.agents and ~/.apm moved into a dotfiles folder after install, install -g --frozen refused the deployed skill with 'no trustworthy local deployment baseline' (receipts are keyed by the resolved path, which the move changed), while apm audit --ci passed with a stale-render warning whose own tip ('apm install -g') refused too, and on main the tip left audit reporting drift. Audit's earlier-link-spelling stale decision (install/retired_renders.mark_stale) now asks install's own trust question (trusted_receipt_baselines, the session baseline the skill preflight uses) first; without a trusted baseline it fails a deployment-baseline check carrying install's refusal word for word, with the same scoped tip. With #7449's single link rule the tip converges install, --frozen and audit --ci.",
+  "summary": "With ~/.agents and ~/.apm moved into a dotfiles folder after install, install -g --frozen refused the deployed skill with 'no trustworthy local deployment baseline' while apm audit --ci passed with a stale-render warning whose tip refused too, and on main the tip left audit reporting drift (I3 split). #7449's single owner of an earlier-spelled render (install/retired_renders.trusts_earlier_spelling), asked by --frozen's keep, install's adoption baseline and audit's stale decision, gives one verdict: --frozen keeps the file with one line, audit calls it stale, install adopts it, and the printed step converges all three. #7544 adds the binding cells for the shape written by this apm, policy on.",
   "failure_modes": [
     "outcome"
   ],
@@ -10,8 +10,10 @@
     "links.scope_policy"
   ],
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_user_scope.py::test_linked_homes_moved_after_install_refuse_alike_and_the_tip_converges"
+    "tests/lifecycle/scenarios/test_user_scope.py::test_linked_homes_moved_after_install_agree_and_the_step_converges",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_relinked_home_agrees_on_an_earlier_lock_and_its_step_converges[agents-and-apm-moved]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_regular_homes_keep_their_bytes_and_audit_clean"
   ],
   "why_missed": "Linked-home cells installed into an already-linked layout (fresh receipts under the new spelling) or kept a lock an earlier link rule wrote with intact receipts; no cell moved ~/.agents and ~/.apm after an install and compared the frozen and audit verdicts before the tip (I3).",
-  "negative_control": "On #7449 509b5259 the cell fails at the pre-tip audit (rc 0 with a stale-render warning while --frozen refuses); on main 6f0a7b47 it fails because audit names drift instead of the refusal. Within the cell, a replay given its own (earlier) link rule (_EARLIER_LINK_ROOT + _LINK_PROOF_OFF) reports the converged state as drift, and an edited deployed SKILL.md is still reported."
+  "negative_control": "On main 6f0a7b47 the cell fails at the pre-tip --frozen (rc 1, no trustworthy baseline) while audit passes; on #7449 351f064f (before the single owner) --frozen keeps the file while audit's parallel receipt check refused it (rc 1), and the printed step did not converge. Within the cell, a replay given its own (earlier) link rule (_EARLIER_LINK_ROOT + _LINK_PROOF_OFF) reports the converged state as drift, and an edited deployed SKILL.md is still reported."
 }

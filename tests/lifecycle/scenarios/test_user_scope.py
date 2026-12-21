@@ -912,43 +912,37 @@ def _homes_linked_after_install(world, *, link: bool = True) -> None:
         _link_away(world.home / name, world.root / "dotfiles" / name.lstrip("."))
 
 
-_BASELINE_REFUSAL = re.compile(
-    rf"(Skipped {re.escape(_LINKED_SKILL)}: no trustworthy local deployment baseline\. "
-    r".*?keeps edited files elsewhere\.)"
-)
-_SKILL_ASIDE = re.compile(
-    r"move (\S+/) aside \(or delete it if it holds no edits\), then run '([^']+)'"
-)
-
-
-def test_linked_homes_moved_after_install_refuse_alike_and_the_tip_converges(
+def test_linked_homes_moved_after_install_agree_and_the_step_converges(
     lifecycle_world,
 ) -> None:
-    """#7523 (I3): ~/.agents and ~/.apm moved into dotfiles after install. install -g
-    --frozen and apm audit --ci refuse with the same cause and tip; the tip run as
-    printed converges install, --frozen and audit, and a repeat changes no byte."""
+    """#7523 (I3): ~/.agents and ~/.apm moved into dotfiles after this apm installed.
+    install -g --frozen keeps the skill with one line and apm audit --ci calls it stale:
+    the same verdict from the one earlier-spelling owner. The printed step, run as
+    written, converges install, --frozen and audit, and a repeat changes no byte."""
     world = lifecycle_world
     _homes_linked_after_install(world)
+    written = _user_state(world)
 
     frozen = driver.run(world, ("install", "--frozen"), scope="user")
-    assert frozen.returncode == 1, _said(frozen)
-    refusal = _BASELINE_REFUSAL.search(_said(frozen))
-    assert refusal is not None, _said(frozen)
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
-    # main: audit exits 0 with a stale-render warning whose own tip install refuses.
-    assert audited.returncode == 1, _said(audited)
-    assert refusal.group(1) in _said(audited), _said(audited)
-
-    aside, command = _SKILL_ASIDE.search(refusal.group(1)).groups()
-    assert command == "apm install -g", refusal.group(1)
-    shutil.move(aside, world.root / "aside")
-    tip = driver.run(world, ("install",), scope="user")
-    assert tip.returncode == 0, _said(tip)
-    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    # main: --frozen refuses ("no trustworthy local deployment baseline") while audit
+    # passes with a stale warning; after its tip, audit reports drift.
     assert frozen.returncode == 0, _said(frozen)
-    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
-    # main: drift on the skill, rendered through the resolved ~/.apm.
     assert audited.returncode == 0, _said(audited)
+    assert _user_state(world) == written, _said(frozen)
+    kept = _kept_lines(frozen)
+    assert len(kept) == 1 and "rendered by an older apm" in _said(audited), (
+        _said(frozen),
+        _said(audited),
+    )
+    (step,) = _KEPT_STEP.findall(kept[0])
+    stepped = driver.run(world, tuple(step.split()[1:]), scope="user")
+    assert stepped.returncode == 0, _said(stepped)
+    settled = driver.run(world, ("install", "--frozen"), scope="user")
+    assert settled.returncode == 0 and not _kept_lines(settled), _said(settled)
+    clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert clean.returncode == 0, _said(clean)
+    assert "rendered by an older apm" not in _said(clean), _said(clean)
     before = _user_state(world)
     again = driver.run(world, ("install", "--frozen"), scope="user")
     assert again.returncode == 0, _said(again)

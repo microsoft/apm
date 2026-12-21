@@ -38,10 +38,6 @@ if TYPE_CHECKING:
 
 STALE_KIND = "stale"
 STALE_CHECK = "stale-render"
-# A file install would refuse for lack of a trustworthy baseline: audit names it the
-# same way, with the same tip, never as stale (#7523, I3).
-UNTRUSTED_KIND = "untrusted-baseline"
-BASELINE_CHECK = "deployment-baseline"
 
 
 @dataclass(frozen=True)
@@ -574,7 +570,6 @@ def mark_stale(
         for target in targets
         if target.managed_deploy_root is not None
     }
-    targets = list(targets)
     locked: dict[str, list[str]] | None = None
     marked: list[DriftFinding] = []
     for finding in findings:
@@ -588,53 +583,12 @@ def mark_stale(
         if (inputs is not None or spelled) and locked is None:
             # Once per audit, only when a capture or a user-scope Markdown file applies.
             locked = _locked_hashes(lock, deployment_root, external.values())
-        if inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2]):
+        if (inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2])) or (
+            spelled and _replay_proves_link_spelling(claim, locked.get(claim[1], []))
+        ):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
-        elif spelled and _replay_proves_link_spelling(claim, locked.get(claim[1], [])):
-            refusal = _untrusted_skill_refusal(
-                finding.path, claim[2], deployment_root, lock, targets
-            )
-            finding = replace(
-                finding,
-                kind=STALE_KIND if refusal is None else UNTRUSTED_KIND,
-                inline_diff=refusal or "",
-            )
         marked.append(finding)
     return marked
-
-
-def _untrusted_skill_refusal(
-    entry: str, live: Path, deployment_root: Path, lock: LockFile, targets: list[TargetProfile]
-) -> str | None:
-    """Install's own refusal for a deployed skill file no trusted receipt vouches for.
-
-    A frozen user-scope install keeps an earlier link spelling only after its skill
-    preflight trusts the file (its session baseline, a trusted receipt); without
-    that, it refuses with :func:`untrusted_baseline_message`. Audit asks the same
-    question and names the same cause and tip (#7523). ``None`` when trusted or not
-    a skill member.
-    """
-    from apm_cli.core.deployment_ledger import trusted_receipt_baselines
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.integration.base_integrator import recovery_directory, untrusted_baseline_message
-    from apm_cli.utils.realpath import resolve_path
-
-    physical = resolve_path(live)
-    for target in targets:
-        if not target.supports("skills"):
-            continue
-        skills_root = resolve_path(target.skills_deploy_path(deployment_root))
-        try:
-            parts = physical.relative_to(skills_root).parts
-        except ValueError:
-            continue
-        if len(parts) < 2:
-            continue
-        if trusted_receipt_baselines(deployment_root, InstallScope.USER, lock, [live], targets):
-            return None
-        directory = recovery_directory(entry, skills_root / parts[0], user_scope=True)
-        return untrusted_baseline_message(entry, directory, user_scope=True)
-    return None
 
 
 def _replay_proves_link_spelling(claim: tuple[Path, str, Path], expected: list[str]) -> bool:
@@ -660,34 +614,15 @@ def _refresh(user_scope: bool = False) -> Any:
 
 
 def split_stale(findings: Iterable[DriftFinding]) -> tuple[list[DriftFinding], list[str]]:
-    """Drift findings without stale or untrusted ones, and the path of each stale file.
-
-    An untrusted file is reported by :func:`baseline_check` with install's refusal.
-    """
+    """Drift findings without stale ones, and the path of each stale file."""
     drift: list[DriftFinding] = []
     stale: list[str] = []
     for finding in findings:
         if finding.kind == STALE_KIND:
             stale.append(finding.path)
-        elif finding.kind != UNTRUSTED_KIND:
+        else:
             drift.append(finding)
     return drift, stale
-
-
-def baseline_check(findings: Iterable[DriftFinding]) -> Any:
-    """The failing ``deployment-baseline`` check: install's refusal for each file it
-    would not replace, word for word, or ``None`` when there are none (#7523)."""
-    refusals = [f.inline_diff for f in findings if f.kind == UNTRUSTED_KIND]
-    if not refusals:
-        return None
-    from apm_cli.policy.models import CheckResult
-
-    return CheckResult(
-        name=BASELINE_CHECK,
-        passed=False,
-        message=f"{len(refusals)} file(s) without a trustworthy local deployment baseline",
-        details=refusals,
-    )
 
 
 def stale_line(path: str, user_scope: bool = False) -> str:
@@ -702,8 +637,6 @@ def add_checks(ci_result: Any, drift_check: Any, findings: list, user_scope: boo
     """
     drift, stale = split_stale(findings)
     ci_result.checks.append(drift_check)
-    if (refused := baseline_check(findings)) is not None:
-        ci_result.checks.append(refused)  # install refuses these files: so does audit (I3)
     if (stale_render := stale_check(stale, user_scope)) is not None:
         ci_result.checks.append(stale_render)  # warned, never failing (#6382)
     return drift
@@ -716,13 +649,8 @@ def warn_stale_files(findings: list, user_scope: bool = False) -> list:
     from apm_cli.utils.console import STATUS_SYMBOLS
 
     drift, stale = split_stale(findings)
-    lines = [
-        f"{STATUS_SYMBOLS['error']} {finding.inline_diff}"
-        for finding in findings
-        if finding.kind == UNTRUSTED_KIND
-    ] + [f"{STATUS_SYMBOLS['warning']} {stale_line(path, user_scope)}" for path in stale]
-    for line in lines:
-        click.echo(line, err=True)
+    for path in stale:
+        click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path, user_scope)}", err=True)
     return drift
 
 
