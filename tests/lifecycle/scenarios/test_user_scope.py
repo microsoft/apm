@@ -1354,6 +1354,7 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) 
     A real link at ~/.apm/agents still warns once, truthfully, and deploys nothing."""
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     spec = _publish_linked(world)
     dotfiles = world.root / "dotfiles" / "apm"
     dotfiles.parent.mkdir()
@@ -1420,6 +1421,14 @@ def _external_harness_root(world, root: str) -> Path:
     return real / "skills" / _LINKED / "SKILL.md"
 
 
+def _with_harness(world, skill: Path) -> dict[str, Path]:
+    """Law C's world roots plus the real harness folder behind the link (or the
+    CLAUDE_CONFIG_DIR folder): a snapshot of HOME does not follow a linked root."""
+    roots = law_c.world_roots(world)
+    roots["harness"] = skill.parents[2]
+    return roots
+
+
 _EXTERNAL_ROOTS = ("claude-linked", "claude-linked-in-home", "claude-config-dir", "agents-linked")
 
 
@@ -1431,12 +1440,13 @@ def test_audit_agrees_with_an_install_through_a_linked_harness_root(lifecycle_wo
     nothing; a real edit to that skill is still reported."""
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     spec = _publish_linked(world)
     skill = _external_harness_root(world, root)
     installed = driver.run(world, ("install", spec), scope="user")
     assert installed.returncode == 0, _said(installed)
     assert skill.is_file(), _said(installed)
-    roots = law_c.world_roots(world)
+    roots = _with_harness(world, skill)
     before = law_c.capture(roots)
 
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
@@ -1459,11 +1469,13 @@ def test_an_earlier_lock_in_an_external_harness_root_converges(lifecycle_world, 
     no-op."""
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     spec = _publish_linked(world)
-    _external_harness_root(world, root)
+    skill = _external_harness_root(world, root)
     earlier = driver.run(world, ("install", spec), scope="user", preload=_EARLIER_LINK_ROOT)
     assert earlier.returncode == 0, _said(earlier)
-    roots = law_c.world_roots(world)
+    assert skill.is_file(), _said(earlier)
+    roots = _with_harness(world, skill)
     before = law_c.capture(roots)
 
     frozen = driver.run(world, ("install", "--frozen"), scope="user")
