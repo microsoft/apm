@@ -10,8 +10,9 @@ Other files a bundle deployed share one lockfile owner and are kept.
 A refusal at a package root keeps every file the bundle placed there while any
 hook there may run one and no record proves whose it is (#7372). A hook that
 reaches a bundle script only through the user's own wrapper (a script or binary
-whose command names no path into the bundle) is not detected, so review the
-printed delete list.
+whose command names no path into the bundle), an encoded PowerShell command
+(``pwsh -EncodedCommand``) or a Python module (``python3 -m``) is not detected,
+so review the printed delete list.
 """
 
 from __future__ import annotations
@@ -761,9 +762,11 @@ def _root_link_items(
     # canonical owner's S4 candidate): it is unproven too, so it and its files stay.
     runs_placed = _placed_runner(created, root)
     held: list[Path] = []
+    retained: list[str] = []
     for name in configs:
         doubtful: list[str] = []
-        if handlers := _apm_hook_handlers(root / name, sidecar, slug, doubtful, runs_placed)[1]:
+        named = _apm_hook_handlers(root / name, sidecar, slug, doubtful, runs_placed, retained)
+        if handlers := named[1]:
             merged.append((str(root / name), handlers))
         unproven += [f"{root / name} {place}" for place in doubtful]
         # Held: APM recorded writing it (its receipt), or it holds the bundle's entries.
@@ -776,6 +779,16 @@ def _root_link_items(
         Path(path) for path in created + changed if path.endswith(".json")
     ]
     unproven += _unmatched_records(hook_docs, sidecar, slug)
+    # Every hook the steps keep, in a merged config or a hook file of its own under hooks/
+    # (a user's, another bundle's, or the bundle's edited one), keeps the files it runs.
+    if runs_placed(retained, root, by_name=False):
+        unproven.append(f"a hook kept in {root} that runs a file local bundle '{slug}' placed")
+    for doc in sorted((root / "hooks").glob("*.json")) if (root / "hooks").is_dir() else ():
+        if str(Path(os.path.realpath(doc))) in created:
+            continue
+        hooks = (_read_hook(doc) or {}).get("hooks")
+        if runs_placed(list(_commands(hooks)), doc.parent, by_name=False):
+            unproven.append(f"{doc} (it runs a file local bundle '{slug}' placed)")
     for config in held:
         unproven += _unmatched_records([config], sidecar, slug, where=config)
     # Fail closed (#7372): while any entry here is unproven, every file the bundle placed
@@ -808,7 +821,8 @@ def _unmatched_records(
     for doc in docs:
         hooks = (_read_hook(doc) or {}).get("hooks")
         for event, entries in hooks.items() if isinstance(hooks, dict) else ():
-            disk.setdefault(event, []).extend(e for e in entries or () if isinstance(e, dict))
+            if isinstance(entries, list):  # a malformed event is skipped, never walked
+                disk.setdefault(event, []).extend(e for e in entries if isinstance(e, dict))
     data = _read_hook(sidecar, sidecar=True) or {}
     missing = []
     for event, records in data.items() if isinstance(data, dict) else ():
@@ -873,46 +887,55 @@ def _placed_runner(placed: list[str], root: Path):
     (or ``--opt=`` value) whose last path component is a placed file's name, as
     ``find -execdir`` or a ``--chdir`` runner reaches it, or that resolves to a folder
     holding one at or below *root*, as ``run-parts`` or ``make -C`` reaches it; a word
-    without a ``/`` is read from the config folder and from *root* too (#7372)."""
+    without a separator is read from the config folder and from *root* too (#7372).
+    Every comparison is caseless (a case-insensitive volume runs ``START.SH`` as
+    ``start.sh``), and on Windows a backslash or a drive anchor makes a word a path."""
+    import re
     import shlex
 
-    real = {os.path.realpath(path) for path in placed}
+    def key(path: str) -> str:
+        return os.path.normcase(os.path.realpath(path)).casefold()
+
+    real = [os.path.realpath(path) for path in placed]
     top = os.path.realpath(root)
     # Each folder at or below the root that holds a placed file, computed once.
-    folders = {
-        str(parent)
+    reached = {key(path) for path in real} | {
+        key(str(parent))
         for path in real
         for parent in Path(path).parents
         if str(parent) == top or str(parent).startswith(top + os.sep)
     }
-    reached = real | folders
-    tails = [Path(path).relative_to(root).as_posix() for path in placed]
-    names = {Path(path).name for path in placed}
+    tails = [Path(path).relative_to(root).as_posix().casefold() for path in placed]
+    names = {Path(path).name.casefold() for path in placed}
     home = str(Path.home())
+    windows = os.name == "nt"
 
     def words(command: str) -> list[str]:
         try:
-            return shlex.split(command)
+            split = shlex.split(command, posix=not windows)
         except ValueError:
-            return command.split()
+            split = command.split()
+        return [word.strip("\"'") for word in split]
 
-    def runs(commands: list[str], folder: Path) -> bool:
+    def is_path(word: str) -> bool:
+        return "/" in word or (windows and ("\\" in word or bool(re.match(r"[A-Za-z]:", word))))
+
+    def runs(commands: list[str], folder: Path, *, by_name: bool = True) -> bool:
+        """With *by_name* off, a bare file name is not enough: another bundle's hook
+        running its own ``start.sh`` never keeps this bundle's."""
         for command in commands:
-            if any(tail in command for tail in tails):
+            text = command.replace("\\", "/").casefold()
+            if any(tail in text for tail in tails):
                 return True
             for word in words(command):
-                if any(
-                    part.rstrip("/").rsplit("/", 1)[-1] in names
-                    for part in (word, word.split("=", 1)[-1])
-                ):
-                    return True
                 for part in (word, word.split("=", 1)[-1]):
+                    base_name = part.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                    if by_name and base_name.casefold() in names:
+                        return True
                     spelled = part.replace("${HOME}", home).replace("$HOME", home)
                     spelled = home + spelled[1:] if spelled.startswith("~/") else spelled
-                    bases = (folder,) if "/" in spelled else (folder, Path(top))
-                    if spelled and any(
-                        os.path.realpath(base / spelled) in reached for base in bases
-                    ):
+                    bases = (folder,) if is_path(spelled) else (folder, Path(top))
+                    if spelled and any(key(str(base / spelled)) in reached for base in bases):
                         return True
         return False
 
@@ -946,6 +969,7 @@ def _apm_hook_handlers(
     slug: str,
     unproven: list[str] | None = None,
     runs_placed: Any = None,
+    retained: list[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """``(every handler in *config* is APM's and it holds nothing else, APM's handlers)``;
     *unproven* receives each entry that may be *slug*'s but whose owner no record proves
@@ -988,6 +1012,8 @@ def _apm_hook_handlers(
             for j, handler in enumerate(entry["hooks"] if nested else [entry], 1):
                 if owner != slug or j not in places:
                     theirs = True
+                    if retained is not None:  # a handler the steps keep, whoever owns it
+                        retained.extend(_commands(handler))
                     continue
                 place = f"{event} entry {i}" + (f" handler {j}" if nested else "")
                 commands = list(_commands(handler))
@@ -1063,18 +1089,13 @@ def _entry_owners(
                 if maybe:
                     found[(event, i)] = (maybe, set())
                 continue
-            n, places = candidates[0]
-            unique = (
-                len(candidates) == 1
-                and sum(any(m == n for m, _p in other) for other in fits.values()) == 1
+            # A record's handlers beside others prove no owner (#7372): a user's handler
+            # added to the bundle's entry and a package's own entry holding the same handler
+            # are the same bytes, so the entry is kept and none of its handlers is named.
+            found[(event, i)] = (
+                frozenset(slug_of(left[m].get("_apm_source")) for m, _p in candidates),
+                set(),
             )
-            if unique:
-                found[(event, i)] = (slug_of(left[n].get("_apm_source")), places)
-            else:  # the bundles that may own it: none is named, the entry is kept
-                found[(event, i)] = (
-                    frozenset(slug_of(left[m].get("_apm_source")) for m, _p in candidates),
-                    set(),
-                )
     return found
 
 
