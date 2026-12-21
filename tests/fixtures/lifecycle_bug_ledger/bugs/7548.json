@@ -2,7 +2,7 @@
   "issue": 7548,
   "pr": 7613,
   "fixed_in": "Unreleased",
-  "summary": "apm install <owner>/<repo> asked only the GitHub REST API whether a github.com repository exists, so one reachable only through a git insteadOf mirror was refused at validation while the declared form installed. A github.com dependency whose URL a configured rewrite matches is now validated with git ls-remote through the same vetted rewrite the download uses; an unsafe rewrite stays refused and the REST answer never passes it.",
+  "summary": "apm install <owner>/<repo> let the GitHub REST API alone decide whether a github.com repository exists, so one reachable only through a git insteadOf mirror was refused at validation while the declared form installed. REST still asks first; when it does not see the repository (401/403/404) and a vetted rewrite matches, existence is checked with git ls-remote through that rewrite. TLS, throttle and network answers keep their handling, and an unsafe rewrite stays refused.",
   "failure_modes": [
     "outcome"
   ],

@@ -1043,25 +1043,29 @@ def _rest_rows(egress: _Egress) -> list[tuple[str, str, int]]:
     return [row for row in egress.https if row[0] == "api.github.com"]
 
 
+@pytest.mark.parametrize("token", [None, _FOREIGN_TOKEN], ids=["no-token", "token-without-access"])
 def test_github_repository_behind_a_mirror_rewrite_installs_from_a_cli_argument(
-    private_world: _World,
+    private_world: _World, token: str | None
 ) -> None:
     """``apm install acme/tools`` where only an ``insteadOf`` mirror serves the
-    repository (github.com and its REST API answer 404) validates through git
-    ls-remote via the mirror, installs, and asks the REST API nothing; the GitHub
-    token never leaves for another host (#7548)."""
+    repository: the REST API asks first and answers 404, which does not decide;
+    existence is then checked with git ls-remote through the vetted rewrite and the
+    install converges. The only HTTPS requests are those REST rows to api.github.com:
+    nothing else, and no credential, reaches any other host (#7548, QL 00:16)."""
     w = private_world
-    project = w.project("mirror")
+    project = w.project(f"mirror-{'token' if token else 'anonymous'}")
+    extra = {"GITHUB_APM_PAT": token} if token else {}
 
-    installed = w.run(
-        ("install", "--policy", str(w.policy), _SLUG),
-        project,
-        GITHUB_APM_PAT=_FOREIGN_TOKEN,
-        **_mirror(w),
-    )
+    installed = w.run(("install", "--policy", str(w.policy), _SLUG), project, **extra, **_mirror(w))
 
+    assert installed.result.returncode == 0, installed.output
     _ok(installed)
-    assert _rest_rows(installed) == [], installed.https
+    rest = _rest_rows(installed)
+    # Anonymous first; a token without access is tried once more (main's order).
+    assert len(rest) == (1 if token is None else 2), installed.https
+    assert all(path == f"/repos/{_SLUG}" and status == 404 for _, path, status in rest), rest
+    assert [row for row in installed.https if row[0] != "api.github.com"] == [], installed.https
+    assert _FOREIGN_TOKEN not in installed.output, installed.output
     assert installed.ls_remote_urls("--heads", "--exit-code"), installed.ls_remote_args
     assert installed.remote_https_execs == 0, installed.git_calls
     assert installed.ssh_targets == (), installed.output
@@ -1072,8 +1076,8 @@ def test_github_repository_behind_a_mirror_rewrite_installs_from_a_cli_argument(
 
 
 def test_a_repository_missing_behind_the_mirror_fails_validation(private_world: _World) -> None:
-    """A typo behind the mirror still fails at validation, honestly, with no REST call
-    and nothing written (#7548)."""
+    """A typo behind the mirror still fails at validation, honestly: one REST 404, then
+    git ls-remote through the mirror finds nothing; nothing is written (#7548)."""
     w = private_world
     project = w.project("mirror-typo")
     before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
@@ -1082,7 +1086,7 @@ def test_a_repository_missing_behind_the_mirror_fails_validation(private_world: 
 
     assert result.result.returncode == 1, result.output
     assert "[x] acme/toolz" in result.output, result.output
-    assert _rest_rows(result) == [], result.https
+    assert [status for _, _, status in _rest_rows(result)] == [404], result.https
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
 
@@ -1099,7 +1103,7 @@ def test_an_unsafe_mirror_rewrite_is_refused_without_a_rest_pass(
     private_world: _World, target: str, refusal: str
 ) -> None:
     """A rewrite the URL-rewrite owner refuses stays refused: the install fails naming
-    the rewrite, and the REST answer never passes it (#7548)."""
+    the rewrite after the REST 404, and that answer never passes it (#7548)."""
     w = private_world
     project = w.project(f"unsafe-{target.split(':', 1)[0]}-{len(target)}")
     before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
@@ -1109,7 +1113,7 @@ def test_an_unsafe_mirror_rewrite_is_refused_without_a_rest_pass(
     assert result.result.returncode == 1, result.output
     assert refusal in result.output, result.output
     assert "secret" not in result.output, result.output
-    assert _rest_rows(result) == [], result.https
+    assert [status for _, _, status in _rest_rows(result)] == [404], result.https
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
 

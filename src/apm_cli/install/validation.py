@@ -691,6 +691,11 @@ def _validate_github_package(
             exc, host_info.display_name, verbose_log
         ):
             return True
+        if getattr(exc, "status_code", None) in (401, 403, 404) and _github_url_is_rewritten(
+            dep_ref
+        ):
+            # Not visible to the REST API, but a vetted rewrite serves it: git decides (#7548).
+            return _validate_ado_git_package(dep_ref, auth_resolver, verbose_log, package, logger)
         if verbose_log:
             try:
                 ctx = auth_resolver.build_error_context(
@@ -850,10 +855,11 @@ def _github_repository_over_ssh(dep_ref, protocol_pref=None) -> bool:
 def _github_url_is_rewritten(dep_ref) -> bool:
     """A github.com repository a configured Git URL rewrite (``insteadOf``) serves (#7548).
 
-    The REST API answers for github.com, not for the mirror Git reaches, so the
-    repository is validated with ``git ls-remote`` through the same vetted rewrite
-    the download uses. An unsafe rewrite raises ``GitUrlRewriteError`` here and the
-    install refuses it; it never falls back to the REST answer.
+    The REST API answers for github.com, not for the mirror Git reaches: when it
+    does not see the repository (401/403/404), existence is checked with ``git
+    ls-remote`` through the same vetted rewrite the download uses. An unsafe
+    rewrite raises ``GitUrlRewriteError`` here and the install refuses it; the
+    REST answer never passes it.
     """
     from apm_cli.deps.transport_selection import GitConfigInsteadOfResolver
 
@@ -930,14 +936,13 @@ def _validate_package_exists(
             )
 
         # For Azure DevOps or GitHub Enterprise (non-github.com hosts), and a
-        # github.com repository reached over SSH or through a Git URL rewrite,
-        # use git ls-remote, which handles authentication properly.
+        # github.com repository reached over SSH, use git ls-remote, which
+        # handles authentication properly.
         if (
             virtual_subdir_repo_probe
             or dep_ref.is_azure_devops()
             or (dep_ref.host and dep_ref.host != "github.com")
             or _github_repository_over_ssh(dep_ref, protocol_pref)
-            or _github_url_is_rewritten(dep_ref)
         ):
             return _validate_ado_git_package(
                 dep_ref,
