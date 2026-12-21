@@ -115,10 +115,11 @@ def test_a_linked_plugins_folder_is_refused_before_a_plugin_folder_writes_anythi
 
     dry = " ".join((planned.stdout + planned.stderr).split())
     real = " ".join((installed.stdout + installed.stderr).split())
+    named = f"{_REFUSAL}: {link}."  # the link itself, never a file beneath it
     assert installed.returncode == 1, _evidence(installed)
-    assert real.count(_REFUSAL) == 1 and "Errno" not in real, real
+    assert real.count(_REFUSAL) == 1 and real.count(named) == 1 and "Errno" not in real, real
     # The dry run reaches the same refusal: an error, or the preview's "Would fail".
-    assert dry.count(_REFUSAL) == 1 and "Errno" not in dry, dry
+    assert dry.count(_REFUSAL) == 1 and dry.count(named) == 1 and "Errno" not in dry, dry
     assert planned.returncode in (0, 1) and (planned.returncode == 1 or "Would fail" in dry)
     after = _regular_files(*roots)
     changed = sorted(
@@ -242,10 +243,10 @@ def test_a_linked_project_settings_file_is_refused_before_a_native_plugin_writes
 
     dry = " ".join((planned.stdout + planned.stderr).split())
     real = " ".join((installed.stdout + installed.stderr).split())
-    refusal = f"{_REFUSAL}: {settings}."
+    refusal = f"{_REFUSAL}: {link}."  # the link itself: the folder, or the file
     assert installed.returncode == 1, _evidence(installed)
-    assert real.count(refusal) == 1 and "Errno" not in real, real
-    assert dry.count(refusal) == 1 and "Errno" not in dry, dry
+    assert real.count(_REFUSAL) == 1 and real.count(refusal) == 1 and "Errno" not in real, real
+    assert dry.count(_REFUSAL) == 1 and dry.count(refusal) == 1 and "Errno" not in dry, dry
     assert planned.returncode in (0, 1) and (planned.returncode == 1 or "Would fail" in dry)
     after = _regular_files(*roots)
     changed = sorted(
@@ -258,10 +259,12 @@ def test_a_linked_project_settings_file_is_refused_before_a_native_plugin_writes
     assert not (scope.root / ".agents").exists()
     if kind.startswith("dangling"):
         assert not target.exists()
-    remedy = "Replace the symlink with a regular file or directory and rerun the command."
+    kind_named = "directory" if kind.endswith("folder") else "file"
+    remedy = f"Replace the symlink with a regular {kind_named} and rerun the command."
     assert real.count(remedy) == 1, real
 
-    # The remedy, as printed: a regular file or folder (holding what the link held).
+    # The remedy, as printed, on the named link: a regular file or folder (holding what the
+    # link held).
     kept = settings.read_bytes() if settings.exists() else None
     link.unlink()
     if kind.endswith("folder"):
@@ -331,6 +334,7 @@ def test_a_remote_marketplace_plugin_with_a_linked_settings_file_changes_nothing
     assert "Installed" not in dry and "Errno" not in dry, dry
     assert installed.returncode == 1, evidence(installed)
     assert real.count(f"{_REFUSAL}: {settings}.") == 1 and "Errno" not in real, real
+    assert real.count("Replace the symlink with a regular file and rerun the command.") == 1, real
     after = _regular_files(*roots)
     changed = sorted(
         Path(k).relative_to(tmp_path).as_posix()

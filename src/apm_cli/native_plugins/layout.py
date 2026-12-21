@@ -23,7 +23,6 @@ from apm_cli.utils.content_hash import native_plugin_files
 from apm_cli.utils.path_security import (
     ensure_path_within,
     first_symlink_component,
-    has_symlink_component,
     safe_rmtree,
 )
 
@@ -52,18 +51,30 @@ def _checked(root: Path, path: Path) -> Path:
     # A dangling link is no folder either: refused by name, never an errno (#7186). APM
     # owns the plugins folder whole: a link at or under it is refused at either scope,
     # wherever it points (a user's dotfiles too).
-    if (root.exists() or root.is_symlink()) and _linked(root.parent, path):
-        raise NativeLayoutError(f"Refusing to change native plugin state through a symlink: {path}")
+    if root.exists() or root.is_symlink():
+        link = _linked_at(root.parent, path)
+        if link is not None:
+            raise _link_refusal(link, path)
     return path
 
 
-def _linked(base: Path, path: Path) -> bool:
-    """Whether *path* has a link below *base*, a followed user link included; a component
-    that cannot be inspected counts as one (has_symlink_component's rule)."""
+def _linked_at(base: Path, path: Path) -> Path | None:
+    """The first link below *base* on the way to *path*, a followed user link included;
+    *path* itself when a component cannot be inspected (a refusal, never a pass)."""
     try:
-        return first_symlink_component(base, path, user_links=False) is not None
+        return first_symlink_component(base, path, user_links=False)
     except (OSError, ValueError):
-        return True
+        return path
+
+
+def _link_refusal(link: Path, path: Path) -> NativeLayoutError:
+    """The refusal naming the link itself, with the one remedy for what it stands in for
+    (as compile refuses a linked output folder, reference/cli/compile.md)."""
+    kind = "file" if link == path else "directory"
+    return NativeLayoutError(
+        f"Refusing to change native plugin state through a symlink: {link}. "
+        f"Replace the symlink with a regular {kind} and rerun the command."
+    )
 
 
 def refuse_linked_native_state(
@@ -76,13 +87,7 @@ def refuse_linked_native_state(
     is written through.
     """
     root = plugins_root(deploy_root)
-    try:
-        _checked(root, root / CATALOG_RELATIVE)
-    except NativeLayoutError as exc:
-        # One remedy, as compile refuses a linked output folder (reference/cli/compile.md).
-        raise NativeLayoutError(
-            f"{exc}. Replace the symlink with a regular directory and rerun the command."
-        ) from exc
+    _checked(root, root / CATALOG_RELATIVE)
     if user_scope:
         return
     from .scopes import CLAUDE, settings_path
@@ -90,11 +95,9 @@ def refuse_linked_native_state(
     project = Path(deploy_root).absolute()
     for harness in sorted({CLAUDE} if harnesses is None else set(harnesses)):
         settings = settings_path(harness, user_scope=False, project_root=project)
-        if has_symlink_component(project, settings):
-            raise NativeLayoutError(
-                f"Refusing to change native plugin state through a symlink: {settings}. "
-                "Replace the symlink with a regular file or directory and rerun the command."
-            )
+        link = _linked_at(project, settings)
+        if link is not None:
+            raise _link_refusal(link, settings)
 
 
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
