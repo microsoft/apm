@@ -698,7 +698,6 @@ def _stage_bundle_executables(
         approval_key,
         tuple(declared) if approval_key else (),
         policy_subjects if approval_key else None,
-        service_owner=_bundle_owner_key(bundle_info) if any(service_deps) else None,
     )
 
 

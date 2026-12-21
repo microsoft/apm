@@ -558,18 +558,41 @@ def _left_empty(placed: list[str], top: Path, slug: str) -> list[str]:
     return [str(folder) for folder in emptied]
 
 
-def _bundle_mcp_servers(lockfile: Any, owners: set[str]) -> list[str]:
-    """The MCP servers *lockfile* records for the local bundles *owners* (#7391)."""
-    from ...integration.mcp_config_view import bundle_mcp_owner_token
+def _bundle_mcp_servers(lockfile: Any, owners: set[str], *, claimed: set[str] | None) -> list[str]:
+    """The MCP servers *lockfile* records for the local bundles *owners* (#7391).
+
+    With *claimed* (a bundle with no recorded owner is among them), a server whose
+    bundle owner is not in *claimed* is named too: no other bundle accounts for it.
+    """
+    from ...integration.mcp_config_view import BUNDLE_MCP_OWNER_PREFIX, bundle_mcp_owner_token
 
     if lockfile is None:
         return []
     tokens = {bundle_mcp_owner_token(owner) for owner in owners}
+    others = {bundle_mcp_owner_token(owner) for owner in claimed or ()}
+
+    def _named(recorded: set[str]) -> bool:
+        if tokens & recorded:
+            return True
+        return claimed is not None and any(
+            token.startswith(BUNDLE_MCP_OWNER_PREFIX) and token not in others for token in recorded
+        )
+
     return sorted(
         name
         for name, recorded in lockfile.mcp_config_provenance.items()
-        if tokens & ({recorded} if isinstance(recorded, str) else set(recorded))
+        if _named({recorded} if isinstance(recorded, str) else set(recorded))
     )
+
+
+def _owned_by_other_bundles(lock_dir: Path, slugs: list[str], deployed: Any) -> set[str]:
+    """The service owners the installed bundles other than *slugs* account for (#7391)."""
+    from ...install.local_bundle_pending import recorded_service_owners
+
+    others = {
+        owner for slug, owner in recorded_service_owners(lock_dir).items() if slug not in slugs
+    }
+    return others | {slug for slug in deployed if slug not in slugs}
 
 
 def uninstall_local_bundles(
@@ -628,12 +651,20 @@ def uninstall_local_bundles(
         for slug in slugs:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
         return
-    # The MCP owner of each bundle is its package id, which an alias differs from.
-    owners = set(slugs)
+    # The MCP owner of each bundle is its recorded package id, which an alias differs
+    # from; only a bundle with none recorded falls back to its name, never to a name
+    # another bundle owns, and also claims the owners no other bundle accounts for.
+    others = _owned_by_other_bundles(lock_dir, slugs, deployed)
+    owners: set[str] = set()
+    claimed: set[str] | None = None
     try:
         for slug in slugs:
-            if owner := mark_bundle_retiring(lock_dir, slug, "hooks"):
-                owners.add(owner)
+            if key := mark_bundle_retiring(lock_dir, slug, "hooks"):
+                owners.add(key.split("#", 1)[0])
+                continue
+            claimed = others
+            if slug not in others:
+                owners.add(slug)
     except (OSError, ValueError) as exc:
         logger.error(
             f"Local bundle hooks were not removed: {_PENDING_RECORD} could not be updated "
@@ -666,7 +697,7 @@ def uninstall_local_bundles(
         logger.success(f"Removed hooks from local bundle '{slug}'", symbol="check")
     _names, kept = installed_local_bundles(scope, bundle_scope.apm_package)
     # Hook retirement leaves MCP provenance as it was: the lock read before it serves.
-    servers = _bundle_mcp_servers(lock, owners)
+    servers = _bundle_mcp_servers(lock, owners, claimed=claimed)
     if kept or servers:
         # Out of uninstall's reach by design (#3700, R132a, #7390): context, not a kept item.
         stays = [f"MCP server(s) {', '.join(servers)}"] if servers else []

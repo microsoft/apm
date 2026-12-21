@@ -24,6 +24,7 @@ from tests.integration._marketplace_pack_kit import (
     tree_bytes,
     write,
 )
+from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -36,6 +37,12 @@ pytestmark = [
 _SERVER = "kept-server"
 # The bundle's one skill: the other file its uninstall leaves installed.
 _KEPT_FILES = 1
+# With approvals off nothing on disk links an installed name to its package id.
+_CROSSING_GATE_OFF = KnownFailure(
+    "#7495",
+    "with approvals off, two crossing bundle aliases can name each other's server",
+    r"MCP server\(s\) kept-server, other-server",
+)
 # What a hook retirement rewrites besides the hook files themselves.
 _HOOK_BOOKKEEPING = (
     "settings.json",
@@ -48,13 +55,19 @@ _STAYS = re.compile(r"\[i\] ([^\[]*?) from local bundles stay installed: ")
 
 
 def _bundle(
-    world: MarketplacePackWorld, tmp_path: Path, *, skill: bool, mcp: bool
+    world: MarketplacePackWorld,
+    tmp_path: Path,
+    *,
+    skill: bool,
+    mcp: bool,
+    name: str = "keptpkg",
+    server: str = _SERVER,
 ) -> tuple[Path, str]:
-    """Pack a bundle with hooks, plus a skill and an MCP server when asked."""
-    root = world.isolated.work_root / "keptpkg"
+    """Pack bundle *name* with hooks, plus a skill and MCP server *server* when asked."""
+    root = world.isolated.work_root / name
     write(
         root / "apm.yml",
-        "name: keptpkg\nversion: 1.0.0\ndescription: k\nlicense: MIT\ntargets: [claude]\n"
+        f"name: {name}\nversion: 1.0.0\ndescription: k\nlicense: MIT\ntargets: [claude]\n"
         "dependencies:\n  apm: []\n",
     )
     hook = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "./scripts/x.sh"}]}]}}
@@ -63,12 +76,12 @@ def _bundle(
     if skill:
         write(root / ".apm" / "skills" / "ks" / "SKILL.md", skill_md("ks"))
     if mcp:
-        server = {"type": "stdio", "command": "npx", "args": ["y"]}
-        write(root / ".mcp.json", json.dumps({"mcpServers": {_SERVER: server}}))
+        config = {"type": "stdio", "command": "npx", "args": ["y"]}
+        write(root / ".mcp.json", json.dumps({"mcpServers": {server: config}}))
     (root / ".claude").mkdir()
     world.apm(root, "install", "--no-policy")
     world.apm(root, "pack", "-o", str(tmp_path / "out"))
-    bundle = tmp_path / "out" / "keptpkg-1.0.0"
+    bundle = tmp_path / "out" / f"{name}-1.0.0"
     info = detect_local_bundle(bundle)
     key = local_bundle_approval_key(
         info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
@@ -205,7 +218,7 @@ def test_uninstalling_a_hooks_only_bundle_says_nothing_stays(
     assert _without_hooks(load_yaml(apm_dir / "apm.lock.yaml")) == _without_hooks(lock_before)
 
 
-@pytest.mark.parametrize("gate", ["gate-on", "gate-off"])
+@pytest.mark.parametrize("gate", ["gate-on", "gate-off", "gate-off-legacy-record"])
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_an_aliased_bundle_with_only_an_mcp_server_left_names_it(
     tmp_path: Path, apm_binary_path: Path, scope: str, gate: str
@@ -213,11 +226,18 @@ def test_an_aliased_bundle_with_only_an_mcp_server_left_names_it(
     """Installed under another name (--as), the bundle's MCP server is owned by its
     package id, not its installed name, and no other file stays: the line still names
     the server, once, and the server's MCP config is untouched. With the executables
-    gate off the install records no approval key, and the owner is still known."""
+    gate off the install records no approval key, and the owner is still found from the
+    lockfile's MCP provenance; a record APM 1.0.0 wrote for that install (no entry at
+    all, the same as today's) still names the server."""
     world, bundle, root, apm_dir, flag = _world(
         tmp_path, apm_binary_path, scope, extras=False, mcp=True, gate=gate == "gate-on"
     )
     _run(world, scope, root, "install", *flag, str(bundle), "--as", "kept-alias")
+    if gate == "gate-off-legacy-record":
+        # APM 1.0.0 recorded nothing for a bundle installed with the gate off; nor does this.
+        record = apm_dir / "apm_modules" / ".local-bundle-pending.json"
+        recorded = json.loads(record.read_text(encoding="utf-8")) if record.exists() else {}
+        assert "kept-alias" not in recorded.get("bundles", {}), recorded
     lock_before = load_yaml(apm_dir / "apm.lock.yaml")
     assert lock_before["mcp_config_provenance"] == {_SERVER: "bundle:keptpkg"}, lock_before
     before = tree_bytes(root)
@@ -238,3 +258,41 @@ def test_an_aliased_bundle_with_only_an_mcp_server_left_names_it(
     assert load_yaml(apm_dir / "apm.lock.yaml")["mcp_config_provenance"] == {
         _SERVER: "bundle:keptpkg"
     }
+
+
+@pytest.mark.parametrize(
+    "gate", ["gate-on", pytest.param("gate-off", marks=_CROSSING_GATE_OFF.mark())]
+)
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_an_alias_equal_to_another_bundles_package_id_names_only_its_own_servers(
+    tmp_path: Path, apm_binary_path: Path, scope: str, gate: str
+) -> None:
+    """Bundle otherpkg installed as 'keptpkg', bundle keptpkg installed as 'kept-c':
+    uninstalling 'keptpkg' names only otherpkg's server, never keptpkg's. With the gate
+    off no approval key links an installed name to its package id (known, tracked)."""
+    world, kept, root, apm_dir, flag = _world(
+        tmp_path, apm_binary_path, scope, extras=False, mcp=True, gate=gate == "gate-on"
+    )
+    other, other_key = _bundle(
+        world, tmp_path, skill=False, mcp=True, name="otherpkg", server="other-server"
+    )
+    if gate == "gate-on":
+        manifest = load_yaml(apm_dir / "apm.yml")
+        manifest["executables"]["allow"][other_key] = {"hooks": True, "mcp": True}
+        dump_yaml(manifest, apm_dir / "apm.yml")
+    _run(world, scope, root, "install", *flag, str(kept), "--as", "kept-c")
+    _run(world, scope, root, "install", *flag, str(other), "--as", "keptpkg")
+    provenance = {_SERVER: "bundle:keptpkg", "other-server": "bundle:otherpkg"}
+    assert load_yaml(apm_dir / "apm.lock.yaml")["mcp_config_provenance"] == provenance
+
+    removed = _run(world, scope, root, "uninstall", *flag, "keptpkg")
+
+    text = output(removed)
+    assert removed.returncode == 0, text
+    assert removed.stdout.isascii() and removed.stderr.isascii(), text
+    assert "Removed hooks from local bundle 'keptpkg'" in text, text
+    assert "Removed hooks from local bundle 'kept-c'" not in text, text
+    # kept-c's files still count among what stays; its server is never named.
+    (stays,) = _STAYS.findall(text)
+    assert re.fullmatch(r"MCP server\(s\) other-server and \d+ other file\(s\)", stays), text
+    assert load_yaml(apm_dir / "apm.lock.yaml")["mcp_config_provenance"] == provenance
