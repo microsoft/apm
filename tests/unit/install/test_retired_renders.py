@@ -308,3 +308,40 @@ def test_an_external_copilot_home_retired_render_is_stale_only_when_untouched(
         retired_renders._CAPTURES.pop(str(scratch), None)
 
     assert [(f.path, f.kind) for f in marked] == [(str(live), kind)]
+
+
+@pytest.mark.parametrize("text", ["# No link here.\n", "Read [the guide](../guide.md).\n"])
+def test_a_frozen_user_scope_markdown_write_hashes_nothing_more(
+    tmp_path, monkeypatch, text
+) -> None:
+    """#7410 cost: under a frozen user-scope install, writing a Markdown file the lock
+    records with the same bytes costs no hash beyond the writer's own, with or without
+    links, and writes it as before."""
+    import hashlib
+
+    from apm_cli.integration import write_seam
+
+    home, apm_home = tmp_path / "home", tmp_path / "home" / ".apm"
+    apm_home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(apm_home))
+    lock = LockFile()
+    lock.local_deployed_files = ["plain.md", "frozen.md"]
+    recorded = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    lock.local_deployed_file_hashes = {"plain.md": recorded, "frozen.md": recorded}
+    lock.write(apm_home / "apm.lock.yaml")
+    made: list[str] = []
+    real = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *a, **k: (made.append("x"), real(*a, **k))[1])
+
+    def hashes_for(path) -> int:
+        made.clear()
+        write_seam.write_text_lf(path, text)
+        assert path.read_text(encoding="utf-8") == text
+        return len(made)
+
+    plain = hashes_for(home / "plain.md")
+    with retired_renders.frozen_scope(apm_home / "apm.lock.yaml"):
+        assert retired_renders.frozen_user_scope()
+        frozen = hashes_for(home / "frozen.md")
+    assert frozen == plain
