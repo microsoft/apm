@@ -51,6 +51,7 @@ from .transport_selection import (
     fallback_port_warning,
     first_fallback_notice,
     initial_transport_scheme,
+    ssh_only_plan,
 )
 
 if TYPE_CHECKING:
@@ -335,7 +336,10 @@ class CloneEngine:
             is True
         )
 
-        if public_github_https_first:
+        if public_github_https_first or ssh_only_plan(
+            dep_ref, self._protocol_pref, self._allow_fallback
+        ):
+            # Anonymous-first HTTPS, or an SSH-only plan: no HTTPS credential lookup.
             dep_token = None
             has_token = False
             dep_auth_ctx = None

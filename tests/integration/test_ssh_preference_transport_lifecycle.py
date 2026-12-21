@@ -125,6 +125,7 @@ class _Egress:
     ssh_targets: tuple[str, ...]
     git_calls: tuple[tuple[str, str], ...]
     ls_remote_args: tuple[str, ...]
+    credential_lookups: int
     remote_https_execs: int
     https: tuple[tuple[str, str, int], ...]
 
@@ -267,6 +268,7 @@ class _World:
             ssh_targets=ssh,
             git_calls=tuple(calls),
             ls_remote_args=tuple(ls_remote_args),
+            credential_lookups=sum(1 for line in lines if "built-in: git credential" in line),
             remote_https_execs=sum(1 for line in lines if _REMOTE_HTTPS.search(line)),
             https=tuple(
                 (o.host, o.path, o.status)
@@ -803,3 +805,24 @@ def test_ssh_update_of_a_tags_only_repository_with_ssh_debug_output(
         updated.ls_remote_args
     )
     assert updated.remote_https_execs == 0, updated.git_calls
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_strict_ssh_install_and_update_look_up_no_https_credential(
+    private_world: _World, scope: str
+) -> None:
+    """A strict SSH install and update (no fallback) of a GitHub repository never
+    looks up an HTTPS credential: no ``git credential`` helper runs in validation,
+    resolution or clone, at project or user scope (#7486, QL 20:28)."""
+    w = private_world
+    project = w.project(f"no-credential-{scope}")
+    flags = ("-g", "--ssh") if scope == "user" else ("--ssh", "--policy", str(w.policy))
+
+    installed = w.run(("install", *flags, _SLUG), project)
+    updated = w.run(("install", *flags, "--update"), project)
+
+    for run in (installed, updated):
+        assert run.result.returncode == 0, run.output
+        assert run.credential_lookups == 0, run.output
+        assert set(run.ssh_targets) <= {"git@github.com"}, run.output
+        assert run.remote_https_execs == 0, run.git_calls
