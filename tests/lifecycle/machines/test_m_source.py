@@ -824,7 +824,10 @@ class SourceMachine(MachineBase):
             requested = self._without(requested, choices)
         allowed = requested if op not in _KEEPING else self._keeping(requested)
         preview = self.preview(op, args, choices) if dry_run and op not in _NO_DRY_RUN else None
-        converged = self.converged and self.network != "offline" and op != "uninstall"
+        # Converged needs a lockfile: the first ``apm lock`` that creates it is a change,
+        # not an I2 no-op (seed 281388514877833556937280176608823057413).
+        converged = self.converged and self.bench.lock_path.is_file()
+        converged = converged and self.network != "offline" and op != "uninstall"
         converged = converged and not (op == "prune" and self.prune_pending)
         converged = converged and not (op == "compile" and self.compile_pending)
         instructions = self.instruction_set()
