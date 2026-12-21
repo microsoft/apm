@@ -745,7 +745,11 @@ def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles
     }
     assert len(others) == 3, sorted(tree_digest(real))
     if not package:  # the real uninstall: the control the printed steps are measured by
-        world.apm("uninstall", "-g", "scripts")
+        done = world.apm("uninstall", "-g", "scripts")
+        # The whole output: 'scripts' owns every file it removes, so nothing is kept, and
+        # no kept line ever names 'other''s files or a skill (#7387).
+        kept = [line for line in (done.stdout + done.stderr).splitlines() if "Kept hook" in line]
+        assert kept == [], done.stdout + done.stderr
     else:
         snapshot = _snapshot(home, real)
         refused = world.apm("uninstall", "-g", "scripts", expect=1)
