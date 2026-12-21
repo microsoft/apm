@@ -33,7 +33,7 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
-from .local_bundle_paths import list_dry_run
+from .local_bundle_paths import list_dry_run, refused_preview
 from .phases.targets import deploy_with_selected_roots
 from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -292,6 +292,8 @@ def install_local_bundle(  # noqa: PLR0913
             dry_run=dry_run,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
+        if dry_run and refused_preview(logger):
+            return  # under a block verdict the dry run shows only the refusal (#7426)
         before_deploy()  # validated and admitted: only now may the scope re-check write
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
         result = deploy_with_selected_roots(
@@ -320,18 +322,15 @@ def install_local_bundle(  # noqa: PLR0913
         )
 
         if dry_run:
-            logger.dry_run_notice(
-                f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
-            )
-            list_dry_run(
+            return list_dry_run(
                 logger,
                 (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
+                deploys=len(deployed) + len(staged_instructions),
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
                 mcp=(bundle_mcp_deps, targets, global_),
             )
-            return
 
         if bundle_mcp_present and bundle_info.source_dir is not None:
             from apm_cli.install.mcp.write_receipts import journal_mcp_writes
