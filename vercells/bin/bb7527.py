@@ -35,12 +35,15 @@ def cell(binary, target, mode):
         if os.environ.get("POLICY") == "1":
             pol = b / "org-policy.yml"; pol.write_text("name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny: ['acme/never-installed']\n"); w.env["APM_POLICY_SOURCE"] = str(pol)
         deps = {"whole-plugin": "    - ./vendor/ap-kit\n    - ./vendor/plain\n", "skills-selected": "    - path: ./vendor/ap-kit\n      skills: [kit-skill]\n    - ./vendor/plain\n",
-                "plugin-only": "    - ./vendor/ap-kit\n", "no-plugin": "    - ./vendor/plain\n"}[mode]
+                "plugin-only": "    - ./vendor/ap-kit\n", "no-plugin": "    - ./vendor/plain\n",
+                "plain-own-targets-skip": "    - ./vendor/ap-kit\n    - path: ./vendor/plain\n      targets: [" + ("codex" if target == "claude" else "claude") + "]\n"}[mode]
         w_(proj / "apm.yml", f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\ndependencies:\n  apm:\n{deps}")
         def go(*a):
             rc, o = w.run([binary, *a], proj); t = " ".join(o.replace(str(b), "<W>").split())
             return {"rc": rc, "skip_lines": sum(SKIP in ln for ln in o.splitlines()), "failed_line": "Installation failed" in o, "ascii": o.isascii(), "tail": t[-260:]}
+        t_pre = tree(proj)
         rec["install"] = go("install")
+        t_post = tree(proj); rec["install"]["tree_changed"] = sorted(k for k in set(t_pre) | set(t_post) if t_pre.get(k) != t_post.get(k))
         if os.environ.get("POLICY") == "1":
             rcp, op = w.run([binary, "install", "--dry-run"], proj); rec["policy_block_seen"] = "enforcement=block" in op or "enforcement=block" in rec["install"]["tail"]
             rcs, os_ = w.run([binary, "policy", "status"], proj); ts = " ".join(os_.split()); rec["policy_status"] = (re.search(r"Enforcement \| (\w+)", ts) or [None, None])[1]
@@ -59,9 +62,9 @@ OUT, ARGS = sys.argv[1], sys.argv[2:]; res = {}
 for a in ARGS:
     lab, binary = a.split("=", 1); h0 = host_snap(); res[lab] = []
     for target in ("claude", "codex"):
-        for mode in ("whole-plugin", "skills-selected", "plugin-only", "no-plugin"):
+        for mode in ("whole-plugin", "skills-selected", "plugin-only", "no-plugin", "plain-own-targets-skip"):
             r = cell(binary, target, mode); res[lab].append(r)
             i, f, au = r.get("install", {}), r.get("frozen", {}), r.get("audit", {})
-            print(f"{lab} {target:6} {mode:16} policy={r.get('policy_status')} install rc={i.get('rc')} skip={i.get('skip_lines')} | frozen rc={f.get('rc')} skip={f.get('skip_lines')} failed_line={f.get('failed_line')} tree_changed={f.get('tree_changed')} lock_equal={f.get('lock_equal')} | audit rc={au.get('rc')} subset_missing={au.get('subset_missing')} deployed={r.get('deployed')}" + (f" ERR {r['harness_error']}" if 'harness_error' in r else ""), flush=True)
+            print(f"{lab} {target:6} {mode:16} policy={r.get('policy_status')} install rc={i.get('rc')} skip={i.get('skip_lines')} failed_line={i.get('failed_line')} install_writes={i.get('tree_changed')} | frozen rc={f.get('rc')} skip={f.get('skip_lines')} failed_line={f.get('failed_line')} tree_changed={f.get('tree_changed')} lock_equal={f.get('lock_equal')} | audit rc={au.get('rc')} subset_missing={au.get('subset_missing')} deployed={r.get('deployed')}" + (f" ERR {r['harness_error']}" if 'harness_error' in r else ""), flush=True)
     h1 = host_snap(); res[lab].append({"host_guard_changed": sorted(k for k in set(h0) | set(h1) if h0.get(k) != h1.get(k))}); print(lab, "host_guard_changed", res[lab][-1]["host_guard_changed"])
 json.dump(res, open(OUT, "w"), indent=1)
