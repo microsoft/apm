@@ -711,12 +711,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
     gate were on so a project can review before opting in. Pinned items show
     whether their definition changed since approval.
     """
-    from dataclasses import replace
-
-    pending = _pending_declarations(manifest, logger=logger)
-    effective = _effective_trust_context(manifest, logger=logger)
-    ctx = replace(effective, gate_enabled=True)
-    bundles = _pending_bundles(manifest, ctx)
+    pending, bundles, effective, ctx = _pending_set(manifest, logger=logger)
     if not pending and not bundles:
         _rich_success("All packages with executables are approved.")
         return
@@ -740,6 +735,22 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         _rich_info(EXECUTABLES_UNAPPROVED.sentence(), symbol="info")
     if bundles:
         _show_pending_bundles(manifest, bundles)
+
+
+def _pending_set(manifest: Path, *, logger: CommandLogger) -> tuple:
+    """The one pending set: what ``--pending`` lists is exactly what ``--all`` approves (#7371).
+
+    ``(declarations, local bundles, effective trust context, gate-on context)``:
+    the installed packages whose executables no trust layer admits, and the
+    installed local bundles whose parked executables are not approved under
+    their content-bound key, judged as if the gate were on.
+    """
+    from dataclasses import replace
+
+    pending = _pending_declarations(manifest, logger=logger)
+    effective = _effective_trust_context(manifest, logger=logger)
+    ctx = replace(effective, gate_enabled=True)
+    return pending, _pending_bundles(manifest, ctx), effective, ctx
 
 
 def _pending_bundles(manifest: Path, ctx) -> list:
@@ -815,12 +826,24 @@ def _approve_all_pending(
     *,
     logger: CommandLogger,
 ) -> None:
-    """Approve all installed packages with unapproved or changed executables."""
-    pending = _pending_declarations(manifest, logger=logger)
-    if not pending:
+    """Approve exactly what ``--pending`` lists, local bundles included (#7371).
+
+    Each bundle is approved under the content-bound key ``--pending`` printed, so
+    the grant covers only the listed bytes: a bundle changed afterwards is listed
+    again. A bundle denied in any layer is skipped and named, and its deny stays:
+    only a named approval lifts a deny. Bundles are judged first, so a refused
+    bundle leaves nothing written.
+    """
+    pending, bundles, _effective, _ctx = _pending_set(manifest, logger=logger)
+    if not pending and not bundles:
         _rich_success("All packages with executables are already approved.")
         return
-    pending = _without_policy_denied(manifest, pending, logger=logger)
+    if bundles:
+        _refuse_policy_denied_dependencies(manifest, [], logger=logger, bundles=bundles)
+        bundles = _without_denied_bundles(manifest, user_scope, deny, bundles, logger=logger)
+    if bundles:
+        _approve_bundles(manifest, user_scope, allow, deny, bundles, logger=logger)
+    pending = _without_policy_denied(manifest, pending, logger=logger) if pending else []
     if pending:
         _record_and_save(manifest, user_scope, allow, deny, pending, logger=logger, bulk=True)
 
@@ -930,6 +953,23 @@ def _approve_bundles(
         f"Rerun '{_install_command(manifest)} <bundle>' to deploy.",
         symbol="info",
     )
+
+
+def _without_denied_bundles(
+    manifest: Path, user_scope: bool, deny: dict, bundles: list, *, logger: CommandLogger
+) -> list:
+    """The bulk bundle approvals no layer denies; each denied one is named and kept denied."""
+    blocked = _bundles_still_denied(manifest, user_scope, deny, bundles, logger=logger)
+    global_install = _install_command(manifest).endswith("-g")
+    for bundle in bundles:
+        layer = blocked.get(bundle.approval_key)
+        if layer is not None:
+            hint = _lift_deny_hint(layer, bundle.approval_key, user_scope=global_install)
+            _rich_info(
+                f"Skipped local bundle '{bundle.slug}': denied ({layer}). Lift the deny: {hint}",
+                symbol="info",
+            )
+    return [bundle for bundle in bundles if bundle.approval_key not in blocked]
 
 
 def _bundles_still_denied(
