@@ -1082,6 +1082,20 @@ class _CollectedDependencies:
     one_off: list[tuple[str, str]] = field(default_factory=list)
 
 
+def _agent_plugin_package(package_dir: Path) -> APMPackage:
+    """An Agent Plugin read through its canonical IR, as install reads it (#7511).
+
+    Its ``apm.yml`` is a config-only sidecar (``includes: []``, no name or version),
+    never a package manifest of its own.
+    """
+    from apm_cli.models.validation import validate_apm_package
+
+    validation = validate_apm_package(package_dir, read_only=True)
+    if validation.package is None:
+        raise ValueError("; ".join(validation.errors) or f"invalid Agent Plugin: {package_dir}")
+    return validation.package
+
+
 def _copy_contradicts_lock(
     package_key: str, dependency: LockedDependency, modules_root: Path, lockfile: LockFile
 ) -> bool:
@@ -1274,12 +1288,16 @@ def _collect_locked_dependencies(
             if not isinstance(manifest, dict):
                 raise ValueError("package manifest must be a mapping")
             # Collecting declarations only reads: never create user config.
-            package = APMPackage.from_mapping(
-                manifest,
-                package_path=manifest_path.parent,
-                source_path=manifest_path.parent,
-                manifest_path=manifest_path,
-                create_config=False,
+            package = (
+                _agent_plugin_package(manifest_path.parent)
+                if dependency.package_type == PackageType.AGENT_PLUGIN.value
+                else APMPackage.from_mapping(
+                    manifest,
+                    package_path=manifest_path.parent,
+                    source_path=manifest_path.parent,
+                    manifest_path=manifest_path,
+                    create_config=False,
+                )
             )
             authored_declarations = _authored_mcp_declarations(manifest)
             if (legacy := dependency.legacy_identity_view()) is not None:
