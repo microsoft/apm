@@ -572,13 +572,16 @@ def test_virtual_dependency_resolves_alike_under_every_ssh_spelling(
         # Azure DevOps file never touches GitHub raw content and fails the same way.
         assert raw == [], flag.https
         assert _final_lines(flag) == [
-            f"[x] {spec} -- dev.azure.com's HTTPS file API did not serve this file: a "
-            "single-file dependency is downloaded over HTTPS even when SSH is selected. "
-            "To install over SSH, declare its repository as a package, which installs "
-            "every primitive it ships: apm install --ssh dev.azure.com/acmeorg/proj/tools"
+            f"[x] {spec} -- not accessible or doesn't exist (host: dev.azure.com, "
+            "no credential found in ADO_APM_PAT, az cli, git credential helper). "
+            f"Run 'apm install --verbose {spec}' to see each probe and credential. "
+            "dev.azure.com's HTTPS file API did not serve this file (a wrong path, or a "
+            "repository its HTTPS API does not serve): a single-file dependency is "
+            "downloaded over HTTPS even when SSH is selected. To install over SSH, declare "
+            "its repository as a package: apm install --ssh dev.azure.com/acmeorg/proj/tools"
         ], flag.output
         # The printed route, run verbatim, installs the repository over SSH (#7435).
-        route = flag.output.split("ships: ", 1)[1].splitlines()[0]
+        route = flag.output.split("as a package: ", 1)[1].splitlines()[0]
         hinted = world.run(tuple(shlex.split(route))[1:], world.project("ado-route"))
         assert hinted.result.returncode == 0, hinted.output
     if ssh_resolution:

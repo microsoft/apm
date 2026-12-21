@@ -30,13 +30,42 @@ from apm_cli.utils.github_host import (
 )
 
 
-def https_file_api_reason(dep_ref, protocol_pref=None, *, scope=None) -> str | None:
+def _reached_over_ssh(dep_ref, auth_resolver) -> bool:
+    """Whether *dep_ref*'s repository answered over SSH in this run (QL (ii), #7460).
+
+    This run's listing memo answers first; otherwise this refusal path sends the
+    one strict, non-interactive SSH ``git ls-remote`` of the origin, through the
+    same memo, so it is never repeated. Success paths never reach here.
+    """
+    from apm_cli.deps.git_reference_resolver import listed_origin_commits
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    if listed_origin_commits(dep_ref, ProtocolPreference.SSH):
+        return True
+    if auth_resolver is None:
+        return False
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    downloader = GitHubPackageDownloader(
+        auth_resolver=auth_resolver,
+        protocol_pref=ProtocolPreference.SSH,
+        allow_fallback=False,
+    )
+    try:
+        return bool(downloader.memoized_remote_refs(dep_ref))
+    except Exception:
+        return False
+
+
+def https_file_api_reason(
+    dep_ref, protocol_pref=None, *, scope=None, auth_resolver=None
+) -> str | None:
     """Name the HTTPS file fetch of a single-file dependency under an SSH preference.
 
     GitHub and Azure DevOps Services serve one file through their HTTPS file API
     even when SSH is selected (#7435); the repository declared as a package, at the
-    same ref, installs over SSH. Only for a repository this run's own SSH ref
-    listing reached (no further request): otherwise the route could not converge.
+    same ref, installs over SSH. Only for a repository SSH reached in this run
+    (:func:`_reached_over_ssh`): otherwise the route could not converge.
     """
     from apm_cli.core.host_providers import url_authority
     from apm_cli.core.scope import is_user_scope
@@ -50,9 +79,7 @@ def https_file_api_reason(dep_ref, protocol_pref=None, *, scope=None) -> str | N
         return None
     if _initial_scheme(dep_ref, protocol_pref or ProtocolPreference.NONE) != "ssh":
         return None
-    from apm_cli.deps.git_reference_resolver import listed_origin_commits
-
-    if not listed_origin_commits(dep_ref, ProtocolPreference.SSH):
+    if not _reached_over_ssh(dep_ref, auth_resolver):
         return None
     package = f"{url_authority(host, dep_ref.port)}/{dep_ref.repo_url}"
     if dep_ref.reference:
@@ -111,7 +138,9 @@ def probe_failure_reason(
     cause = _probe_cause(
         dep_ref, package, auth_resolver, verbose, scope=scope, protocol_pref=protocol_pref
     )
-    file_api = https_file_api_reason(dep_ref, protocol_pref, scope=scope)
+    file_api = https_file_api_reason(
+        dep_ref, protocol_pref, scope=scope, auth_resolver=auth_resolver
+    )
     return f"{cause} {file_api}" if file_api else cause
 
 

@@ -322,8 +322,9 @@ def test_ado_route_with_a_space_in_the_project_is_shell_safe_and_keeps_the_ref(
 
 
 def test_ssh_inaccessible_repository_names_the_probe_cause_and_no_route(world: _World) -> None:
-    """A single file under --ssh whose repository SSH also refuses: the refusal names the
-    probe's own cause and prints no SSH route, which could not converge (QL (a))."""
+    """A pinned single file under --ssh whose repository SSH also refuses: the one SSH
+    listing of the refusal path fails, so the refusal names the probe's own cause and
+    prints no SSH route, which could not converge (QL (a), (ii))."""
     project = world.project("ssh-refused")
     refuse = world.isolated.root / "ssh_refuse.py"
     refuse.write_text(
@@ -337,7 +338,7 @@ def test_ssh_inaccessible_repository_names_the_probe_cause_and_no_route(world: _
         **world.env,
         "GIT_SSH_COMMAND": f'"{Path(sys.executable).as_posix()}" "{refuse.as_posix()}"',
     }
-    spec = "github.com/acme/tools/prompts/review.prompt.md"
+    spec = "github.com/acme/tools/prompts/review.prompt.md#main"
     before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
 
     refused = world.run(
