@@ -293,6 +293,24 @@ class AgentsCompiler:
         ] = {}  # dry run: AGENTS.md path -> bytes a compile writes (#6981 --check)
         self._claude_consumes_agents_md = False
 
+    def _warn_outside_package_links(self, primitives: PrimitiveCollection) -> None:
+        """One warning per dependency primitive skipped as a link out of its package (#7535).
+
+        Claude renders package instructions at install time, so only targets that
+        read them from this AGENTS.md compile are told.
+        """
+        warned = self.__dict__.setdefault("_outside_links_warned", set())
+        for source, path in getattr(primitives, "outside_package_links", ()):
+            if (source, path) in warned:
+                continue
+            warned.add((source, path))
+            package = source.removeprefix("dependency:")
+            self._log(
+                "warning",
+                f"Skipped {path} from {package}: it is a link that resolves outside "
+                "the package, so it was not compiled",
+            )
+
     def _log(self, method: str, message: str, **kwargs):
         """Delegate to logger if available, else no-op."""
         if self._logger:
@@ -446,6 +464,8 @@ class AgentsCompiler:
                 should_compile_claude_md(routing_target)
             )
             if "agents" in requested_outputs and should_compile_agents_md(routing_target):
+                if not self._claude_consumes_agents_md:
+                    self._warn_outside_package_links(primitives)
                 agents_result = self._compile_agents_md(config, primitives)
                 results.append(agents_result)
                 agents_failed = not agents_result.success

@@ -1,0 +1,181 @@
+"""APMLifecycle: compile names a package primitive it skips as a link out of its package (#7535).
+
+PROMISE: P-INV-I7 -- nothing is skipped silently: an installed package's
+instruction that is a link resolving outside the package is never read, and an
+AGENTS.md compile (codex) prints one warning per such link naming its path in the
+package; the exit code and every output file are those of the same compile
+without the link. Claude, which renders package instructions at install time,
+keeps its output and exit code (source: issue #7535).
+CELL: OP=install,compile SRC=local PRIM=instruction SCOPE=project TGT=codex|claude
+MODULES=regular|linked-inside GATE=policy-on
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_package import LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I7", "P-INV-I9"),
+]
+
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny: ['acme/never-installed']\n"
+)
+_RULE = "---\napplyTo: '**/*.py'\ndescription: py rules\n---\n\nUse type hints.\n"
+_OUTSIDE_RULE = "---\napplyTo: '**'\ndescription: leak\n---\n\nOUTSIDE-SECRET-RULE\n"
+_OUTSIDE_TEXT = "OUTSIDE-SECRET-TEXT\n"
+_LINKS = (".apm/instructions/leak.instructions.md", ".apm/instructions/etc.instructions.md")
+_OUTPUTS = ("AGENTS.md", "src/AGENTS.md", "CLAUDE.md", ".claude", ".codex")
+
+
+def _evidence(result: CommandResult) -> str:
+    return (
+        f"command={result.command!r}\nexit={result.returncode}\n"
+        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    )
+
+
+def _warning(path: str) -> str:
+    return (
+        f"[!] Skipped {path} from _local/shared: it is a link that resolves outside "
+        "the package, so it was not compiled"
+    )
+
+
+class _World:
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, target: str) -> None:
+        self.isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+        policy = tmp_path / "org-policy.yml"
+        policy.write_text(_POLICY, encoding="ascii")
+        # Policy ON: an explicit org policy source replaces discovery at project scope.
+        self.env = {**self.isolated.subprocess_env(), "APM_POLICY_SOURCE": str(policy)}
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+        packages = LocalPackageFactory(self.isolated.work_root)
+        self.package = packages.create("shared")
+        packages.add_instruction(self.package, "py", _RULE)
+        (self.package.root / "CLAUDE.md").write_text("# Shared memory\n", encoding="ascii")
+        self.project = packages.create("consumer", targets=(target,))
+        packages.add_relative_dependency(self.project, self.package)
+        (self.project.root / "src").mkdir()
+        (self.project.root / "src" / "a.py").write_text("x = 1\n", encoding="ascii")
+        self.outside = tmp_path / "outside"
+        self.outside.mkdir()
+        (self.outside / "leak.instructions.md").write_text(_OUTSIDE_RULE, encoding="ascii")
+        (self.outside / "memory.md").write_text(_OUTSIDE_TEXT, encoding="ascii")
+
+    def apm(self, *args: str) -> CommandResult:
+        result = self.runner.run(args, cwd=self.project.root, env=self.env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    @property
+    def installed(self) -> Path:
+        return self.project.root / "apm_modules" / "_local" / "shared"
+
+    def link_modules_inside(self) -> None:
+        modules = self.project.root / "apm_modules"
+        store = self.project.root / ".store"
+        store.mkdir()
+        shutil.move(str(modules), str(store / "apm_modules"))
+        modules.symlink_to(store / "apm_modules", target_is_directory=True)
+
+    def add_links(self) -> None:
+        """Edit the INSTALLED copy: two instructions that link out of the package."""
+        (self.installed / _LINKS[0]).symlink_to(self.outside / "leak.instructions.md")
+        (self.installed / _LINKS[1]).symlink_to(self.outside / "memory.md")
+
+    def remove_links(self) -> None:
+        for rel in _LINKS:
+            (self.installed / rel).unlink()
+
+    def outputs(self) -> dict[str, bytes]:
+        root = self.project.root
+        found: dict[str, bytes] = {}
+        for rel in _OUTPUTS:
+            path = root / rel
+            files = sorted(path.rglob("*")) if path.is_dir() else [path]
+            for file in files:
+                if file.is_file():
+                    found[file.relative_to(root).as_posix()] = file.read_bytes()
+        return found
+
+    def clear_outputs(self) -> None:
+        for rel in ("AGENTS.md", "src/AGENTS.md", "CLAUDE.md"):
+            (self.project.root / rel).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("modules", ["regular", "linked-inside"])
+@pytest.mark.parametrize("target", ["codex", "claude"])
+def test_compile_names_each_package_link_it_skips_and_changes_nothing_else(
+    tmp_path: Path, apm_binary_path: Path, target: str, modules: str
+) -> None:
+    """Codex prints one warning per instruction that links out of its package; the
+    exit code and output files equal the same compile without the links, and the
+    outside content is never rendered. Claude's output and exit code are unchanged."""
+    world = _World(tmp_path, apm_binary_path, target)
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in installed.stdout + installed.stderr, _evidence(installed)
+    if modules == "linked-inside":
+        world.link_modules_inside()
+
+    world.add_links()
+    linked = world.apm("compile")
+    linked_outputs = world.outputs()
+    world.remove_links()
+    world.clear_outputs()
+    plain = world.apm("compile")
+
+    output = linked.stdout + linked.stderr
+    assert linked.returncode == plain.returncode == 0, _evidence(linked)
+    assert linked_outputs == world.outputs(), _evidence(linked)
+    for content in linked_outputs.values():
+        assert b"OUTSIDE-SECRET" not in content, _evidence(linked)
+    skipped = [line for line in output.splitlines() if "Skipped " in line]
+    if target == "codex":
+        assert sorted(skipped) == sorted(_warning(rel) for rel in _LINKS), _evidence(linked)
+    else:
+        assert skipped == [], _evidence(linked)
+    others = [line for line in output.splitlines() if "Skipped " not in line]
+    plain_lines = (plain.stdout + plain.stderr).splitlines()
+    # Generation time varies by run; every other line is the plain compile's.
+    assert [line for line in others if "time:" not in line] == [
+        line for line in plain_lines if "time:" not in line
+    ], _evidence(linked)
+    assert "Skipped " not in plain.stdout + plain.stderr, _evidence(plain)
+
+
+def test_claude_refusal_of_a_package_memory_link_is_unchanged(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control, as on main: a package-root CLAUDE.md linking out of the package makes
+    the Claude compile fail naming that path; no codex warning is printed."""
+    world = _World(tmp_path, apm_binary_path, "claude")
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    world.add_links()
+    memory = world.installed / "CLAUDE.md"
+    memory.unlink()
+    memory.symlink_to(world.outside / "memory.md")
+
+    result = world.apm("compile")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, _evidence(result)
+    assert "CLAUDE.md formatting failed" in output, _evidence(result)
+    assert "outside the allowed base directory" in output, _evidence(result)
+    assert "Skipped " not in output, _evidence(result)
+    assert "OUTSIDE-SECRET" not in output, _evidence(result)

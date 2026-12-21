@@ -421,6 +421,7 @@ def _scan_patterns(
     collection: PrimitiveCollection,
     source: str,
     inventory: CompileInventory | None = None,
+    package_root: Path | None = None,
 ) -> None:
     """Walk *base_dir* once, match files against all patterns, parse and collect.
 
@@ -455,12 +456,26 @@ def _scan_patterns(
         rel_path = relative_to(file_path, base_dir).as_posix()
         if not _matches_any_pattern(rel_path, all_patterns):
             continue
+        if package_root is not None and _links_outside(file_path, package_root):
+            collection.outside_package_links.append((source, f"{base_dir.name}/{rel_path}"))
+            continue
         if not file_path.is_symlink() and file_path.is_file() and _is_readable(file_path):
             try:
                 primitive = parse_primitive_file(file_path, source=source)
                 collection.add_primitive(primitive)
             except Exception as e:
                 print(f"Warning: Failed to parse dependency primitive {file_path}: {e}")
+
+
+def _links_outside(file_path: Path, package_root: Path) -> bool:
+    """Whether *file_path* is a link whose target lies outside *package_root*.
+
+    Resolves the link's path only; the target is never opened.
+    """
+    if not file_path.is_symlink():
+        return False
+    target = Path(os.path.realpath(file_path))
+    return not target.is_relative_to(Path(os.path.realpath(package_root)))
 
 
 def scan_directory_with_source(
@@ -485,6 +500,7 @@ def scan_directory_with_source(
             collection,
             source,
             inventory=inventory,
+            package_root=directory,
         )
 
     # Also scan .github directory — some packages store primitives there instead of (or
@@ -498,6 +514,7 @@ def scan_directory_with_source(
             collection,
             source,
             inventory=inventory,
+            package_root=directory,
         )
 
     # Check for SKILL.md in the dependency root
