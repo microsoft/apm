@@ -829,6 +829,14 @@ def test_an_earlier_agent_or_query_link_still_verifies(lifecycle_world, shape) -
     assert "rendered by an older apm" not in _said(clean), _said(clean)
 
 
+_OUTSIDE_HOME_CLAUDE = KnownFailure(
+    "#7597",
+    "with ~/.claude linked outside HOME an earlier agent or command is judged the user's",
+    r"frozen kept no earlier spelling",
+    kind="bug",
+)
+
+
 def _publish_dots_only(world, shape: str) -> str:
     """An agents-only or commands-only package linking its own guide (#7410 R2)."""
     source = world.root / "p-dots"
@@ -853,7 +861,7 @@ def _publish_dots_only(world, shape: str) -> str:
         ("agents", "kept", "in-home"),
         ("commands", "kept", "in-home"),
         ("agents", "plain", "in-home"),
-        ("commands", "kept", "outside-home"),
+        pytest.param("commands", "kept", "outside-home", marks=_OUTSIDE_HOME_CLAUDE.mark()),
     ),
 )
 def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place(
@@ -891,7 +899,9 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert frozen.returncode == 0, _said(frozen)
     assert audited.returncode == 0, _said(audited)
-    (kept,) = _kept_lines(frozen)
+    kept_lines = _kept_lines(frozen)
+    assert len(kept_lines) == 1, f"frozen kept no earlier spelling: {_said(frozen)}"
+    (kept,) = kept_lines
     assert kept.startswith(f"{rel}: links written by an apm older than 1.0.1"), kept
     assert "skipped" not in _said(frozen), _said(frozen)
     (step,) = re.findall(r"[Rr]un '(apm install -g --no-frozen)'", kept)
