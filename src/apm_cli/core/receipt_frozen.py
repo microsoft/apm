@@ -1,9 +1,11 @@
 """What a frozen install may persist to its deployment receipt (#7537).
 
 ``apm install --frozen`` writes no lockfile. Its receipt writes are held to the
-same rule: it persists only records for files it physically created or
-changed, and never re-keys, re-binds or retires an existing record. A frozen
-run that changed no deployed file therefore leaves the receipt byte-identical.
+same rule: it never re-keys, re-binds or retires an existing record, and it
+replaces one only for a file this command wrote (the write seam's record, never
+a timestamp). A file with no record yet gets the one the run verified against
+the lock, so the next install is a byte no-op. A frozen run that changed no
+deployed file under an existing receipt leaves it byte-identical.
 """
 
 from __future__ import annotations
@@ -49,8 +51,8 @@ def frozen_receipt_rows(
             previous = resolved.get(os.path.realpath(physical))
         if previous is not None and old_records[previous].content_hash == record.content_hash:
             continue  # the same bytes under another key or binding: never persisted
-        if not wrote(physical):
-            continue  # identical bytes adopted as they were: nothing was written
+        if previous is not None and not wrote(physical):
+            continue  # a receipted file this run did not write is never re-blessed
         if previous is not None:
             for table in (kept_records, kept_destinations, kept_bindings):
                 table.pop(previous, None)
