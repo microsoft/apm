@@ -67,8 +67,8 @@ def check_index(index: dict, docs_root: Path = DOCS) -> list[str]:
         problems.append(f"normalizers must be exactly N1-N7, got {sorted(normalizers)}")
     journeys = index.get("journeys") or []
     ids = [journey.get("id") for journey in journeys]
-    if len(ids) != 40 or len(set(ids)) != 40:
-        problems.append(f"expected 40 unique journey ids, got {len(set(ids))} of {len(ids)}")
+    if len(ids) != 41 or len(set(ids)) != 41:
+        problems.append(f"expected 41 unique journey ids, got {len(set(ids))} of {len(ids)}")
     problems.extend(f"bad journey id {jid!r}" for jid in ids if not _ID.match(str(jid)))
     golden = {journey.get("id") for journey in journeys if journey.get("golden") is True}
     if golden != GOLDEN:
@@ -141,7 +141,7 @@ def test_index_matches_the_pinned_schema() -> None:
     ("mutation", "expected"),
     [
         (lambda idx: idx["journeys"][0].update(id="J16"), "bad journey id"),
-        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "40 unique"),
+        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "41 unique"),
         (lambda idx: idx["journeys"][0]["steps"].pop(0), "steps must number"),
         (lambda idx: idx["journeys"][0]["steps"][0].update(oracles=["O99"]), "undefined"),
         (lambda idx: idx["oracles"].pop("O13"), "exactly O1-O13"),

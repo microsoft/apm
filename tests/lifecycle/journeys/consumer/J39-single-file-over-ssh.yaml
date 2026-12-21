@@ -37,7 +37,7 @@ steps:
         has: {apm.lock.yaml: ["repo_url: acme/release-kit"]}
     run: [apm install --ssh github.com/acme/release-kit]
     exit: 0
-    files: [apm.yml, apm.lock.yaml, apm_modules/]
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .gitattributes, .gitignore, .claude/skills/review/SKILL.md, .claude/skills/triage/SKILL.md]
     forbidden_lines: ["[x]"]
     note: >-
       step 1's printed route, run as printed while HTTPS to acme/release-kit answers
