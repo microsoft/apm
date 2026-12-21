@@ -1,0 +1,18 @@
+{
+  "issue": 7513,
+  "pr": 7521,
+  "fixed_in": "Unreleased",
+  "summary": "An Agent Plugin deploys whole at both scopes, so a skills: selection on its dependency was silently not honored. The one native-route notice now says the selection cannot be honored and names the remedy, with reason and remedy shared with the Claude park text; deployed bytes are unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "The native-route notice tests covered the loose-route hint for Claude-format plugins and the reload hints, but no cell declared a skills: selection on an Agent Plugin and asserted that the notice names the selection the whole-plugin load drops.",
+  "regression_tests": [
+    "tests/integration/test_native_route_notice_lifecycle.py::test_agent_plugin_skills_selection_notice_names_the_whole_load",
+    "tests/unit/install/test_native_route_notice.py::test_agent_plugin_selection_clause_is_the_same_on_full_run_and_replay"
+  ],
+  "negative_control": "mutation: pass dropped_selection=False in queue_native_agent_plugin (install/native_plugin_admission.py) -> all four test_agent_plugin_skills_selection_notice_names_the_whole_load cells fail at assert _notices(selected) == [...] (the notice lacks the clause), as on main 6f0a7b47."
+}
