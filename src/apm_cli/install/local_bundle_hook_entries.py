@@ -9,6 +9,8 @@ hooks are admitted.
 
 from __future__ import annotations
 
+import contextlib
+import copy
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
@@ -134,3 +136,59 @@ def bundle_hooks_withdrawn(
     return not all(
         package_type_approved(allow_executables, (key,), EXEC_TYPE_HOOKS) for key in state.keys
     )
+
+
+def bundle_script_runner(project_root: Path, targets: Any, lock_paths: Any):
+    """``runs(slug, value)``: whether *slug*'s own hook entries run the script row *value*.
+
+    The evidence a shared hook root needs when a script row reads as two installed
+    bundles (#7373): a merged target's entries that carry the bundle's marker, and the
+    per-file hook configs recorded for it. Each bundle's commands are read once.
+    """
+    from apm_cli.install.local_bundle_hook_states import read_bundle_hook_states
+    from apm_cli.install.local_bundle_hook_trust import _relative_value, deployed_bundle_hook_keys
+    from apm_cli.integration.hook_ownership import (
+        LocalBundleMarkers,
+        read_hook_object,
+        reinject_apm_source_from_sidecar,
+    )
+
+    root = Path(project_root)
+    read: dict[str, list[tuple[str, Path]]] = {}
+
+    def commands(slug: str) -> list[tuple[str, Path]]:
+        if slug in read:
+            return read[slug]
+        markers, found = LocalBundleMarkers(slug), []
+        for state in read_bundle_hook_states(root, targets).merged:
+            hooks = copy.deepcopy((state.config or {}).get(state.container))
+            if not isinstance(hooks, dict):
+                continue
+            if state.sidecar:
+                reinject_apm_source_from_sidecar(hooks, state.sidecar)
+            found += [
+                (text, root / state.target.root_dir)
+                for entries in hooks.values()
+                if isinstance(entries, list)
+                for entry in entries
+                if isinstance(entry, dict) and entry.get("_apm_source") in markers
+                for text in hook_entry_commands(entry)
+            ]
+        bundle = deployed_bundle_hook_keys(root, targets, lock_paths).get(slug)
+        for value in sorted(bundle.hook_files if bundle else ()):
+            path = root / _relative_value(value, root)
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                for entries in (read_hook_object(path).get("hooks") or {}).values():
+                    found += [
+                        (text, path.parent)
+                        for entry in (entries if isinstance(entries, list) else ())
+                        for text in hook_entry_commands(entry)
+                    ]
+        read[slug] = found
+        return found
+
+    def runs(slug: str, value: str) -> bool:
+        refs = script_refs(root, [value])
+        return any(runs_script(text, refs, (root, base), root) for text, base in commands(slug))
+
+    return runs
