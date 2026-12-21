@@ -66,7 +66,10 @@ class _Proxy(http.server.BaseHTTPRequestHandler):
                 _Proxy.rec_t.append(time.time()) or self.rec.append(f"REQ {parts[0] if parts else '?'} https://{host}{parts[1] if len(parts) > 1 else ''}" + (f" [auth={hdrs['authorization'].split()[0]}]" if hdrs.get("authorization") else ""))
             code, body = _Proxy.status_code, b""
             pth = parts[1] if len(parts) > 1 else ""
-            for oh, op, oc, ob in _Proxy.overrides:
+            for ov in _Proxy.overrides:  # (host, path_prefix, code, body[, auth_scheme_required])
+                oh, op, oc, ob = ov[:4]; need = ov[4] if len(ov) > 4 else None
+                if need is not None and not hdrs.get("authorization", "").lower().startswith(need.lower()):
+                    continue
                 if oh == host and pth.startswith(op):
                     code, body = oc, ob; break
             reason = {200: "OK", 502: "Bad Gateway", 404: "Not Found", 401: "Unauthorized", 403: "Forbidden"}.get(code, "X")

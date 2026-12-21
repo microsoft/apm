@@ -18,6 +18,7 @@ PKG = "_local/producer-1.0.0"  # the name deps list shows; uninstall/approve tak
 _REMEDY = re.compile(r"(?i)\b(?:run|use|try|then)\s+'(apm [^']+)'")
 
 
+VERDICT_RX = __import__("re").compile(r"^\.apm/(verdicts/[^/]+\.json|verdict\.key)$")
 PASS_PRE = []  # QL 16:23 rows: native ok, loose twin == main
 GPOLICY = []  # (binary, outcome, enforcement) per -g world
 
@@ -27,7 +28,7 @@ def remedies(out):
     return [m.group(1) for m in _REMEDY.finditer(out)]
 MUTATING = {"install", "update", "approve", "approve --all", "uninstall-name", "uninstall-path"}
 ROOTS_P = (".apm-local", ".claude", ".agents", ".github", ".gitignore", ".mcp.json", "apm_modules", "apm.yml", "apm.lock.yaml")
-ROOTS_G = (".apm", ".claude", ".agents", ".claude.json", ".copilot", ".config", ".gitignore")
+ROOTS_G = (".apm", ".apm-local", ".claude", ".agents", ".claude.json", ".copilot", ".config", ".gitignore")
 
 
 def producer(w, b):
@@ -164,7 +165,11 @@ def run_cell(w, b, ctx, name, args, mutating, dry_args=None, i3_with=None, follo
     if mutating and r.rc == 0 and g and name == "install":
         s2 = snapshot(root, (".cache",))
         r2 = w.run(b, *args, cwd=cwd)
-        o["I2-repeat-noop"] = r2.rc == 0 and not diff(s2, snapshot(root, (".cache",)))
+        # QL 16:47: the by-design verified-state record (~/.apm/verdicts/<hash>.json, ~/.apm/verdict.key; #4977) is excluded, nothing else
+        i2 = [d for d in diff(s2, snapshot(root, (".cache",))) if not VERDICT_RX.match(d.split(":", 1)[0])]
+        o["I2-repeat-noop"] = r2.rc == 0 and not i2
+        if i2:
+            o["I2:" + i2[0][:60]] = False
     out = outcome(root, w, b, g)
     out["refused"] = r.rc != 0
     first = next((l.strip() for l in r.out.splitlines() if "[x]" in l), "")
