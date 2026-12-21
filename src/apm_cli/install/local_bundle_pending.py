@@ -104,14 +104,24 @@ def record_bundle_executables(
     exec_types: Iterable[str],
     *,
     policy_subjects: LocalBundleSubjects | None = None,
+    service_owner: str | None = None,
 ) -> None:
-    """Record (or, with no *exec_types*, clear) one installed bundle's key and types."""
+    """Record (or, with no *exec_types*, clear) one installed bundle's key and types.
+
+    *service_owner* is the owner its MCP and LSP services are recorded under. It is
+    kept whatever the executables gate decided, since an aliased bundle installed
+    with the gate off records no approval key to derive it from (#7391).
+    """
     bundles = _read(scope_dir)
     types = sorted(set(exec_types))
+    entry: dict[str, Any] = {}
     if types and approval_key:
-        entry: dict[str, Any] = {"approval_key": approval_key, "exec_types": types}
+        entry = {"approval_key": approval_key, "exec_types": types}
         if policy_subjects is not None:
             entry["policy_subjects"] = _serialize_policy_subjects(policy_subjects)
+    if service_owner:
+        entry["service_owner"] = service_owner
+    if entry:
         bundles[slug] = entry
     elif slug in bundles:
         del bundles[slug]
@@ -266,6 +276,7 @@ class BundleRecordStage:
     approval_key: str | None
     exec_types: tuple[str, ...]
     policy_subjects: LocalBundleSubjects | None = None
+    service_owner: str | None = None
     committed: bool = False
 
     def commit(self) -> None:
@@ -279,6 +290,7 @@ class BundleRecordStage:
             self.approval_key,
             self.exec_types,
             policy_subjects=self.policy_subjects,
+            service_owner=self.service_owner,
         )
 
 
@@ -332,21 +344,26 @@ def mark_bundle_retiring(scope_dir: Path, slug: str, exec_type: str) -> str | No
 
     A retry after a failed :func:`drop_bundle_exec_type` finds the note and
     finishes; a bundle whose *exec_type* is only parked carries none. Returns the
-    approval key the bundle's install recorded, if any (#7391). Raises
-    ``ValueError`` when the record exists but cannot be read.
+    owner the bundle's MCP and LSP services are recorded under, if known: the
+    recorded service owner, else the package id of its approval key (#7391).
+    Raises ``ValueError`` when the record exists but cannot be read.
     """
     bundles = _read_strict(scope_dir)
     entry = bundles.get(slug)
-    key = entry.get("approval_key") if isinstance(entry, dict) else None
-    key = key if isinstance(key, str) else None
-    types = entry.get("exec_types") if isinstance(entry, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    key = entry.get("approval_key")
+    owner = entry.get("service_owner")
+    if not isinstance(owner, str) or not owner:
+        owner = key.split("#", 1)[0] if isinstance(key, str) else None
+    types = entry.get("exec_types")
     if not isinstance(types, list) or exec_type not in types:
-        return key
+        return owner
     if exec_type in _retiring(entry):
-        return key
+        return owner
     bundles[slug] = {**entry, "retiring": sorted({*_retiring(entry), exec_type})}
     _write(scope_dir, bundles)
-    return key
+    return owner
 
 
 def retiring_bundle_slugs(scope_dir: Path, exec_type: str) -> set[str]:

@@ -628,12 +628,12 @@ def uninstall_local_bundles(
         for slug in slugs:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
         return
-    # The MCP owner of each bundle is its package id, the part of its key before '#'.
+    # The MCP owner of each bundle is its package id, which an alias differs from.
     owners = set(slugs)
     try:
         for slug in slugs:
-            if key := mark_bundle_retiring(lock_dir, slug, "hooks"):
-                owners.add(key.split("#", 1)[0])
+            if owner := mark_bundle_retiring(lock_dir, slug, "hooks"):
+                owners.add(owner)
     except (OSError, ValueError) as exc:
         logger.error(
             f"Local bundle hooks were not removed: {_PENDING_RECORD} could not be updated "
