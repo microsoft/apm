@@ -52,6 +52,9 @@ LINKING_SKILL_JOURNEYS = (
     "install-g-50-linking-skills",
     "audit-g-50-linking-skills",
     "install-g-50-linking-skills-frozen",
+    # Claude and Copilot sharing one root outside HOME: the frozen keep check's lock
+    # keys resolve through the integration's path memo (#7410).
+    "install-g-50-linking-skills-shared-root-frozen",
 )
 # The #5838 world: 14 new local Claude-style plugins on 9 installed, then all 23 re-passed.
 PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")
