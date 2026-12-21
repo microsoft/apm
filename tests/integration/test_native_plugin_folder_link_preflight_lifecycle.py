@@ -423,6 +423,7 @@ def test_an_unreadable_project_settings_file_names_the_command_that_converges(
     assert again.returncode == 0 and _regular_files(*roots) == converged, _evidence(again)
 
 
+@pytest.mark.parametrize("source", ["plugin-folder", "bundle"])
 @pytest.mark.parametrize(
     ("where", "kind"),
     [
@@ -432,16 +433,21 @@ def test_an_unreadable_project_settings_file_names_the_command_that_converges(
         ("user-claude", "folder"),
     ],
 )
-def test_an_unusable_settings_file_names_the_bundle_install_that_was_run(
-    tmp_path: Path, apm_binary_path: Path, where: str, kind: str
+def test_an_unusable_settings_file_names_the_install_that_was_run(
+    tmp_path: Path, apm_binary_path: Path, where: str, kind: str, source: str
 ) -> None:
-    """A bundle named on the command line, refused for a harness settings file it cannot
-    use (empty, or a folder), writes nothing and prints a step naming that same install,
-    the bundle path kept: run verbatim, it declares the plugin; a repeat changes no bytes."""
+    """A plugin folder or bundle named on the command line, refused for a harness settings
+    file it cannot use (empty, or a folder), writes nothing and prints one step naming that
+    same install, the path kept: moving the file aside and running it verbatim declares
+    the plugin on the first rerun; a repeat changes no bytes."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), where.split("-")[0])
-    bundle, key = scope.world.pack()
     scope.manifest.write_text("name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n", "utf-8")
-    scope.grant(key)
+    if source == "bundle":
+        package, key = scope.world.pack()
+        scope.grant(key)
+        name = "rh-pack"
+    else:
+        package, name = _plugin_folder(scope.world), _FOLDER_PLUGIN
     settings = (
         scope.root / ".github" / "copilot" / "settings.json"
         if where == "project-copilot"
@@ -454,27 +460,24 @@ def test_an_unusable_settings_file_names_the_bundle_install_that_was_run(
         settings.mkdir()
     roots = (scope.root,) if scope.user else (scope.root, scope.world.home)
     before = _regular_files(*roots)
-    argv = ("install", *scope.flags, str(bundle))
+    argv = ("install", *scope.flags, str(package))
 
     refused = scope.apm(*argv)
 
     said = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, _evidence(refused)
     assert _regular_files(*roots) == before, said
-    steps = re.findall(r"then run '([^']*)'", said)
+    steps = re.findall(r"move it aside, then run '([^']*)'", said, flags=re.IGNORECASE)
     assert steps == [shlex.join(["apm", *argv])], said
 
-    # The manual step the refusal names (move aside, or remove), then the command verbatim.
-    if kind == "empty":
-        settings.unlink()
-    else:
-        settings.rmdir()
+    # The printed step, literally: move it aside, then run the command it names.
+    settings.rename(settings.with_name("settings.json.aside"))
     rerun = scope.apm(*shlex.split(steps[0])[1:])
     assert rerun.returncode == 0, _evidence(rerun)
-    plugin = scope.root / ".agents" / "plugins" / "rh-pack" / ".claude-plugin" / "plugin.json"
+    plugin = scope.root / ".agents" / "plugins" / name / ".claude-plugin" / "plugin.json"
     assert plugin.is_file(), _evidence(rerun)
     declared = json.loads(settings.read_text(encoding="utf-8"))
-    assert any(name.startswith("rh-pack@") for name in declared["enabledPlugins"]), declared
+    assert any(key.startswith(f"{name}@") for key in declared["enabledPlugins"]), declared
     settled = _regular_files(*roots)
     again = scope.apm(*argv)
     assert again.returncode == 0 and _regular_files(*roots) == settled, _evidence(again)
