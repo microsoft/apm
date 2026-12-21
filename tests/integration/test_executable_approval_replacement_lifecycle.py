@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 from pathlib import Path
 
@@ -265,6 +264,9 @@ def test_a_deny_for_the_declared_name_holds_when_replace_redirects_it(
     assert f"layer: {store}-deny" in text, text
     # The entry as written, version included.
     assert f"the executables.deny entry for {denied})" in text, text
+    flag = "--user " if store == "user" else ""
+    lift = f"apm approve {flag}{shlex.quote(denied)}"
+    assert f"remove that entry, or run: {lift}" in text, text  # one shell line, no nesting
     pending = apm("approve", "--pending")
     assert "All packages with executables are approved" not in pending.stdout, pending.stdout
     frozen = apm("install", "--frozen")
@@ -273,9 +275,7 @@ def test_a_deny_for_the_declared_name_holds_when_replace_redirects_it(
     assert audit.returncode == 0, audit.stdout + audit.stderr
 
     # The printed way out, run verbatim, lifts that entry and the hooks deploy.
-    hint = re.search(r"run '(apm approve .+)'\.", text)
-    assert hint, text
-    lifted = apm(*shlex.split(hint.group(1))[1:])
+    lifted = apm(*shlex.split(lift)[1:])
     assert lifted.returncode == 0, lifted.stdout + lifted.stderr
     again = apm("install")
     assert again.returncode == 0, again.stdout + again.stderr
@@ -327,9 +327,9 @@ def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
     text = " ".join((explained.stdout + explained.stderr).split())
     assert explained.returncode == 0, text
     assert f"layer: {store}-deny" in text and "entry for acme/other" in text, text
-    hint = re.search(r"run '(apm approve .+)'\.", text)
-    assert hint, text
-    lifted = apm(*shlex.split(hint.group(1))[1:])
+    lift = f"apm approve {'--user ' if store == 'user' else ''}acme/other"
+    assert f"remove that entry, or run: {lift}" in text, text
+    lifted = apm(*shlex.split(lift)[1:])
     assert lifted.returncode == 0, lifted.stdout + lifted.stderr
     again = apm("install")
     assert again.returncode == 0, again.stdout + again.stderr

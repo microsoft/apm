@@ -482,3 +482,17 @@ class TestADenyHoldsUnderEveryNameOfItsPackage:
         }
         assert replacement_deny_names({"replace": "not a list"}) == {}
         assert replacement_deny_names({}) == {}
+
+
+def test_an_org_deny_on_a_bundle_names_the_policy_owner_not_an_approve() -> None:
+    """No approval lifts an org rule, so a denied bundle never prints one for it."""
+    from apm_cli.install.local_bundle_handler import bundle_denied_hint
+
+    allow_map = materialize_exec_map(
+        _ctx(org_deny=frozenset({_NAMED}), project_allow={_CONTENT: {EXEC_TYPE_HOOKS: True}})
+    )
+    hint = bundle_denied_hint(
+        _CONTENT, EXEC_TYPE_HOOKS, user_scope=False, allow_executables=allow_map
+    )
+    assert "approving cannot lift it: ask its owner to change apm-policy.yml" in hint, hint
+    assert "apm approve" not in hint, hint

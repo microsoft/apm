@@ -535,7 +535,7 @@ def _explain_next_step(manifest: Path, decl: ExecutableDeclaration, verdicts) ->
             identity = denying[0] if denying else identity
             _rich_info(
                 f"Denied in {store} (the executables.deny entry for {identity}). To lift it, "
-                f"remove that entry, or run '{_lift_deny_hint(layer, identity, user_scope=user_scope)}'.",
+                f"remove that entry, or run: {_lift_deny_hint(layer, identity, user_scope=user_scope)}",
                 symbol="info",
             )
             return

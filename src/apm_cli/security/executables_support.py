@@ -276,7 +276,9 @@ def lift_deny_command(layer: str, identity: str, *, user_scope: bool = False) ->
         return approve_command(identity, user_scope=user_scope, user_store=True)
     if layer == LAYER_PROJECT_DENY:
         return approve_command(identity, user_scope=user_scope)
-    return "the org policy denies it; ask its owner to change apm-policy.yml"
+    return (
+        "the org policy denies it; approving cannot lift it: ask its owner to change apm-policy.yml"
+    )
 
 
 def store_denies_for(deny: dict, package_key: str, declared: Any = ()) -> list[str]:
