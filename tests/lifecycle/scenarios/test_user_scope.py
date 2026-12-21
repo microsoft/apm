@@ -1091,7 +1091,7 @@ def _project_state(world) -> dict[str, bytes]:
     files = [world.project / "apm.lock.yaml"]
     for root in (".github", ".claude", ".agents"):
         files += sorted((world.project / root).rglob("*.md"))
-    return {str(path.relative_to(world.project)): path.read_bytes() for path in files}
+    return {path.relative_to(world.project).as_posix(): path.read_bytes() for path in files}
 
 
 def _link_away(path: Path, real: Path) -> None:
@@ -1172,30 +1172,22 @@ def test_a_project_through_linked_folders_keeps_the_bytes_it_had(lifecycle_world
     assert _project_state(world) == before, _said(frozen)
 
 
-_AUDIT_REPLAYS_A_LINKED_PROJECT_APM_MODULES = KnownFailure(
-    "#7508",
-    "audit --ci cannot compile AGENTS.md through an apm_modules linked outside the project",
-    r"audit --ci reported drift after a clean install",
-    kind="bug",
-)
-
-
-@_AUDIT_REPLAYS_A_LINKED_PROJECT_APM_MODULES.mark()
 def test_audit_agrees_with_an_install_through_a_linked_project_apm_modules(
     lifecycle_world,
 ) -> None:
-    """I3: right after a clean project install whose apm_modules is a symbolic link,
-    apm audit --ci finds no drift in the skills whose links leave their folder."""
+    """I3 (#7506): right after a clean project install whose apm_modules is a symbolic
+    link, apm audit --ci's drift check finds no drift in the skills whose links leave
+    their folder. (Its AGENTS.md check refuses an apm_modules linked outside the
+    project: #7508, closed as not planned.)"""
     world = lifecycle_world
     spec = _project_through(world, ("apm_modules",))
     installed = driver.run(world, ("install", spec), scope="project")
     assert installed.returncode == 0, _said(installed)
 
-    audited = driver.run(world, ("audit", "--ci"), scope="project")
+    audited = driver.run(world, ("audit", "--ci", "-f", "json", "--no-fail-fast"), scope="project")
 
-    assert audited.returncode == 0, (
-        f"audit --ci reported drift after a clean install: {_said(audited)}"
-    )
+    (drift,) = [c for c in json.loads(audited.stdout)["checks"] if c["name"] == "drift"]
+    assert drift["passed"], f"audit --ci reported drift after a clean install: {drift}"
 
 
 _REFUSAL_UNDER_A_LINKED_APM_HOME_WRITES = KnownFailure(
@@ -1355,7 +1347,7 @@ def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecyc
 _AGENT = "---\nname: x\ndescription: A linked agent.\n---\n\nAct.\n"
 
 
-@pytest.mark.parametrize("agents", ("absent", "linked", "skills-root-linked"))
+@pytest.mark.parametrize("agents", ("absent", "linked", "skills-root-linked", "regular"))
 def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) -> None:
     """I9 (#7490): with ~/.apm a dotfiles link, installing a package with no agents
     prints no symlinked-agent-source warning; the link at ~/.apm is the user's APM home.
@@ -1375,6 +1367,9 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) 
         else:
             skills_root.mkdir()
         (world.home / ".agents").symlink_to(skills_root, target_is_directory=True)
+    if agents == "regular":  # a real agents folder below the linked ~/.apm is named (I7)
+        (dotfiles / "agents").mkdir()
+        (dotfiles / "agents" / "x.agent.md").write_text(_AGENT, encoding="ascii")
     if agents == "linked":
         elsewhere = world.root / "agents-elsewhere"
         elsewhere.mkdir()
@@ -1386,7 +1381,7 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) 
     said = _said(installed)
     assert installed.returncode == 0, said
     warned = said.count("Skipped symlinked agent source: .apm/agents.")
-    assert warned == (1 if agents == "linked" else 0), (
+    assert warned == (1 if agents in ("linked", "regular") else 0), (
         f"install -g warned about a symlinked agent source {warned} time(s): {said}"
     )
     assert "Skipped symlinked agent source" not in said.replace(
@@ -1394,7 +1389,8 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) 
     ), said
     assert (world.apm_home / "agents").is_symlink() is (agents == "linked")
     deployed = [p for p in world.home.rglob("x.agent.md") if dotfiles not in p.parents]
-    assert not [p for p in deployed if ".apm" not in p.relative_to(world.home).parts], deployed
+    outside = [p for p in deployed if ".apm" not in p.relative_to(world.home).parts]
+    assert not outside, deployed  # a source behind the alias is named above, never dropped silently
 
 
 def _external_harness_root(world, root: str) -> Path:

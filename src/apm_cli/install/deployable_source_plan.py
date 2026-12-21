@@ -47,13 +47,16 @@ def _is_safe_source_path(
         relative_to(path, source_root)
     except ValueError:
         return False
-    base = _apm_home_alias(path, source_root) or source_root
-    if has_symlink_component(base, path):
+    # A missing path under the user's linked ~/.apm is no source: nothing to name (#7490).
+    # An existing one stays skipped and named, as before: install does not follow the alias.
+    if _apm_home_alias(path, source_root) is not None and not os.path.lexists(path):
+        return False
+    if has_symlink_component(source_root, path):
         if on_symlink is not None:
             on_symlink(path)
         return False
     try:
-        ensure_path_within_resolved(path, base)
+        ensure_path_within_resolved(path, source_root)
     except (OSError, PathTraversalError, RuntimeError):
         return False
     return True
