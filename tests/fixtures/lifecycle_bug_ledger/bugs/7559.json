@@ -1,0 +1,18 @@
+{
+  "issue": 7559,
+  "fixed_in": "Unreleased",
+  "summary": "A target-excluded Agent Plugin beside a package that deploys no file but declares a stdio MCP server failed the whole install (the #2796 rule found nothing deployed), so the sibling's server was never configured. The deployment plan (install/deployment_plan.py) now notes a package whose approved MCP or LSP servers a selected target receives (a dependency's MCP server needs --trust-transitive-mcp), and install/outcome.py counts it: the plugin is skipped with its notice and the rest commits. An install whose only dependency is the excluded plugin, or whose other packages deploy nothing, still fails.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin",
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin_at_user_scope",
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_install_whose_only_dependency_is_a_skipped_plugin_still_fails"
+  ],
+  "why_missed": "The #2796 cells paired the excluded plugin only with packages that deploy files or with nothing, never with a package whose only deployment is an MCP server configured after the result is classified.",
+  "negative_control": "On #7527's head e8c4fb0a (red-first commit 0b22678e) the four beside-skipped-plugin legs ([claude|codex] project and -g) exit 1 with 'Installation failed ... No install transaction changes were committed'; the MCP-only controls without the plugin pass on both. The plugin-only, target-skipped-sibling, aggregator and parked-Codex cells still exit 1 on the fix."
+}
