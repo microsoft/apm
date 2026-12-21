@@ -30,6 +30,14 @@ try:
     def bundle_hook():
         s = cons / ".claude/settings.json"
         return "echo hookpkg" in s.read_text() or "hookpkg" in s.read_text() if s.is_file() else False
+    if hint is None and "Rerun the same install command you used for each bundle to deploy it." in tt:
+        rec["printed_sentence"] = "Rerun the same install command you used for each bundle to deploy it."
+        orig = "apm install " + shlex.quote(str(bun))
+        rec["followed"] = sh(orig); rec["followed"]["bundle_hook_deployed"] = bundle_hook()
+        t1 = tree(cons); rec["rerun"] = sh(orig); t2 = tree(cons)
+        rec["rerun"]["changed"] = sorted(k for k in set(t1) | set(t2) if t1.get(k) != t2.get(k))
+        rc2, t3, ans2 = W.pty_run(cons, b"y", "approve", "--all"); rec["approve_all_again"] = {"rc": rc2, "asked": ans2, "changed": sorted(k for k in set(t2) | set(tree(cons)) if t2.get(k) != tree(cons).get(k))}
+        rp, op = W.apm(cons, "approve", "--pending"); rec["pending_after"] = (rp, " ".join(op.replace(str(b), "<W>").split())[-300:])
     if hint:
         before = tree(cons)
         rec["literal"] = sh(hint.group(1)); rec["literal"]["tree_changed"] = sorted(k for k in set(before) | set(tree(cons)) if before.get(k) != tree(cons).get(k))
