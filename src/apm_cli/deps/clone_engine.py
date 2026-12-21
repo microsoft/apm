@@ -309,10 +309,11 @@ class CloneEngine:
             else None
         )
 
-        # An HTTPS attempt whose URL carries the SSH port goes anonymously (#7253).
-        from .host_backends import ssh_derived_https_port
+        # An anonymous-HTTPS dependency's HTTPS attempts go anonymously (#7253); the plan
+        # owner marks them, and every gate below follows that one predicate.
+        from .host_backends import anonymous_https_transport
 
-        anonymous_https = dep_ref is not None and ssh_derived_https_port(dep_ref)
+        anonymous_https = dep_ref is not None and anonymous_https_transport(dep_ref)
         anonymous_plan = self._transport_selector.select(
             dep_ref=dep_ref,
             cli_pref=self._protocol_pref,
@@ -522,7 +523,7 @@ class CloneEngine:
                     is_ado
                     and attempt.scheme == "https"
                     and dep_ref is not None
-                    and not anonymous_https
+                    and attempt.anonymous is not True
                 ):
                     if ado_chain_ran:
                         continue

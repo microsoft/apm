@@ -105,7 +105,9 @@ def _ssh_shim(helper: Path, *, log: Path, origin: Path, git: str) -> None:
         "                     'Host key verification failed.\\n')\n"
         "    sys.exit(255)\n"
         "if os.environ.get('APM_TEST_SSH_REFUSE'):\n"
-        "    sys.stderr.write(f'{target}: Permission denied (publickey).\\n')\n"
+        "    methods = os.environ['APM_TEST_SSH_REFUSE']\n"
+        "    methods = methods if methods != '1' else 'publickey'\n"
+        "    sys.stderr.write(f'{target}: Permission denied ({methods}).\\n')\n"
         "    sys.exit(128)\n"
         "assert shlex.split(remote_cmd)[0] == 'git-upload-pack', args\n"
         f"sys.exit(subprocess.run([{git!r}, 'upload-pack', {str(origin)!r}]).returncode)\n",
@@ -120,6 +122,7 @@ class _Egress:
     result: CommandResult
     ssh_targets: tuple[str, ...]
     git_calls: tuple[tuple[str, str], ...]
+    ls_remote_args: tuple[str, ...]
     remote_https_execs: int
     https: tuple[tuple[str, str, int], ...]
 
@@ -129,6 +132,15 @@ class _Egress:
 
     def git_urls(self, subcommand: str) -> list[str]:
         return [url for sub, url in self.git_calls if sub == subcommand]
+
+    def ls_remote_urls(self, *options: str) -> list[str]:
+        """URLs of the ``git ls-remote`` calls that carried every one of *options*."""
+        return [
+            url
+            for args in self.ls_remote_args
+            if all(option in shlex.split(args) for option in options)
+            and (url := _network_url(args)) is not None
+        ]
 
     def connects_to(self, host: str) -> list[tuple[str, str, int]]:
         return [row for row in self.https if row[0] == host or row[1].startswith(f"{host}:")]
@@ -232,12 +244,15 @@ class _World:
         )
         lines = self.trace.read_text(encoding="utf-8").splitlines() if self.trace.exists() else []
         calls = []
+        ls_remote_args = []
         for line in lines:
             match = _GIT_BUILTIN.search(line)
             if match and match.group(1) in ("ls-remote", "clone", "fetch"):
                 url = _network_url(match.group(2))
                 if url is not None:
                     calls.append((match.group(1), url))
+                if match.group(1) == "ls-remote":
+                    ls_remote_args.append(match.group(2))
         ssh = ()
         if self.ssh_log.exists():
             ssh = tuple(
@@ -249,6 +264,7 @@ class _World:
             result=result,
             ssh_targets=ssh,
             git_calls=tuple(calls),
+            ls_remote_args=tuple(ls_remote_args),
             remote_https_execs=sum(1 for line in lines if _REMOTE_HTTPS.search(line)),
             https=tuple(
                 (o.host, o.path, o.status)
@@ -329,17 +345,15 @@ def test_ssh_update_preflight_probes_over_ssh(
     updated = world.run(("install", "--ssh", "--update", "--policy", str(world.policy)), project)
 
     _ok(updated)
-    preflight = [u for s, u in updated.git_calls if s == "ls-remote" and "--symref" not in u]
-    heads = [u for u in updated.git_urls("ls-remote")]
+    # The preflight is the --heads --exit-code probe; --symref calls resolve refs.
+    preflight = updated.ls_remote_urls("--heads", "--exit-code")
+    resolution = updated.ls_remote_urls("--symref")
     assert updated.remote_https_execs == 0, updated.git_calls
     assert not updated.connects_to(spec.split("/", 1)[0]), updated.https
     assert set(updated.ssh_targets) == {ssh_target}, updated.output
-    if preflight_url is None:
-        assert heads.count(heads[0]) == len(heads), updated.git_calls
-    else:
-        assert preflight_url in heads, updated.git_calls
-    assert all(not url.startswith("https://") for url in heads), updated.git_calls
-    assert preflight == heads
+    assert preflight == ([] if preflight_url is None else [preflight_url]), updated.ls_remote_args
+    assert resolution, updated.ls_remote_args
+    assert all(not url.startswith("https://") for url in resolution), updated.ls_remote_args
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
     locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
     assert [row["resolved_commit"] for row in locked] == [world.commit.sha], locked
@@ -356,7 +370,9 @@ def test_update_without_ssh_preference_keeps_the_https_preflight(world: _World) 
     updated = world.run(("install", "--update", "--policy", str(world.policy)), project)
 
     assert updated.result.returncode == 1, updated.output
-    assert "https://gitlab.com/acme/tools.git" in updated.git_urls("ls-remote"), updated.git_calls
+    assert updated.ls_remote_urls("--heads", "--exit-code") == [
+        "https://gitlab.com/acme/tools.git"
+    ], updated.ls_remote_args
     assert updated.ssh_targets == (), updated.output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
@@ -383,14 +399,20 @@ def test_env_ssh_update_preflight_probes_over_ssh(
     updated = world.run((*argv, "--update"), project, APM_GIT_PROTOCOL="ssh")
 
     _ok(updated)
-    assert preflight_url in updated.git_urls("ls-remote"), updated.git_calls
+    assert updated.ls_remote_urls("--heads", "--exit-code") == [preflight_url], (
+        updated.ls_remote_args
+    )
     assert updated.remote_https_execs == 0, updated.git_calls
     assert not updated.connects_to(spec.split("/", 1)[0]), updated.https
 
 
-def test_ssh_update_with_the_key_refused_names_ssh_and_sends_no_https(world: _World) -> None:
-    """``install --ssh --update`` with the key refused fails naming SSH, sends no HTTPS
-    Git request and changes nothing (#7454)."""
+@pytest.mark.parametrize("methods", ["publickey", "publickey,password"])
+def test_ssh_update_with_the_key_refused_names_ssh_and_sends_no_https(
+    world: _World, methods: str
+) -> None:
+    """``install --ssh --update`` with the key refused (``Permission denied (publickey)``
+    or ``(publickey,password)``) fails naming SSH, sends no HTTPS Git request and
+    changes nothing (#7454)."""
     spec = "gitlab.com/acme/tools"
     project = world.project("refused-update", [spec])
     _ok(world.run(("install", "--ssh", "--policy", str(world.policy)), project))
@@ -399,7 +421,7 @@ def test_ssh_update_with_the_key_refused_names_ssh_and_sends_no_https(world: _Wo
     refused = world.run(
         ("install", "--ssh", "--update", "--policy", str(world.policy)),
         project,
-        APM_TEST_SSH_REFUSE="1",
+        APM_TEST_SSH_REFUSE=methods,
     )
 
     assert refused.result.returncode == 1, refused.output
@@ -451,7 +473,8 @@ def test_ssh_update_host_key_failure_is_not_reported_as_a_key_failure(
     fails as main does: the SSH clone failure with git's host-key line, no SSH
     authentication claim, no ssh-add step, no HTTPS Git request, nothing written
     (#7454). Only a refused key is reported by the preflight off Azure DevOps."""
-    project = world.project(f"host-key-{host_key}-{spec.split(':', 1)[0]}", [spec])
+    form = "ssh-port" if spec.startswith("ssh://") else "shorthand"
+    project = world.project(f"host-key-{host_key}-{form}", [spec])
     _ok(world.run(("install", "--ssh", "--policy", str(world.policy)), project))
     before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
 
@@ -469,6 +492,21 @@ def test_ssh_update_host_key_failure_is_not_reported_as_a_key_failure(
     assert "ssh-add" not in output, output
     assert failed.remote_https_execs == 0, failed.git_calls
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_ssh_update_preflight_probes_each_transport_of_one_group(world: _World) -> None:
+    """``install --ssh --update`` with a GitLab shorthand (SSH) and an explicit
+    ``https://`` dependency of the same owner probes each transport once: the SSH
+    probe never stands in for the HTTPS one (#7454 review)."""
+    project = world.project("mixed", ["gitlab.com/acme/tools", "https://gitlab.com/acme/other.git"])
+
+    updated = world.run(("install", "--ssh", "--update", "--policy", str(world.policy)), project)
+
+    preflight = updated.ls_remote_urls("--heads", "--exit-code")
+    assert updated.result.returncode == 1, updated.output
+    assert "git@gitlab.com:acme/tools.git" in preflight, updated.ls_remote_args
+    assert "https://gitlab.com/acme/other.git" in preflight, updated.ls_remote_args
+    assert len(preflight) == 2, updated.ls_remote_args
 
 
 _SPELLINGS = ("flag", "env", "config")
