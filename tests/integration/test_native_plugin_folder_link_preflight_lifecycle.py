@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 from pathlib import Path
 
@@ -376,3 +377,43 @@ def test_a_remote_marketplace_plugin_with_a_linked_settings_file_changes_nothing
     declared = json.loads(settings.read_text(encoding="utf-8"))
     assert declared["user"] == "keep", declared
     assert any(key.startswith(f"{_FOLDER_PLUGIN}@") for key in declared["enabledPlugins"])
+
+
+@pytest.mark.parametrize("source", ["folder", "bundle"])
+def test_an_unreadable_project_settings_file_names_the_command_that_converges(
+    tmp_path: Path, apm_binary_path: Path, source: str
+) -> None:
+    """A project settings file a native plugin is declared in that is not JSON (an empty
+    file) refuses the install and changes nothing: the .gitignore line it printed is named
+    as restored, and the printed step, run verbatim with the command it names (the bundle
+    path kept), declares the plugin; a repeat changes no bytes."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    tail, name = _project_source(scope, source)
+    settings = scope.root / ".github" / "copilot" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_bytes(b"")
+    roots = (scope.root, scope.world.home, scope.world.work)
+    before = _regular_files(*roots)
+
+    refused = scope.apm("install", *tail)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, _evidence(refused)
+    assert said.count(f"Cannot read {settings} as JSON") == 1, said
+    assert _regular_files(*roots) == before, said
+    assert not (scope.root / ".gitignore").exists()
+    if "to .gitignore" in said:
+        assert said.count(".gitignore restored to its previous state.") == 1, said
+    hint = said.split("then run ", 1)[1].split(" to declare", 1)[0]
+    command = shlex.split(hint[1:-1])
+    assert command == ["apm", "install", *tail], said
+
+    # The printed step, verbatim: move the file aside, then run the command it names.
+    settings.rename(settings.with_name("settings.json.aside"))
+    rerun = scope.apm(*command[1:])
+    assert rerun.returncode == 0, _evidence(rerun)
+    declared = json.loads(settings.read_text(encoding="utf-8"))
+    assert any(key.startswith(f"{name}@") for key in declared["enabledPlugins"]), declared
+    converged = _regular_files(*roots)
+    again = scope.apm("install")
+    assert again.returncode == 0 and _regular_files(*roots) == converged, _evidence(again)

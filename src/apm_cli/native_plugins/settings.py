@@ -108,6 +108,20 @@ def _not_regular_refusal(path: Path) -> str:
     return special_hook_config_refusal(path, project, user_scope=user_scope)
 
 
+def _as_invoked(remedy: Any) -> Any:
+    """*remedy* run as the install command this run was invoked with, so a package named
+    on the command line (a bundle path) is still named; the catalog's form otherwise."""
+    import shlex
+
+    from apm_cli.install.noop_diff import invocation_argv
+
+    argv = [arg for arg in invocation_argv() or () if arg != "--dry-run"]
+    words = [arg for arg in argv if not arg.startswith("-")]
+    if words[:1] != ["install"]:
+        return remedy
+    return remedy.with_command(shlex.join(["apm", *argv]))
+
+
 def read_settings(path: Path) -> dict[str, Any]:
     """Read a settings document through any link, returning ``{}`` when it does not exist."""
     try:
@@ -120,7 +134,7 @@ def read_settings(path: Path) -> dict[str, Any]:
 
         raise NativeSettingsError(
             f"Cannot read {path} as JSON; APM did not change it. "
-            + NATIVE_SETTINGS_INVALID.sentence()
+            + _as_invoked(NATIVE_SETTINGS_INVALID).sentence()
         ) from exc
     if not isinstance(document, dict):
         raise NativeSettingsError(f"{path} must contain a JSON object; APM did not change it.")
