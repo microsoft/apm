@@ -180,9 +180,15 @@ def preflight_lsp_targets(ctx: "InstallContext") -> None:
     if not _graph_declares_trusted_lsp(ctx):
         return
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
+    from apm_cli.install.overlay_services import (
+        personal_only_projection,
+        service_preflight_decision,
+        team_service_runtime,
+    )
 
     decision = service_preflight_decision(ctx)  # the projection the LSP write uses (FPpKp)
+    if personal_only_projection(decision):
+        return
     require_lsp_capable_target(
         _resolve_lsp_target_runtimes(
             project_root=ctx.project_root,
@@ -628,13 +634,14 @@ class PreparedLspIntegration:
 
     dependencies: list["LSPDependency"]
     target_runtimes: list[str] | None
+    personal_only: bool = False  # an explicit list of personal harnesses (#7278)
 
     def require_capable_target(self) -> None:
         """Fail before the caller writes MCP or LSP config when no target fits.
 
         ``target_runtimes`` is ``None`` when LSP is not being installed.
         """
-        if self.dependencies and self.target_runtimes is not None:
+        if self.dependencies and self.target_runtimes is not None and not self.personal_only:
             require_lsp_capable_target(self.target_runtimes)
 
 
@@ -705,7 +712,11 @@ def prepare_lsp_integration(  # noqa: PLR0913
             scope=scope,
             logger=logger,
         )
-    return PreparedLspIntegration(lsp_deps, target_runtimes)
+    from apm_cli.install.overlay_services import personal_only_projection
+
+    return PreparedLspIntegration(
+        lsp_deps, target_runtimes, personal_only_projection(target_decision)
+    )
 
 
 def _legacy_lsp_owner_names(names: set[str], targets_recorded: bool) -> dict:
@@ -798,8 +809,12 @@ def run_lsp_integration(  # noqa: PLR0913
         Number of LSP servers configured.
     """
     from apm_cli.install.errors import LSPUserEntryConflictError
+    from apm_cli.install.overlay_services import personal_only_projection
     from apm_cli.integration.lsp_integrator import LspInstallRecord, LSPIntegrator
 
+    if personal_only_projection(target_decision):
+        # Personal harnesses get no LSP server; recorded LSP configs stay (#7278).
+        return 0
     if target_context is not None:
         apm_config, explicit_target, scope = target_context
     prepared = prepared or prepare_lsp_integration(

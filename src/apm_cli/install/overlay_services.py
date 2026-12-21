@@ -202,6 +202,16 @@ def judged_service_writes(dependencies, decision, logger, kind: str):
     return kept
 
 
+def personal_only_projection(decision) -> bool:
+    """Whether an explicit --target list lost every harness to the team projection (#7278).
+
+    The list is exact, so its personal harnesses get no MCP or LSP service: the service
+    gates skip instead of refusing the empty set. A stated team harness that cannot run
+    a server still fails its gate.
+    """
+    return decision is not None and decision.from_flag and decision.value == []
+
+
 def name_personal_service_targets(before, after, logger, *, writes: bool) -> None:
     """Name once the harnesses an explicit list loses to the team projection (#7278).
 

@@ -1204,24 +1204,26 @@ def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
 
 
 @pytest.mark.parametrize("target", ["claude", "opencode"])
-def test_unmanaged_files_deny_names_the_team_lsp_config_a_personal_target_leaves_out(
+def test_unmanaged_files_deny_has_no_lsp_config_to_refuse_for_a_personal_target(
     lifecycle_world: World,  # noqa: F811
     target: str,
 ) -> None:
-    # #6608 item 5: an undeclared --target is personal and the LSP write serves the
-    # team (copilot), so the deny names the file the install would create, never the
-    # personal harness's LSP file it never writes.
+    # #7278: an explicit --target list is exact for MCP and LSP. An undeclared --target is
+    # personal (#6608), so the install writes no LSP config at all, neither the personal
+    # harness's nor the team's (copilot), and the deny has nothing to refuse. The printed
+    # fix is run in test_install_target_mcp_exact_lifecycle.py.
     world = lifecycle_world
     use_policy(world, "unmanaged-deny-lsp")
     _seed(world)
     _team_declares(world, "copilot")
     args = _lsp_entry_args(world, "pipeline", target)
 
-    text = _assert_refused(world, _UNMANAGED, *args)
+    result = _assert_ok(world, "install", *args)
 
-    assert _COPILOT_LSP in text, text
-    assert "unmanaged_files.exclude" in text, text
-    assert _LSP_CONFIGS[target] not in text, text
+    text = _text(result)
+    assert text.isascii(), text
+    assert "unmanaged_files.action" not in text, text
+    assert f"run 'apm targets add {target}'" in text, text
     assert not (world.project / _LSP_CONFIGS[target]).exists()
     assert not (world.project / _COPILOT_LSP).exists()
 

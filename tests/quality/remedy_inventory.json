@@ -4306,6 +4306,15 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/install/overlay_services.py::name_personal_service_targets | apm targets add {...}",
+      "command": "apm targets add {...}",
+      "placeholders": [
+        "{...}"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
       "id": "src/apm_cli/install/overlay_withhold.py::local_remedy | apm targets add {name} --local",
       "command": "apm targets add {name} --local",
       "placeholders": [

@@ -56,6 +56,17 @@ _PERSONAL = tuple(
     and not get_target_capability(name).experimental_flag
 )
 _HINT = re.compile(r"run '(apm targets add [^']+)'")
+# Policy on for every cell: a block-mode org policy whose one rule matches nothing here.
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
+_LSP_SERVER = {
+    "name": "root-lsp",
+    "command": "apm-lifecycle-inert-server",
+    "args": ["--stdio"],
+    "extensionToLanguage": {".fixture": "fixture"},
+}
 
 
 def _evidence(result: CommandResult) -> str:
@@ -80,6 +91,9 @@ class _World:
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
         self.env = self.isolated.subprocess_env()
         self.env["APM_NON_INTERACTIVE"] = "1"
+        policy = self.isolated.work_root / "org-policy.yml"
+        _write(policy, _POLICY)
+        self.env["APM_POLICY_SOURCE"] = str(policy)
         self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
         self.server = _SERVER[source]
         work = self.isolated.work_root
@@ -158,7 +172,18 @@ class _World:
     def apm(self, *args: str) -> CommandResult:
         result = self.apm_in(self.project, *args)
         assert result.returncode == 0, _evidence(result)
+        output = result.stdout + result.stderr
+        assert output.isascii(), _evidence(result)
+        if args[0] == "install":
+            assert "enforcement=block" in output, _evidence(result)
         return result
+
+    def declare_lsp(self) -> None:
+        """The project declares a trusted root LSP server (no package needs approving)."""
+        manifest = self.project / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"]["lsp"] = [_LSP_SERVER]
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
     def files(self) -> dict[str, str]:
         """relpath -> sha256 of every file under the project and HOME, stores aside."""
@@ -290,3 +315,70 @@ def test_without_target_the_team_targets_get_the_server_as_before(
     else:  # the bundle loads natively for both team harnesses, its server with it
         assert not (world.lock().get("mcp_target_servers") or {}), _evidence(result)
         assert (world.project / ".agents/plugins/nb-hooked/.mcp.json").is_file()
+
+
+def test_an_lsp_server_goes_to_no_personal_target_and_the_install_succeeds(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """An explicit list is exact for LSP too: with team targets claude and copilot and a
+    trusted LSP server, ``--target codex`` writes no LSP configuration anywhere and is
+    not refused for having no LSP-capable target (the empty set is the team projection
+    of a personal list, not an unsupported selection); the [i] line names codex."""
+    world = _World(tmp_path, apm_binary_path, "package")
+    world.declare_lsp()
+    before = world.files()
+
+    result = world.apm("install", "--target", "codex")
+
+    after = world.files()
+    lsp_files = [
+        rel
+        for rel in after
+        if rel not in before and ("lsp" in rel.lower() or rel.endswith("opencode.json"))
+    ]
+    assert lsp_files == [], _evidence(result)
+    assert not (world.lock().get("lsp_target_servers") or {}), _evidence(result)
+    _named_once(result, "codex")
+
+
+def test_codex_skips_a_bundle_server_it_cannot_run_with_one_warning(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Codex as a team target: the bundle's server needs ${CLAUDE_PLUGIN_ROOT}, which
+    Codex cannot resolve, so the server is skipped with one [!] line and no MCP config
+    names it; Claude Code's .mcp.json is not touched."""
+    world = _World(tmp_path, apm_binary_path, "bundle")
+    world.apm("targets", "add", "codex")
+    mcp_before = (world.project / ".mcp.json").read_bytes()
+
+    result = world.apm("install", "--target", "codex")
+
+    output = result.stdout + result.stderr
+    warnings = [line for line in output.splitlines() if "[!]" in line and world.server in line]
+    assert len(warnings) == 1, _evidence(result)
+    config = world.project / ".codex" / "config.toml"
+    assert not config.exists() or world.server not in config.read_text("utf-8"), _evidence(result)
+    assert (world.project / ".mcp.json").read_bytes() == mcp_before, _evidence(result)
+    assert "MCP and LSP servers go only" not in output, _evidence(result)
+
+
+def test_list_json_still_flags_the_personal_harness_copies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6608 control: after a personal ``--target codex`` install, ``apm list --format
+    json`` still marks codex's copies personal, as before this fix."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    world = _World(tmp_path, apm_binary_path, "package")
+    # A developer's clone, never CI (which deploys the team only): no runner marker.
+    for name in CI_ENV_VARS:
+        world.env.pop(name, None)
+    world.apm("install", "--target", "codex")
+
+    listed = world.apm("list", "--format", "json")
+
+    payload = json.loads(listed.stdout)
+    mine = [item for item in payload["items"] if "personal" in item]
+    assert mine, listed.stdout
+    assert all(item["personal"] is True for item in mine), listed.stdout
+    assert payload["summary"]["copies"]["personal"] >= 1, payload["summary"]
