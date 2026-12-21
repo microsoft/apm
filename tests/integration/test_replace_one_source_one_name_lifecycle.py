@@ -38,16 +38,23 @@ pytestmark = [
 ]
 
 _POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny: ['acme/never']\n"
-_REMEDY = re.compile(r"run '(apm uninstall [^']+)'")
+_REMEDY = re.compile(
+    r"run '(apm uninstall [^']+)' to keep \S+ \(or '(apm uninstall [^']+)' to keep"
+)
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, sources: dict[str, str]):
-    """A consumer declaring each name, ``replace:``d to its local source; hooks allowed."""
+def _world(tmp_path: Path, apm_binary_path: Path, sources: dict[str, str], *, user: bool = False):
+    """A manifest declaring each name, ``replace:``d to its local source; hooks allowed.
+
+    At user scope the manifest is ``$APM_HOME/apm.yml`` and every command runs with -g.
+    """
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    root = isolated.home / ".apm" if user else isolated.work_root / "consumer"
+    root.mkdir(parents=True, exist_ok=True)
     for folder in dict.fromkeys(sources.values()):
-        _hook_package(isolated.work_root / folder, _REPLACEMENT_COMMAND)
-    project = isolated.work_root / "consumer"
-    project.mkdir()
+        _hook_package(root.parent / folder, _REPLACEMENT_COMMAND)
+    # User scope accepts only absolute local paths.
+    paths = {f: str(root.parent / f) if user else f"../{f}" for f in sources.values()}
     dump_yaml(
         {
             "$schema": _SCHEMA,
@@ -56,25 +63,39 @@ def _world(tmp_path: Path, apm_binary_path: Path, sources: dict[str, str]):
             "targets": ["claude"],
             "dependencies": {"apm": [f"{name}#v1.0.0" for name in sources]},
             "replace": [
-                {"for": {"git": f"https://github.com/{name}.git"}, "with": {"path": f"../{path}"}}
+                {"for": {"git": f"https://github.com/{name}.git"}, "with": {"path": paths[path]}}
                 for name, path in sources.items()
             ],
             "executables": {
-                "allow": {f"../{path}": {"hooks": True} for path in dict.fromkeys(sources.values())}
+                "allow": {paths[path]: {"hooks": True} for path in dict.fromkeys(sources.values())}
             },
         },
-        project / "apm.yml",
+        root / "apm.yml",
     )
     policy = tmp_path / "policy.yml"
     policy.write_text(_POLICY, encoding="ascii")
     env = {**isolated.subprocess_env(), "APM_POLICY_SOURCE": str(policy)}
+    if user:
+        env["CLAUDE_CONFIG_DIR"] = str(isolated.home / ".claude")
+    cwd = isolated.work_root if user else root
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
 
     def apm(*args: str):
-        result = runner.run(args, cwd=project, env=env)
+        argv = (args[0], "-g", *args[1:]) if user and args[0] in _SCOPED else args
+        result = runner.run(argv, cwd=cwd, env=env)
         return result, " ".join((result.stdout + result.stderr).split())
 
-    return isolated, project, apm
+    if user:  # -g commands read the policy-source setting, not the variable
+        selected, text = apm("config", "set", "policy-source", str(policy))
+        assert selected.returncode == 0, text
+    return isolated, root, apm
+
+
+_SCOPED = frozenset({"install", "uninstall"})
+
+
+def _hooks(isolated: IsolatedApmEnvironment, root: Path, *, user: bool) -> list[str]:
+    return _claude_hook_commands(isolated.home if user else root)
 
 
 def _state(isolated: IsolatedApmEnvironment, project: Path) -> dict[str, bytes]:
@@ -88,36 +109,55 @@ def _state(isolated: IsolatedApmEnvironment, project: Path) -> dict[str, bytes]:
     }
 
 
+@pytest.mark.parametrize(
+    ("user", "choice", "kept"),
+    [
+        (False, 1, "acme/hooky"),
+        (False, 2, "acme/other"),
+        (True, 1, "acme/hooky"),
+    ],
+    ids=["project-keep-first", "project-keep-second", "user-keep-first"],
+)
 def test_two_names_replaced_to_one_source_refuse_before_any_write(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, user: bool, choice: int, kept: str
 ) -> None:
-    isolated, project, apm = _world(
-        tmp_path, apm_binary_path, {"acme/hooky": "local-hooky", "acme/other": "local-hooky"}
+    isolated, root, apm = _world(
+        tmp_path,
+        apm_binary_path,
+        {"acme/hooky": "local-hooky", "acme/other": "local-hooky"},
+        user=user,
     )
-    status, text = apm("policy", "status", "--json")
-    assert json.loads(status.stdout[status.stdout.find("{") :])["enforcement"] == "block", text
-    before = _state(isolated, project)
+    if not user:
+        status, text = apm("policy", "status", "--json")
+        payload = json.loads(status.stdout[status.stdout.find("{") :])
+        assert payload["enforcement"] == "block", text
+    source = str(isolated.home / "local-hooky") if user else "../local-hooky"
+    before = _state(isolated, root)
 
     for args in (("install",), ("install", "--dry-run")):
         refused, text = apm(*args)
         assert refused.returncode == 1, text
         assert text.isascii(), text
-        assert "replace: rules for acme/hooky and acme/other both select ../local-hooky" in text
-        assert text.count("both select ../local-hooky") == 1, text  # I9: said once
-        assert _state(isolated, project) == before, text  # I7: nothing written
+        assert f"replace: rules for acme/hooky and acme/other both select {source};" in text
+        assert text.count(f"both select {source};") == 1, text  # I9: said once
+        assert "does not apply to user-scope" not in text, text  # policy is on
+        assert _state(isolated, root) == before, text  # I7: nothing written
     remedy = _REMEDY.search(text)
-    assert remedy and remedy.group(1) == "apm uninstall acme/other", text
+    assert remedy, text
+    flag = "-g " if user else ""
+    assert remedy.groups() == (f"apm uninstall {flag}acme/other", f"apm uninstall {flag}acme/hooky")
 
-    # The printed command, run verbatim, keeps one name; the hook registers once.
-    kept, text = apm(*shlex.split(remedy.group(1))[1:])
-    assert kept.returncode == 0, text
+    # Either printed command, run verbatim, keeps one name; the hook registers once.
+    step, text = apm(*shlex.split(remedy.group(choice))[1:])
+    assert step.returncode == 0, text
     installed, text = apm("install")
     assert installed.returncode == 0, text
-    assert _claude_hook_commands(project) == [_REPLACEMENT_COMMAND], text
-    converged = _state(isolated, project)
+    assert _hooks(isolated, root, user=user) == [_REPLACEMENT_COMMAND], text
+    assert kept in (root / "apm.yml").read_text(encoding="utf-8"), text
+    converged = _state(isolated, root)
     again, text = apm("install")
     assert again.returncode == 0, text
-    assert _state(isolated, project) == converged, text  # I2
+    assert _state(isolated, root) == converged, text  # I2
 
 
 @pytest.mark.parametrize(

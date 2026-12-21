@@ -6006,6 +6006,18 @@
       ]
     },
     {
+      "id": "src/apm_cli/models/dependency/replacement.py::ReplacementIndex._bind_source_once | apm uninstall {name}",
+      "command": "apm uninstall {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "replace-shared-source"
+      ],
+      "step": "J30:5",
+      "outcome": "apm.yml no longer names acme/two and keeps acme/one, so one declared name selects ./h"
+    },
+    {
       "id": "src/apm_cli/models/dependency/subsets.py::SkillTargetSelection.from_lock_fields | apm install",
       "command": "apm install",
       "placeholders": [],

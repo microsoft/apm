@@ -426,10 +426,15 @@ class ReplacementIndex:
         first = self._sources.setdefault(key, binding)
         if first is binding:
             return
+        from ...core.remediation import REPLACE_SHARED_SOURCE
+
         kept, second = first.original.get_unique_key(), binding.original.get_unique_key()
+        drop_second = REPLACE_SHARED_SOURCE.bind(name=second, kept=kept)
+        drop_first = REPLACE_SHARED_SOURCE.bind(name=kept, kept=second)
         raise ReplacementSharedSourceError(
             f"replace: rules for {kept} and {second} both select {shown}; a source "
-            f"installs under one declared name. Keep {kept}: run 'apm uninstall {second}'."
+            f"installs under one declared name. Keep one: {drop_second.clause()} "
+            f"(or {drop_first.option()})."
         )
 
     @property

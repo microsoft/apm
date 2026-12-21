@@ -54,3 +54,22 @@ steps:
     files: [apm.lock.yaml, .gitattributes, .claude/skills/sa/SKILL.md]
     key_lines: ["[i] Cleaned 1 stale deployed path for ./a:"]
     forbidden_lines: ["[!] Lockfile entry"]
+  # Step 5: two declared names a replace: table points at one local source (#7450).
+  # Install refuses before any write and names a command per name it can keep; the
+  # first, run as printed, keeps acme/one.
+  - n: 5
+    edit:
+      - {append: h/apm.yml, text: "name: h\nversion: 1.0.0\n"}
+      - {append: h/.apm/skills/sh/SKILL.md, text: "---\nname: sh\ndescription: H.\n---\nH.\n"}
+      - {replace: apm.yml, old: "    - ./a\n", new: "    - ./a\n    - acme/one#v1.0.0\n    - acme/two#v1.0.0\n"}
+      - {append: apm.yml, text: "$schema: https://microsoft.github.io/apm/specs/schemas/manifest-source-replacements-v1.schema.json\nreplace:\n- for: {git: https://github.com/acme/one.git}\n  with: {path: ./h}\n- for: {git: https://github.com/acme/two.git}\n  with: {path: ./h}\n"}
+    run: [apm install]
+    exit: 1
+    files: []
+    key_lines: ["replace: rules for acme/one and acme/two"]
+    forbidden_lines: [Traceback]
+    remediate:
+      - advice: apm uninstall acme/two
+        outcome:
+          lacks: {apm.yml: [acme/two]}
+          has: {apm.yml: [acme/one]}

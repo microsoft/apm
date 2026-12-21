@@ -4761,6 +4761,22 @@ journeys:
     - O3
     - O6
     - O9
+  - n: 5
+    cmd: 'two declared names replace:d to one local source; apm install (refused)'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines:
+    - '[x]'
+    forbidden_lines:
+    - Traceback
+    files: []
+    oracles:
+    - O3
+    - O5
+    - O8a
 - id: J31
   persona: consumer
   title: MCP argument variable at user scope

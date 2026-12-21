@@ -874,6 +874,11 @@ MARKETPLACE_ROOT_SWITCH = _entry(
     "switch to the source the catalog now names",
     before="run 'apm uninstall {plugin}'",
 )
+REPLACE_SHARED_SOURCE = _entry(
+    "replace-shared-source",
+    "apm uninstall {name}",
+    "keep {kept}",
+)
 MARKETPLACE_INVALID_SUBDIR = _entry(
     "marketplace-invalid-subdir",
     "apm uninstall {plugin}",
