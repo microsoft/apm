@@ -993,10 +993,44 @@ def test_approve_clears_a_deny_stored_under_another_spelling(tmp_path: Path) -> 
     }
 
     # No replace: table (no apm.yml): only the package's own spellings are lifted.
-    assert sorted(_same_store_denies(tmp_path / "apm.yml", deny, decl)) == [
+    assert sorted(_same_store_denies(deny, decl, {})) == [
         "Acme/Hooky",
         "https://github.com/acme/hooky.git",
     ]
+
+
+def _manifest_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deny: str, names) -> int:
+    """Reads of the project's apm.yml while ``apm approve <names>`` runs (cost cell, #7439)."""
+    text = "name: consumer\nversion: '1.0'\n" + deny
+    manifest = _hook_packages(tmp_path / str(len(names)) / str(bool(deny)), monkeypatch, text)
+    read_text = Path.read_text
+    reads: list[Path] = []
+
+    def counted(path: Path, *args, **kwargs) -> str:
+        if Path(path).resolve() == manifest.resolve():
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    with (
+        patch.object(Path, "read_text", counted),
+        patch("apm_cli.commands.approve.resolve_trust_policy", return_value=ApmPolicy()),
+    ):
+        result = CliRunner().invoke(approve_cmd, list(names))
+    assert result.exit_code == 0, result.output
+    return len(reads)
+
+
+def test_approve_reads_the_replace_names_once_per_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deny-name map costs one apm.yml read per command, however many packages are
+    approved, and none when the store holds no deny."""
+    deny = "executables:\n  deny:\n    acme/unrelated:\n      hooks: true\n"
+    one = _manifest_loads(tmp_path, monkeypatch, deny, ["fine"])
+    two = _manifest_loads(tmp_path, monkeypatch, deny, ["org-denied", "fine"])
+    plain = _manifest_loads(tmp_path, monkeypatch, "", ["fine"])
+    assert two == one, (one, two)
+    assert one == plain + 1, (plain, one)
 
 
 def _hook_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest_text: str) -> Path:

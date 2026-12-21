@@ -647,16 +647,14 @@ def bundle_denied_hint(
     """
     from ..core.remediation import LOCAL_BUNDLE_EXECUTABLES_DENIED
     from ..security.executables import LAYER_PROJECT_DENY, LAYER_USER_DENY
-    from ..security.executables_support import deny_decision, lift_deny_command
+    from ..security.executables_support import ORG_DENY_REMEDY, deny_decision, lift_deny_command
 
     install = "apm install -g <bundle-path>" if user_scope else "apm install <bundle-path>"
     ctx = getattr(allow_executables, "trust_context", None)
     decision = deny_decision(ctx, approval_key, exec_type) if ctx is not None else None
     layer = decision.deciding_layer if decision is not None else LAYER_PROJECT_DENY
     if layer not in (LAYER_USER_DENY, LAYER_PROJECT_DENY):  # an org rule: no approve lifts it
-        return f"{exec_type} is denied for this exact bundle ({approval_key}) by " + (
-            lift_deny_command(layer, approval_key, user_scope=user_scope) + "."
-        )
+        return f"{exec_type} is denied for this exact bundle ({approval_key}) by org policy; {ORG_DENY_REMEDY}."
     command = lift_deny_command(layer, approval_key, user_scope=user_scope)
     remedy = LOCAL_BUNDLE_EXECUTABLES_DENIED.bind(
         key=approval_key, exec_type=exec_type, install=install

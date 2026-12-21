@@ -266,6 +266,9 @@ def denying_entry(deny_map: Any, package_key: str, exec_type: str) -> str | None
     )
 
 
+ORG_DENY_REMEDY = "approving cannot lift it: ask its owner to change apm-policy.yml"
+
+
 def lift_deny_command(layer: str, identity: str, *, user_scope: bool = False) -> str:
     """The ``apm approve`` that lifts a deny decided at *layer*, in the store that holds it:
     the one command explain, approve and a denied bundle print."""
@@ -276,9 +279,7 @@ def lift_deny_command(layer: str, identity: str, *, user_scope: bool = False) ->
         return approve_command(identity, user_scope=user_scope, user_store=True)
     if layer == LAYER_PROJECT_DENY:
         return approve_command(identity, user_scope=user_scope)
-    return (
-        "the org policy denies it; approving cannot lift it: ask its owner to change apm-policy.yml"
-    )
+    return f"the org policy denies it; {ORG_DENY_REMEDY}"
 
 
 def store_denies_for(deny: dict, package_key: str, declared: Any = ()) -> list[str]:

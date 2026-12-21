@@ -494,5 +494,7 @@ def test_an_org_deny_on_a_bundle_names_the_policy_owner_not_an_approve() -> None
     hint = bundle_denied_hint(
         _CONTENT, EXEC_TYPE_HOOKS, user_scope=False, allow_executables=allow_map
     )
-    assert "approving cannot lift it: ask its owner to change apm-policy.yml" in hint, hint
-    assert "apm approve" not in hint, hint
+    assert hint == (
+        f"hooks is denied for this exact bundle ({_CONTENT}) by org policy; "
+        "approving cannot lift it: ask its owner to change apm-policy.yml."
+    ), hint

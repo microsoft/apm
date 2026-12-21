@@ -264,8 +264,8 @@ def test_a_deny_for_the_declared_name_holds_when_replace_redirects_it(
     assert f"layer: {store}-deny" in text, text
     # The entry as written, version included.
     assert f"the executables.deny entry for {denied})" in text, text
-    flag = "--user " if store == "user" else ""
-    lift = f"apm approve {flag}{shlex.quote(denied)}"
+    # The command names the installed package; approving it lifts every name's deny.
+    lift = f"apm approve {'--user ' if store == 'user' else ''}{_ORIGINAL}"
     assert f"remove that entry, or run: {lift}" in text, text  # one shell line, no nesting
     pending = apm("approve", "--pending")
     assert "All packages with executables are approved" not in pending.stdout, pending.stdout
@@ -327,7 +327,8 @@ def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
     text = " ".join((explained.stdout + explained.stderr).split())
     assert explained.returncode == 0, text
     assert f"layer: {store}-deny" in text and "entry for acme/other" in text, text
-    lift = f"apm approve {'--user ' if store == 'user' else ''}acme/other"
+    # The printed approve names the installed package; it lifts the deny on either name.
+    lift = f"apm approve {'--user ' if store == 'user' else ''}{_ORIGINAL}"
     assert f"remove that entry, or run: {lift}" in text, text
     lifted = apm(*shlex.split(lift)[1:])
     assert lifted.returncode == 0, lifted.stdout + lifted.stderr
@@ -335,3 +336,47 @@ def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
     assert again.returncode == 0, again.stdout + again.stderr
     # Which hooks run, not how often: the duplicate registration is #7450.
     assert set(_claude_hook_commands(project)) == {_REPLACEMENT_COMMAND}, again.stdout
+
+
+@pytest.mark.parametrize("store", ["project", "user"])
+def test_a_deny_under_an_unused_replace_name_is_lifted_by_the_printed_command(
+    tmp_path: Path, apm_binary_path: Path, store: str
+) -> None:
+    """A replace: rule no dependency uses still names the source it selects, so its deny
+    holds; explain cites that entry but prints the approve for the installed package,
+    which converges when run verbatim."""
+    isolated, project, env = _replaced_world(tmp_path)
+    manifest = load_yaml(project / "apm.yml")
+    unused = {"for": {"git": "https://github.com/acme/two.git"}, "with": {"path": _SELECTED}}
+    manifest["replace"].append(unused)
+    executables = {"allow": {_SELECTED: {"hooks": True}}, "deny": {"acme/two": {"hooks": True}}}
+    if store == "project":
+        manifest["executables"] = executables
+    else:
+        config = isolated.home / ".apm" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"executables": executables}) + "\n", encoding="ascii")
+    dump_yaml(manifest, project / "apm.yml")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str):
+        return runner.run(args, cwd=project, env=env)
+
+    installed = apm("install")
+    out = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, out
+    assert _claude_hook_commands(project) == [], out
+    explained = apm("policy", "explain", _ORIGINAL)
+    text = " ".join((explained.stdout + explained.stderr).split())
+    assert explained.returncode == 0, text
+    assert "the executables.deny entry for acme/two)" in text, text
+    lift = f"apm approve {'--user ' if store == 'user' else ''}{_ORIGINAL}"
+    assert f"remove that entry, or run: {lift}" in text, text
+    lifted = apm(*shlex.split(lift)[1:])
+    assert lifted.returncode == 0, lifted.stdout + lifted.stderr
+    again = apm("install")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _claude_hook_commands(project) == [_REPLACEMENT_COMMAND], again.stdout
+    rerun = apm("install")
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    assert _claude_hook_commands(project) == [_REPLACEMENT_COMMAND], rerun.stdout

@@ -21,6 +21,7 @@ from tests.lifecycle.world.fixtures import (  # noqa: F401
     lifecycle_template,
     lifecycle_world,
 )
+from tests.lifecycle.world.scopes import use_policy
 from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
@@ -182,3 +183,23 @@ def test_a_deny_for_the_bundle_name_holds_against_its_content_key_grant(
     _ok(world, "audit", "--ci")
     rerun = _ok(world, "install", spec)
     assert _executables(world) == restored, _evidence(rerun)
+
+
+def test_explain_under_an_org_deny_names_the_policy_owner_not_an_approve(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """No approval lifts an org rule, so explain on a bundle the org denies never prints
+    an ``apm approve`` for it: it names the owner of apm-policy.yml and writes nothing."""
+    world = lifecycle_world
+    first = _apm(world, "install", world.packages[_BUNDLE].spec)
+    key = re.search(r'"(p-exec#[^"]+@sha256:[0-9a-f]+)"', first.stdout)
+    assert key, _evidence(first)
+    use_policy(world, "exec-deny-all")
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+
+    explain = _apm(world, "policy", "explain", key.group(1))
+    text = " ".join(f"{explain.stdout} {explain.stderr}".split())
+    assert "ask its owner to change apm-policy.yml" in text, _evidence(explain)
+    assert "apm approve" not in text, _evidence(explain)
+    assert manifest.read_bytes() == before, _evidence(explain)
