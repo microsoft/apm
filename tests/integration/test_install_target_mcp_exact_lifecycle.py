@@ -159,6 +159,7 @@ class _World:
 
     def _package(self, work: Path) -> Path:
         src = work / "pkg"
+        self.package_root = src
         _write(src / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: s\n---\nS.\n")
         server = {
             "name": self.server,
@@ -392,3 +393,48 @@ def test_list_json_still_flags_the_personal_harness_copies(
     assert mine, listed.stdout
     assert all(item["personal"] is True for item in mine), listed.stdout
     assert payload["summary"]["copies"]["personal"] >= 1, payload["summary"]
+
+
+def test_a_personal_install_after_a_server_edit_keeps_the_lock_at_what_was_deployed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I1/I3 (Copilot thread overlay_services:74): the package's server changes (v1 ->
+    v2), then ``--target codex`` writes no MCP config, so the lock's baseline stays at
+    the deployed v1 (lock == deployed). audit --ci and --frozen agree: both name the
+    unapplied edit and write nothing. The printed remedy, a full install, writes v2 to
+    both; then audit and --frozen are clean and a repeat changes no byte."""
+    world = _World(tmp_path, apm_binary_path, "package")
+    world.apm("install")
+    manifest = world.package_root / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace("server.js", "server-v2.js"),
+        encoding="utf-8",
+    )
+
+    world.apm("install", "--target", "codex")
+
+    recorded = json.dumps(world.lock().get("mcp_configs", {}).get(world.server))
+    deployed = (world.project / ".mcp.json").read_text(encoding="utf-8")
+    assert "server-v2.js" not in recorded and "server.js" in recorded, recorded
+    assert "server-v2.js" not in deployed and "server.js" in deployed, deployed
+    audit = world.apm_in(world.project, "audit", "--ci")
+    before = world.files()
+    frozen = world.apm_in(world.project, "install", "--frozen")
+    assert audit.returncode == 1, _evidence(audit)
+    assert f"{world.server}: config differs from lockfile baseline" in audit.stderr
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert f"'{world.server}' config differs from apm.lock.yaml" in frozen.stdout + frozen.stderr
+    assert world.files() == before, _evidence(frozen)
+
+    world.apm("install")
+
+    recorded = json.dumps(world.lock().get("mcp_configs", {}).get(world.server))
+    deployed = (world.project / ".mcp.json").read_text(encoding="utf-8")
+    assert "server-v2.js" in recorded and "server-v2.js" in deployed, (recorded, deployed)
+    audit = world.apm_in(world.project, "audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+    before, lock = world.files(), (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("install", "--frozen")
+    repeat = world.apm("install")
+    assert world.files() == before, _evidence(repeat)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock, _evidence(repeat)

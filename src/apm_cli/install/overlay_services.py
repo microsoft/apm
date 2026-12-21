@@ -212,6 +212,50 @@ def personal_only_projection(decision) -> bool:
     return decision is not None and decision.from_flag and decision.value == []
 
 
+_SKIPPED_SERVICES_MEMO = "personal-only-skipped-services"
+
+
+def keep_personal_only_mcp_state(decision, lock_path, logger, recorded) -> bool:
+    """Keep the recorded MCP state for a personal-only list; whether it applied (#7278).
+
+    The list writes no MCP config, so every recorded server, baseline, claim and
+    receipt stays as it is (lock == deployed, I1). *recorded* is ``(servers, configs,
+    target_servers, provenance, native_hashes, current_view)`` as the run read them;
+    a declared server it skips is noted for :func:`personal_services_skipped`.
+    """
+    if not personal_only_projection(decision):
+        return False
+    servers, configs, target_servers, provenance, native_hashes, view = recorded
+    if getattr(view, "configs", None):
+        from apm_cli.core.invocation_memo import invocation_memo
+
+        memo = invocation_memo(_SKIPPED_SERVICES_MEMO)
+        if memo is not None:
+            memo["mcp"] = True
+    if servers:
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        MCPIntegrator.update_lockfile(
+            servers,
+            lock_path,
+            mcp_configs=configs,
+            mcp_target_servers=target_servers,
+            mcp_config_provenance=provenance,
+            native_hashes=native_hashes,
+            logger=logger,
+            fail_on_write_error=True,
+        )
+    return True
+
+
+def personal_services_skipped() -> bool:
+    """Whether this command's personal-only list skipped a declared MCP server."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SKIPPED_SERVICES_MEMO)
+    return bool(memo and memo.get("mcp"))
+
+
 def name_personal_service_targets(before, after, logger, *, writes: bool) -> None:
     """Name once the harnesses an explicit list loses to the team projection (#7278).
 

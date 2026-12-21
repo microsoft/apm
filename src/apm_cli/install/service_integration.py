@@ -316,9 +316,13 @@ def run_service_integrations(  # noqa: PLR0913
         # MCP writes are recorded only by this command's lockfile (#4697).
         refuse_unwritten_conflict=_staged_lockfile_unchanged(lock_path, lock_before_mcp),
     )
-    from apm_cli.install.overlay_services import name_personal_service_targets
+    from apm_cli.install.overlay_services import (
+        name_personal_service_targets,
+        personal_services_skipped,
+    )
 
     recorded = bool(mcp_deps or lsp_deps or old_mcp_servers or old_lsp_servers)
+    recorded = recorded or personal_services_skipped()  # nothing staged for those (#7278)
     name_personal_service_targets(
         requested, target_decision, ctx.logger, writes=recorded or _stages_services(lock_path)
     )
