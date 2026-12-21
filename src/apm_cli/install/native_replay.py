@@ -90,13 +90,18 @@ def route_notice(project_root: Path, dep: Any) -> str:
 
     from apm_cli.claude_plugins.admission import has_loose_route, native_route_notice
     from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.native_plugins.scopes import AGENT_PLUGIN_TYPE
+    from apm_cli.native_plugins.scopes import AGENT_PLUGIN_TYPE, drops_skill_selection
 
+    dep_ref = dep.to_dependency_ref()
+    agent_plugin = dep.package_type == AGENT_PLUGIN_TYPE
     plugin = SimpleNamespace(
-        agent_plugin=dep.package_type == AGENT_PLUGIN_TYPE,
-        source_root=dep.to_dependency_ref().get_install_path(project_root / APM_MODULES_DIR),
+        agent_plugin=agent_plugin,
+        source_root=dep_ref.get_install_path(project_root / APM_MODULES_DIR),
     )
-    return native_route_notice(loose_route=has_loose_route(plugin, user_scope=False))
+    return native_route_notice(
+        loose_route=has_loose_route(plugin, user_scope=False),
+        dropped_selection=agent_plugin and drops_skill_selection(dep_ref),
+    )
 
 
 def policy_warnings(project_root: Path, lock: Any) -> list[str]:

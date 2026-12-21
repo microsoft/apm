@@ -167,7 +167,11 @@ def _note_native_route(ctx: InstallContext) -> None:
     user_scope = is_user_scope(ctx.scope)
     for package_name, plugin in ctx.claude_native_plugins.items():
         loose_route = has_loose_route(plugin, user_scope=user_scope)
-        ctx.diagnostics.warn(native_route_notice(loose_route=loose_route), package=package_name)
+        dropped = plugin.dropped_selection
+        ctx.diagnostics.warn(
+            native_route_notice(loose_route=loose_route, dropped_selection=dropped),
+            package=package_name,
+        )
 
 
 def _note_claude_marketplace_policy(ctx: InstallContext, declared) -> None:

@@ -96,3 +96,43 @@ def test_user_scope_never_offers_the_loose_route(tmp_path: Path, capsys) -> None
     }
     assert shown.count("[!] [owner/") == 3, shown
     assert " ".join(_HINT.split()) not in shown, shown
+
+
+@pytest.mark.parametrize(("skills", "dropped"), [(["two"], True), (["*"], False), (None, False)])
+def test_agent_plugin_selection_clause_is_the_same_on_full_run_and_replay(
+    tmp_path: Path, skills: list[str] | None, dropped: bool
+) -> None:
+    """#7513: a whole Agent Plugin load names a skills: selection it cannot honor;
+    ``["*"]`` selects every skill, so it is honored. The no-op replay re-derives
+    the full run's notice from the lock row."""
+    from apm_cli.claude_plugins.admission import (
+        REMOVE_SKILL_SELECTION,
+        native_route_notice,
+        whole_plugin_selection_reason,
+    )
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.install.native_replay import route_notice
+
+    row = {"repo_url": "_local/kit", "name": "kit", "package_type": "agent_plugin"}
+    row |= {"source": "local", "local_path": "./vendor/kit"}
+    if skills is not None:
+        row["skill_subset"] = skills
+    replayed = route_notice(tmp_path, LockedDependency.from_dict(row))
+
+    assert replayed == native_route_notice(loose_route=False, dropped_selection=dropped)
+    clause = whole_plugin_selection_reason("GitHub Copilot")
+    assert (clause in replayed) is dropped
+    assert (REMOVE_SKILL_SELECTION in replayed) is dropped
+
+
+def test_claude_park_for_a_skills_selection_keeps_main_text(tmp_path: Path) -> None:
+    """#7513 shares the reason and remedy with the Claude park; its text is main's."""
+    from apm_cli.claude_plugins.admission import _intact_source
+
+    parked = _intact_source(_claude_root(tmp_path / "kit", skills=True), ("alpha",))
+
+    assert parked.why == "Claude loads whole plugins, so its skills: selection cannot be honored"
+    assert parked.step == (
+        "Remove the skills: selection to install the complete plugin, "
+        "or exclude Claude from this dependency's targets"
+    )

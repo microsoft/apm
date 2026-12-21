@@ -259,7 +259,7 @@ def queue_native_agent_plugin(
     )
     from apm_cli.core.scope import is_user_scope
     from apm_cli.native_plugins.record import NativePluginRecordError, is_safe_plugin_name
-    from apm_cli.native_plugins.scopes import COPILOT
+    from apm_cli.native_plugins.scopes import COPILOT, drops_skill_selection
 
     package = getattr(package_info, "package", None)
     plugin = getattr(package, "agent_plugin", None)
@@ -290,6 +290,9 @@ def queue_native_agent_plugin(
             harnesses=frozenset({COPILOT}),
             agent_plugin=True,
             approved_pin=approved_pin,
+            dropped_selection=drops_skill_selection(
+                getattr(package_info, "dependency_ref", None), ctx
+            ),
         ),
         diagnostics,
     )
