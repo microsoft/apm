@@ -168,7 +168,8 @@ def test_frozen_right_after_narrowing_the_shared_folder_writes_nothing(
     tmp_path: Path, apm_binary_path: Path, kept: str
 ) -> None:
     """I2 after the narrowing install: `install -g --frozen` run directly writes 0 bytes."""
-    world, home, _shared, _narrowed_run = _narrowed(tmp_path, apm_binary_path, kept)
+    world, home, _shared, narrowed = _narrowed(tmp_path, apm_binary_path, kept)
+    assert narrowed.returncode == 0, narrowed.stdout + narrowed.stderr
     _frozen_twice_writes_nothing(world, home)
 
 
@@ -197,7 +198,8 @@ def test_a_copilot_bundle_beside_the_users_claude_settings_is_not_a_claude_edit(
     `--target copilot`. Frozen exits 0 twice with nothing written (main: rc 1 "an
     APM-managed hook entry was edited or removed", and its tip does not converge)."""
     world, home, _shared = _shared_world(tmp_path, apm_binary_path, "claude, copilot", True)
-    world.apm("install", "-g", "--target", "copilot", str(_bundle(world, tmp_path)))
+    installed = world.apm("install", "-g", "--target", "copilot", str(_bundle(world, tmp_path)))
+    assert "enforcement=block" in installed.stdout + installed.stderr
 
     _frozen_twice_writes_nothing(world, home)
 
