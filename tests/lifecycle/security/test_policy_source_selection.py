@@ -541,11 +541,9 @@ def test_private_raw_policy_source_names_refusal_and_remedies(
     assert any(parsed.hostname == SOURCE_HOST for parsed in parsed_urls), output
     assert "private raw policy URL with no explicit credential" in output, output
     assert "explicit credential in this URL" in output, output
-    assert (
-        "unset APM_POLICY_SOURCE and pass a forge source (owner/repo) with the --policy option"
-        in output
-    ), output
-    assert "apm config unset policy-source" not in output, output
+    assert "unset APM_POLICY_SOURCE and rerun this command" in output, output
+    assert "apm config set policy-source" not in output, output
+    assert "with the --policy option" not in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
     assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
     for form in _secret_forms():
@@ -650,7 +648,7 @@ def _publish_forge_policy(world: World, slug: str) -> None:
     world.services.serve(slug, bare)
 
 
-def test_printed_forge_remedy_loads_after_clearing_the_selection(
+def test_printed_env_remedy_loads_after_clearing_the_selection(
     lifecycle_world: World,
 ) -> None:
     """Run the printed forge remedy: clear the selection, then audit with the forge source."""
@@ -665,23 +663,16 @@ def test_printed_forge_remedy_loads_after_clearing_the_selection(
     output = " ".join(_output(refused).split())
     assert refused.returncode == 1, _output(refused)
     assert "private raw policy URL with no explicit credential" in output, output
-    assert (
-        "unset APM_POLICY_SOURCE and pass a forge source (owner/repo) with the --policy option"
-        in output
-    ), output
-    assert "apm config unset policy-source" not in output, output
+    assert "unset APM_POLICY_SOURCE and rerun this command" in output, output
+    assert "apm config set policy-source" not in output, output
+    assert "with the --policy option" not in output, output
 
     del world.env["APM_POLICY_SOURCE"]
-    _publish_forge_policy(world, "testorg/forge-policy")
-    loaded = _run(world, ["audit", "--ci", "--policy", "testorg/forge-policy"])
+    world.services.proxy.clear()
+    loaded = _install_exec(world)
 
     assert loaded.returncode == 0, _output(loaded)
-    contents = [
-        entry
-        for entry in world.services.egress_log()
-        if entry["host"] == API_HOST and entry["path"].endswith("/contents/apm-policy.yml")
-    ]
-    assert contents, world.services.egress_log()
+    assert _source_requests(world) == [], world.services.egress_log()
     for form in _secret_forms():
         assert form not in _output(loaded)
 
@@ -715,7 +706,8 @@ def test_printed_user_scope_forge_remedy_loads_after_clearing_the_selection(
     assert "unset APM_POLICY_SOURCE" not in output, output
     match = re.search(r"apm config unset policy-source", output)
     assert match is not None, output
-    assert "forge source (owner/repo)" in output, output
+    assert "and rerun this command" in output, output
+    assert "with the --policy option" not in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
     assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
     for form in _secret_forms():
@@ -726,20 +718,13 @@ def test_printed_user_scope_forge_remedy_loads_after_clearing_the_selection(
     assert unset.returncode == 0, _output(unset)
 
     world.services.proxy.clear()
-    _publish_forge_policy(world, "testorg/forge-policy")
-    loaded = _run(world, ["audit", "--ci", "--policy", "testorg/forge-policy"])
+    loaded = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec], scope="user")
 
     assert loaded.returncode == 0, _output(loaded)
-    contents = [
-        entry
-        for entry in world.services.egress_log()
-        if entry["host"] == API_HOST and entry["path"].endswith("/contents/apm-policy.yml")
-    ]
-    assert contents, world.services.egress_log()
     assert _source_requests(world) == [], world.services.egress_log()
     for form in _secret_forms():
         assert form not in _output(loaded)
-    assert _assert_no_secret_in_cache(world), "the forge policy load wrote no cache to scan"
+    _assert_no_secret_in_cache(world)
 
 
 def test_policy_status_printed_remedy_loads_after_flag_form_refusal(
@@ -786,6 +771,66 @@ def test_policy_status_printed_remedy_loads_after_flag_form_refusal(
     assert _source_requests(world) == [], world.services.egress_log()
     for form in _secret_forms():
         assert form not in _output(loaded)
+
+
+def test_policy_status_under_env_selection_printed_remedy_loads(
+    lifecycle_world: World,
+) -> None:
+    """Status under APM_POLICY_SOURCE names the variable, and setting it loads (#7402 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    use_policy(world, "allow")
+    _netrc_for_source(world)
+    _select(world, _serve(world, "private.yml", b"", status=401))
+
+    refused = _run(world, ["policy", "status"])
+
+    output = " ".join(_output(refused).split())
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "unset APM_POLICY_SOURCE and rerun this command" in output, output
+    assert "with the --policy option" not in output, output
+    assert "--policy-source option" not in output, output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(refused)
+    _assert_no_secret_in_cache(world)
+
+    del world.env["APM_POLICY_SOURCE"]
+    world.services.proxy.clear()
+    loaded = _run(world, ["policy", "status"])
+
+    assert loaded.returncode == 0, _output(loaded)
+    assert "cache_miss_fetch_fail" not in _output(loaded), _output(loaded)
+    assert "private raw policy URL" not in _output(loaded), _output(loaded)
+    assert _source_requests(world) == [], world.services.egress_log()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+
+
+def test_compile_under_env_selection_names_variable_without_flag(
+    lifecycle_world: World,
+) -> None:
+    """A command with no policy flag prints no flag it does not have (#7402 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    _select(world, _serve(world, "private.yml", b"", status=401))
+
+    refused = _run(world, ["compile"])
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "unset APM_POLICY_SOURCE and rerun this command" in output, output
+    assert "with the --policy option" not in output, output
+    assert "--policy-source option" not in output, output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(refused)
+    _assert_no_secret_in_cache(world)
 
 
 @pytest.mark.parametrize(
