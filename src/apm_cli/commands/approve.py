@@ -1031,6 +1031,21 @@ def _bundle_paths_as_keys(manifest: Path, specs: Sequence[str]) -> tuple[str, ..
     return tuple(resolved)
 
 
+def _keys_for_a_gone_bundle(manifest: Path, pkg: str) -> list[str]:
+    """Recorded bundle keys a removed bundle path may have installed, to name, never to deny.
+
+    A record an earlier APM wrote keeps no install path, so once the bundle at *pkg* is
+    gone nothing ties the two: the keys of those records are named, so the user picks
+    the bundle to deny instead of being left with a deployed hook and no next step.
+    """
+    from ..install.local_bundle_pending import recorded_bundles
+    from ..models.apm_package import DependencyReference
+
+    if Path(pkg).expanduser().exists() or not DependencyReference.is_local_path(pkg):
+        return []
+    return sorted(b.approval_key for b in recorded_bundles(manifest.parent) if b.source is None)
+
+
 def _local_bundle_keys(manifest: Path, pkg: str) -> list[str]:
     """Exact-content keys of the installed local bundles *pkg* (or ``_local/<pkg>``) names."""
     from ..install.local_bundle_pending import pending_bundles
@@ -1056,7 +1071,7 @@ def _report_not_found(declarations, pkg: str, manifest: Path, *, verb: str = "ap
         command = approve_command(_identity(decl), user_scope=user_scope)
         _rich_error(f"{pkg}: approve the installed package by identity, not a ref: {command}")
         return
-    bundle_keys = _local_bundle_keys(manifest, pkg)
+    bundle_keys = _local_bundle_keys(manifest, pkg) or _keys_for_a_gone_bundle(manifest, pkg)
     if bundle_keys:
         # A bundle grant binds its exact content, so name the key rather than guess.
         commands = " or ".join(

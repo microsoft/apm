@@ -17,6 +17,7 @@ and every command the output prints runs as printed.
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import shutil
@@ -122,16 +123,42 @@ def _deployed_bundle(world: World) -> tuple[str, str, set[str]]:
     return bundle, shlex.split(hint.group(1))[2], hooks
 
 
-def _change_bundle_at(bundle: str, how: str) -> None:
-    """Repack the bundle at its installed path (new bytes, a new content key) or remove it."""
-    if how == "path-removed":
+_RECORD = Path("apm_modules") / ".local-bundle-pending.json"
+
+
+def _repack(bundle: str) -> None:
+    """Repack the archive with one packed file's recorded digest changed: a new content key."""
+    with zipfile.ZipFile(bundle) as archive:
+        members = [(info, archive.read(info)) for info in archive.infolist()]
+    with zipfile.ZipFile(bundle, "w") as archive:
+        for info, data in members:
+            if PurePosixPath(info.filename).name == "apm.lock.yaml":
+                lock = yaml.safe_load(data)
+                files = lock["pack"]["bundle_files"]
+                first = sorted(files)[0]
+                files[first] = "sha256:" + "0" * 64
+                data = yaml.safe_dump(lock).encode("utf-8")
+            archive.writestr(info, data)
+
+
+def _change_bundle_at(world: World, bundle: str, how: str) -> None:
+    """Repack or remove the bundle at its installed path; a legacy case first drops the
+    install path from the bundle record, as APM 1.0.0 wrote it."""
+    if how.startswith("legacy-"):
+        record = world.project / _RECORD
+        data = json.loads(record.read_text(encoding="utf-8"))
+        for entry in data["bundles"].values():
+            entry.pop("source", None)
+        record.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if how.endswith("-removed"):
         Path(bundle).unlink()
-    elif how == "path-repacked":
-        with zipfile.ZipFile(bundle, "a") as archive:
-            archive.writestr("NOTES.txt", "repacked after install\n")
+    elif how.endswith("-repacked"):
+        _repack(bundle)
 
 
-@pytest.mark.parametrize("named_by", ["path", "key", "path-repacked", "path-removed"])
+@pytest.mark.parametrize(
+    "named_by", ["path", "key", "path-repacked", "path-removed", "legacy-repacked"]
+)
 def test_a_deny_retires_an_already_deployed_local_bundle(
     lifecycle_world: World, named_by: str
 ) -> None:
@@ -143,7 +170,7 @@ def test_a_deny_retires_an_already_deployed_local_bundle(
     bundle, key, hooks = _deployed_bundle(world)
     sibling = _files(world.project, ".agents/skills/p-skill")
     assert sibling, "the sibling skill must deploy"
-    _change_bundle_at(bundle, named_by)
+    _change_bundle_at(world, bundle, named_by)
     before = _files(world.project, "")
 
     denied = _run(world, "deny", key if named_by == "key" else bundle)
@@ -207,3 +234,30 @@ def test_a_deny_of_a_path_no_install_recorded_is_refused_and_writes_nothing(
     assert "not found in installed packages" in _output(denied), _output(denied)
     assert _files(world.project, "") == before, _output(denied)
     assert _wired(world, hooks) == (True, True), _output(denied)
+
+
+def test_a_deny_of_a_removed_bundle_an_earlier_install_recorded_names_the_key_to_deny(
+    lifecycle_world: World,
+) -> None:
+    """A record APM 1.0.0 wrote keeps no install path. Once the bundle there is removed,
+    the deny by path names the recorded keys with the command to run, writes nothing,
+    and that command, run as printed, then the printed install, retire the hook."""
+    world = lifecycle_world
+    bundle, key, hooks = _deployed_bundle(world)
+    _change_bundle_at(world, bundle, "legacy-removed")
+    before = _files(world.project, "")
+
+    denied = _run(world, "deny", bundle)
+
+    assert denied.returncode == 1, _output(denied)
+    assert _files(world.project, "") == before, _output(denied)
+    assert _wired(world, hooks) == (True, True), _output(denied)
+    hint = re.search(r"Run: (apm deny \S+)", " ".join(_output(denied).split()))
+    assert hint is not None and key in hint.group(1), _output(denied)
+    named = _run(world, *shlex.split(hint.group(1))[1:])
+    assert named.returncode == 0, _output(named)
+    assert f"Denied {key}" in _output(named), _output(named)
+    assert "Run 'apm install' to remove executables already deployed" in _output(named)
+    retired = _run(world, "install")
+    assert retired.returncode == 0, _output(retired)
+    assert _wired(world, hooks) == (False, False), _output(retired)
