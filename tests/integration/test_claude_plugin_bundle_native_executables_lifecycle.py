@@ -569,3 +569,71 @@ def test_a_flag_a_local_bundle_install_rejects_is_refused_on_every_route(
                 line = f"Error: The following flag(s) are not valid with a local bundle install ({bundle}): {flag}."
                 assert said.count(line) == 1, f"{argv}: {said}"
             assert _regular_files(world.work, world.home) == before, f"{argv}: {said}"
+
+
+def _settled_files(*roots: Path) -> dict[str, bytes]:
+    """:func:`_regular_files` without the install's process mutex (no durable state)."""
+    return {
+        k: v for k, v in _regular_files(*roots).items() if not k.endswith(".apm-lifecycle.lock")
+    }
+
+
+@pytest.mark.parametrize("source", ["bundle", "plugin-folder"])
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_an_empty_claude_settings_file_is_named_with_a_step_that_converges(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, source: str
+) -> None:
+    """I3/I7/Step 9 (#7186, QL): a native install (a packed bundle named on the command
+    line, or a plugin folder apm.yml declares) meeting an empty Claude settings file is
+    refused before any write, naming that file by its absolute path (never the sidecar,
+    never a path relative to the wrong root) with the command that was run; the dry run
+    refuses alike. The manual step, then the printed command run verbatim, installs and
+    declares the plugin; a rerun changes nothing."""
+    from tests.integration.test_native_plugin_folder_link_preflight_lifecycle import (
+        _FOLDER_PLUGIN,
+        _plugin_folder,
+    )
+
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    manifest = "name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+    if source == "bundle":
+        tail, plugin_name = (str(scope.world.pack()[0]),), "rh-pack"
+    else:
+        folder, tail, plugin_name = _plugin_folder(scope.world), (), _FOLDER_PLUGIN
+        manifest += f"dependencies:\n  apm:\n    - {folder}\n"
+    scope.manifest.write_text(manifest, "utf-8")
+    scope.settings.parent.mkdir(parents=True, exist_ok=True)
+    scope.settings.write_text("", "utf-8")
+    roots = (scope.root,) if scope.user else (scope.root, scope.world.home)
+    before = _settled_files(*roots)
+    argv = ("install", *scope.flags, *tail)
+
+    planned = scope.apm(*argv, "--dry-run")
+    previewed = " ".join((planned.stdout + planned.stderr).split())
+    assert str(scope.settings) in previewed, previewed
+    if planned.returncode == 0:  # the declared route's preview names the refusal once
+        assert previewed.count("[!] Would fail:") == 1, previewed
+    else:
+        assert planned.returncode == 1, previewed
+    refused = scope.apm(*argv)
+    said = " ".join((refused.stdout + refused.stderr).split())
+
+    assert refused.returncode == 1, said
+    assert f"Cannot read {scope.settings} as JSON" in said, said
+    assert "apm-hooks.json" not in said, said
+    (step,) = re.findall(r"then run '(apm install[^']*)'", said)
+    assert ("-g" in step.split()) is scope.user, step
+    after = _settled_files(*roots)
+    assert after == before, sorted(
+        k for k in before.keys() | after.keys() if before.get(k) != after.get(k)
+    )
+    scope.settings.unlink()  # the manual step: move the file aside
+    rerun = scope.apm(*step.split()[1:])
+    assert rerun.returncode == 0, _evidence(rerun)
+    plugin = scope.root / ".agents" / "plugins" / plugin_name / ".claude-plugin" / "plugin.json"
+    assert plugin.is_file(), _evidence(rerun)
+    assert _on(scope.settings, plugin_name), _evidence(rerun)
+    settled = _settled_files(*roots)
+    again = scope.apm(*step.split()[1:])
+    assert again.returncode == 0, _evidence(again)
+    assert _settled_files(*roots) == settled, _evidence(again)

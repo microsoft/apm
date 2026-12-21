@@ -89,20 +89,23 @@ def refuse_linked_native_state(
     reached through a link (a dangling one too): the plugins folder (the check
     :func:`_checked` runs at the write) and, at project scope, the project settings of each
     harness in *harnesses* (Claude's when ``None``). A user's settings linked into dotfiles
-    is written through.
+    is written through. At both scopes, a settings file that cannot be read is refused.
     """
     root = plugins_root(deploy_root)
     _checked(root, root / CATALOG_RELATIVE)
-    if user_scope:
-        return
     from .scopes import CLAUDE, settings_path
+    from .settings import NativeSettingsError, read_settings
 
     project = Path(deploy_root).absolute()
     for harness in sorted({CLAUDE} if harnesses is None else set(harnesses)):
-        settings = settings_path(harness, user_scope=False, project_root=project)
-        link = _linked_at(project, settings)
+        settings = settings_path(harness, user_scope=user_scope, project_root=project)
+        link = None if user_scope else _linked_at(project, settings)
         if link is not None:
             raise _link_refusal(link, settings)
+        try:  # an unreadable one is named here, with the command to rerun, at both scopes
+            read_settings(settings)
+        except NativeSettingsError as exc:
+            raise NativeLayoutError(str(exc)) from exc
 
 
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
