@@ -220,6 +220,9 @@ class APMFileHandler:
             return  # an interrupted install: the gate said so; the next change tries again
         except Exception as e:
             self.logger.error(f"Error during recompilation: {e}")
+            # A failed rebuild (apm.yml read mid-save) gives the debounce slot back, so
+            # the save's completing event rebuilds instead of being dropped (#7520).
+            self.last_compile = 0.0
 
     def _recompile_locked(self, changed_file: str) -> None:
         """Run one watch recompilation while holding the lifecycle lock."""

@@ -588,3 +588,54 @@ def test_outside_git_without_a_policy_auto_detection_renders_as_before(
         assert not (project / name).exists(), (name, _text(result))
     if "CLAUDE.md" in signals:
         assert (project / "CLAUDE.md").read_text(encoding="ascii") == "# My notes\n"
+
+
+@pytest.mark.parametrize("gap", [0.05, 0.3], ids=["gap-50ms", "gap-300ms"])
+@pytest.mark.parametrize("outcome", ["refused", "allowed"])
+def test_a_truncate_then_write_save_ends_fresh_under_watch(
+    tmp_path: Path, apm_binary_path: Path, gap: float, outcome: str
+) -> None:
+    """An editor that truncates apm.yml, then writes it: the watcher may print one
+    transient error for the empty read, then judges and renders the full save, as main
+    does (b5fa357a: the empty read took the debounce slot and the full save was dropped)."""
+    import signal
+    import time
+
+    allow = "[copilot]" if outcome == "refused" else "[claude, copilot]"
+    rules = f"compilation:\n  target:\n    allow: {allow}\n"
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=rules)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+    _git(project, scenario.env, "init", "-q")
+    log = tmp_path / "watch.log"
+    with log.open("w", encoding="ascii") as sink:
+        watch = subprocess.Popen(
+            (str(apm_binary_path), "compile", "--watch"),
+            cwd=project,
+            env=scenario.env,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            time.sleep(8)
+            started = len(log.read_text(encoding="ascii"))
+            with (project / "apm.yml").open("w", encoding="ascii"):
+                pass  # the editor's truncate
+            time.sleep(gap)
+            (project / "apm.yml").write_text(
+                "name: proj\nversion: 1.0.0\ntargets: [copilot, claude]\n", encoding="ascii"
+            )
+            time.sleep(8)
+            alive = watch.poll() is None
+        finally:
+            watch.send_signal(signal.SIGINT)
+            watch.wait(timeout=30)
+
+    after = log.read_text(encoding="ascii")[started:]
+    assert alive, after
+    assert after.count("[x] Error during recompilation") <= 1, after
+    if outcome == "refused":
+        assert "not in allowed list ['copilot']" in after, after
+        assert not (project / "CLAUDE.md").exists(), after
+    else:
+        assert "Recompiled to" in after, after
+        assert (project / "CLAUDE.md").is_file(), after
