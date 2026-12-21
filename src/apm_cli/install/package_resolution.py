@@ -568,6 +568,8 @@ def apply_cli_skill_pin(
     refreshed plain-string ``apm.yml`` entry under the reference's canonical key
     so manifest and on-disk state agree on the whole bundle (issue #1786 reset).
     """
+    from apm_cli.core.remediation import scoped_command
+
     identity = dep_ref.get_identity()
     if cli_subset:
         dep_ref.skill_subset = normalize_and_merge_skill_subset(
@@ -583,7 +585,7 @@ def apply_cli_skill_pin(
         if logger:
             logger.verbose_detail(
                 f"    [i] {identity}: skill pin reset to full bundle "
-                "(--skill '*'); a later bare 'apm install' deploys all skills"
+                f"(--skill '*'); a later bare '{scoped_command('apm install')}' deploys all skills"
             )
 
 

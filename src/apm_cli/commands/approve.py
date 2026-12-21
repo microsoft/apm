@@ -294,6 +294,9 @@ def approve_cmd(
         raise click.UsageError(
             "Specify at least one package, or use --pending / --all / --recommended."
         )
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_scope)  # every remedy in this scope's form (#7365)
     logger = CommandLogger("approve")
     try:
         _reject_quoted_specs(packages, "approve", user_store=user_scope, global_scope=global_scope)

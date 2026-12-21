@@ -1,0 +1,26 @@
+{
+  "issue": 7304,
+  "pr": 7374,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --ssh cloned a shorthand dependency that names a port (host:PORT/owner/repo) over SSH on that port, although the shorthand's port is the HTTPS port: the SSH clone contacted the HTTPS port. Under the --ssh preference the SSH clone URL now carries the host's default SSH port (deps/host_backends.ssh_port_reference, the one owner of that choice), a declared ssh://host:PORT keeps its port, an install without --ssh keeps the documented same-port fallback, and the persistent Git cache (deps/cache_remote) keys and contacts that SSH remote for such a shorthand only; every other --ssh dependency (portless, Azure DevOps, a declared scheme) keeps main's cache key and remote byte for byte (deps/host_backends.ssh_flag_moves_port decides both). The argument-form validation probe, the semver tag listing (install/helpers/ref_reuse) and the bare-cache reader (tiered_ref_resolver L2, diff_apply) follow the same predicate.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.requests_keep_declared_origin",
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_ssh_flag_port_selection.py::test_ssh_flag_clones_an_https_port_shorthand_on_the_default_ssh_port",
+    "tests/lifecycle/security/test_ssh_flag_port_selection.py::test_ssh_flag_keeps_a_declared_ssh_port",
+    "tests/lifecycle/security/test_ssh_flag_port_selection.py::test_without_the_ssh_flag_an_https_port_shorthand_stays_on_https",
+    "tests/lifecycle/security/test_ssh_flag_port_selection.py::test_ssh_flag_without_fallback_makes_no_https_connection",
+    "tests/lifecycle/security/test_ssh_flag_port_selection.py::test_ssh_flag_with_fallback_scopes_https_credentials_to_the_declared_origin",
+    "tests/unit/deps/test_cache_remote.py::test_ssh_flag_keeps_mains_cache_remote_unless_it_moves_a_shorthand_port",
+    "tests/lifecycle/security/test_ssh_flag_port_selection.py::test_ssh_flag_validates_an_https_port_shorthand_argument_on_the_default_ssh_port",
+    "tests/lifecycle/security/test_ssh_flag_port_selection.py::test_ssh_flag_resolves_a_semver_range_on_the_default_ssh_port",
+    "tests/unit/deps/test_cache_remote.py::test_the_bare_cache_reader_keys_the_remote_the_ssh_writer_filled"
+  ],
+  "why_missed": "The SSH port cells declared ssh:// URLs or installed shorthands without --ssh; no cell combined the --ssh preference with a shorthand naming an HTTPS port, so the port's meaning was never judged per transport (law: a port names one transport's origin).",
+  "negative_control": "On #7269's head (pre-#7304) the --ssh shorthand cells fail: git is invoked with ssh://git@host:8443/... (the HTTPS port). The declared ssh://host:PORT cell and the no---ssh cell pass before and after, so the fix does not move a declared SSH port or the same-port fallback."
+}

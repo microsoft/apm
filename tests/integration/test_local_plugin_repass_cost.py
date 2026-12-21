@@ -11,6 +11,8 @@ the deployed bytes always equal the source.
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -399,7 +401,22 @@ def _swap_run(
         hint = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         healed_snapshot = _snapshot(isolated.home, isolated.config_root, target)
         again = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
+        # The command the refusal printed, run exactly as printed (#7365).
+        printed = re.findall(r"Run '(apm [^']+)' to reinstall the plugin", run.stdout + run.stderr)
+        verbatim = (
+            subprocess.run(
+                [*apm, *shlex.split(printed[0])[1:]],
+                cwd=isolated.home,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            if printed
+            else None
+        )
         return {
+            "printed": printed,
+            "verbatim": verbatim,
             "run": run,
             "before": before,
             "after": after,
@@ -423,7 +440,10 @@ def _assert_fails_closed(out: dict) -> None:
     output = run.stdout + run.stderr
     assert run.returncode != 0, output[-3000:]
     assert "The cached copy of" in output and "changed while it was being installed" in output
-    assert "Run 'apm install' to reinstall the plugin from its source." in output
+    assert "Run 'apm install -g' to reinstall the plugin from its source." in output
+    assert out["printed"] == ["apm install -g"], out["printed"]
+    verbatim = out["verbatim"]
+    assert verbatim.returncode == 0, verbatim.stdout[-3000:] + verbatim.stderr[-3000:]
     assert f"{_EDITED} changed while it was being installed (" in output, output[-3000:]
     refusals = [
         line for line in output.splitlines() if "changed while it was being installed" in line
