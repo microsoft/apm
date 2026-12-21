@@ -523,6 +523,75 @@ def test_a_home_reached_through_a_link_writes_the_same_bytes(lifecycle_world, fo
     assert _user_state(world) == before
 
 
+# The link root rule before #7410: the resolved install root also projected link text.
+_EARLIER_LINK_ROOT = (
+    "import copy, apm_cli.integration.base_integrator as o\n"
+    "def _earlier(info):\n"
+    "    info = copy.copy(info)\n"
+    "    info.install_path = info.install_path.resolve()\n"
+    "    return info\n"
+    "o.BaseIntegrator.canonical_root_copy = staticmethod(_earlier)\n"
+)
+
+
+def test_a_lock_a_linked_home_wrote_before_the_fix_names_one_step_to_rewrite_it(
+    lifecycle_world,
+) -> None:
+    """#7410: a user lock written through a linked HOME by the earlier rule records the
+    detour link. --frozen refuses it and writes nothing, apm audit --ci fails with the
+    same remediation, and the one printed step, run as written, rewrites it once."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    spec = _publish_linked(world)
+    alias = _spelling(world, "home-link")
+    with _home(world, alias):
+        earlier = driver.run(
+            world,
+            ("install", spec, "--target", "copilot"),
+            scope="user",
+            preload=_EARLIER_LINK_ROOT,
+        )
+    assert earlier.returncode == 0, _said(earlier)
+    assert "](../../../../home/.apm/" in (world.home / _LINKED_SKILL).read_text(encoding="ascii")
+
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    with _home(world, alias):
+        frozen = driver.run(world, ("install", "--frozen"), scope="user")
+        audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    said = _said(frozen)
+    assert frozen.returncode == 1, said
+    assert not law_c.unexempt(before, law_c.capture(roots), result=frozen), said
+    listed = re.findall(r"^  - (\S+): expected sha256:", frozen.stdout + frozen.stderr, re.M)
+    assert listed == [_LINKED_SKILL], said
+    (tip,) = re.findall(r"move the listed files aside, then run '(apm [^']+)'", said)
+    # audit --ci fails the same state, naming the same file and the same step (I3).
+    reported = _said(audited)
+    assert audited.returncode == 1, reported
+    assert f"- {_LINKED_SKILL} [lifecycle/{_LINKED}]" in reported, reported
+    assert re.search(r"Move the edited files aside, then run 'apm install( -g)?'", reported), (
+        reported
+    )
+
+    for rel in listed:
+        (world.home / rel).rename(world.home / f"{rel}.aside")
+    with _home(world, alias):
+        rewritten = driver.run(world, tuple(tip.split()[1:]), scope="user")
+        assert rewritten.returncode == 0, _said(rewritten)
+        settled = driver.run(world, ("install", "--frozen"), scope="user")
+        assert settled.returncode == 0, _said(settled)
+        after = law_c.capture(roots)
+        again = driver.run(world, ("install", "--frozen"), scope="user")
+        assert again.returncode == 0, _said(again)
+        assert not law_c.unexempt(after, law_c.capture(roots), result=again), _said(again)
+    assert "Read [the guide](../../../.apm/apm_modules/" in (world.home / _LINKED_SKILL).read_text(
+        encoding="ascii"
+    )
+    assert driver.run(world, ("install", "--frozen"), scope="user").returncode == 0
+    assert driver.run(world, ("audit", "--ci"), scope="apm-home").returncode == 0
+
+
 # -- deployed states -------------------------------------------------------------------
 
 _USER_SKILL = "---\nname: p-skill\ndescription: The user's own p-skill.\n---\n\nMine.\n"

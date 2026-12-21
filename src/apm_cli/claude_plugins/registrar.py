@@ -1052,7 +1052,7 @@ def _binding_moved_steps(
         if files:
             where = " and ".join(_display_path(path, base, user_scope) for path in files)
             steps.append(
-                f"remove extraKnownMarketplaces.{old} and every enabledPlugins key ending in "
+                f"remove {MARKETPLACES_KEY}.{old} and every {ENABLED_KEY} key ending in "
                 f"@{old} from {where}"
             )
     stale = [root / name for name in sorted({own.record.name for own in prior.values()})]
