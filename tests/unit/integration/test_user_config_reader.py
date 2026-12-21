@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,8 @@ _PATH = Path("/p/.claude/settings.json")
 @pytest.mark.parametrize(
     ("text", "position"),
     [
-        ('{\n  "model": "opus",\n}\n', "line 3 column 1"),
+        # Where the decoder reports a trailing comma depends on the Python version.
+        ('{\n  "model": "opus",\n}\n', r"line [23] column \d+"),
         ('{\n  "model": "op', "line 2 column 12"),
         ("", "line 1 column 1"),
         (UTF8_BOM + UTF8_BOM + "{}", "line 1 column 1"),
@@ -37,7 +39,7 @@ def test_parse_error_names_the_file_and_position(text: str, position: str) -> No
 
     message = str(caught.value)
     assert message.startswith("Refusing to change .claude/settings.json: it is not valid JSON")
-    assert position in message and "left the file unchanged" in message
+    assert re.search(position, message) and "left the file unchanged" in message
     assert message.isascii()
 
 
@@ -82,7 +84,10 @@ def test_read_only_mcp_view_names_an_unparseable_config_once(tmp_path: Path) -> 
 
     warn.assert_called_once()
     message = warn.call_args.args[0]
-    assert message.startswith("Refusing to change .cursor/mcp.json: it is not valid JSON (line 3")
+    assert re.match(
+        r"Refusing to change \.cursor/mcp\.json: it is not valid JSON \(line [23] column \d+",
+        message,
+    ), message
     assert config.read_text(encoding="utf-8") == '{\n  "mcpServers": {},\n}\n'
 
 
