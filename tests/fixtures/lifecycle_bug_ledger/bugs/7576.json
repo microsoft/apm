@@ -1,5 +1,6 @@
 {
   "issue": 7576,
+  "pr": 7595,
   "fixed_in": "Unreleased",
   "summary": "With an org policy requiring a package's executables (executables.require, block) and the gate on, the install preflight judged required-executable-untrusted against the previous lockfile's parked exec_status, so after the printed 'apm approve <key>' the next 'apm install' (and audit's 'apm install --no-frozen') was still refused and no printed step converged, at project and user scope. The install gate now judges each lock row's executables decision as the gate makes it now, through the staleness owner --frozen and audit --ci ask (install/exec_gate.stale_exec_decisions).",
   "failure_modes": [
