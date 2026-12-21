@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import shlex
 
-from apm_cli.core.auth_outcome import classify_auth_outcome, reports_repository_not_found
+from apm_cli.core.auth_outcome import (
+    classify_auth_outcome,
+    is_repository_not_found,
+    reports_repository_not_found,
+)
 from apm_cli.core.remediation import SSH_KEY_REMEDY
 from apm_cli.deps.transport_selection import contact_scheme, is_ado_services
 from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
@@ -21,7 +25,7 @@ from apm_cli.utils.git_env import redact_git_diagnostic
 from apm_cli.utils.github_host import (
     default_host,
     is_ssh_key_failure_signal,
-    ssh_failure_cause,
+    ssh_connection_failure,
 )
 
 
@@ -121,12 +125,17 @@ def raise_if_managed_auth_failure(
     chain_attempts,
     *,
     is_ado: bool,
+    strict: bool = False,
 ) -> None:
-    """Raise ``AuthenticationError`` with transport-appropriate context on auth failures."""
+    """Raise ``AuthenticationError`` with transport-appropriate context on auth failures.
+
+    *strict*: the plan was SSH only, so no HTTPS request was made (#7307 B5).
+    """
     host = dep_ref.host or "dev.azure.com"
     stderr_text = result.stderr or ""
-    if getattr(failed_attempt, "scheme", None) == "ssh" and is_ado_services(dep_ref):
-        if reports_repository_not_found(stderr_text):
+    ssh_only = strict and getattr(failed_attempt, "scheme", None) == "ssh"
+    if ssh_only and is_ado_services(dep_ref):
+        if is_repository_not_found(stderr_text):
             return
         git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
         if is_ssh_key_failure_signal(stderr_text):
@@ -139,7 +148,7 @@ def raise_if_managed_auth_failure(
             )
         # Any other strict SSH failure names its cause: no HTTPS step applies (#7307 B5).
         raise AuthenticationError(
-            f"SSH connection for {host} failed: {ssh_failure_cause(stderr_text)}",
+            ssh_connection_failure(host, stderr_text),
             diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
         )
     outcome = classify_auth_outcome(
@@ -166,18 +175,32 @@ def raise_if_managed_auth_failure(
         )
 
 
-def preflight_ssh_key_step(dep_ref, stderr_text: str = "") -> str:
-    """The step an update preflight prints for an SSH auth failure.
+def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: str):
+    """The error an update preflight raises for an SSH auth failure.
 
-    Azure DevOps Services gets the one converging key remedy, or the named cause
-    when the failure is not a key failure (#7307 B5); other hosts keep their
-    current wording.
+    Azure DevOps Services gets the one converging key remedy, or, for any other
+    cause, the one cause headline (#7307 B5); other hosts keep their current wording.
     """
-    if is_ado_services(dep_ref):
-        if is_ssh_key_failure_signal(stderr_text):
-            return f"    {SSH_KEY_REMEDY}\n"
-        return f"    SSH failed: {ssh_failure_cause(stderr_text)}; no HTTPS request was made.\n"
-    return (
-        "    Ensure your SSH key is loaded in ssh-agent (ssh-add -l) and that the\n"
-        "    public key is authorised on the server.\n"
+    git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}\n\n"
+    unchanged = (
+        "    No files were modified.\n    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
+    )
+    if is_ado_services(dep_ref) and not is_ssh_key_failure_signal(stderr_text):
+        return AuthenticationError(
+            ssh_connection_failure(host, stderr_text),
+            diagnostic_context=f"    No HTTPS request was made.\n\n{git_output}{unchanged}",
+        )
+    step = (
+        f"    {SSH_KEY_REMEDY}\n"
+        if is_ado_services(dep_ref)
+        else (
+            "    Ensure your SSH key is loaded in ssh-agent (ssh-add -l) and that the\n"
+            "    public key is authorised on the server.\n"
+        )
+    )
+    return AuthenticationError(
+        f"SSH authentication failed for {host}",
+        diagnostic_context=(
+            f"    SSH authentication was rejected by {host_display}.\n{step}\n{git_output}{unchanged}"
+        ),
     )
