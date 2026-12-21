@@ -213,29 +213,39 @@ class TestCountRules:
         assert "Effective rules | none" not in result.output
         assert _ascii_only(result.output)
 
-    def test_whitespace_enforce_counts_as_unset(self):
+    def test_whitespace_enforce_counts_as_unset(self, runner):
         policy = _make_policy(
             "name: blank-enforce\nversion: '1'\ncompilation:\n  target:\n    enforce: '   '\n"
             "  strategy:\n    enforce: ''\n"
         )
-        counts = _count_rules(policy)
-        assert counts["compilation_target_enforced"] == 0
-        assert counts["compilation_strategy_enforced"] == 0
+        result_obj = PolicyFetchResult(policy=policy, source="org:contoso/.github", outcome="found")
+        with patch(
+            "apm_cli.commands.policy.discover_policy_with_chain",
+            return_value=result_obj,
+        ):
+            result = runner.invoke(policy_group, ["status", "--json"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["rule_counts"]["compilation_target_enforced"] == 0
+        assert data["rule_counts"]["compilation_strategy_enforced"] == 0
+        assert not any("enforced compilation" in line for line in data["rule_summary"])
 
-    def test_allow_only_policy_keeps_enforce_counts_zero(self):
+    def test_allow_only_policy_keeps_enforce_counts_zero(self, runner):
         policy = _make_policy(
             "name: allow-only\nversion: '1'\ncompilation:\n  target:\n    allow: [copilot]\n"
         )
-        counts = _count_rules(policy)
-        assert counts["compilation_targets_allowed"] == 1
-        assert counts["compilation_target_enforced"] == 0
-        assert counts["compilation_strategy_enforced"] == 0
-        report = _build_report(
-            PolicyFetchResult(policy=policy, source="org:contoso/.github", outcome="found"),
-            [],
-            counts,
-        )
-        assert report["rule_summary"] == ["1 compilation target restrictions"]
+        result_obj = PolicyFetchResult(policy=policy, source="org:contoso/.github", outcome="found")
+        with patch(
+            "apm_cli.commands.policy.discover_policy_with_chain",
+            return_value=result_obj,
+        ):
+            result = runner.invoke(policy_group, ["status", "--json"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["rule_counts"]["compilation_targets_allowed"] == 1
+        assert data["rule_counts"]["compilation_target_enforced"] == 0
+        assert data["rule_counts"]["compilation_strategy_enforced"] == 0
+        assert data["rule_summary"] == ["1 compilation target restrictions"]
 
 
 # -- Status command renderings -------------------------------------
