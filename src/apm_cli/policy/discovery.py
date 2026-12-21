@@ -73,7 +73,8 @@ from .discovery_support import (
     _strip_source_prefix,
     _unsupported_schema,
     merged_outcome,
-    raw_policy_url_credential_refusal,
+    policy_flag_scope,
+    raw_policy_fetch_error,
     with_admin_layer,
 )
 from .explicit_source import (
@@ -100,6 +101,7 @@ from .project_config import (
     read_project_policy_hash_pin,
 )
 from .schema import ApmPolicy
+from .selected_source import current_selection_origin
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +272,7 @@ def discover_policy_with_chain(
     additive_sources: tuple[str, ...] = (),
     no_cache: bool = False,
     cache_only: bool = False,
+    policy_flag: str = "--policy",
 ) -> PolicyFetchResult:
     """Discover policy with full inheritance chain resolution.
 
@@ -327,14 +330,15 @@ def discover_policy_with_chain(
         if pin is not None:
             expected_hash = pin.normalized
 
-    fetch_result, selected_failed = _discover_base(
-        project_root,
-        expected_hash,
-        policy_override,
-        no_cache=no_cache,
-        cache_only=cache_only,
-        tolerate_errors=bool(additive_sources),
-    )
+    with policy_flag_scope(policy_flag):
+        fetch_result, selected_failed = _discover_base(
+            project_root,
+            expected_hash,
+            policy_override,
+            no_cache=no_cache,
+            cache_only=cache_only,
+            tolerate_errors=bool(additive_sources),
+        )
     if selected_failed:
         # An unusable APM_POLICY_SOURCE blocks; nothing composes over it.
         return fetch_result
@@ -384,9 +388,7 @@ def _discover_base(
 
         from .selected_source import selection_origin
 
-        # APM_POLICY_SOURCE (or, at user scope, the policy-source key) replaces
-        # Git-remote discovery (#5547, #3703): the pin covers its leaf, and an
-        # unusable source blocks with no fallback.
+        # APM_POLICY_SOURCE (or the user policy-source key) replaces discovery (#5547, #3703).
         with selection_origin(user_scope=not policy_discovery_uses_git_remote(project_root)):
             result = _discover_selected_source(
                 project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
@@ -1255,8 +1257,8 @@ def _fetch_from_url(
                 f"Refusing HTTP redirect ({resp.status_code}) from {safe_url} to {location}"
             )
         elif resp.status_code != 200:
-            fetch_error = raw_policy_url_credential_refusal(resp.status_code, url, safe_url)
-            fetch_error = fetch_error or f"HTTP {resp.status_code} fetching {safe_url}"
+            selected = current_selection_origin() if _SELECTED_CHAIN.get() else None
+            fetch_error = raw_policy_fetch_error(resp.status_code, url, safe_url, selected)
         else:
             content = resp.text
     except requests.exceptions.Timeout:

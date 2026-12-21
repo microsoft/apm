@@ -6,6 +6,9 @@ Re-exported by :mod:`apm_cli.policy.discovery`; behaviour is unchanged.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -145,7 +148,37 @@ def _expand_policy_path(ref: str) -> Path:
         return Path(ref)
 
 
-def raw_policy_url_credential_refusal(status: int, url: str, safe_url: str) -> str | None:
+POLICY_FLAG: ContextVar[str] = ContextVar("apm_policy_flag", default="--policy")
+
+
+@contextmanager
+def policy_flag_scope(flag: str) -> Iterator[None]:
+    """Bind the running command's policy flag for refusal messages (#7402 review)."""
+    token = POLICY_FLAG.set(flag)
+    try:
+        yield
+    finally:
+        POLICY_FLAG.reset(token)
+
+
+def raw_policy_fetch_error(
+    status: int, url: str, safe_url: str, selected_source: str | None
+) -> str:
+    """The named refusal for a refused raw URL, or the bare HTTP line."""
+    named = raw_policy_url_credential_refusal(
+        status, url, safe_url, policy_flag=POLICY_FLAG.get(), selected_source=selected_source
+    )
+    return named or f"HTTP {status} fetching {safe_url}"
+
+
+def raw_policy_url_credential_refusal(
+    status: int,
+    url: str,
+    safe_url: str,
+    *,
+    policy_flag: str = "--policy",
+    selected_source: str | None = None,
+) -> str | None:
     """Name a refused private raw policy URL and both ways to authenticate it."""
     if status not in (401, 403):
         return None
@@ -156,15 +189,19 @@ def raw_policy_url_credential_refusal(status: int, url: str, safe_url: str) -> s
         return None
     if has_explicit_credential:
         return None
-    from ..core.remediation import USER_POLICY_SOURCE_CLEAR
+    if selected_source == "APM_POLICY_SOURCE":
+        clear = "unset APM_POLICY_SOURCE and pass a forge source (owner/repo)"
+    elif selected_source is not None:
+        from ..core.remediation import USER_POLICY_SOURCE_CLEAR
 
+        clear = f"{USER_POLICY_SOURCE_CLEAR.clause()} and pass a forge source (owner/repo)"
+    else:
+        clear = "pass a forge source (owner/repo)"
     return (
         f"HTTP {status} fetching {safe_url}: "
         "private raw policy URL with no explicit credential; "
         "raw policy URLs send no ambient credentials, so put an "
-        "explicit credential in this URL, or clear the selected raw URL "
-        f"source (unset APM_POLICY_SOURCE, or {USER_POLICY_SOURCE_CLEAR.clause()}) "
-        "and pass a forge source (owner/repo) with the --policy option"
+        f"explicit credential in this URL, or {clear} with the {policy_flag} option"
     )
 
 
