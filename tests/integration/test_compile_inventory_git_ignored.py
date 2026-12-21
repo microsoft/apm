@@ -55,7 +55,7 @@ def _project(root: Path, *, git: bool = True) -> Path:
     if git:
         _git(root, "init", "-q")
         _write(root, ".gitignore", "public/\nout/\n")
-        _git(root, "add", ".gitignore", "apm.yml", "src/app.py")
+        _git(root, "add", ".gitignore", "apm.yml", "src/app.py", ".apm")
         _git(root, "add", "-f", "public/tracked/index.html")
     return root
 
