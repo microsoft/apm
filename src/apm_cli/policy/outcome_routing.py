@@ -669,7 +669,8 @@ def _route_unavailable_source(
 def _block_on_explicit_source(
     unavailable: PolicyFetchResult, *, logger, raise_blocking_errors: bool
 ) -> None:
-    """Fail closed on a named ``--policy`` source that did not load (#1925)."""
+    """Fail closed on an explicit source (``--policy``, ``APM_POLICY_SOURCE`` or the
+    ``policy-source`` config key) that did not load (#1925, #7586)."""
     source = unavailable.source or "unknown"
     error = unavailable.error or unavailable.fetch_error or unavailable.outcome
     from .admin_source import admin_failure_line, is_admin_source, refusal_remedy
@@ -685,9 +686,12 @@ def _block_on_explicit_source(
     if logger is not None:
         logger.policy_source_unavailable(source=source, error=error, blocking=True, explicit=True)
     if raise_blocking_errors:
+        from .selected_source import source_selection
+
+        reason = str(error).rstrip().rstrip(".")
         raise PolicyViolationError(
             f"Install blocked: explicit policy source {source} could not be loaded "
-            f"({error}); a named --policy source must load whatever "
+            f"({reason}); {source_selection(source)} must load whatever "
             "policy.fetch_failure_default says",
             policy_source=source,
         )
