@@ -786,15 +786,6 @@ def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecyc
     )
 
 
-_PHANTOM_AGENT_SOURCE = KnownFailure(
-    "#7490",
-    "a linked ~/.apm makes install -g warn about a symlinked agent source that does not exist",
-    r"warned about a symlinked agent source",
-    kind="bug",
-)
-
-
-@_PHANTOM_AGENT_SOURCE.mark()
 def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world) -> None:
     """I9 (#7490): with ~/.apm a dotfiles link, installing a package with no agents
     prints no symlinked-agent-source warning."""
@@ -815,15 +806,6 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world) -> None:
     )
 
 
-_AUDIT_REPLAYS_EXTERNAL_ROOTS_IN_SCRATCH = KnownFailure(
-    "#7481",
-    "audit --ci replays a dotfiles-linked harness root in scratch coordinates",
-    r"audit --ci reported drift after a clean install",
-    kind="bug",
-)
-
-
-@_AUDIT_REPLAYS_EXTERNAL_ROOTS_IN_SCRATCH.mark()
 def test_audit_agrees_with_an_install_through_a_linked_harness_root(lifecycle_world) -> None:
     """I3 (#7481): right after a clean install through a dotfiles-linked ~/.claude,
     apm audit --ci finds no drift in the skill whose links leave its folder."""

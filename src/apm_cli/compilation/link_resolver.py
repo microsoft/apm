@@ -33,6 +33,45 @@ _REFUSED = object()
 _NAME_MAX = 255
 
 
+class DeploymentFrame(tuple):
+    """``(replay root, live deploy root)``, plus each external replay root's live root.
+
+    Audit replay renders an external harness root (``CLAUDE_CONFIG_DIR``, a
+    dotfiles-linked ``~/.claude``) under its own scratch folder; link text must
+    still be computed where install deployed it (#7481). Unpacks as the pair.
+    """
+
+    externals: tuple[tuple[Path, Path], ...]
+
+    def __new__(cls, replay: Path, live: Path, externals=()) -> "DeploymentFrame":
+        frame = super().__new__(cls, (replay, live))
+        frame.externals = tuple(sorted(externals, key=lambda pair: -len(pair[0].parts)))
+        return frame
+
+    def to_live(self, path: Path, *, resolve: bool = False) -> Path | None:
+        """Where *path*, written under a replay root, lives after install, or ``None``."""
+        for replay, live in (*self.externals, (self[0], self[1])):
+            base = replay.resolve() if resolve else replay
+            if path.is_relative_to(base):
+                return (live.resolve() if resolve else live) / path.relative_to(base)
+        return None
+
+    def to_replay(self, live_path: Path) -> Path | None:
+        """Where an external target's live *live_path* was replayed, or ``None``."""
+        found = [
+            (live, replay) for replay, live in self.externals if live_path.is_relative_to(live)
+        ]
+        if not found:
+            return None
+        live, replay = max(found, key=lambda pair: len(pair[0].parts))
+        return replay / live_path.relative_to(live)
+
+
+def _to_live(frame: tuple[Path, Path], path: Path, *, resolve: bool = False) -> Path | None:
+    """The live location of *path* under a plain pair or a :class:`DeploymentFrame`."""
+    return DeploymentFrame(*frame, getattr(frame, "externals", ())).to_live(path, resolve=resolve)
+
+
 @dataclass
 class LinkResolutionContext:
     """Context for resolving links during different APM operations."""
@@ -507,11 +546,11 @@ class UnifiedLinkResolver:
                 return ctx.deployment_package_root.resolve() / package_relative
             except (OSError, ValueError):
                 pass
-        replay_root, live_root = ctx.deployment_frame
         try:
-            return live_root.resolve() / actual_file.resolve().relative_to(replay_root.resolve())
-        except (OSError, ValueError):
+            live = _to_live(ctx.deployment_frame, actual_file.resolve(), resolve=True)
+        except OSError:
             return actual_file
+        return live or actual_file
 
     @staticmethod
     def _live_target_location(ctx: LinkResolutionContext) -> Path:
@@ -523,18 +562,14 @@ class UnifiedLinkResolver:
         """
         target_location = ctx.target_location
         if ctx.deployment_frame is not None:
-            replay_root, live_root = ctx.deployment_frame
-            if target_location.is_relative_to(replay_root):
-                target_location = live_root / target_location.relative_to(replay_root)
+            return _to_live(ctx.deployment_frame, target_location) or target_location
         return target_location
 
     @staticmethod
     def _live_deployed_path(deployed: Path, ctx: LinkResolutionContext) -> Path:
         """Map a deployed file planned under a replay root to its live location."""
         if ctx.deployment_frame is not None:
-            replay_root, live_root = ctx.deployment_frame
-            if deployed.is_relative_to(replay_root):
-                return live_root / deployed.relative_to(replay_root)
+            return _to_live(ctx.deployment_frame, deployed) or deployed
         return deployed
 
     def _resolve_compile_link(self, link_path: str, source_file: Path) -> Path | None:

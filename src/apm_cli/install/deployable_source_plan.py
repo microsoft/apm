@@ -47,15 +47,33 @@ def _is_safe_source_path(
         relative_to(path, source_root)
     except ValueError:
         return False
-    if has_symlink_component(source_root, path):
+    base = _apm_home_alias(path, source_root) or source_root
+    if has_symlink_component(base, path):
         if on_symlink is not None:
             on_symlink(path)
         return False
     try:
-        ensure_path_within_resolved(path, source_root)
+        ensure_path_within_resolved(path, base)
     except (OSError, PathTraversalError, RuntimeError):
         return False
     return True
+
+
+def _apm_home_alias(path: Path, source_root: Path) -> Path | None:
+    """The user's linked APM home (``~/.apm``, #7284) when *path* reads through it.
+
+    The user scope's local package is rooted at HOME, so a dotfiles link at
+    ``~/.apm`` is a link above every source it has; that one link is followed and
+    containment is judged below it, as install does (#7490). Any other link stays.
+    """
+    if not is_user_scope_source_root(source_root):
+        return None
+    from apm_cli.core.scope import get_apm_home
+
+    alias = source_root / ".apm"
+    if not (alias.is_symlink() and path.is_relative_to(alias)):
+        return None
+    return alias if os.path.realpath(alias) == os.path.realpath(get_apm_home()) else None
 
 
 def _optional_source_directory(root: Path) -> bool | None:
