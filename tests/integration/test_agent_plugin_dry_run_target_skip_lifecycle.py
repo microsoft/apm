@@ -539,11 +539,10 @@ def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin_at_user_sc
     assert "enforcement=block" in text, _evidence(installed)
     assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
     assert text.isascii(), _evidence(installed)
-    assert "local-srv" in "".join(
-        path.read_text(encoding="utf-8", errors="replace")
-        for path in (home / ".claude.json", home / ".codex" / "config.toml")
-        if path.is_file()
-    ), _evidence(installed)
+    user_configs = {"claude": home / ".claude.json", "codex": home / ".codex" / "config.toml"}
+    for name, path in user_configs.items():
+        written = path.read_text(encoding="utf-8") if path.is_file() else ""
+        assert ("local-srv" in written) is (name == target), _evidence(installed)
     converged = _home_tree(home)
     for args in (
         ("install", "-g", "--frozen", "--trust-transitive-mcp"),
@@ -561,13 +560,15 @@ _TRANSITIVE_REFUSED = "mcp.trust_transitive is false"
 
 
 @pytest.mark.parametrize(
-    ("target", "trust", "server_targets", "failure"),
+    ("target", "trust", "server_targets", "failure", "only"),
     [
-        ("claude", True, "copilot", "Installation failed"),
-        ("codex", True, "copilot", "Installation failed"),
-        ("claude", False, None, _TRANSITIVE_REFUSED),
-        ("codex", False, None, _TRANSITIVE_REFUSED),
-        ("agent-skills", True, None, _NO_MCP_TARGET),
+        ("claude", True, "copilot", "Installation failed", ()),
+        ("codex", True, "copilot", "Installation failed", ()),
+        ("claude", False, None, _TRANSITIVE_REFUSED, ()),
+        ("codex", False, None, _TRANSITIVE_REFUSED, ()),
+        ("agent-skills", True, None, _NO_MCP_TARGET, ()),
+        ("claude", True, None, "Installation failed", ("--only=apm",)),
+        ("codex", True, None, "Installation failed", ("--only=apm",)),
     ],
     ids=[
         "claude-server-targets-elsewhere",
@@ -575,6 +576,8 @@ _TRANSITIVE_REFUSED = "mcp.trust_transitive is false"
         "claude-untrusted-transitive",
         "codex-untrusted-transitive",
         "no-mcp-adapter",
+        "claude-only-apm",
+        "codex-only-apm",
     ],
 )
 def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
@@ -584,11 +587,13 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     trust: bool,
     server_targets: str | None,
     failure: str,
+    only: tuple[str, ...],
 ) -> None:
     """#2796 counts a server the services stage configured, not one a package
     declares (#7559): a server whose own ``targets:`` leave out the selected target,
-    a transitive server without --trust-transitive-mcp (the blocking policy refuses it), or no
-    MCP-capable selected target puts nothing on a selected target, so the install
+    a transitive server without --trust-transitive-mcp (the blocking policy refuses it), no
+    MCP-capable selected target, or ``--only=apm`` (no MCP reconciliation) puts nothing on
+    a selected target, so the install
     beside the skipped plugin fails and writes nothing, as on main."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
@@ -600,7 +605,7 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
         project, target, with_plugin=True, server_targets=server_targets, transitive=not trust
     )
     before = _tree_bytes(project)
-    args = ("install", "--trust-transitive-mcp") if trust else ("install",)
+    args = ("install", "--trust-transitive-mcp", *only) if trust else ("install", *only)
 
     installed = runner.run(_with_policy(args, policy), cwd=project, env=env)
 
