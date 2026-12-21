@@ -1,0 +1,21 @@
+{
+  "issue": 7548,
+  "pr": 7613,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <owner>/<repo> asked only the GitHub REST API whether a github.com repository exists, so one reachable only through a git insteadOf mirror was refused at validation while the declared form installed. A github.com dependency whose URL a configured rewrite matches is now validated with git ls-remote through the same vetted rewrite the download uses; an unsafe rewrite stays refused and the REST answer never passes it.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.transport_parity",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_github_repository_behind_a_mirror_rewrite_installs_from_a_cli_argument",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_a_repository_missing_behind_the_mirror_fails_validation",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_an_unsafe_mirror_rewrite_is_refused_without_a_rest_pass",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_declared_dependency_behind_a_mirror_rewrite_installs"
+  ],
+  "why_missed": "Command-line validation cells served github.com through its REST API only; no cell configured a git insteadOf mirror for a command-line dependency, where the REST answer alone decides existence.",
+  "negative_control": "Pending a local run (host reserved for tag lanes until 02:30): expected red on main e59e5e08 for the mirror install cell (rc 1, not accessible); the declared control passes on both."
+}
