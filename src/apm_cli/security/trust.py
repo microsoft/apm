@@ -1291,6 +1291,7 @@ class TypeVerdict:
     pinned: bool = False
     content_blind: bool = False
     shadowed: tuple[str, ...] = ()
+    deciding_key: str | None = None  # the deny entry's name when not the package's own key
 
 
 def _type_decision(ctx: ExecTrustContext, package_keys: tuple[str, ...], exec_type: str):
@@ -1385,6 +1386,7 @@ def package_type_verdicts(
                 decision.deciding_layer,
                 pinned=is_pinned,
                 shadowed=tuple(dict.fromkeys(shadowed)),
+                deciding_key=decision.deciding_key,
             )
         elif exec_type in pinned:
             state = pinned[exec_type]

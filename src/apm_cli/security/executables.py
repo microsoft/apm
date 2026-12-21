@@ -325,6 +325,9 @@ class ExecTrustContext:
     # pinned grant as "any content"; only security/trust.py consumes them.
     project_items: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     user_items: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    # Deny-only: the declared names a consumer ``replace:`` rule points at each
+    # selected source (version-blind key), so their denies still hold for it.
+    replaced_names: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def _strip_version(package_key: str) -> str:
@@ -479,20 +482,11 @@ def resolve_exec_decision(
 
     name = _strip_version(package_key)
 
-    # 1. ORG deny ceiling (absolute).
-    denied, layer = _org_denies(ctx, name, exec_type)
-    if denied:
-        return ExecDecision(False, layer, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type))
-
-    # 2. USER deny / PROJECT deny (narrowing; both win over any grant).
-    if _map_denies(ctx.user_deny, package_key, exec_type):
-        return ExecDecision(
-            False, LAYER_USER_DENY, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type)
-        )
-    if _map_denies(ctx.project_deny, package_key, exec_type):
-        return ExecDecision(
-            False, LAYER_PROJECT_DENY, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type)
-        )
+    # 1/2. ORG deny ceiling (absolute), then USER and PROJECT deny (narrowing):
+    # each wins over any grant, for the key and every other name of its package.
+    denial = _deny_decision(ctx, package_key, exec_type)
+    if denial is not None:
+        return denial
 
     enforce_active = name in ctx.org_enforce
 
@@ -515,6 +509,76 @@ def resolve_exec_decision(
 
     # 8. Secure-by-default: denied but approvable (gated, not hard-denied).
     return ExecDecision(False, LAYER_DEFAULT_DENY, TRUST_GATED)
+
+
+def package_deny_names(ctx: ExecTrustContext, package_key: str) -> tuple[str, ...]:
+    """Every name a deny for *package_key*'s package may be written under, the key first.
+
+    A content-bound key (``name#version@sha256:...``) is also its ``name#version``;
+    a source a consumer ``replace:`` rule selected is also the name ``apm.yml``
+    declares. These names only ever deny: a grant stays bound to the key itself.
+    """
+    declared = ctx.replaced_names.get(_strip_version(package_key), ())
+    return deny_names_of(package_key, sorted(declared))
+
+
+def deny_names_of(package_key: str, declared: Any = ()) -> tuple[str, ...]:
+    """*package_key*, the ``name#version`` of a content-bound key, and the *declared*
+    names a ``replace:`` rule redirects to it: the names a deny for the package holds under."""
+    names = [package_key]
+    if _is_content_bound_key(package_key):
+        names.append(package_key.split("@sha256:", 1)[0])
+    names.extend(name for name in declared if name)
+    return tuple(dict.fromkeys(names))
+
+
+def _deny_decision(ctx: ExecTrustContext, package_key: str, exec_type: str) -> ExecDecision | None:
+    """The deny rungs of :func:`resolve_exec_decision` across the package's names."""
+    names = package_deny_names(ctx, package_key)
+    shadowed = _shadowed_grants(ctx, _strip_version(package_key), exec_type)
+    for key in names:
+        denied, layer = _org_denies(ctx, _strip_version(key), exec_type)
+        if denied:
+            return ExecDecision(False, layer, TRUST_DENIED, shadowed, _other(key, package_key))
+    for deny_map, layer in (
+        (ctx.user_deny, LAYER_USER_DENY),
+        (ctx.project_deny, LAYER_PROJECT_DENY),
+    ):
+        for key in names:
+            if _map_denies(deny_map, key, exec_type):
+                return ExecDecision(False, layer, TRUST_DENIED, shadowed, _other(key, package_key))
+    return None
+
+
+def _other(key: str, package_key: str) -> str | None:
+    return None if key == package_key else _strip_version(key)
+
+
+def replacement_deny_names(project_data: dict[str, Any] | None) -> dict[str, frozenset[str]]:
+    """The declared names each ``replace:`` rule of *project_data* redirects, keyed by the
+    selected source's version-blind approval key. In memory, from the manifest already read;
+    a table the resolver would refuse names nothing here."""
+    raw = (project_data or {}).get("replace")
+    if not raw:
+        return {}
+    from ..models.dependency.reference import DependencyReference
+    from ..models.dependency.replacement import parse_replace_block, replacement_rule_to_dict
+
+    names: dict[str, set[str]] = {}
+    try:
+        rules = parse_replace_block(raw)
+    except ValueError:
+        return {}
+    for rule in rules:
+        spec = replacement_rule_to_dict(rule)
+        try:
+            selected = DependencyReference.parse_from_dict(spec["with"])
+            declared = DependencyReference.parse_from_dict(spec["for"])
+        except ValueError:
+            continue
+        key = _strip_version(dependency_approval_key(selected))
+        names.setdefault(key, set()).add(declared.get_unique_key())
+    return {key: frozenset(value) for key, value in names.items()}
 
 
 def _shadowed_grants(ctx: ExecTrustContext, name: str, exec_type: str) -> tuple[str, ...]:
@@ -2050,6 +2114,7 @@ def build_exec_trust_context(
         user_deny=user_deny,
         project_items=project_items,
         user_items=user_items,
+        replaced_names=replacement_deny_names(data),
     )
 
 

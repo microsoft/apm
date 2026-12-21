@@ -24,12 +24,16 @@ class ExecDecision:
         trust_state: One of ``TRUST_*`` for the lockfile ``exec_status``.
         shadowed_layers: Lower-authority layers that held a contrary
             opinion but were overridden (for ``apm policy explain`` honesty).
+        deciding_key: The deny entry's package name when it is not the key
+            asked about (a declared name ``replace:`` redirects, or the name
+            of a content-bound key), so the reason names what denied it.
     """
 
     allowed: bool
     deciding_layer: str
     trust_state: str
     shadowed_layers: tuple[str, ...] = ()
+    deciding_key: str | None = None
 
 
 def _deny_glob_match(name: str, patterns: Any) -> bool:
