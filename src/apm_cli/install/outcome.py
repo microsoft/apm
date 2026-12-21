@@ -268,16 +268,20 @@ def deploying_package_count(ctx: Any) -> int:
     """Packages this run leaves deployed to a selected target (#2796, #7512).
 
     A package counts when it owns a deployed file, written now or already current
-    (a frozen install, a replay), when its native deployment was admitted, or when the
+    (a frozen install, a replay), when its native deployment was admitted, when its
+    admitted hook entries are merged into a selected target's config, or when the
     services stage reports it left an MCP or LSP server entry on a selected target. A
     target-excluded or parked plugin, a package its own ``targets:`` skips and a
     package with no deployable content own none, so they do not count.
     """
     files = getattr(ctx, "package_deployed_files", None) or {}
+    owning = {key for key, paths in files.items() if paths}
     native = len(getattr(ctx, "claude_native_plugins", None) or {})
     native += len(getattr(ctx, "codex_native_plugins", None) or {})
     native += len(getattr(ctx, "service_deploying_owners", None) or ())
-    return sum(1 for paths in files.values() if paths) + native
+    # Merged hook entries, written now or already current, own no file (#7570).
+    native += len(set(getattr(ctx, "hook_deploying_keys", None) or ()) - owning)
+    return len(owning) + native
 
 
 def service_pending_count(ctx: Any) -> int:

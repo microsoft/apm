@@ -636,3 +636,62 @@ def test_a_skipped_plugin_s_own_mcp_server_does_not_rescue_the_install(
     assert "Installation failed" in text, _evidence(installed)
     assert _tree_bytes(project) == before, _evidence(installed)
     assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
+
+
+# A dependency whose only deployment is an inline hook merged into the target's
+# shared hook config: no deployed file of its own (#7570, Copilot review on #7527).
+_HOOK_ONLY = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo guard"}]}]}}
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_hook_only_dependency_counts_beside_a_skipped_plugin(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Install, ``install --frozen`` and ``audit --ci`` agree, all rc 0: the hook-only
+    sibling's merged hook entries are on a selected target, so the skipped plugin does
+    not fail the run. Red on main e59e5e08: install rc 0 (it integrated the hook) while
+    --frozen exits 1 with "Installation failed" and audit --ci exits 0."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _world(project, target, deps=())
+    _write(project / "vendor" / "hookonly" / "apm.yml", "name: hookonly\nversion: 1.0.0\n")
+    _write(
+        project / "vendor" / "hookonly" / ".apm" / "hooks" / "guard.json",
+        json.dumps(_HOOK_ONLY, indent=2) + "\n",
+    )
+    (project / "apm.yml").write_text(
+        f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\ndependencies:\n  apm:\n"
+        "    - ./vendor/ap-kit\n    - ./vendor/hookonly\n",
+        encoding="ascii",
+    )
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(args, policy), cwd=project, env=env)
+        assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+        return result
+
+    installed = apm("install")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    wired = [
+        path.relative_to(project).as_posix()
+        for path in project.rglob("*.json")
+        if not {"vendor", "apm_modules"} & set(path.relative_to(project).parts)
+        and "echo guard" in path.read_text(encoding="utf-8")
+    ]
+    assert wired, _evidence(installed)
+    converged = _tree_bytes(project)
+    frozen = apm("install", "--frozen")
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert _tree_bytes(project) == converged, _evidence(frozen)
+    audit = apm("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+    again = apm("install")
+    assert again.returncode == 0, _evidence(again)
+    assert _tree_bytes(project) == converged, _evidence(again)
