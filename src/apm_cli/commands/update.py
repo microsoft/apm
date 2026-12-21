@@ -537,6 +537,29 @@ def _annotate_lockfile_revision_tags(project_root: Path, updates: list[RevisionP
         lockfile.save(lockfile_path)
 
 
+def _pipeline_native_route(
+    result: Any, target_decision: Any, target: Any
+) -> tuple[frozenset[str], frozenset[str], Any]:
+    """What this run's install pipeline decided for the native route (#7419).
+
+    The keys it routed natively, the keys whose sources it processed (not the
+    whole graph recorded before the --only filter), and the command's target.
+    """
+    return (
+        frozenset(getattr(result, "claude_native_keys", None) or ()),
+        frozenset(getattr(result, "package_types", None) or ()),
+        target_decision.value if target_decision is not None else target,
+    )
+
+
+def _update_native_keys(
+    native_route: tuple[frozenset[str], frozenset[str], Any], locked_keys: frozenset[str]
+) -> frozenset[str]:
+    """A processed row is decided by this run alone; every other row by the lock."""
+    routed, processed, _target = native_route
+    return routed | (locked_keys - processed)
+
+
 def _run_mcp_lsp_integration(
     *,
     scope: InstallScope,
@@ -609,17 +632,16 @@ def _run_mcp_lsp_integration(
     from apm_cli.install.plan_admission import command_targets
     from apm_cli.native_plugins.scopes import declared_selections, locked_native_keys
 
-    routed_native_keys, resolved_keys, explicit_target = native_route
-    native_keys = routed_native_keys | (
+    native_keys = _update_native_keys(
+        native_route,
         locked_native_keys(
             existing_lock,
             apm_modules_path,
             command_targets(
-                apm_package, project_root, user_scope=user_scope, explicit=explicit_target
+                apm_package, project_root, user_scope=user_scope, explicit=native_route[2]
             ),
             declared_selections(apm_package.get_apm_dependencies()),
-        )
-        - resolved_keys
+        ),
     )
     try:
         with journal_mcp_writes(project_root, user_scope=user_scope, logger=logger):
@@ -1787,12 +1809,7 @@ def _run_dep_update_locked(
                 ),
                 force=force,
                 trust_transitive_mcp=trust_transitive_mcp,
-                native_route=(
-                    frozenset(getattr(result, "claude_native_keys", None) or ()),
-                    # The keys whose sources this run processed, not the whole graph.
-                    frozenset(getattr(result, "package_types", None) or ()),
-                    target_decision.value if target_decision is not None else target,
-                ),
+                native_route=_pipeline_native_route(result, target_decision, target),
             )
         except RequiredIntegrationError as e:
             logger.error(str(e))
