@@ -322,6 +322,7 @@ def _validate_ado_git_package(
         initial_transport_scheme,
         is_fallback_allowed,
         protocol_pref_from_env,
+        ssh_only_plan,
     )
     from apm_cli.utils.github_host import is_azure_devops_hostname, is_github_hostname
 
@@ -370,7 +371,17 @@ def _validate_ado_git_package(
         use_ssh=candidate_uses_ssh,
         dep_ref=dep_ref,
     )
-    dep_ctx = None if is_generic else auth_resolver.resolve_for_dep(dep_ref)
+    # A strict SSH plan has no HTTPS attempt: on a GitHub-family host it resolves no
+    # credential, so no credential helper runs before the SSH probe (as the clone).
+    anonymous_plan = ado_downloader._transport_selector.select(
+        dep_ref=dep_ref,
+        cli_pref=resolved_pref,
+        allow_fallback=resolved_fallback,
+        has_token=False,
+        candidate_url=candidate_url,
+    )
+    ssh_only = not is_generic and ssh_only_plan(dep_ref, anonymous_plan)
+    dep_ctx = None if is_generic or ssh_only else auth_resolver.resolve_for_dep(dep_ref)
     transport_plan = ado_downloader._transport_selector.select(
         dep_ref=dep_ref,
         cli_pref=resolved_pref,
@@ -404,6 +415,13 @@ def _validate_ado_git_package(
                 port=dep_ref.port,
                 host_type=dep_ref.host_type,
             )
+        if attempt_ctx is None and ssh_only:
+            from ..utils.git_env import clear_git_platform_token_env
+
+            probe_env = ado_downloader._build_noninteractive_git_env()
+            clear_git_platform_token_env(probe_env, remove=True)
+            attempts.append((attempt, probe_url, probe_env))
+            continue
         if attempt_ctx is None:
             raise RuntimeError("Git validation could not resolve host authentication policy")
         probe_env = attempt_git_env(auth_resolver, attempt, attempt_ctx, policy_url)

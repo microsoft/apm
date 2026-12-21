@@ -176,6 +176,17 @@ def raise_if_managed_auth_failure(
         )
 
 
+# OpenSSH's own authentication refusals. A bare "permission denied" can be a
+# server's message after a successful key authentication; it is not one of them.
+_OPENSSH_AUTH_REFUSALS = (
+    "permission denied (",
+    "no more authentication methods to try",
+    "no supported authentication methods",
+    "too many authentication failures",
+    "agent refused operation",
+)
+
+
 def preflight_reports_ssh_failure(dep_ref, stderr_text: str) -> bool:
     """Whether an ``--update`` preflight SSH failure is reported there, not deferred.
 
@@ -187,9 +198,9 @@ def preflight_reports_ssh_failure(dep_ref, stderr_text: str) -> bool:
     """
     if is_ado_services(dep_ref):
         return is_ssh_auth_failure_signal(stderr_text)
-    host_key = "host key verification failed" in (stderr_text or "").lower()
-    return is_ssh_key_failure_signal(stderr_text) or (
-        is_ssh_auth_failure_signal(stderr_text) and not host_key
+    lowered = (stderr_text or "").lower()
+    return is_ssh_key_failure_signal(stderr_text) or any(
+        signal in lowered for signal in _OPENSSH_AUTH_REFUSALS
     )
 
 
