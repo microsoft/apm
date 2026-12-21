@@ -541,8 +541,8 @@ def test_private_raw_policy_source_names_refusal_and_remedies(
     assert any(parsed.hostname == SOURCE_HOST for parsed in parsed_urls), output
     assert "private raw policy URL with no explicit credential" in output, output
     assert "explicit credential in this URL" in output, output
-    assert "unset APM_POLICY_SOURCE and rerun this command" in output, output
-    assert "apm config set policy-source" not in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
     assert "with the --policy option" not in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
     assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
@@ -648,10 +648,10 @@ def _publish_forge_policy(world: World, slug: str) -> None:
     world.services.serve(slug, bare)
 
 
-def test_printed_env_remedy_loads_after_clearing_the_selection(
+def test_printed_env_credential_remedy_loads_after_the_refusal(
     lifecycle_world: World,
 ) -> None:
-    """Run the printed forge remedy: clear the selection, then audit with the forge source."""
+    """Run the printed remedy as written: same selected URL, explicit credential added."""
     world = lifecycle_world
     _split_host(world)
     _installed_without_policy(world)
@@ -663,24 +663,45 @@ def test_printed_env_remedy_loads_after_clearing_the_selection(
     output = " ".join(_output(refused).split())
     assert refused.returncode == 1, _output(refused)
     assert "private raw policy URL with no explicit credential" in output, output
-    assert "unset APM_POLICY_SOURCE and rerun this command" in output, output
-    assert "apm config set policy-source" not in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
     assert "with the --policy option" not in output, output
 
-    del world.env["APM_POLICY_SOURCE"]
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/private.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
     world.services.proxy.clear()
+    _select(
+        world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/private.yml"
+    )
     loaded = _install_exec(world)
 
     assert loaded.returncode == 0, _output(loaded)
-    assert _source_requests(world) == [], world.services.egress_log()
+    fetched = [
+        request
+        for request in world.services.proxy.requests_to(SOURCE_HOST)
+        if request.path == "/policies/private.yml"
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
     for form in _secret_forms():
         assert form not in _output(loaded)
 
 
-def test_printed_user_scope_forge_remedy_loads_after_clearing_the_selection(
+def test_printed_user_scope_credential_remedy_loads_and_still_blocks(
     lifecycle_world: World,
 ) -> None:
-    """Run the printed user-scope clear command verbatim, then load a forge source (#5793)."""
+    """Credentialed config selection loads, and a deny policy still blocks (#5793 review)."""
     world = lifecycle_world
     _split_host(world)
     _installed_without_policy(world)
@@ -704,9 +725,8 @@ def test_printed_user_scope_forge_remedy_loads_after_clearing_the_selection(
     assert "private raw policy URL with no explicit credential" in output, output
     assert "explicit credential in this URL" in output, output
     assert "unset APM_POLICY_SOURCE" not in output, output
-    match = re.search(r"apm config unset policy-source", output)
-    assert match is not None, output
-    assert "and rerun this command" in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
     assert "with the --policy option" not in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
     assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
@@ -714,17 +734,68 @@ def test_printed_user_scope_forge_remedy_loads_after_clearing_the_selection(
         assert form not in _output(refused)
     _assert_no_secret_in_cache(world)
 
-    unset = _run(world, match.group(0))
-    assert unset.returncode == 0, _output(unset)
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/private.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    configured = _run(
+        world,
+        [
+            "config",
+            "set",
+            "policy-source",
+            f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/private.yml",
+        ],
+    )
+    assert configured.returncode == 0, _output(configured)
 
     world.services.proxy.clear()
     loaded = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec], scope="user")
 
     assert loaded.returncode == 0, _output(loaded)
-    assert _source_requests(world) == [], world.services.egress_log()
+    fetched = [
+        request
+        for request in world.services.proxy.requests_to(SOURCE_HOST)
+        if request.path == "/policies/private.yml"
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
     for form in _secret_forms():
         assert form not in _output(loaded)
-    _assert_no_secret_in_cache(world)
+    assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
+
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/deny.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_DENY_EVERYTHING).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    configured = _run(
+        world,
+        [
+            "config",
+            "set",
+            "policy-source",
+            f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/deny.yml",
+        ],
+    )
+    assert configured.returncode == 0, _output(configured)
+    blocked = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec], scope="user")
+    assert blocked.returncode == 1, _output(blocked)
+    assert "denied by pattern" in _output(blocked), _output(blocked)
+    for form in _secret_forms():
+        assert form not in _output(blocked)
 
 
 def test_policy_status_printed_remedy_loads_after_flag_form_refusal(
@@ -787,7 +858,8 @@ def test_policy_status_under_env_selection_printed_remedy_loads(
 
     output = " ".join(_output(refused).split())
     assert "private raw policy URL with no explicit credential" in output, output
-    assert "unset APM_POLICY_SOURCE and rerun this command" in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
     assert "with the --policy option" not in output, output
     assert "--policy-source option" not in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
@@ -796,14 +868,35 @@ def test_policy_status_under_env_selection_printed_remedy_loads(
         assert form not in _output(refused)
     _assert_no_secret_in_cache(world)
 
-    del world.env["APM_POLICY_SOURCE"]
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/private.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
     world.services.proxy.clear()
+    _select(
+        world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/private.yml"
+    )
     loaded = _run(world, ["policy", "status"])
 
     assert loaded.returncode == 0, _output(loaded)
     assert "cache_miss_fetch_fail" not in _output(loaded), _output(loaded)
     assert "private raw policy URL" not in _output(loaded), _output(loaded)
-    assert _source_requests(world) == [], world.services.egress_log()
+    fetched = [
+        request
+        for request in world.services.proxy.requests_to(SOURCE_HOST)
+        if request.path == "/policies/private.yml"
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
     for form in _secret_forms():
         assert form not in _output(loaded)
 
@@ -823,7 +916,8 @@ def test_compile_under_env_selection_names_variable_without_flag(
     output = " ".join(_output(refused).split())
     assert refused.returncode == 1, _output(refused)
     assert "private raw policy URL with no explicit credential" in output, output
-    assert "unset APM_POLICY_SOURCE and rerun this command" in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
     assert "with the --policy option" not in output, output
     assert "--policy-source option" not in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"

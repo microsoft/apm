@@ -85,15 +85,11 @@ def _assert_named_refusal(
     ), message
     assert "private raw policy URL with no explicit credential" in message
     assert "explicit credential in this URL" in message
-    if selected_source == "APM_POLICY_SOURCE":
-        assert "unset APM_POLICY_SOURCE and rerun this command" in message
+    if selected_source is not None:
+        assert message.rstrip().endswith("explicit credential in this URL.")
+        assert "rerun this command" not in message
+        assert "forge source (owner/repo)" not in message
         assert "apm config unset policy-source" not in message
-        assert f"with the {policy_flag} option" not in message
-    elif selected_source is not None:
-        assert (
-            "run 'apm config unset policy-source' to remove the user-scope policy-source "
-            "setting and rerun this command" in message
-        )
         assert "unset APM_POLICY_SOURCE" not in message
         assert f"with the {policy_flag} option" not in message
     else:
