@@ -11,6 +11,7 @@ SELECT={--target,apm.yml} DRYRUN={off,on}
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -654,8 +655,9 @@ def test_a_persistently_invalid_apm_yml_prints_one_error_per_save_under_watch(
     tmp_path: Path, apm_binary_path: Path, saves: tuple[str, ...]
 ) -> None:
     """Separate saves of an apm.yml that is not a mapping, or one save that leaves it
-    empty (judged once the debounce window ends): main's error line once per save, and
-    none while the watcher sits idle on the broken file (no loop)."""
+    empty (judged once the debounce window ends): the one-shot compile's error, once per
+    save, never a rebuild with defaults, and nothing while the watcher sits idle on the
+    broken file (no loop)."""
     import itertools
     import signal
     import time
@@ -692,7 +694,16 @@ def test_a_persistently_invalid_apm_yml_prints_one_error_per_save_under_watch(
     idle = text[marks[-1] :]
     assert alive, text
     assert len(per_save) == len(saves), text
-    error = "[x] Error during recompilation: apm.yml must contain a YAML object"
+    # The one-shot compile's verdict on the file the watcher was left with.
+    once = scenario.run("compile", cwd=project, expect=None)
+    verdict = re.search(
+        r"\[x\] Error during compilation: (apm\.yml must contain a YAML object, got <class '\w+'>)",
+        " ".join(_text(once).split()),
+    )
+    assert verdict, _text(once)
+    cause = verdict.group(1)
+    error = f"[x] Error during recompilation: {cause}"
     for printed in per_save:
-        assert printed.count(error) == 1 and printed.count("[x]") == 1, printed
+        assert " ".join(printed.split()).count(error) == 1, printed
+        assert printed.count("[x]") == 1 and "Recompiled to" not in printed, printed
     assert "Error during recompilation" not in idle and "Recompil" not in idle, idle
