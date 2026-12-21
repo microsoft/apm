@@ -1,0 +1,21 @@
+{
+  "issue": 7508,
+  "pr": 7526,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile, and the agents-md-current check of apm audit --ci, refused a project whose apm_modules is a symbolic link to a folder outside the project ('resolves to ... which is outside the allowed base directory', no remedy), while apm install reads and writes through the same link. primitives/discovery and compilation/claude_formatter each checked the modules root against the project with a bare ensure_path_within. Both now route through path_security.ensure_modules_root_within, which keeps the plain check first and on a miss accepts only the project's own top-level apm_modules entry when user_owned_link holds (POSIX); links below it are judged by the existing rules. Primitive discovery reads such a store through one walk of the accepted store (the compile inventory never follows links), so the codex render is not silently empty.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "links.scope_policy"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_linked_apm_modules_lifecycle.py::test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one[codex-outside]",
+    "tests/integration/test_compile_linked_apm_modules_lifecycle.py::test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one[claude-outside]",
+    "tests/integration/test_compile_linked_apm_modules_lifecycle.py::test_a_package_that_leaves_a_linked_apm_modules_is_still_refused",
+    "tests/unit/test_path_security_io.py::TestEnsureModulesRootWithin::test_a_link_below_the_top_level_entry_is_refused",
+    "tests/unit/compilation/test_claude_dependency_roots.py::test_a_user_owned_apm_modules_link_imports_from_its_store"
+  ],
+  "why_missed": "Linked apm_modules cells only ran install and uninstall (which judge packages against the resolved store); no cell compiled or audited a project whose apm_modules links outside it, and the first fold's byte-equal cell compared against outputs a regular compile had left in place, hiding an empty render.",
+  "negative_control": "On main 6f0a7b47 [codex-outside] and [claude-outside] fail with 'resolves to ... which is outside the allowed base directory'; the inside-link cells pass on main and on the fix. Mutation 1: drop the store inventory in primitives/discovery.scan_dependency_primitives; [codex-outside] and the package-escape cell fail (compile exits 0 with an empty render). Mutation 2: revert compilation/claude_formatter.py to ensure_path_within(modules_root, installed_root); [claude-outside] fails and the architecture rule transport-platform-modules-root-containment reports the site. A deliberately stale AGENTS.md under the linked store is still flagged by audit --ci."
+}

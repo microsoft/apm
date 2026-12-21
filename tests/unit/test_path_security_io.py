@@ -38,7 +38,9 @@ class TestEnsureModulesRootWithin:
         project = tmp_path / "project"
         project.mkdir()
         (project / "apm_modules").symlink_to(store, target_is_directory=True)
-        assert ensure_modules_root_within(project / "apm_modules", project) == store.resolve()
+        resolved = ensure_modules_root_within(project / "apm_modules", project)
+        assert resolved == store.resolve()
+        assert (resolved / "_local" / "pkg").is_dir()
 
     def test_a_link_owned_by_another_user_is_refused(self, tmp_path, store, monkeypatch):
         project = tmp_path / "project"
@@ -47,6 +49,7 @@ class TestEnsureModulesRootWithin:
         monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(store))
         with pytest.raises(PathTraversalError, match="outside the allowed base"):
             ensure_modules_root_within(project / "apm_modules", project)
+        assert (project / "apm_modules").is_symlink()
 
     def test_a_link_below_the_top_level_entry_is_refused(self, tmp_path, store):
         project = tmp_path / "project"
@@ -59,6 +62,7 @@ class TestEnsureModulesRootWithin:
         (package / "pkg").symlink_to(store / "_local" / "pkg", target_is_directory=True)
         with pytest.raises(PathTraversalError, match="outside the allowed base"):
             ensure_modules_root_within(package / "pkg", project / "apm_modules")
+        assert (package / "pkg").is_symlink()
 
 
 # ---------------------------------------------------------------------------

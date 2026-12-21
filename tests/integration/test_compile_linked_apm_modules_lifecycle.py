@@ -34,6 +34,7 @@ _POLICY = (
     "dependencies:\n  deny: ['acme/never-installed']\n"
 )
 _RULE = "---\napplyTo: '**/*.py'\ndescription: py rules\n---\n\nUse type hints.\n"
+_LATE_RULE = "---\napplyTo: '**/*.py'\ndescription: late\n---\n\nPrefer pathlib.\n"
 _MEMORY = "# Shared memory\n\nPrefer small functions.\n"
 # What compile writes from the store per target: the rule placed in src/AGENTS.md
 # (codex, primitive discovery), or the package-root memory imported into CLAUDE.md
@@ -74,6 +75,11 @@ class _World:
             assert stream.isascii(), _evidence(result)
         return result
 
+    def remove_outputs(self) -> None:
+        for rel in ("AGENTS.md", "CLAUDE.md", "src/AGENTS.md", "src/CLAUDE.md"):
+            (self.project.root / rel).unlink(missing_ok=True)
+        assert not (self.project.root / _OUTPUTS[self.target]).exists()
+
     def outputs(self) -> bytes:
         return (self.project.root / _OUTPUTS[self.target]).read_bytes()
 
@@ -110,6 +116,7 @@ def test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one(
     assert _FROM_STORE[target] in regular, regular
 
     store = world.link_modules(where)
+    world.remove_outputs()  # the linked compile must render on its own
     linked = world.apm("compile")
     # main: "Path '.../apm_modules' resolves to '...' which is outside the allowed base".
     assert linked.returncode == 0, _evidence(linked)
@@ -117,7 +124,22 @@ def test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one(
     assert world.outputs() == regular
     assert (world.project.root / "apm_modules").is_symlink()
 
+    if target == "codex":
+        # A rule installed through the link after the move renders from the store.
+        (world.package.root / ".apm" / "instructions" / "late.instructions.md").write_text(
+            _LATE_RULE, encoding="ascii"
+        )
+        reinstalled = world.apm("install")
+        assert reinstalled.returncode == 0, _evidence(reinstalled)
+        assert (store / "_local" / "shared" / ".apm" / "instructions").is_dir()
+        world.remove_outputs()
+        late = world.apm("compile")
+        assert late.returncode == 0, _evidence(late)
+        rendered = world.outputs()
+        assert b"Prefer pathlib." in rendered and b"Use type hints." in rendered, rendered
+
     # Converged: a second compile and the audit change no bytes (I2, I5).
+    current = world.outputs()
     before = world.snapshot(store)
     again = world.apm("compile")
     assert again.returncode == 0, _evidence(again)
@@ -127,7 +149,16 @@ def test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one(
     if target == "codex":
         assert "agents-md-current" in out and "Cannot check AGENTS.md" not in out, out
     assert world.snapshot(store) == before
-    assert world.outputs() == regular
+    assert world.outputs() == current
+
+    if target == "codex":
+        # Negative control: a stale AGENTS.md under the linked store is still flagged.
+        stale = world.project.root / _OUTPUTS[target]
+        stale.write_bytes(current.replace(b"Prefer pathlib.", b"Prefer os.path."))
+        flagged = world.apm("audit", "--ci", "--no-fail-fast")
+        out = flagged.stdout + flagged.stderr
+        assert flagged.returncode == 1, _evidence(flagged)
+        assert f"{_OUTPUTS[target]} is out of date" in out, out
 
 
 def test_a_package_that_leaves_a_linked_apm_modules_is_still_refused(
@@ -146,19 +177,21 @@ def test_a_package_that_leaves_a_linked_apm_modules_is_still_refused(
     (outside / "apm.yml").write_text("name: shared\nversion: 0.1.0\n", encoding="ascii")
     shutil.rmtree(package_dirs[0])
     package_dirs[0].symlink_to(outside, target_is_directory=True)
+    world.remove_outputs()
     before = world.snapshot(store)
     refused = world.apm("compile")
     assert refused.returncode == 1, _evidence(refused)
     assert "which is outside the allowed base directory" in refused.stdout + refused.stderr
     assert world.snapshot(store) == before
-    assert not (world.project.root / "AGENTS.md").exists()
+    assert not (world.project.root / _OUTPUTS["codex"]).exists()
 
     # A link inside a package source that leaves the package: install refuses it,
     # names the way out, and writes nothing into the linked store.
     package_dirs[0].unlink()
-    secret = tmp_path / "secret.md"
-    secret.write_text("SECRET\n", encoding="ascii")
-    (world.package.root / ".apm" / "instructions" / "s.instructions.md").symlink_to(secret)
+    leaving = tmp_path / "leaving.md"
+    leaving.write_text(_LATE_RULE, encoding="ascii")
+    link = world.package.root / ".apm" / "instructions" / "late.instructions.md"
+    link.symlink_to(leaving)
     before = world.snapshot(store)
     leaking = world.apm("install")
     out = leaking.stdout + leaking.stderr
@@ -166,3 +199,15 @@ def test_a_package_that_leaves_a_linked_apm_modules_is_still_refused(
     assert "escapes the package root" in out, out
     assert "Remove the symlink or replace it with a real file copy." in out, out
     assert world.snapshot(store) == before
+
+    # The printed remedy, run as printed: a real file copy installs and compiles
+    # through the linked store.
+    link.unlink()
+    shutil.copyfile(leaving, link)
+    fixed = world.apm("install")
+    assert fixed.returncode == 0, _evidence(fixed)
+    world.remove_outputs()
+    compiled = world.apm("compile")
+    assert compiled.returncode == 0, _evidence(compiled)
+    rendered = world.outputs()
+    assert b"Prefer pathlib." in rendered and b"Use type hints." in rendered, rendered

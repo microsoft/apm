@@ -335,6 +335,7 @@ def scan_dependency_primitives(
 
     # Get dependency declaration order from apm.yml
     dependency_order = get_dependency_declaration_order(base_dir)
+    inventory = _store_inventory(apm_modules_path, Path(base_dir), inventory)
 
     # Process dependencies in declaration order
     for dep_name in dependency_order:
@@ -352,6 +353,29 @@ def scan_dependency_primitives(
                 source=f"dependency:{dep_name}",
                 inventory=inventory,
             )
+
+
+def _store_inventory(
+    apm_modules_path: Path, base_dir: Path, inventory: CompileInventory | None
+) -> CompileInventory | None:
+    """The inventory dependencies are read from: the compile's own, or, for an
+    ``apm_modules`` linked to a store outside it, one walk of that store (#7508).
+
+    The compile inventory never follows links, so it holds no file of such a
+    store. The store is the one :func:`ensure_modules_root_within` accepted, and
+    its walk does not follow links either: a link out of a package stays unread.
+    A plain ``apm_modules`` is answered from the inventory, with no filesystem call.
+    """
+    if inventory is None or inventory.contains_directory(inventory.root / "apm_modules"):
+        return inventory
+    if not apm_modules_path.is_symlink():
+        return inventory
+    store = ensure_modules_root_within(apm_modules_path, base_dir)
+    if store == inventory.root or inventory.root in store.parents:
+        return inventory
+    from ..compilation.inventory import CompileInventory
+
+    return CompileInventory.collect(store)
 
 
 def get_dependency_declaration_order(

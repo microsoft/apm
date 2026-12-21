@@ -1,5 +1,6 @@
 """Metadata-backed Claude imports and their filesystem boundaries."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -261,8 +262,13 @@ def test_malformed_metadata_fails_without_fallback(tmp_path: Path, filename: str
 
 
 @pytest.mark.parametrize("boundary", ["modules", "owner", "package", "file", "manifest", "lock"])
-def test_escaping_symlinks_fail_closed(tmp_path: Path, boundary: str) -> None:
+def test_escaping_symlinks_fail_closed(
+    tmp_path: Path, boundary: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     project, outside = tmp_path / "project", tmp_path / "outside"
+    if boundary == "modules":
+        # A user-owned apm_modules link is a store (#7508); another user's fails closed.
+        monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(outside))
     _manifest(project, ["owner/pkg"])
     outside.mkdir()
     sentinel = outside / "CLAUDE.md"
@@ -287,3 +293,17 @@ def test_escaping_symlinks_fail_closed(tmp_path: Path, boundary: str) -> None:
     assert any("outside" in error for error in result.errors)
     assert not result.content_map
     assert sentinel.read_text(encoding="utf-8") == "# Outside secret\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps refusing a linked apm_modules")
+def test_a_user_owned_apm_modules_link_imports_from_its_store(tmp_path: Path) -> None:
+    """#7508: the project's own apm_modules linked to a store outside it is read through."""
+    project, store = tmp_path / "project", tmp_path / "store"
+    _manifest(project, ["owner/pkg"])
+    _memory(store, "owner/pkg")
+    (project / "apm_modules").symlink_to(store / "apm_modules", target_is_directory=True)
+    result = ClaudeFormatter(str(project)).format_agents_md_imports(PrimitiveCollection(), set())
+    assert result.success, result.errors
+    rendered = result.content_map[project / "CLAUDE.md"].splitlines()
+    assert "@apm_modules/owner/pkg/CLAUDE.md" in rendered
+    assert (project / "apm_modules").is_symlink()

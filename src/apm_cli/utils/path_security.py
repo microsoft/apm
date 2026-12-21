@@ -1543,8 +1543,9 @@ def ensure_modules_root_within(modules_root: Path, base_dir: Path) -> Path:
 
     Install reads and writes a linked ``apm_modules`` (a shared store) through
     the link, so compile accepts it too when :func:`user_owned_link` holds: the
-    user owns the link, every hop and its target directory. Judged only after
-    the containment check misses, so a plain ``apm_modules`` pays nothing.
+    user owns the link, every hop and its target directory (Windows keeps the
+    refusal, as for ``-g`` links). Judged only after the containment check
+    misses, so a plain ``apm_modules`` pays nothing.
     Every package below it is still checked against the resolved store, so a
     link inside a package that leaves it stays refused.
     """
@@ -1553,7 +1554,8 @@ def ensure_modules_root_within(modules_root: Path, base_dir: Path) -> Path:
     except PathTraversalError:
         text = os.path.abspath(modules_root)
         if not (
-            text == os.path.join(os.path.abspath(base_dir), "apm_modules")
+            os.name != "nt"
+            and text == os.path.join(os.path.abspath(base_dir), "apm_modules")
             and os.path.islink(text)
             and os.path.isdir(text)
             and user_owned_link(Path(text))
