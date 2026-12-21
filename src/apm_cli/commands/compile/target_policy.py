@@ -1,0 +1,121 @@
+"""Compile applies the org policy's ``compilation.target`` rules as install does (#7438).
+
+The judgment is :func:`apm_cli.policy.compilation_target._check_compilation_target`,
+the check ``apm install`` runs on the same target decision; this module only
+gathers compile's inputs for it and reports its verdict before anything is written.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ...core.command_logger import CommandLogger
+
+
+def compile_policy(
+    logger: CommandLogger, root: Path, *, user_scope: bool = False, announce: bool = True
+) -> tuple[Any, str | None] | None:
+    """``(policy, source)`` this compile applies, resolved once per command.
+
+    Discovery is the trust readers' (:func:`discover_trust_policy`), whose cache
+    serves a valid policy without a network request; the result is kept on
+    *logger* so every compile check reads one resolution. ``None`` when the
+    policy outcome refuses the command (already reported).
+    """
+    resolved = getattr(logger, "_apm_compile_policy", None)
+    if isinstance(resolved, tuple):
+        return resolved
+    from ...core.scope import manifest_root
+    from ...install.errors import PolicyViolationError
+    from ...policy.outcome_routing import discover_trust_policy, resolve_trust_policy
+
+    project = manifest_root(root, user_scope=user_scope)
+    fetch = discover_trust_policy(project)
+    try:
+        policy = resolve_trust_policy(project, logger=logger, announce=announce, fetch_result=fetch)
+    except PolicyViolationError as exc:
+        logger.error(str(exc))
+        return None
+    resolved = (policy, getattr(fetch, "source", None))
+    logger._apm_compile_policy = resolved
+    return resolved
+
+
+def compile_target_policy_allows(
+    logger: CommandLogger, target: str | list[str] | None, root: Path
+) -> bool:
+    """Whether org policy lets this compile write for its targets.
+
+    The team and the run's targets are the ones ``apm install`` judges for the
+    same ``--target`` and apm.yml: ``enforce`` judges the team, ``allow`` what the
+    run writes. ``enforcement: block`` reports the violation and refuses; ``warn``
+    reports it once and allows.
+    """
+    resolved = compile_policy(logger, root, announce=False)
+    if resolved is None:
+        return False
+    policy, source = resolved
+    from ...install.overlay_withhold import policy_constrains_targets
+
+    if policy is None or policy.enforcement == "off" or not policy_constrains_targets(policy):
+        return True
+    check = _target_check(policy, target, root)
+    if check is None or check.passed:
+        return True
+    if policy.enforcement == "warn":
+        for subject in check.violation_subjects():
+            logger.warning(f"Policy violation: {subject.ref} -- {subject.reason}")
+        return True
+    from ...core.command_logger import InstallLogger
+    from ...policy.install_preflight import emit_check_violations
+
+    # Install's violation renderer, so compile prints the line install prints.
+    reporter = InstallLogger(logger.verbose, logger.dry_run, command="compile")
+    emit_check_violations(reporter, check, severity="block", source=source)
+    logger.refusal("Compile blocked by org policy (compilation target) -- nothing was written.")
+    return False
+
+
+def _target_check(policy: Any, target: str | list[str] | None, root: Path) -> Any:
+    """The compilation-target verdict for this run, or ``None`` with no target to judge."""
+    from ...core.errors import NoHarnessError
+    from ...core.scope import manifest_file
+    from ...core.target_detection import (
+        EffectiveTargetDecision,
+        resolve_manifest_target_decision,
+    )
+    from ...install.overlay_state import in_git_checkout
+    from ...models.apm_package import APMPackage, package_target_selection
+    from ...policy.compilation_target import (
+        _check_compilation_target,
+        run_selection_enforce_failure,
+    )
+
+    manifest = manifest_file(root)
+    try:
+        run = resolve_manifest_target_decision(
+            root, manifest_path=manifest, explicit_target=target, create_config=False
+        )
+    except NoHarnessError:
+        return None
+    if run.canonical_targets is None:
+        return None
+    declared = (
+        package_target_selection(APMPackage.from_apm_yml(manifest)) if manifest.is_file() else None
+    )
+    # Outside a git checkout no harness is personal: the run's own selection is the team.
+    own_run = not in_git_checkout(root)
+    team = run if own_run or declared is None else EffectiveTargetDecision(declared, "apm.yml")
+    personal = tuple(n for n in run.canonical_targets if n not in (team.canonical_targets or ()))
+    check = _check_compilation_target(
+        team.canonical_targets,
+        policy.compilation,
+        source=team.source,
+        personal=personal,
+        deployed=run.canonical_targets,
+    )
+    if own_run and run.from_flag:
+        check = run_selection_enforce_failure(check, run.canonical_targets, user_scope=False)
+    return check

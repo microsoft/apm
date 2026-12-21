@@ -827,10 +827,8 @@ def _dependency_policy_allows(
     A warning already reported to *logger* (this command) is not repeated.
     """
     from ...core.remediation import COMPILE_DEPENDENCY_DENIED
-    from ...core.scope import manifest_root
-    from ...install.errors import PolicyViolationError
     from ...install.exec_gate import policy_denied_dependencies
-    from ...policy.outcome_routing import resolve_trust_policy
+    from .target_policy import compile_policy
 
     unique_roots = list(dict.fromkeys(root.resolve() for root in roots))
     subjects = _policy_subjects(unique_roots, user_scope=user_scope)
@@ -838,18 +836,9 @@ def _dependency_policy_allows(
         return True
     # One resolution per command: the recheck under the lock re-reads the
     # inventory, not the policy (resolving reports its outcome once).
-    resolved = getattr(logger, "_apm_compile_policy", None)
-    if not isinstance(resolved, tuple):
-        try:
-            resolved = (
-                resolve_trust_policy(
-                    manifest_root(unique_roots[0], user_scope=user_scope), logger=logger
-                ),
-            )
-        except PolicyViolationError as exc:
-            logger.error(str(exc))
-            return False
-        logger._apm_compile_policy = resolved
+    resolved = compile_policy(logger, unique_roots[0], user_scope=user_scope)
+    if resolved is None:
+        return False
     policy = resolved[0]
     denied = policy_denied_dependencies(subjects.items(), policy) if policy is not None else {}
     enforcement = getattr(policy, "enforcement", "block")
@@ -1873,6 +1862,10 @@ def compile(  # noqa: PLR0913 -- Click handler
 
         # --root installs under the redirected cwd; judge both roots.
         _enforce_dependency_policy(logger, [source_root, Path.cwd()])
+        from .target_policy import compile_target_policy_allows
+
+        if not compile_target_policy_allows(logger, target, source_root):
+            sys.exit(1)  # compilation.target, judged as install judges it (#7438)
 
         if watch:
             if _team_compile_target(target, source_root) != (target, False):
