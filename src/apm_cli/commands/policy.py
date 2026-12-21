@@ -81,6 +81,8 @@ def _count_rules(policy: ApmPolicy | None) -> dict[str, int]:
     def _allow_count(value: tuple | None) -> int:
         return -1 if value is None else len(value)
 
+    target_enforce = (policy.compilation.target.enforce or "").strip()
+    strategy_enforce = (policy.compilation.strategy.enforce or "").strip()
     return {
         "dependencies_deny": len(policy.dependencies.effective_deny),
         "dependencies_allow": _allow_count(policy.dependencies.allow),
@@ -89,12 +91,14 @@ def _count_rules(policy: ApmPolicy | None) -> dict[str, int]:
         "mcp_allow": _allow_count(policy.mcp.allow),
         "mcp_transports_allowed": _allow_count(policy.mcp.transport.allow),
         "compilation_targets_allowed": _allow_count(policy.compilation.target.allow),
+        "compilation_target_enforced": int(bool(target_enforce)),
+        "compilation_strategy_enforced": int(bool(strategy_enforce)),
         "manifest_required_fields": len(policy.manifest.required_fields),
         "unmanaged_files_directories": len(policy.unmanaged_files.directories or ()),
     }
 
 
-def _summarize_rules(counts: dict[str, int]) -> list[str]:
+def _summarize_rules(counts: dict[str, int], policy: ApmPolicy | None = None) -> list[str]:
     """Render rule counts as a list of one-line human summaries.
 
     Skips axes that report ``-1`` (no opinion) or ``0``.  An axis with
@@ -110,14 +114,27 @@ def _summarize_rules(counts: dict[str, int]) -> list[str]:
         ("mcp_allow", "mcp allow patterns"),
         ("mcp_transports_allowed", "mcp transport restrictions"),
         ("compilation_targets_allowed", "compilation target restrictions"),
+        ("compilation_target_enforced", "enforced compilation target"),
+        ("compilation_strategy_enforced", "enforced compilation strategy"),
         ("manifest_required_fields", "required manifest fields"),
         ("unmanaged_files_directories", "unmanaged-file directories"),
     ]
+    enforced_names: dict[str, str] = {}
+    if policy is not None:
+        target_enforce = (policy.compilation.target.enforce or "").strip()
+        strategy_enforce = (policy.compilation.strategy.enforce or "").strip()
+        if target_enforce:
+            enforced_names["compilation_target_enforced"] = target_enforce
+        if strategy_enforce:
+            enforced_names["compilation_strategy_enforced"] = strategy_enforce
     summary: list[str] = []
     for key, label in labels:
         value = counts.get(key, -1)
         if value > 0:
-            summary.append(f"{value} {label}")
+            if key in enforced_names:
+                summary.append(f"{label} ({enforced_names[key]})")
+            else:
+                summary.append(f"{value} {label}")
     return summary
 
 
@@ -216,7 +233,7 @@ def _build_report(
         "discovery_hint": result.discovery_hint,
         "extends_chain": chain,
         "rule_counts": counts,
-        "rule_summary": _summarize_rules(counts),
+        "rule_summary": _summarize_rules(counts, result.policy),
     }
     pin = policy_schema_pin(result.policy)
     if pin is not None:
