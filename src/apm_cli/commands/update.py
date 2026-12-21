@@ -602,14 +602,13 @@ def _run_mcp_lsp_integration(
     )
     prepared_lsp.require_capable_target()
 
-    # The routing install records: a parked plugin's servers reach no harness (#7419).
-    from apm_cli.deps.lockfile import LockFile
+    # The routing install records, from the lock update already holds: a plugin
+    # install parked contributes no MCP server here either (#7419).
     from apm_cli.install.plan_admission import manifest_targets
     from apm_cli.native_plugins.scopes import locked_native_keys
 
-    current_lock = LockFile.read(lock_path) if lock_path.exists() else existing_lock
     native_keys = locked_native_keys(
-        current_lock,
+        existing_lock,
         apm_modules_path,
         manifest_targets(apm_package, project_root, user_scope=user_scope),
     )

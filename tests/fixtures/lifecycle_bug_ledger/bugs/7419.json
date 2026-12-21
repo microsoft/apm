@@ -11,8 +11,9 @@
   ],
   "regression_tests": [
     "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_reaches_the_outcome_install_reached_for_the_plugin_mcp_server[parked-plugin]",
-    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_reaches_the_outcome_install_reached_for_the_plugin_mcp_server[loose-control]"
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_reaches_the_outcome_install_reached_for_the_plugin_mcp_server[loose-control]",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_project_update_keeps_the_loose_plugin_server_install_wrote"
   ],
   "why_missed": "Parked-plugin cells (#6825, #7036) drove install and approve; no cell ran update on a state install had parked, so the second MCP path that runs no routing phase was never compared with install's outcome (law: diagnostics and writes describe one durable outcome for one state).",
-  "negative_control": "On main 6f0a7b47 src with this PR's test, [parked-plugin] fails at _claude_servers(home) == expected after update (assert {'echo-srv'} == set()); [loose-control] passes on main and on head. Mutation: locked_native_keys lists every locked row (if True instead of if whole) -> [loose-control] fails (assert set() == {'echo-srv'}): the control's loose server is retired."
+  "negative_control": "On main 6f0a7b47 src with this PR's test, [parked-plugin] fails at _claude_servers(home) == expected after update (assert {'echo-srv'} == set()); [loose-control] passes on main and on head. Mutation: locked_native_keys lists every locked row (if True instead of if whole) -> [loose-control] fails (assert set() == {'echo-srv'}): the control's loose server is retired. Project control: the same recipe deploys loose at project scope; .mcp.json is byte-equal after install, a reinstall and update -y on main and on head."
 }

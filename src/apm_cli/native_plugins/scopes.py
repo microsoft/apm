@@ -130,6 +130,12 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
     return bool(harnesses) and loads_whole([t.name for t in effective.targets], harnesses)
 
 
+# Lock package types the native route can take (``native_claude_harnesses``: a
+# marketplace plugin or a virtual skill bundle; an Agent Plugin for Copilot); a
+# row recording no type predates the field and is probed too.
+_PLUGIN_PACKAGE_TYPES = frozenset({AGENT_PLUGIN_TYPE, "marketplace_plugin", "skill_bundle", None})
+
+
 def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozenset[str]:
     """Lock keys routed whole to a native harness, admitted or parked, from the lock (#7419).
 
@@ -139,7 +145,7 @@ def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozens
     of every harness that could load them, exactly as install does. A row with
     a ``native_plugin`` record is answered by the record and is not listed.
 
-    cost: one plugin-manifest probe per locked row without a native record.
+    cost: at most 1 manifest stat per recordless row with a plugin-shaped install dir; 0 for recorded or non-plugin rows.
     """
     from pathlib import Path
 
@@ -148,7 +154,9 @@ def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozens
     keys = set()
     for key, dep in (getattr(lockfile, "dependencies", None) or {}).items():
         if key == "." or getattr(dep, "native_plugin", None) is not None:
-            continue
+            continue  # the record answers
+        if getattr(dep, "package_type", None) not in _PLUGIN_PACKAGE_TYPES:
+            continue  # only a plugin is ever routed whole
         install_path = dep.to_dependency_ref().get_install_path(Path(modules_dir))
         if not install_path.is_dir():
             continue

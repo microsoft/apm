@@ -142,3 +142,44 @@ def test_update_reaches_the_outcome_install_reached_for_the_plugin_mcp_server(
     if parked:
         assert not (home / ".claude.json").exists(), _evidence(updated)
     assert _changed(after_install, after_update) <= set(_UPDATE_BOOKKEEPING), _evidence(updated)
+
+
+def test_project_update_keeps_the_loose_plugin_server_install_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: at project scope the same recipe deploys loose, so install, a
+    reinstall and update all leave ``.mcp.json`` byte-equal (as on main)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    def apm(cwd: Path, *args: str) -> CommandResult:
+        result = runner.run(args, cwd=cwd, env=env)
+        _assert_output_oracles(result)
+        return result
+
+    producer = isolated.work_root / "producer"
+    _write_producer(producer)
+    assert apm(producer, "pack").returncode == 0
+    project = isolated.work_root / "consumer"
+    (project / ".claude").mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: cons\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ../producer/build/producer-1.0.0\n"
+        "      skills: ['*']\n",
+        encoding="utf-8",
+    )
+    config = project / ".mcp.json"
+
+    installed = apm(project, "install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert "Parked native plugin" not in installed.stdout + installed.stderr, _evidence(installed)
+    written = config.read_bytes()
+    assert set(json.loads(written)["mcpServers"]) == {_SERVER}, _evidence(installed)
+
+    again = apm(project, "install")
+    assert again.returncode == 0, _evidence(again)
+    assert config.read_bytes() == written, _evidence(again)
+    updated = apm(project, "update", "-y")
+    assert updated.returncode == 0, _evidence(updated)
+    assert config.read_bytes() == written, _evidence(updated)
