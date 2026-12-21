@@ -1,6 +1,6 @@
 {
   "issue": 7480,
-  "pr": 0,
+  "pr": 7514,
   "fixed_in": "Unreleased",
   "summary": "With a dotfiles-linked ~/.agents (or ~/.claude) and APM's folder or its apm_modules reached through a link, 'apm install -g --frozen' exited 0 and printed 'Deployed files verified against apm.lock.yaml' while a deployed skill's bytes differed from the lock: the shared verifier (policy/ci_checks.verify_deployed_file_hashes, used by apm audit content-integrity and both frozen checks) skipped every claim with a linked parent folder, so an edited skill passed the pre-deploy check and a re-rendered one (its link text follows the apm_modules spelling) passed the post-deploy check, and the receipt was re-written. The verifier now hashes the physical bytes behind every claim (a locked file that is itself a link still fails, #3994); claims that reach one physical file through a shared linked folder (#2655) pass when its bytes match any of their locked hashes, hashed once per file.",
   "failure_modes": [

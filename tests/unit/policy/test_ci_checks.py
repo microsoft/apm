@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import textwrap
 from pathlib import Path
 
@@ -1377,15 +1378,18 @@ class TestContentIntegrity:
         assert not result.passed
         assert "unsafe or unresolved deployed path" in result.message
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
     def test_hash_judges_a_file_below_a_linked_folder(self, tmp_path):
-        # #7480: a dotfiles-linked folder is followed; the physical bytes are judged.
+        # #7480: at -g a dotfiles-linked folder is followed; the physical bytes are judged.
         import os
 
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
         from apm_cli.utils.content_hash import compute_file_hash
+        from apm_cli.utils.path_security import following_user_links
 
         real = tmp_path / "dotfiles/prompts/linked.md"
         _make_deployed_file(tmp_path, "dotfiles/prompts/linked.md", "Original\n")
-        recorded = compute_file_hash(real)
         (tmp_path / ".github").mkdir()
         os.symlink(real.parent, tmp_path / ".github/prompts")
         _write_lockfile(
@@ -1398,24 +1402,28 @@ class TestContentIntegrity:
                     deployed_files:
                       - .github/prompts/linked.md
                     deployed_file_hashes:
-                      .github/prompts/linked.md: '{recorded}'
+                      .github/prompts/linked.md: '{compute_file_hash(real)}'
             """),
         )
-        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-
         lock = LockFile.read(get_lockfile_path(tmp_path))
-        assert _check_content_integrity(tmp_path, lock).passed
-        real.write_text("Edited\n", encoding="utf-8")
-        result = _check_content_integrity(tmp_path, lock)
-        assert not result.passed
-        assert any("hash-drift" in d and "linked.md" in d for d in result.details), result.details
+        with following_user_links([tmp_path]):
+            assert verify_deployed_file_hashes(tmp_path, lock) == ([], [])
+            real.write_text("Edited\n", encoding="utf-8")
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        assert [drift.path for drift in drifted] == [".github/prompts/linked.md"], drifted
+        assert drifted[0].actual == compute_file_hash(real)
+        assert unresolved == []
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
     def test_hash_passes_one_shared_file_two_claims_reach(self, tmp_path):
         # #2655: two targets claim one physical file through a linked skills folder;
         # its bytes match one claim's locked render, so neither claim drifts.
         import os
 
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
         from apm_cli.utils.content_hash import compute_file_hash
+        from apm_cli.utils.path_security import following_user_links
 
         real = tmp_path / ".github/skills/s/SKILL.md"
         _make_deployed_file(tmp_path, ".github/skills/s/SKILL.md", "Shared\n")
@@ -1436,15 +1444,16 @@ class TestContentIntegrity:
                       .github/skills/s/SKILL.md: '{compute_file_hash(real)}'
             """),
         )
-        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-
         lock = LockFile.read(get_lockfile_path(tmp_path))
-        result = _check_content_integrity(tmp_path, lock)
-        assert result.passed, result.details
-        real.write_text("Edited\n", encoding="utf-8")
-        result = _check_content_integrity(tmp_path, lock)
-        assert not result.passed
-        assert sum("hash-drift" in d for d in result.details) == 2, result.details
+        with following_user_links([tmp_path]):
+            assert verify_deployed_file_hashes(tmp_path, lock) == ([], [])
+            real.write_text("Edited\n", encoding="utf-8")
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        assert sorted(drift.path for drift in drifted) == [
+            ".claude/skills/s/SKILL.md",
+            ".github/skills/s/SKILL.md",
+        ], drifted
+        assert unresolved == []
 
     def test_hash_covers_self_entry_local_files(self, tmp_path):
         # Local content lives in lock.local_deployed_files / hashes; the
