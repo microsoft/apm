@@ -204,9 +204,13 @@ def reject_manifest_before_write(
         reject_nested_root_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
         raise NoEnabledTargetRequested
-    from apm_cli.install.bundle_route import refuse_declared_bundle_servers
+    if any(  # no local dependency, no bundle: the route's module is never loaded
+        getattr(dependency, "is_local", False) and dependency.local_path
+        for dependency in apm_package.get_apm_dependencies()
+    ):
+        from apm_cli.install.bundle_route import refuse_declared_bundle_servers
 
-    refuse_declared_bundle_servers(scope or InstallScope.PROJECT, apm_package, cli_target)
+        refuse_declared_bundle_servers(scope or InstallScope.PROJECT, apm_package, cli_target)
 
 
 def _declared_local_refs(data: Any) -> list[Any]:

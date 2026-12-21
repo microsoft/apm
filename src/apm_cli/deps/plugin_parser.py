@@ -1774,7 +1774,7 @@ def _map_packed_bundle_instructions(plugin_path: Path, apm_dir: Path) -> None:
     from apm_cli.utils.yaml_io import load_yaml_str
 
     lock_path = plugin_path / "apm.lock.yaml"
-    if lock_path.is_symlink() or not lock_path.is_file():
+    if not lock_path.is_file() or lock_path.is_symlink():  # one stat for a plugin without one
         return
     lock = load_yaml_str(read_lockfile_text(lock_path))
     pack = lock.get("pack") if isinstance(lock, dict) else None
