@@ -199,11 +199,19 @@ def _same_entry(first: Path, second: Path) -> bool:
 
 
 def resolve_configured_root(configured: Path) -> Path:
-    """*configured* resolved; a link cycle there is refused, named once (#5648)."""
+    """*configured* resolved; a link cycle there is refused, named once (#5648).
+
+    A strict resolve is the loop check: from Python 3.13 a non-strict resolve returns
+    through a cycle instead of raising (#7501). Only a root not created yet falls back
+    to the non-strict form.
+    """
     import errno
 
     try:
-        return configured.resolve(strict=False)
+        try:
+            return configured.resolve(strict=True)
+        except FileNotFoundError:
+            return configured.resolve(strict=False)
     except (RuntimeError, OSError) as exc:  # only a loop is named as one; EACCES & co surface
         if isinstance(exc, OSError) and exc.errno != errno.ELOOP:
             raise
