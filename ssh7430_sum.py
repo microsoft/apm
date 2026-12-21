@@ -4,7 +4,7 @@ print("origin commit", d["commit"][:12])
 for lab, B in d["builds"].items():
     print(f"=== {lab} {B['binary']}")
     for r in B["cells"]:
-        ssh_t = sorted({c.get("target") for c in r["ssh_client"] if c.get("kind") != "G"} - {None})
+        ssh_t = sorted({f'{c.get("target")}:{c.get("port") or "default"}' for c in r["ssh_client"] if c.get("kind") != "G" and c.get("target")})
         srv = sorted(set(r["ssh_server"]))
         https = collections.Counter(h for h in r["https"])
         dc = collections.Counter(c.split(":")[0] for c in r["connects"])

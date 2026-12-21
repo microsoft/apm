@@ -49,6 +49,9 @@ def cells(w, b):
         lock = p / "apm.lock.yaml"
         hr["lock_repo"] = re.findall(r"repo_url: *'?([^'\n]+)", lock.read_text()) if lock.exists() else None
         out.append(hr)
+    inst("S8-ado-https-port-ssh", ["install", "--target", "copilot", *pol, "--ssh", f"dev.azure.com:8443/{ORG}/{PROJ}/_git/{REPO}"])
+    inst("S8b-ado-https-port-ssh-fails-fallback", ["install", "--target", "copilot", *pol, "--ssh", "--allow-protocol-fallback",
+         f"dev.azure.com:8443/{ORG}/{PROJ}/_git/{REPO}"], {"APM_NO_CACHE": "1", "ADO_APM_PAT": PAT}, key="bad")
     inst("C1-github-ssh", ["install", "--target", "copilot", *pol, "--ssh", "github.com/acme/tools"])
     inst("C2-gitlab-ssh", ["install", "--target", "copilot", *pol, "--ssh", "gitlab.com/acme/tools"])
     inst("C3-ado-server-ssh", ["install", "--target", "copilot", *pol, "--ssh", f"ado.corp.test/{ORG}/{PROJ}/_git/{REPO}"],
