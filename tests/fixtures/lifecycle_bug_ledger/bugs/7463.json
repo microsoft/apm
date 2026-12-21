@@ -1,0 +1,21 @@
+{
+  "issue": 7463,
+  "pr": 7475,
+  "fixed_in": "Unreleased",
+  "summary": "apm policy status reported 'Effective rules | none' for policies setting compilation.target.enforce or compilation.strategy.enforce because _count_rules() only counted compilation.target.allow. _count_rules() now counts both enforce fields (stripping whitespace), _summarize_rules() renders plain-word enforced labels naming the value, and rule_counts adds compilation_target_enforced and compilation_strategy_enforced.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "E08 step 1 ran apm policy status --check --json on a policy with compilation.target.enforce: copilot but only checked compilation_targets_allowed, never the enforce count or rule_summary.",
+  "regression_tests": [
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[E08]",
+    "tests/unit/commands/test_policy_status.py::TestCountRules::test_compilation_target_enforce_only",
+    "tests/unit/commands/test_policy_status.py::TestCountRules::test_compilation_strategy_enforce_only",
+    "tests/unit/commands/test_policy_status.py::TestCountRules::test_whitespace_enforce_counts_as_unset",
+    "tests/unit/commands/test_policy_status.py::TestCountRules::test_allow_only_policy_keeps_enforce_counts_zero"
+  ],
+  "negative_control": "mutation: remove compilation_target_enforced and compilation_strategy_enforced from _count_rules() -> test_journey[E08] and the four enforce unit tests fail (KeyError / missing enforced line), while test_allow_only_policy_keeps_enforce_counts_zero summary stays unchanged."
+}
