@@ -18,6 +18,7 @@ form. Each row applies I1-I9 through the scenario kit.
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -155,6 +156,12 @@ def test_pack_builds_from_a_stale_lock(lifecycle_world) -> None:
     assert "p-lsp" in unlocked[0] and "p-skill" not in unlocked[0], unlocked
     assert "run 'apm install'" in unlocked[0], unlocked
     assert_changes(step.changed, (), label="pack --dry-run")
+    # --json reports the same line once in its warnings, and prints no text line.
+    as_json = scenario.run("pack --dry-run --json", exit=0)
+    report = json.loads(as_json.result.stdout)
+    named = [line for line in report["warnings"] if "apm.lock.yaml does not record" in line]
+    assert named == [unlocked[0].removeprefix("[!]").strip()], report["warnings"]
+    assert "[!]" not in as_json.result.stdout, as_json.result.stdout
     # The printed remedy, run as printed, converges: pack then ships p-lsp, silently.
     scenario.run("install")
     converged = scenario.run("pack --dry-run", exit=0)

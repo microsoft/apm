@@ -52,31 +52,31 @@ def read_pack_lockfile(
     return lockfile
 
 
-def warn_unlocked_dependencies(
-    package: APMPackage | None, lockfile: LockFile | None, logger=None
-) -> None:
-    """Name, in one line, each declared dependency the lock does not record."""
+def unlocked_dependency_warnings(
+    package: APMPackage | None, lockfile: LockFile | None
+) -> list[str]:
+    """One pack warning naming each declared dependency the lock does not record.
+
+    Returned for the format's ``PackResult.warnings``, which ``apm pack`` prints
+    once and ``--json`` reports. A row is found the way install wrote it
+    (``locked_row_for``), so an explicit-proxy row keyed by its host counts.
+    """
     if package is None or lockfile is None:
-        return
+        return []
+    from ..deps.lockfile_lookup import locked_row_for
+
     index = lockfile.marketplace_index()
     missing = sorted(
         {
             str(dep)
             for dep in package.get_apm_dependencies()
-            if not dep.is_local
-            and lockfile.get_dependency(dep.get_unique_key(), marketplace_index=index) is None
+            if not dep.is_local and locked_row_for(lockfile, dep, marketplace_index=index) is None
         }
     )
     if not missing:
-        return
+        return []
     pronoun = "it" if len(missing) == 1 else "them"
-    message = (
+    return [
         f"Not packed: {', '.join(missing)} -- apm.yml declares {pronoun} but "
         f"apm.lock.yaml does not record {pronoun}; {PACK_LOCKFILE_MISSING.clause()}."
-    )
-    if logger:
-        logger.warning(message)
-    else:
-        from ..utils.console import _rich_warning
-
-        _rich_warning(message, symbol="warning")
+    ]

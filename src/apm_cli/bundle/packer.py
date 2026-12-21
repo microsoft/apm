@@ -20,7 +20,7 @@ from .attest import verify_attested_file
 from .credential_files import refuse_credential_files
 from .formats import BundleFormat, coerce_bundle_format
 from .lockfile_enrichment import _filter_files_by_target, enrich_lockfile_for_pack
-from .pack_lock import read_pack_lockfile, warn_unlocked_dependencies
+from .pack_lock import read_pack_lockfile, unlocked_dependency_warnings
 
 
 @dataclass
@@ -186,7 +186,7 @@ def pack_bundle(
                     f"Local dependencies are for development only. Replace them with "
                     f"remote references (e.g., 'owner/repo') before packing."
                 )
-        warn_unlocked_dependencies(package, lockfile, logger)
+        policy_warnings += unlocked_dependency_warnings(package, lockfile)
     except ValueError:
         raise
     except FileNotFoundError:

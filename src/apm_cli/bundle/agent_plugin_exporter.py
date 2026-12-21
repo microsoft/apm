@@ -67,7 +67,7 @@ from .export_common import (
 )
 from .formats import BundleFormat, agent_plugin_warning
 from .lockfile_enrichment import enrich_lockfile_for_pack
-from .pack_lock import read_pack_lockfile, warn_unlocked_dependencies
+from .pack_lock import read_pack_lockfile, unlocked_dependency_warnings
 from .packer import PackResult
 from .plugin_exporter import skill_source_roots
 from .reproducible_archive import write_reproducible_archive
@@ -421,7 +421,6 @@ def export_agent_plugin_bundle(
     package = APMPackage.from_apm_yml(apm_yml_path)
     # Nothing to resolve: a fresh 'apm plugin init' scaffold packs as is (#3994).
     lockfile = read_pack_lockfile(project_root, package, dry_run=dry_run) or LockFile()
-    warn_unlocked_dependencies(package, lockfile, logger)
 
     pkg_name = package.name
     pkg_version = package.version or "0.0.0"
@@ -438,7 +437,7 @@ def export_agent_plugin_bundle(
     plugin_json = {"$schema": PLUGIN_SCHEMA_ID}
     plugin_json.update(synthesize_plugin_json_from_apm_yml(apm_yml_path))
 
-    warnings: list[str] = []
+    warnings: list[str] = unlocked_dependency_warnings(package, lockfile)
     transition_warning = agent_plugin_warning()
     if transition_warning:
         warnings.append(transition_warning)

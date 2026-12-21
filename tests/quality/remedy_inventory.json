@@ -134,7 +134,7 @@
       "outcome": "apm.lock.yaml records lifecycle/p-skill and the next pack lists its skill"
     },
     {
-      "id": "src/apm_cli/bundle/pack_lock.py::warn_unlocked_dependencies | apm install",
+      "id": "src/apm_cli/bundle/pack_lock.py::unlocked_dependency_warnings | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [

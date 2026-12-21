@@ -42,7 +42,7 @@ from ..utils.path_security import PathTraversalError, ensure_path_within, safe_r
 from ..utils.paths import portable_relpath
 from .attest import verify_attested_file
 from .credential_files import refuse_credential_files
-from .pack_lock import read_pack_lockfile, warn_unlocked_dependencies
+from .pack_lock import read_pack_lockfile, unlocked_dependency_warnings
 from .packer import PackResult
 from .plugin_layout import (
     PLUGIN_ROOT_DIRS,
@@ -1232,7 +1232,7 @@ def export_plugin_bundle(
     lockfile = read_pack_lockfile(
         project_root, package, dry_run=dry_run, servers_from_manifest=True
     )
-    warn_unlocked_dependencies(package, lockfile, logger)
+    lock_warnings = unlocked_dependency_warnings(package, lockfile)
 
     # 3. Find or synthesize plugin.json; never from a manifest this pack writes (#5737)
     from ..core.plugin_manifest import bundle_manifest_source, pack_written_manifests
@@ -1450,7 +1450,7 @@ def export_plugin_bundle(
             if archive
             else bundle_dir
         )
-        return PackResult(bundle_path=bundle_path, files=output_files)
+        return PackResult(bundle_path=bundle_path, files=output_files, warnings=lock_warnings)
 
     # 10. Security scan (warn-only, never blocks)
     _scan_bundle_sources(file_map, logger)
@@ -1527,7 +1527,7 @@ def export_plugin_bundle(
     )
     write_text_lf(bundle_dir / "apm.lock.yaml", enriched_yaml)
 
-    result = PackResult(bundle_path=bundle_dir, files=output_files)
+    result = PackResult(bundle_path=bundle_dir, files=output_files, warnings=lock_warnings)
 
     # 15. Archive if requested
     if archive:
