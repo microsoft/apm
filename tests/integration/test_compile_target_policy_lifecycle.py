@@ -11,6 +11,7 @@ SELECT={--target,apm.yml} DRYRUN={off,on}
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -176,3 +177,34 @@ def test_an_unusable_policy_says_its_target_rules_were_not_enforced(
     assert lines.count(notice) == 1, _text(result)
     assert _text(result).isascii(), _text(result)
     assert (project / "CLAUDE.md").is_file(), _text(result)
+
+
+def test_enforce_judges_the_inferred_team_as_install_does(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """No ``targets:``: in a git checkout with a lock, whose tracked ``.github/`` makes
+    copilot the inferred team, enforce: copilot judges that team, so ``compile -t claude`` (a personal
+    harness beside it) compiles, as ``install -t claude`` installs (#7458 review)."""
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=_ENFORCE_COPILOT)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\n")
+    write(project / ".github" / "copilot-instructions.md", "# Team\n")
+    git_env = {
+        **scenario.env,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    for argv in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "team")):
+        subprocess.run(("git", *argv), cwd=project, env=git_env, check=True)
+    # Not a new project: the team's install recorded its lock (a new project's
+    # --target would select its team, for install too).
+    scenario.run("install", cwd=project)
+
+    result = scenario.run("compile", "-t", "claude", cwd=project, expect=None)
+
+    assert result.returncode == 0, _text(result)
+    assert "Policy violation" not in _text(result), _text(result)
+    installed = scenario.run("install", "-t", "claude", cwd=project, expect=None)
+    assert installed.returncode == 0, _text(installed)
+    assert "Policy violation" not in _text(installed), _text(installed)

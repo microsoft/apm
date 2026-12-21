@@ -125,14 +125,18 @@ def _target_check(policy: Any, target: str | list[str] | None, root: Path) -> An
         )
     except NoHarnessError:
         return None
-    if run.canonical_targets is None:
-        return None
-    declared = (
-        package_target_selection(APMPackage.from_apm_yml(manifest)) if manifest.is_file() else None
-    )
+    package = APMPackage.from_apm_yml(manifest) if manifest.is_file() else None
+    declared = package_target_selection(package) if package is not None else None
     # Outside a git checkout no harness is personal: the run's own selection is the team.
     own_run = not in_git_checkout(root)
-    team = run if own_run or declared is None else EffectiveTargetDecision(declared, "apm.yml")
+    if own_run or package is None:
+        team = run
+    elif declared is not None:
+        team = EffectiveTargetDecision(declared, "apm.yml")
+    else:
+        run, team = _inferred_team(root, package, run)
+    if run.canonical_targets is None:
+        return None
     personal = tuple(n for n in run.canonical_targets if n not in (team.canonical_targets or ()))
     check = _check_compilation_target(
         team.canonical_targets,
@@ -144,3 +148,18 @@ def _target_check(policy: Any, target: str | list[str] | None, root: Path) -> An
     if own_run and run.from_flag:
         check = run_selection_enforce_failure(check, run.canonical_targets, user_scope=False)
     return check
+
+
+def _inferred_team(root: Path, package: Any, run: Any) -> tuple[Any, Any]:
+    """``(run, team)`` for a project without ``targets:``, as install's targets phase and
+    ``team_selection`` decide them: the team inferred from git through the team-split
+    owner, which also replaces an unchosen run (a saved default, auto-detection)."""
+    from ...core.target_detection import EffectiveTargetDecision
+    from ...install.team_split import manifest_split, reteamed
+
+    split = manifest_split(root, package, run.value if run.from_flag else None)
+    if not (run.from_flag or run.from_manifest):
+        run = reteamed(run, split)
+    if split.mode == "inferred" and split.declared:
+        return run, EffectiveTargetDecision(list(split.declared), run.source)
+    return run, run
