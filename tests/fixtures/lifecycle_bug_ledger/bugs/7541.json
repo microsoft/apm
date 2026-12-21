@@ -1,5 +1,6 @@
 {
   "issue": 7541,
+  "pr": 7566,
   "fixed_in": "Unreleased",
   "summary": "Printed approve remedies whose package keys APM knows still printed an 'apm approve <package>' template: install's content-blind grant warning ('Pin: apm approve <package>') and audit --ci's required-executable-untrusted check ('apm approve <package>' per package). Both now render through security/trust.approve_keys_command, the owner apm approve's own printed commands use (#7371): the concrete keys, shell-quoted, -g at user scope, a deny approving cannot lift left out, so the command runs verbatim.",
   "failure_modes": [
