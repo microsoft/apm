@@ -68,6 +68,13 @@ def test_user_audit_remedy_and_project_install_guard(tmp_path, apm_binary_path):
             for path in workspace.rglob("*")
         }
 
+    policy = tmp_path / "policy.yml"
+    policy.write_text(
+        "name: fixture\nversion: 1.0.0\nenforcement: block\ndependencies:\n  deny: [contoso/blocked]\n",
+        encoding="utf-8",
+    )
+    rc, output = run("config", "set", "policy-source", str(policy))
+    assert rc == 0, output
     rc, output = run("install", "-g")
     assert rc == 0, output
     before = snapshot()
