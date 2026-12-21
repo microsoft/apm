@@ -362,8 +362,16 @@ def _alias_prefixes_for(home: str, apm_home_text: str) -> list[tuple[str, str]]:
 
 
 def _target(folder: str, link: str) -> str | None:
-    """The path *link* names from *folder*, its '..' taken as written; never resolved."""
+    """The path *link* names from the real *folder*: only the leading '..' a relative
+    path starts with are taken, each naming the real parent. A '.', an empty segment or
+    a '..' after a name could fold away a symbolic link, so such a link names nothing."""
     if "://" in link or link.startswith(("/", "\\", "mailto:")):
+        return None
+    parts = link.replace("\\", "/").split("/")
+    up = 0
+    while up < len(parts) and parts[up] == "..":
+        up += 1
+    if any(part in ("", ".", "..") for part in parts[up:]):
         return None
     return os.path.normpath(os.path.join(folder, link))
 
@@ -435,10 +443,11 @@ def trusts_earlier_spelling(
     if expected is not None and not _locked_hash_matches(expected, live):
         return False
     try:
-        text = deployed.decode("utf-8")
+        text = _normalize_line_endings(deployed).decode("utf-8")
     except UnicodeDecodeError:
         return False
-    links = _earlier_links(rendered, text, live)
+    # Line endings aside, as the locked hash and the final comparison take them.
+    links = _earlier_links(rendered.replace("\r\n", "\n"), text, live)
     return links is not None and _normalize_line_endings(
         LINK_SPELLING.render({"rendered": rendered, "links": links}).encode("utf-8")
     ) == _normalize_line_endings(deployed)

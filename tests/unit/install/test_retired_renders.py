@@ -9,7 +9,9 @@ pinned here in the same change.
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -345,3 +347,47 @@ def test_a_frozen_user_scope_markdown_write_hashes_nothing_more(
         assert retired_renders.frozen_user_scope()
         frozen = hashes_for(home / "frozen.md")
     assert frozen == plain
+
+
+def _claude_outside_home(tmp_path, monkeypatch) -> tuple[Path, str, str]:
+    """~/.claude linked to a dotfiles folder outside HOME, one agent deployed in it:
+    ``(live agent, today's render, the earlier rule's render)`` (#7597)."""
+    home = tmp_path / "home"
+    guide = home / ".apm" / "apm_modules" / "p" / "docs" / "guide.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("# Guide\n", encoding="ascii")
+    dots = tmp_path / "dotfiles" / "claude"
+    (dots / "agents").mkdir(parents=True)
+    (home / ".claude").symlink_to(dots, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    live = home / ".claude" / "agents" / "helper.md"
+    today = "Read [the guide](../../../home/.apm/apm_modules/p/docs/guide.md) first.\n"
+    earlier = "Read [the guide](../../.apm/apm_modules/p/docs/guide.md) first.\n"
+    return live, today, earlier
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links")
+def test_an_earlier_render_checked_out_with_crlf_is_still_proven(tmp_path, monkeypatch) -> None:
+    """#7597 (review): the earlier spelling is proven whatever the checkout's line
+    endings, as the hash and the final comparison already ignore them."""
+    live, today, earlier = _claude_outside_home(tmp_path, monkeypatch)
+    crlf = (earlier + "More.\n").replace("\n", "\r\n").encode("ascii")
+    live.write_bytes(crlf)
+
+    assert retired_renders.trusts_earlier_spelling(today + "More.\n", crlf, live)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links")
+def test_a_render_folding_a_link_through_dot_dot_proves_nothing(tmp_path, monkeypatch) -> None:
+    """#7597 (review): today's link is read as written, never path-normalized, so a
+    ``link/..`` that a symbolic link would send elsewhere is no proof."""
+    live, today, earlier = _claude_outside_home(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere" / "deep"
+    elsewhere.mkdir(parents=True)
+    (tmp_path / "home" / "lnk").symlink_to(elsewhere, target_is_directory=True)
+    detour = today.replace("../home/.apm/", "../home/lnk/../.apm/")
+    live.write_bytes(earlier.encode("ascii"))
+
+    assert retired_renders.trusts_earlier_spelling(today, earlier.encode("ascii"), live)
+    assert not retired_renders.trusts_earlier_spelling(detour, earlier.encode("ascii"), live)
