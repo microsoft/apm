@@ -872,9 +872,13 @@ def ssh_failure_cause(text: str | None, ssh_host: str, port: int | None = None) 
     *port*: the SSH port attempted; known_hosts keys a nondefault one as ``[host]:port``.
     """
     lowered = (text or "").lower()
+    from apm_cli.core.host_providers import known_hosts_entry
+
     nondefault = bool(port and port != 22)
     keyscan = f"ssh-keyscan -p {port} {ssh_host}" if nondefault else f"ssh-keyscan {ssh_host}"
-    known_host = f'"[{ssh_host}]:{port}"' if nondefault else ssh_host
+    entry = known_hosts_entry(ssh_host, port)
+    # A bracketed entry is quoted so a shell does not glob it.
+    known_host = f'"{entry}"' if nondefault else entry
     for marker, cause in _SSH_FAILURE_CAUSES:
         if marker in lowered:
             return cause.format(host=ssh_host, keyscan=keyscan, known_host=known_host)
