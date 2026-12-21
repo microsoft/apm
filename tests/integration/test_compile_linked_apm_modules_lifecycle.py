@@ -51,9 +51,7 @@ def _evidence(result: CommandResult) -> str:
 
 class _World:
     def __init__(self, tmp_path: Path, apm_binary_path: Path, target: str) -> None:
-        self.isolated = IsolatedApmEnvironment.create(
-            tmp_path / "world", base_env=dict(os.environ)
-        )
+        self.isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
         policy = tmp_path / "org-policy.yml"
         policy.write_text(_POLICY, encoding="ascii")
         # Policy ON: an explicit org policy source replaces discovery at project scope.

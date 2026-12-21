@@ -44,7 +44,9 @@ def _required(provider: FactsProvider, path: str, needles: tuple[str, ...], mess
     if failures:
         return list(failures)
     text = source_text(facts)
-    return [violation(_RULE_ID, path, f"{message}; missing: {n!r}") for n in needles if n not in text]
+    return [
+        violation(_RULE_ID, path, f"{message}; missing: {n!r}") for n in needles if n not in text
+    ]
 
 
 def _check_modules_root_containment(provider: FactsProvider) -> tuple[Violation, ...]:
