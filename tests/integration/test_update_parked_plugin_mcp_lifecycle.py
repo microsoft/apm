@@ -258,6 +258,35 @@ def test_update_with_target_classifies_on_the_targets_it_deploys_to(
     assert _claude_servers(world.home) == set(), _evidence(updated)
 
 
+def test_update_decides_a_row_it_re_resolved_off_the_native_route_as_install_does(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle, targets="[claude, copilot]")
+    installed = world.run("install", "-g")
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
+    # GIVEN: the dependency narrowed to Copilot, so it no longer routes to Claude.
+    manifest = world.home / ".apm" / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(
+            "skills: ['*']", "skills: ['*']\n      targets: [copilot]"
+        ),
+        encoding="utf-8",
+    )
+
+    updated = world.run("update", "-g", "-y")
+    configs = (world.home / ".copilot" / "mcp-config.json", world.home / ".claude.json")
+    after_update = [path.read_bytes() if path.exists() else None for path in configs]
+    reinstalled = world.run("install", "-g")
+
+    # THEN: update wrote, on every harness, what install writes for the re-resolved
+    # row, which now reaches Copilot loose.
+    assert configs[0].exists(), _evidence(reinstalled)
+    assert _copilot_servers(world.home) == {_SERVER}, _evidence(reinstalled)
+    after_install = [path.read_bytes() if path.exists() else None for path in configs]
+    assert after_update == after_install, _evidence(updated)
+
+
 _MIXED_TARGETS = "[claude, copilot]"
 _COPILOT_LEG = KnownFailure(
     "#7465",

@@ -106,16 +106,22 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
     return bool(harnesses) and loads_whole([t.name for t in effective], harnesses)
 
 
-def _routed_harnesses(dep: Any, package_info: Any, targets: Any, key: str) -> tuple[Any, Any]:
-    """The harnesses install routes *dep* to natively, and its effective targets."""
+def _routed_harnesses(
+    dep: Any, package_info: Any, targets: Any, key: str, ref: Any = None
+) -> tuple[Any, Any]:
+    """The harnesses install routes *dep* to natively, and its effective targets.
+
+    *ref* is the declared dependency whose selection install judges; the locked
+    row's own reference stands in when none is given.
+    """
     from apm_cli.claude_plugins.admission import native_claude_harnesses
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.target_filter import resolve_effective_package_targets
 
-    selection = effective_dependency_selection(dep.to_dependency_ref())
+    selection = effective_dependency_selection(ref if ref is not None else dep.to_dependency_ref())
     effective = resolve_effective_package_targets(
         list(targets or ()),
-        effective_dependency_selection(dep.to_dependency_ref()).target_subset,
+        selection.target_subset,
         package_info,
         None,
         key,
@@ -144,7 +150,9 @@ def _routed_harnesses(dep: Any, package_info: Any, targets: Any, key: str) -> tu
 _PLUGIN_PACKAGE_TYPES = frozenset({AGENT_PLUGIN_TYPE, "marketplace_plugin", "skill_bundle", None})
 
 
-def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozenset[str]:
+def locked_native_keys(
+    lockfile: Any, modules_dir: Any, targets: Any, declared: Any = None
+) -> frozenset[str]:
     """Lock keys install routes to a native harness, admitted or parked, from the lock (#7419).
 
     The same answer install's routing phase records in ``claude_native_keys``,
@@ -152,6 +160,8 @@ def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozens
     LSP): ``native_service_runtimes`` then keeps a parked plugin's servers out
     of every harness that could load them, exactly as install does. A row with
     a ``native_plugin`` record is answered by the record and is not listed.
+    *declared* maps a key to its dependency in the current manifest: install
+    judges that selection (``skills:``, ``targets:``), not the one the row recorded.
 
     cost: at most 1 manifest stat per recordless row with a plugin-shaped install dir; 0 for recorded or non-plugin rows.
     """
@@ -170,7 +180,11 @@ def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozens
             continue
         try:
             routed, _targets = _routed_harnesses(
-                dep, _build_package_info(dep, install_path), targets, key
+                dep,
+                _build_package_info(dep, install_path),
+                targets,
+                key,
+                (declared or {}).get(key),
             )
         except (OSError, ValueError):  # AgentPluginError is a ValueError
             continue
