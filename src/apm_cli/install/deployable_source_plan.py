@@ -59,6 +59,9 @@ def _is_safe_source_path(
     return True
 
 
+_LINKED_APM_HOME = "deployable_source_plan.linked_apm_home"
+
+
 def _apm_home_alias(path: Path, source_root: Path) -> Path | None:
     """The user's linked APM home (``~/.apm``, #7284) when *path* reads through it.
 
@@ -68,12 +71,26 @@ def _apm_home_alias(path: Path, source_root: Path) -> Path | None:
     """
     if not is_user_scope_source_root(source_root):
         return None
+    alias = _linked_apm_home(source_root)
+    return alias if alias is not None and path.is_relative_to(alias) else None
+
+
+def _linked_apm_home(source_root: Path) -> Path | None:
+    """``~/.apm`` when it is a link to the user's APM home, else None; cost: one
+    lstat and one realpath per command (memoized per invocation)."""
+    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.core.scope import get_apm_home
 
+    memo = invocation_memo(_LINKED_APM_HOME)
+    key = os.fspath(source_root)
+    if memo is not None and key in memo:
+        return memo[key]
     alias = source_root / ".apm"
-    if not (alias.is_symlink() and path.is_relative_to(alias)):
-        return None
-    return alias if os.path.realpath(alias) == os.path.realpath(get_apm_home()) else None
+    linked = alias.is_symlink() and os.path.realpath(alias) == os.path.realpath(get_apm_home())
+    found = alias if linked else None
+    if memo is not None:
+        memo[key] = found
+    return found
 
 
 def _optional_source_directory(root: Path) -> bool | None:
