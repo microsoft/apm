@@ -140,6 +140,8 @@ if mode.startswith("hostkey-"):
              (("UserKnownHostsFile=" + W + "/sshd/kh_" + mode.split("-", 1)[1]) if x == "UserKnownHostsFile=/dev/null" else x)) for x in base]
 if mode == "refused":
     port = %(closed)r
+if mode == "denied-publickey-password":  # the ssh client's own text when auth methods are exhausted
+    sys.stderr.write(f"{rec['target']}: Permission denied (publickey,password).\r\n"); sys.exit(255)
 if mode == "hang":  # G5: the SSH transport never answers; the caller's timeout must fire
     time.sleep(int(os.environ.get("VER_SSH_HANG", "45"))); sys.exit(255)
 with open(W + "/sshd/client.jsonl", "a") as f: f.write(json.dumps({"mode": mode, "port_used": port, "t": time.time()}) + "\n")
