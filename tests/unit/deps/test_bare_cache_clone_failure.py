@@ -29,6 +29,8 @@ def _clone_failure_message(
     is_ado: bool = False,
     dep_host: str = "github.com",
     configured_github_host: str = "github.com",
+    strict: bool = True,
+    https_context: str = "",
 ) -> str:
     """Build a clone failure message for an SSH diagnostic scenario."""
     command_scheme = command_scheme or attempt_scheme
@@ -41,11 +43,11 @@ def _clone_failure_message(
                 effective_url=effective_url,
             )
         ],
-        strict=True,
+        strict=strict,
         fallback_hint=fallback_hint,
     )
     auth_resolver = MagicMock()
-    auth_resolver.build_error_context.return_value = ""
+    auth_resolver.build_error_context.return_value = https_context
     last_error = subprocess.CalledProcessError(
         128,
         ["git", "clone", f"{command_scheme}://github.com/owner/repo"],
@@ -234,3 +236,49 @@ def test_clone_failure_message_omits_ssh_diagnostic_for_network_failure() -> Non
     assert "SSH key authentication failed" not in message
     assert "ssh-add <key-file>" not in message
     assert "Could not resolve hostname" in message
+
+
+_HTTPS_CREDENTIAL_STEPS = "\n    To fix:\n      1. Sign in again:                     az login"
+_PUBLICKEY = b"git@ssh.dev.azure.com: Permission denied (publickey).\n"
+
+
+def test_ado_services_strict_ssh_key_failure_prints_only_the_ssh_remedy() -> None:
+    """An Azure DevOps Services strict SSH plan sends no HTTPS request, so its key
+    failure names the SSH remedy on its own line and no HTTPS credential step (#7307 B5)."""
+    message = _clone_failure_message(
+        stderr=_PUBLICKEY,
+        attempt_scheme="ssh",
+        is_ado=True,
+        dep_host="dev.azure.com",
+        configured_github_host="",
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert "\n    SSH key authentication failed" in message
+    assert "ssh-add <key-file>" in message
+    assert "az login" not in message
+    assert "To fix:" not in message
+
+
+@pytest.mark.parametrize(
+    ("dep_host", "is_ado", "strict"),
+    [("github.com", False, True), ("dev.azure.com", True, False)],
+    ids=["github-strict", "ado-fallback"],
+)
+def test_other_ssh_key_failures_keep_mains_message(
+    dep_host: str, is_ado: bool, strict: bool
+) -> None:
+    """Off the Azure DevOps Services strict plan the message keeps main's bytes: the
+    host's credential context, then the SSH remedy after a space."""
+    message = _clone_failure_message(
+        stderr=_PUBLICKEY,
+        attempt_scheme="ssh",
+        is_ado=is_ado,
+        dep_host=dep_host,
+        configured_github_host="",
+        strict=strict,
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert _HTTPS_CREDENTIAL_STEPS + " SSH key authentication failed" in message
+    assert "\n    SSH key authentication failed" not in message
