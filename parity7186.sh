@@ -11,3 +11,7 @@ cd /tmp; T0=$(date +%s)
 /opt/ver/hv/bin/python /opt/ver/parity7186.py $S8,$M8 > $OUT
 echo "$(grep "^#" $OUT | tr "\n" " ")  ledger: $(grep -c ^created $VER_LEDGER)/$(grep -c ^removed $VER_LEDGER)  wall: $(( $(date +%s) - T0 ))s  tsv: $OUT"
 awk -F'\t' 'NR>1 && $9 ~ /^FAIL / {print "FAIL | "$1" | "$2" | "$3" | "$4" | rc="$5" main="$10" | "substr($9,6,180)}' $OUT
+# VER 16:3x gate row family: harness user-root variables outside HOME, -g, policy-ON, scored == main (rc + tree)
+RV=$E/rootvars7186-$S8-vs-$M8-$TS.tsv
+/opt/ver/hv/bin/python /opt/ver/rootvars7186.py $E/rootvars7186-$S8-$TS.json /opt/ver/venv-$S8/bin/apm /opt/ver/venv-$M8/bin/apm > $RV
+tail -1 $RV; awk -F'\t' '$7 ~ /^FAIL/ {print "ROOTVAR FAIL | "$2" | "$3" | "$4" | "$5" "$6" | "$9}' $RV
