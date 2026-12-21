@@ -373,14 +373,20 @@ def _validate_ado_git_package(
     )
     # A strict SSH plan has no HTTPS attempt: on a GitHub-family host it resolves no
     # credential, so no credential helper runs before the SSH probe (as the clone).
-    https_attempts = not candidate_uses_ssh or resolved_fallback
-    ssh_only = not is_generic and ssh_only_plan(dep_ref, resolved_pref, resolved_fallback)
+    anonymous_plan = ado_downloader._transport_selector.select(
+        dep_ref=dep_ref,
+        cli_pref=resolved_pref,
+        allow_fallback=resolved_fallback,
+        has_token=False,
+        candidate_url=candidate_url,
+    )
+    ssh_only = not is_generic and ssh_only_plan(dep_ref, anonymous_plan)
     dep_ctx = None if is_generic or ssh_only else auth_resolver.resolve_for_dep(dep_ref)
     transport_plan = ado_downloader._transport_selector.select(
         dep_ref=dep_ref,
         cli_pref=resolved_pref,
         allow_fallback=resolved_fallback,
-        has_token=https_attempts and bool(dep_ctx and getattr(dep_ctx, "token", None)),
+        has_token=bool(dep_ctx and getattr(dep_ctx, "token", None)),
         candidate_url=candidate_url,
     )
     attempts: list[tuple[object, str, dict[str, str]]] = []

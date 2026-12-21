@@ -336,9 +336,7 @@ class CloneEngine:
             is True
         )
 
-        if public_github_https_first or ssh_only_plan(
-            dep_ref, self._protocol_pref, self._allow_fallback
-        ):
+        if public_github_https_first or ssh_only_plan(dep_ref, anonymous_plan):
             # Anonymous-first HTTPS, or an SSH-only plan: no HTTPS credential lookup.
             dep_token = None
             has_token = False

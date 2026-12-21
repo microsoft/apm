@@ -548,7 +548,7 @@ class GitReferenceResolver:
             return None, None, anonymous_plan
         if reuse_attempt is not None:
             dep_token, dep_auth_ctx = reuse_attempt
-        elif ssh_only_plan(dep_ref, host._protocol_pref, allow_fallback=False):
+        elif ssh_only_plan(dep_ref, anonymous_plan):
             dep_token, dep_auth_ctx = None, None  # an SSH listing looks up no HTTPS credential
         else:
             dep_token = host._resolve_dep_token(dep_ref)

@@ -130,23 +130,20 @@ def initial_transport_scheme(
     return "ssh" if cli_pref == ProtocolPreference.SSH else "https"
 
 
-def ssh_only_plan(
-    dep_ref: DependencyReference | None,
-    cli_pref: ProtocolPreference | None,
-    allow_fallback: bool,
-) -> bool:
-    """Whether *dep_ref*'s git plan is SSH alone, so it needs no HTTPS credential.
+def ssh_only_plan(dep_ref: DependencyReference | None, plan: TransportPlan) -> bool:
+    """Whether *plan* (computed with the ``insteadOf`` candidate) reaches *dep_ref* over SSH alone.
 
-    A strict SSH plan off Azure DevOps sends no HTTPS request: resolving an HTTPS
-    credential for it would only run a credential helper for nothing. Azure
-    DevOps keeps its credential chain (#7307).
+    Such a plan sends no HTTPS request, so it needs no HTTPS credential: looking
+    one up would only run a credential helper for nothing. A rewrite of the SSH
+    URL to HTTPS makes an HTTPS attempt, which keeps its credential. Azure DevOps
+    keeps its credential chain (#7307).
     """
-    if dep_ref is None or allow_fallback is True:
+    if dep_ref is None or not plan.attempts:
         return False
     is_ado = getattr(dep_ref, "is_azure_devops", None)
     if callable(is_ado) and is_ado():
         return False
-    return initial_transport_scheme(dep_ref, cli_pref or ProtocolPreference.NONE) == "ssh"
+    return all(attempt.scheme == "ssh" for attempt in plan.attempts)
 
 
 def contact_scheme(
