@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import stat
 from pathlib import Path
@@ -420,3 +421,60 @@ def test_an_unreadable_project_settings_file_names_the_command_that_converges(
     converged = _regular_files(*roots)
     again = scope.apm("install")
     assert again.returncode == 0 and _regular_files(*roots) == converged, _evidence(again)
+
+
+@pytest.mark.parametrize(
+    ("where", "kind"),
+    [
+        ("project-copilot", "empty"),
+        ("project-copilot", "folder"),
+        ("project-claude", "folder"),
+        ("user-claude", "folder"),
+    ],
+)
+def test_an_unusable_settings_file_names_the_bundle_install_that_was_run(
+    tmp_path: Path, apm_binary_path: Path, where: str, kind: str
+) -> None:
+    """A bundle named on the command line, refused for a harness settings file it cannot
+    use (empty, or a folder), writes nothing and prints a step naming that same install,
+    the bundle path kept: run verbatim, it declares the plugin; a repeat changes no bytes."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), where.split("-")[0])
+    bundle, key = scope.world.pack()
+    scope.manifest.write_text("name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n", "utf-8")
+    scope.grant(key)
+    settings = (
+        scope.root / ".github" / "copilot" / "settings.json"
+        if where == "project-copilot"
+        else scope.settings
+    )
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "empty":
+        settings.write_bytes(b"")
+    else:
+        settings.mkdir()
+    roots = (scope.root,) if scope.user else (scope.root, scope.world.home)
+    before = _regular_files(*roots)
+    argv = ("install", *scope.flags, str(bundle))
+
+    refused = scope.apm(*argv)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, _evidence(refused)
+    assert _regular_files(*roots) == before, said
+    steps = re.findall(r"then run '([^']*)'", said)
+    assert steps == [shlex.join(["apm", *argv])], said
+
+    # The manual step the refusal names (move aside, or remove), then the command verbatim.
+    if kind == "empty":
+        settings.unlink()
+    else:
+        settings.rmdir()
+    rerun = scope.apm(*shlex.split(steps[0])[1:])
+    assert rerun.returncode == 0, _evidence(rerun)
+    plugin = scope.root / ".agents" / "plugins" / "rh-pack" / ".claude-plugin" / "plugin.json"
+    assert plugin.is_file(), _evidence(rerun)
+    declared = json.loads(settings.read_text(encoding="utf-8"))
+    assert any(name.startswith("rh-pack@") for name in declared["enabledPlugins"]), declared
+    settled = _regular_files(*roots)
+    again = scope.apm(*argv)
+    assert again.returncode == 0 and _regular_files(*roots) == settled, _evidence(again)
