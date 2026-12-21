@@ -720,7 +720,15 @@ def _validate_uninstall_packages(
                 )
         else:
             packages_not_found.append(package)
-            if canonical_for_match.startswith("_local/"):
+            if canonical_for_match.startswith("_local/") and not (
+                lockfile is not None and canonical_for_match in lockfile.dependencies
+            ):
+                from ...core.remediation import bound_user_scope
+
+                # Neither apm.yml nor the lockfile has it: nothing to map or repair (#7534).
+                where = "in the user scope" if bound_user_scope() else "in this project"
+                logger.error(f"{display_label} is not installed {where}.")
+            elif canonical_for_match.startswith("_local/"):
                 logger.error(
                     f"{display_label} could not be mapped to one declared local dependency. "
                     f"{LOCAL_DEPENDENCY_UNMAPPED.sentence()[:-1]}, or use one exact "

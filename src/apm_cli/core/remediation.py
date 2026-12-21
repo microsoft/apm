@@ -72,6 +72,11 @@ def _render_user_scope() -> bool:
     return bool(_COMMAND_USER_SCOPE) and _COMMAND_USER_SCOPE[-1]
 
 
+def bound_user_scope() -> bool:
+    """Whether the running command was bound to the user scope by :func:`bind_remedy_scope`."""
+    return _render_user_scope()
+
+
 # ``apm install`` options that take a value: the word after one is not a package.
 _INSTALL_VALUE_OPTIONS = frozenset(
     {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as"}
