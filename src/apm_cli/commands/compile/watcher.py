@@ -250,7 +250,7 @@ class APMFileHandler:
             except Exception as e:
                 self._report_failure(changed_file, read, e)
                 return
-        self.reported_failure = None
+            self.reported_failure = None
 
     def _report_failure(
         self, changed_file: str, read: tuple[int, int, int] | None, error: Exception
