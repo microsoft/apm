@@ -91,6 +91,12 @@ compile writes nothing and exits `1` naming the package; remove or replace it
 in `apm.yml` and run `apm install`. Under `enforcement: warn` it warns and
 compiles. `APM_POLICY_DISABLE=1` skips the check.
 
+Compile also applies the org policy's `compilation.target` rules (`allow` and
+`enforce`) to the targets it compiles for, with the same check and violation
+line as `apm install`. Under `enforcement: block` a refused target makes
+compile write nothing and exit `1`, `--dry-run` included; under `warn` it
+prints one warning and compiles.
+
 Discovery and output are bounded to the active Git checkout. Nested Git
 repositories and linked worktrees below it are excluded, including when
 `includes: auto` is set. Run `apm compile` from a nested checkout to compile it.
