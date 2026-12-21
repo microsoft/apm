@@ -286,9 +286,11 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
             # This scope's rows only, before the duplicate check (#5658).
             raw = canonicalize_hook_sidecar(_normalize(sidecar.read_bytes()))
             (rows,) = own_scope((raw,), targets, sidecar_rel, deploy_root)
+            if not (recorded := _owned_rows(rows)):
+                continue  # this config holds no entry of APM's (a shared folder's, #7493)
             live = _normalize(config.read_bytes()) if config.is_file() else None
             present = project_apm_owned_hook_entries(live, rows, key) if live else b"{}"
-            recorded, live_rows = _owned_rows(rows), _owned_rows(present)
+            live_rows = _owned_rows(present)
             if recorded != live_rows:
                 edited.append((rel, _unmatched_markers(recorded, live_rows)))
         except (OSError, ValueError, TypeError):
