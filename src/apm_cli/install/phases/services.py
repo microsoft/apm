@@ -40,11 +40,31 @@ def run(ctx: InstallContext) -> None:
         ctx.tui.__exit__()
     try:
         reconcile(result)
-        # The #2796 verdict now counts the servers the stage configured (#7559).
-        ctx.service_deploying_owners = getattr(reconcile, "deploying_owners", None)
     except Exception as error:
         ctx.service_failure = error
         _restore_after_failed_write(ctx, error)
+        return
+    # The #2796 verdict now counts the servers the stage configured (#7559).
+    ctx.service_deploying_owners = getattr(reconcile, "deploying_owners", None)
+    if result_from_install_context(ctx).disposition is InstallDisposition.FAILED:
+        _refuse_without_deployment(ctx)
+
+
+class NothingDeployedError(RuntimeError):
+    """No selected target received a package once services were reconciled (#7559)."""
+
+
+def _refuse_without_deployment(ctx: InstallContext) -> None:
+    """Fail the install the services stage left without a deployment (#2796, #7559).
+
+    The lockfile is still staged and the deploys still journaled, so the
+    transaction restores every write (the lockfile, .gitignore, MCP entries) as
+    for a failed MCP or LSP write (#4594); native registration, the lockfile
+    flush, then never runs.
+    """
+    error = NothingDeployedError("no selected target received a package")
+    ctx.service_failure = error
+    _restore_after_failed_write(ctx, error)
 
 
 def _restore_after_failed_write(ctx: InstallContext, error: Exception) -> None:
