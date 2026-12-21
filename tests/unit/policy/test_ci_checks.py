@@ -1640,6 +1640,67 @@ class TestContentIntegrity:
         assert [drift.path for drift in drifted] == [".github/prompts/a\\b.md"], drifted
         assert unresolved == []
 
+    def test_hash_refuses_a_file_swapped_between_its_stat_and_its_read(self, tmp_path, monkeypatch):
+        # #7480: the bytes are read through a handle whose identity must be the one
+        # the claim was judged on; a file swapped in between (here a hard link to
+        # another locked file) is unresolved, never hashed in its place.
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        first = tmp_path / ".github/prompts/first.md"
+        second = tmp_path / ".github/prompts/second.md"
+        _make_deployed_file(tmp_path, ".github/prompts/first.md", "First\n")
+        _make_deployed_file(tmp_path, ".github/prompts/second.md", "Second\n")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .github/prompts/first.md
+                      - .github/prompts/second.md
+                    deployed_file_hashes:
+                      .github/prompts/first.md: '{compute_file_hash(first)}'
+                      .github/prompts/second.md: '{compute_file_hash(second)}'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        import io
+
+        swapped = []
+
+        def swap_first(path) -> None:
+            if (
+                not swapped
+                and isinstance(path, str | os.PathLike)
+                and os.fspath(path) == os.fspath(second)
+            ):
+                swapped.append(path)
+                second.unlink()
+                os.link(first, second)
+
+        real_os_open, real_io_open = os.open, io.open
+
+        def os_open(path, *args, **kwargs):
+            swap_first(path)
+            return real_os_open(path, *args, **kwargs)
+
+        def io_open(path, *args, **kwargs):
+            swap_first(path)
+            return real_io_open(path, *args, **kwargs)
+
+        # The swap lands at the read, after the claim was judged on its stat.
+        monkeypatch.setattr(os, "open", os_open)
+        monkeypatch.setattr(io, "open", io_open)
+        drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        monkeypatch.undo()
+        assert swapped, "the claim was never judged"
+        assert drifted == [], drifted
+        assert unresolved == [".github/prompts/second.md"]
+
     def test_hash_covers_self_entry_local_files(self, tmp_path):
         # Local content lives in lock.local_deployed_files / hashes; the
         # LockFile loader synthesizes a self-entry into lock.dependencies,
