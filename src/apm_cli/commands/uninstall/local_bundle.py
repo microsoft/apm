@@ -254,8 +254,9 @@ def select_local_bundles(
     return list(dict.fromkeys(slugs)), bundle_scope
 
 
-def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: bool) -> None:
-    """Refuse before any write when hook configs or the lockfile cannot be safely rewritten."""
+def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: bool) -> Any:
+    """Refuse before any write when hook configs or the lockfile cannot be safely rewritten;
+    return the lockfile it read (``None`` when there is none)."""
     from ...deps.lockfile import LockFile, get_lockfile_path, refuse_lockfile_before_mutation
     from ...install.local_bundle_hook_trust import bundle_hook_cleanup_blockers, local_bundle_paths
     from ...install.local_bundle_pending import pending_record_blocker
@@ -271,14 +272,16 @@ def _refuse_unsafe_cleanup(bundle_scope: _BundleScope, *, logger: Any, dry_run: 
         )
         sys.exit(1)
     lock_path = get_lockfile_path(bundle_scope.lock_dir)
-    _refuse_corrupt_bundle_hash(LockFile.read(lock_path), lock_path, logger)
+    lock = LockFile.read(lock_path)
+    _refuse_corrupt_bundle_hash(lock, lock_path, logger)
     if dry_run:
-        return
+        return lock
     refuse_lockfile_before_mutation(
-        LockFile.read(lock_path),
+        lock,
         lock_path,
         would_mutate=bool(local_bundle_paths(bundle_scope.lock_dir)),
     )
+    return lock
 
 
 def _refuse_corrupt_bundle_hash(lockfile: Any, lock_path: Path, logger: Any) -> None:
@@ -555,6 +558,51 @@ def _left_empty(placed: list[str], top: Path, slug: str) -> list[str]:
     return [str(folder) for folder in emptied]
 
 
+def _bundle_mcp_owners(lockfile: Any) -> dict[str, set[str]]:
+    """Each MCP server *lockfile* records for a local bundle, with its bundle owners."""
+    from ...integration.mcp_config_view import BUNDLE_MCP_OWNER_PREFIX
+
+    if lockfile is None:
+        return {}
+    found: dict[str, set[str]] = {}
+    for name, recorded in lockfile.mcp_config_provenance.items():
+        tokens = {recorded} if isinstance(recorded, str) else set(recorded)
+        owners = {
+            token[len(BUNDLE_MCP_OWNER_PREFIX) :]
+            for token in tokens
+            if token.startswith(BUNDLE_MCP_OWNER_PREFIX)
+        }
+        if owners:
+            found[name] = owners
+    return found
+
+
+def _owned_by_other_bundles(lock_dir: Path, slugs: list[str], deployed: Any) -> set[str]:
+    """The service owners the installed bundles other than *slugs* account for (#7391).
+
+    A recorded bundle owns its approval key's package id; one with no key, only its
+    installed name.
+    """
+    from ...install.local_bundle_pending import recorded_service_owners
+
+    recorded = recorded_service_owners(lock_dir)
+    others = {owner for slug, owner in recorded.items() if slug not in slugs}
+    return others | {slug for slug in deployed if slug not in slugs and slug not in recorded}
+
+
+def _stays(servers: list[str], unattributed: bool, kept: int) -> str | None:
+    """What stays installed, named where APM can tell which bundle owns it (#7391)."""
+    stays = [f"MCP server(s) {', '.join(servers)}"] if servers else []
+    # Without an approval key nothing links an installed name to its package id, so
+    # those servers are counted in, never named as one bundle's.
+    if unattributed:
+        stays.append("other MCP server(s)" if servers else "MCP server(s)")
+    stays += [f"{kept} other file(s)"] if kept else []
+    if not stays:
+        return None
+    return " and ".join([", ".join(stays[:-1]), stays[-1]] if len(stays) > 1 else stays)
+
+
 def uninstall_local_bundles(
     slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
 ) -> None:
@@ -564,7 +612,10 @@ def uninstall_local_bundles(
         installed_local_bundles,
         retire_bundle_hooks,
     )
-    from ...install.local_bundle_pending import mark_bundle_retiring, retiring_bundle_slugs
+    from ...install.local_bundle_pending import (
+        mark_bundle_retiring,
+        retiring_bundle_slugs,
+    )
 
     root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
     deployed = _owned(bundle_scope)
@@ -583,7 +634,7 @@ def uninstall_local_bundles(
                 f"{_by_name_remedy(scope).sentence()}"
             )
         sys.exit(1)
-    _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
+    lock = _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
     _refuse_unreachable_user_links(bundle_scope, [s for s in slugs if s in deployed], scope, logger)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
     from ...core.scope import is_user_scope
@@ -608,9 +659,20 @@ def uninstall_local_bundles(
         for slug in slugs:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
         return
+    # The MCP owner of each bundle is its recorded package id, which an alias differs
+    # from; a bundle with none recorded owns only its installed name, never a name
+    # another bundle owns (#7391).
+    others = _owned_by_other_bundles(lock_dir, slugs, deployed)
+    owners: set[str] = set()
+    keyless = False
     try:
         for slug in slugs:
-            mark_bundle_retiring(lock_dir, slug, "hooks")
+            if key := mark_bundle_retiring(lock_dir, slug, "hooks"):
+                owners.add(key.split("#", 1)[0])
+                continue
+            keyless = True
+            if slug not in others:
+                owners.add(slug)
     except (OSError, ValueError) as exc:
         logger.error(
             f"Local bundle hooks were not removed: {_PENDING_RECORD} could not be updated "
@@ -642,10 +704,14 @@ def uninstall_local_bundles(
     for slug in slugs:
         logger.success(f"Removed hooks from local bundle '{slug}'", symbol="check")
     _names, kept = installed_local_bundles(scope, bundle_scope.apm_package)
-    if kept:
-        # Out of uninstall's reach by design (#3700, R132a): context, not a kept item.
+    # Hook retirement leaves MCP provenance as it was: the lock read before it serves.
+    mcp = _bundle_mcp_owners(lock)
+    servers = sorted(name for name, by in mcp.items() if by & owners)
+    unattributed = keyless and any(not by & (owners | others) for by in mcp.values())
+    if stays := _stays(servers, unattributed, kept):
+        # Out of uninstall's reach by design (#3700, R132a, #7390): context, not a kept item.
         logger.info(
-            f"{kept} other file(s) from local bundles stay installed: 'apm uninstall' "
+            f"{stays} from local bundles stay installed: 'apm uninstall' "
             "removes a local bundle's hooks only. See "
             "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles"
         )

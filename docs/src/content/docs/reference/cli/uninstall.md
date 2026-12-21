@@ -315,10 +315,10 @@ If a marketplace ref cannot be resolved (neither the lockfile nor the registry h
 `apm uninstall <bundle>` removes a local bundle's hooks only: their entries,
 scripts and lockfile claims. The bundle's other files (instructions, skills,
 agents and the rest) stay installed and recorded under `local_deployed_files` in
-`apm.lock.yaml`; uninstall prints how many and exits 0. APM cannot remove them
-yet.
+`apm.lock.yaml`. APM cannot remove them yet.
 
-The MCP servers a bundle wired also stay. For Hermes (`~/.hermes/config.yaml`) and
+The MCP servers a bundle wired also stay. Uninstall says so in one line, naming
+those servers and how many other files stay, and exits 0. For Hermes (`~/.hermes/config.yaml`) and
 Windsurf (`~/.codeium/windsurf/mcp_config.json`) that entry sits in a user-wide
 file every workspace reads, and the install names that file. To remove the
 entry, delete the server under `mcp_servers` (Hermes) or `mcpServers` (Windsurf)
