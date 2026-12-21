@@ -57,7 +57,13 @@ def refuse_linked_native_state(deploy_root: Path, *, user_scope: bool) -> None:
     never reads through a link. A user's settings linked into dotfiles is written through.
     """
     root = plugins_root(deploy_root)
-    _checked(root, root / CATALOG_RELATIVE)
+    try:
+        _checked(root, root / CATALOG_RELATIVE)
+    except NativeLayoutError as exc:
+        # One remedy, as compile refuses a linked output folder (reference/cli/compile.md).
+        raise NativeLayoutError(
+            f"{exc}. Replace the symlink with a regular directory and rerun the command."
+        ) from exc
     if user_scope:
         return
     from .scopes import CLAUDE, settings_path
@@ -66,7 +72,8 @@ def refuse_linked_native_state(deploy_root: Path, *, user_scope: bool) -> None:
     settings = settings_path(CLAUDE, user_scope=False, project_root=project)
     if has_symlink_component(project, settings):
         raise NativeLayoutError(
-            f"Refusing to change native plugin state through a symlink: {settings}"
+            f"Refusing to change native plugin state through a symlink: {settings}. "
+            "Replace the symlink with a regular file or directory and rerun the command."
         )
 
 

@@ -244,14 +244,18 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     # No local dependency, no Claude: nothing to probe, no target resolution either.
     if not declared:
         return
-    reached = _reaches_claude(scope, apm_package, cli_target)
-    if not reached:
-        return
-    bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]
     global_ = is_user_scope(scope)
-    if bundles:
+    names, reached = _run_target_names(scope, apm_package, cli_target)
+    bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]
+    # A Claude plugin folder loads natively too (dependency route): the same preflight
+    # before any write, wherever a harness that loads it natively is deployed.
+    folders = _native_plugin_folders(declared)
+    if (bundles and reached) or (folders and _loads_native(names, global_)):
         # The named route's preflights, in the preview too: the dry run refuses alike.
         _refuse_linked_native_state(scope)
+    if not reached:
+        return
+    if bundles:
         _refuse_unusable_harness_homes(reached, global_)
     for path in bundles:
         info = _declared_bundle(path)
@@ -280,11 +284,37 @@ def _refuse_linked_native_state(scope: Any) -> None:
         raise click.ClickException(f"Native plugin declaration failed: {exc}") from exc
 
 
-def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> frozenset[str]:
+def _native_plugin_folders(declared: list[Path]) -> list[Path]:
+    """Declared local dependencies that are a Claude plugin folder (its
+    ``.claude-plugin/plugin.json``, the admission's own probe): one stat each."""
+    from ..claude_plugins.admission import claude_manifest_path
+
+    return [path for path in declared if claude_manifest_path(path, sealed_root=False)]
+
+
+def _loads_native(names: frozenset[str], user_scope: bool) -> bool:
+    """Whether a deployed target loads a Claude plugin natively at this scope."""
+    from ..native_plugins.scopes import plugin_harnesses
+
+    return bool(plugin_harnesses(agent_plugin=False, user_scope=user_scope) & names)
+
+
+def _run_target_names(
+    scope: Any, apm_package: Any, cli_target: Any
+) -> tuple[frozenset[str], frozenset[str]]:
+    """``(deploy target names, the Claude reach)``: the reach is :func:`_reaches_claude`'s."""
+    deployed: set[str] = set()
+    reached = _reaches_claude(scope, apm_package, cli_target, deployed)
+    return frozenset(deployed), reached
+
+
+def _reaches_claude(
+    scope: Any, apm_package: Any, cli_target: Any, deployed: set | None = None
+) -> frozenset[str]:
     """The run's deploy target names (with Claude) when it deploys to Claude or its MCP
     services write Claude's servers, else empty: the deploy targets, and the MCP write set
     its one owner resolves (team_service_decision, which may fall back to the team set for a
-    personal --target)."""
+    personal --target). *deployed* receives the deploy target names either way."""
     from types import SimpleNamespace
 
     from ..core.scope import get_deploy_root, is_user_scope
@@ -311,6 +341,8 @@ def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> frozenset[
     except Exception:
         return frozenset()  # the pipeline names an unreadable manifest
     names = {getattr(target, "name", None) for target in deploys}
+    if deployed is not None:
+        deployed.update(names - {None})
     if CLAUDE in names or CLAUDE in _decision_names(writes):
         return frozenset({*names, CLAUDE} - {None})
     return frozenset()
