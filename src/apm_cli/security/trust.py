@@ -626,6 +626,23 @@ def approve_command(argument: str, *, user_scope: bool = False, user_store: bool
     return f"apm approve {flags}{_shell_argument(argument)}"
 
 
+def approve_keys_command(keys: Iterable[str], *, user_scope: bool | None = None) -> str | None:
+    """The one concrete ``apm approve`` naming *keys*, or ``None`` with none (#7371, #7541).
+
+    Every printed approve remedy whose package keys are known renders through here:
+    shell-quoted keys, ``-g`` at user scope (*user_scope*, else the running command's
+    bound scope), never a ``<package>`` template. Callers leave out a key approving
+    cannot pin (a deny it cannot lift), so the command runs verbatim.
+    """
+    from apm_cli.core.remediation import scoped_command
+
+    unique = list(dict.fromkeys(keys))
+    if not unique:
+        return None
+    command = approve_command(unique[0]) + "".join(f" {_shell_argument(k)}" for k in unique[1:])
+    return scoped_command(command, user_scope=user_scope)
+
+
 def warn_one_off_trust(one_off: tuple[tuple[str, str], ...], logger: Any) -> None:
     """Say that --trust-transitive-mcp consent lasts for this run only."""
     if not one_off:
@@ -1533,9 +1550,17 @@ _CONTENT_BLIND_WARNED = False
 
 
 def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) -> None:
-    """Warn once per run about approvals that are not pinned to content."""
+    """Warn once per run about approvals that are not pinned to content.
+
+    Only a grant that deploys is named (a deny wins over it: nothing deploys
+    unreviewed), and its pin step is the concrete command (#7541).
+    """
     global _CONTENT_BLIND_WARNED
-    grants = content_blind_grants(ctx)
+    grants = [
+        (package, exec_type)
+        for package, exec_type in content_blind_grants(ctx)
+        if ctx is not None and resolve_exec_decision(ctx, package, exec_type).allowed
+    ]
     if _CONTENT_BLIND_WARNED or not grants or logger is None:
         return
     _CONTENT_BLIND_WARNED = True
@@ -1545,7 +1570,8 @@ def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) ->
     logger.warning(
         f"{len(grants)} executable {noun} not pinned to content: {shown}{more}. "
         "Upstream changes deploy without review.\n"
-        "    Review: apm approve --list  |  Pin: apm approve <package>",
+        "    Review: apm approve --list  |  Pin: "
+        f"{approve_keys_command(p for p, _t in grants)}",
         symbol="warning",
     )
 

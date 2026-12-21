@@ -540,9 +540,25 @@ def _check_required_executable_untrusted(
             message="All required executables are trusted",
         )
     messages: list[str] = []
+    # The concrete command for the keys an approval can pin; an org deny wins (#7541).
+    from ..security.executables import _deny_glob_match, canonical_exec_identity
+    from ..security.trust import approve_keys_command
+
+    org_deny = frozenset(exec_policy.deny or ())
+    liftable = [
+        pkg
+        for pkg in untrusted
+        if not _deny_glob_match(pkg, org_deny)
+        and not _deny_glob_match(canonical_exec_identity(pkg), org_deny)
+    ]
     if untrusted:
         recommend = set(exec_policy.recommend or ())
-        remedy = "Trust them to deploy: `apm approve <package>` per package."
+        command = approve_keys_command(liftable)
+        remedy = (
+            f"Trust them to deploy: `{command}`."
+            if command
+            else "Org policy denies their executables; approving cannot lift it."
+        )
         if any(pkg in recommend for pkg in untrusted):
             remedy += (
                 " Org-recommended packages can be bulk-trusted with `apm approve --recommended`."
@@ -556,7 +572,10 @@ def _check_required_executable_untrusted(
     subjects = [
         PolicySubject(
             pkg,
-            f"required executable present but untrusted -- trust it with `apm approve {pkg}`",
+            f"required executable present but untrusted -- trust it with "
+            f"`{approve_keys_command([pkg])}`"
+            if pkg in liftable
+            else "required executable present but untrusted -- org policy denies it",
             remedy=None,
         )
         for pkg in untrusted

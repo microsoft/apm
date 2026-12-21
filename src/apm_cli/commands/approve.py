@@ -650,16 +650,10 @@ def _approve_line(
     Keys shell-quoted, ``-g`` at user scope; a package org policy denies is left out,
     since approving cannot lift it, so the command runs verbatim (#7371).
     """
-    from ..security.trust import _shell_argument, approve_command
+    from ..security.trust import approve_keys_command
 
     keys = [_identity(d) for d in _approvable(manifest, declarations, logger=logger)[0]]
-    keys = list(dict.fromkeys(keys))
-    if not keys:
-        return None
-    user_scope = _install_command(manifest).endswith("-g")
-    return approve_command(keys[0], user_scope=user_scope) + "".join(
-        f" {_shell_argument(key)}" for key in keys[1:]
-    )
+    return approve_keys_command(keys, user_scope=_install_command(manifest).endswith("-g"))
 
 
 def _find_declaration(
