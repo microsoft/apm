@@ -1,6 +1,6 @@
 {
   "issue": 7426,
-  "pr": 7445,
+  "pr": 7453,
   "fixed_in": "Unreleased",
   "summary": "Under a block-mode org policy, apm install --dry-run named the blocked server and then summarized 'would install 1 APM dependency and configure 1 MCP server', while the real install is refused and writes nothing. The dry-run summary now reads the refusal its policy preview recorded and says the install would be refused; a local bundle dry run lists no files then.",
   "failure_modes": [
