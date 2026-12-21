@@ -113,3 +113,105 @@ def test_a_copilot_bundle_beside_the_users_claude_settings_is_not_a_claude_edit(
     world.apm("install", "-g", "--target", "copilot", str(_bundle(world, tmp_path)))
 
     _frozen_twice_writes_nothing(world, home)
+
+
+def _hooked_dependency(tmp_path: Path, home: Path, targets: str) -> None:
+    """A local-path dependency with one Claude-mergeable PreToolUse hook in ~/.apm/apm.yml."""
+    pkg = tmp_path / "hooked-pkg"
+    write(pkg / "apm.yml", "name: hooked-pkg\nversion: 1.0.0\n")
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo guard"}]}
+    write(pkg / ".apm/hooks/guard.json", json.dumps({"hooks": {"PreToolUse": [hook]}}))
+    write(
+        home / ".apm/apm.yml",
+        f"name: user\nversion: 1.0.0\ntargets: [{targets}]\ndependencies:\n  apm:\n    - {pkg}\n",
+    )
+
+
+def test_an_edited_claude_entry_on_a_shared_folder_still_refuses_and_its_tip_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control (Claude): world L plus a dependency whose hook merges into the
+    shared settings.json. Editing that entry is still refused by frozen, naming it; the
+    printed tip, run verbatim (remove the edited entry, then `apm install -g`), restores
+    it and frozen is clean again; the Copilot bundle's hooks stay throughout."""
+    world, home, shared = _shared_world(tmp_path, apm_binary_path, "claude, copilot", True)
+    _hooked_dependency(tmp_path, home, "claude, copilot")
+    world.apm("install", "-g")
+    world.apm("install", "-g", "--target", "copilot", str(_bundle(world, tmp_path)))
+    copilot_hooks = (shared / f"hooks/{_NAME}-hooks.json").read_bytes()
+    settings = shared / "settings.json"
+    settings.write_text(settings.read_text(encoding="utf-8").replace("echo guard", "echo edited"))
+
+    refused = world.apm("install", "-g", "--frozen", expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert "an APM-managed hook entry was edited or removed" in said, said
+    assert "Remove or restore the entry _local/hooked-pkg in that file yourself" in said, said
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"] = [
+        e for e in data["hooks"]["PreToolUse"] if "echo edited" not in json.dumps(e)
+    ]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    assert "'apm install -g'" in said, said
+    world.apm("install", "-g")
+    assert "echo guard" in settings.read_text(encoding="utf-8")
+    _frozen_twice_writes_nothing(world, home)
+    assert (shared / f"hooks/{_NAME}-hooks.json").read_bytes() == copilot_hooks
+
+
+def test_an_edited_copilot_hook_file_on_a_shared_folder_still_refuses_and_its_tip_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control (Copilot): world T with its hook file edited. Frozen still refuses,
+    naming the file; the printed tip, run verbatim (move the edited file aside, then
+    `apm install -g`), restores the locked content and frozen is clean again."""
+    world, home, shared = _shared_world(tmp_path, apm_binary_path, "copilot", False)
+    world.apm("install", "-g", str(_bundle(world, tmp_path)))
+    hook_file = shared / f"hooks/{_NAME}-hooks.json"
+    locked = hook_file.read_bytes()
+    hook_file.write_bytes(locked.replace(b"start.sh", b"start.sh # edited"))
+
+    refused = world.apm("install", "-g", "--frozen", expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert f"agent-shared/hooks/{_NAME}-hooks.json: expected sha256:" in said, said
+    assert "Move the edited files aside, then run 'apm install -g'" in said, said
+    hook_file.rename(tmp_path / "edited-aside.json")
+    world.apm("install", "-g")
+    assert hook_file.read_bytes() == locked
+    _frozen_twice_writes_nothing(world, home)
+
+
+@pytest.mark.parametrize(
+    ("targets", "shared_root", "user_settings", "target_flag", "event"),
+    [
+        ("copilot", False, False, None, "SessionStart"),
+        ("claude, copilot", True, False, "copilot", "SessionStart"),
+        ("claude, copilot", True, True, None, "SessionStart"),
+        ("copilot", True, False, None, "PreToolUse"),
+        ("claude, copilot", True, True, None, "PreToolUse"),
+    ],
+    ids=["separate-folders", "no-user-settings", "no-target-flag", "pre-tool-use", "both-targets"],
+)
+def test_single_factor_controls_stay_clean_under_frozen(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    targets: str,
+    shared_root: bool,
+    user_settings: bool,
+    target_flag: str | None,
+    event: str,
+) -> None:
+    """Cloud D's single-factor controls (each removes one factor of #7493's worlds): the
+    install converges and frozen, run twice, writes nothing and refuses nothing, as on
+    main."""
+    world, home, shared = _shared_world(tmp_path, apm_binary_path, targets, user_settings)
+    if not shared_root:
+        world.env["CLAUDE_CONFIG_DIR"] = str(home / ".claude-own")
+    flag = ["--target", target_flag] if target_flag else []
+    world.apm("install", "-g", *flag, str(_bundle(world, tmp_path, event)))
+    assert any(
+        p.name.endswith("-hooks.json") or p.name == "settings.json" for p in shared.rglob("*")
+    )
+
+    _frozen_twice_writes_nothing(world, home)
