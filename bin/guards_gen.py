@@ -12,7 +12,9 @@ lines = ["#!/bin/bash", f"export BASE_SHA={base}"]
 for i, step in enumerate(steps, 1):
     path = os.path.join(logdir, f"step{i:02d}.sh")
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write("set -e\n" + step["run"] + "\n")
+        # --depth=1 into a shared full clone marks the base as a shallow boundary and cuts
+        # its history for every later merge-base; fetch the base without it (same tree).
+        fh.write("set -e\n" + step["run"].replace("--depth=1 ", "") + "\n")
     name = str(step.get("name", "")).replace('"', "'")
     log = os.path.join(logdir, f"step{i:02d}.log")
     lines.append(f'( bash {path} > {log} 2>&1 ); echo "{i:02d} rc=$? {name}"')
