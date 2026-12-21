@@ -21,6 +21,8 @@ from apm_cli.core.remediation import (
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ...core.target_detection import CompileTargetType
     from ...integration.targets import TargetProfile
 
@@ -689,11 +691,25 @@ def _pre_compile_then_validate(
     _enforce_dependency_policy(logger, [source_root or Path.cwd(), Path.cwd()])
 
 
+def _pre_compile_would_run(logger: CommandLogger, verbose: bool, source_root: Path) -> bool:
+    """Whether the real compile would run a pre-compile script here: one the trust
+    owner admits (trusted, not policy-suppressed); a dry run fires none (#7428)."""
+    from ...core.lifecycle_scripts import build_runner_from_context
+
+    if not manifest_file(source_root).exists():
+        return False
+    runner = build_runner_from_context(
+        logger=logger, verbose=verbose, project_root=str(source_root), events=("pre-compile",)
+    )
+    return bool(runner.scripts_for_event("pre-compile"))
+
+
 def _validate_project(
     logger: CommandLogger,
     source_root: Path,
     *,
     allow_empty: bool = False,
+    previewed_scripts: Callable[[], bool] | None = None,
 ) -> None:
     """Check APM project exists and has content.
 
@@ -701,6 +717,9 @@ def _validate_project(
     exits as the real compile would.  ``allow_empty`` lets
     ``compile --clean`` reach the compiler's APM-owned orphan cleanup;
     callers must keep validation and watch modes on the content-required path.
+    *previewed_scripts* (a dry run of a compile that would fire pre-compile) says
+    whether a trusted script would run first: then the content may come from it,
+    so the preview prints that once and does not fail where the compile succeeds.
     """
     from ...compilation.constitution import find_constitution
     from ...core.scope import InstallScope, get_modules_dir
@@ -726,6 +745,12 @@ def _validate_project(
     # If no primitive sources exist, check deeper to provide better feedback
     if not apm_modules_exists and not local_apm_has_content and not constitution_exists:
         if allow_empty:
+            return
+        if previewed_scripts is not None and previewed_scripts():
+            logger.info(
+                "No APM content yet: a trusted pre-compile script may generate it when "
+                "compile runs (a dry run runs no scripts)."
+            )
             return
 
         # Check if .apm directories exist but are empty
@@ -1861,6 +1886,12 @@ def compile(  # noqa: PLR0913 -- Click handler
                 logger,
                 source_root,
                 allow_empty=clean and not validate and not watch,
+                # The compile this previews fires pre-compile first (#7428).
+                previewed_scripts=(
+                    (lambda: _pre_compile_would_run(logger, verbose, source_root))
+                    if dry_run and not validate and not watch and not root
+                    else None
+                ),
             )
 
         if validate:

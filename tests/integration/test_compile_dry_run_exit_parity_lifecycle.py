@@ -88,3 +88,48 @@ def test_dry_run_and_compile_agree_when_there_is_content(
     assert real.returncode == dry.returncode, real.stdout + real.stderr
     assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
     assert set(tree_digest(project)) - set(before) == {"AGENTS.md"}, real.stdout
+
+
+_GENERATE = (
+    "#!/bin/sh\nmkdir -p .apm/instructions\n"
+    "printf -- '---\\ndescription: gen\\napplyTo: \"**\"\\n---\\nGenerated rule.\\n' "
+    "> .apm/instructions/gen.instructions.md\n"
+)
+_FROM_SCRIPT = "a trusted pre-compile script may generate it"
+
+
+@pytest.mark.parametrize("trusted", [True, False], ids=["trusted", "untrusted"])
+def test_dry_run_with_a_pre_compile_script_exits_like_compile(
+    tmp_path: Path, apm_binary_path: Path, trusted: bool
+) -> None:
+    """A project whose content a pre-compile script generates: with the script trusted,
+    compile runs it and exits 0, so the dry run (which runs no script) exits 0 and says
+    once that the content may come from it; untrusted, compile skips the script and
+    exits 1 with no content, and so does the dry run (QL, #7428). Neither writes."""
+    scenario, project = _world(tmp_path, apm_binary_path, content=False)
+    write(project / "gen.sh", _GENERATE)
+    write(
+        project / "apm.yml",
+        "name: proj\nversion: 1.0.0\ntargets: [codex]\n"
+        "lifecycle:\n  pre-compile:\n    - type: command\n      run: sh gen.sh\n",
+    )
+    if trusted:
+        scenario.run("lifecycle", "trust", cwd=project)
+    before = tree_digest(project)
+
+    dry = scenario.run("compile", "--dry-run", cwd=project, expect=None)
+
+    said = dry.stdout + dry.stderr
+    assert said.isascii(), said
+    assert tree_digest(project) == before, said
+    assert dry.returncode == (0 if trusted else 1), said
+    assert said.count(_FROM_SCRIPT) == (1 if trusted else 0), said
+    assert said.count(_NO_CONTENT) == (0 if trusted else 1), said
+
+    real = scenario.run("compile", cwd=project, expect=None)
+
+    assert real.returncode == dry.returncode, real.stdout + real.stderr
+    agents = project / "AGENTS.md"
+    assert agents.exists() == trusted, real.stdout + real.stderr
+    if trusted:
+        assert "Generated rule." in agents.read_text(encoding="utf-8")
