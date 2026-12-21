@@ -602,7 +602,18 @@ def _refuse_root_link(root: tuple, slug: str, rows: dict, hashes: dict, logger: 
     named; another installed bundle's files are never on the list."""
     link, package, variables, configs = root
     top = Path(os.path.realpath(link))
-    placed, merged, changed, recorded = _root_link_items(top, rows, hashes, slug, home, configs)
+    placed, merged, changed, recorded, unproven = _root_link_items(
+        top, rows, hashes, slug, home, configs
+    )
+    if unproven:
+        # Fail closed (#7372): an entry no record proves is never named for removal, and
+        # neither is any record it may belong to, so no kept hook loses its record.
+        records = f", and the records in {recorded} stay with it" if recorded else ""
+        logger.warning(
+            f"APM cannot prove which local bundle owns {', '.join(unproven)}: it is kept and "
+            f"no handler in it is named for local bundle '{slug}'{records}."
+        )
+        recorded = None
     steps = f": {', '.join(placed)}. Delete those files" if placed else ""
     if folders := _left_empty(placed, top, None):
         steps += f", then the folders they leave empty: {', '.join(folders)}"
@@ -676,13 +687,15 @@ def _configured_root_into_package(targets: Any, slug: str, rows: Any) -> tuple |
         ]
         configs = _merged_configs(sharing)
         written = any(top in Path(os.path.realpath(row)).parents for row in rows)
+        # The variable lines: only a harness whose root a variable relocates (#7372).
+        relocated = [name for name in sharing if _relocated(name)]
         # Any entry of its own, a prompt or agent hook too, or a legacy inline marker (#7372).
         if (
             written
             or _sidecar_entries(top / "apm-hooks.json", slug)[0]
             or any(_marked_for(top / name, slug) for name in configs)
         ):
-            variables = [USER_ROOT_VARIABLES[name].env_var for name in sharing]
+            variables = [USER_ROOT_VARIABLES[name].env_var for name in relocated]
             return configured, found, list(dict.fromkeys(variables)), configs
     return None
 
@@ -724,19 +737,29 @@ def _marked_for(config: Path, slug: str) -> bool:
     )
 
 
-def _same_configured_root(target: str, link: Path, identities: dict) -> bool:
-    """Whether *target*'s configured root is the directory *link* reaches, by directory
-    identity (device and inode), so two links spelling one root share it (#7372);
-    *identities* caches one stat per root."""
+def _relocated(target: str) -> bool:
+    """Whether a variable relocates *target*'s user root (else its default applies)."""
     from ...integration.user_root_paths import configured_user_root
+    from ...utils.path_security import PathTraversalError
+
+    try:
+        return configured_user_root(target) is not None
+    except PathTraversalError:
+        return False
+
+
+def _same_configured_root(target: str, link: Path, identities: dict) -> bool:
+    """Whether *target*'s effective user root (its configured root, else its default) is
+    the directory *link* reaches, by directory identity (device and inode), so two
+    spellings of one root share it, a default root too (#7372); *identities* caches one
+    stat per root."""
+    from ...integration.user_root_paths import resolve_user_root
     from ...utils.path_security import PathTraversalError
     from .._helpers import _directory_identity
 
     try:
-        other = configured_user_root(target)
+        other = resolve_user_root(target)
     except PathTraversalError:
-        return False
-    if other is None:
         return False
     if other == link:
         return True
@@ -749,7 +772,7 @@ def _same_configured_root(target: str, link: Path, identities: dict) -> bool:
 
 def _root_link_items(
     root: Path, rows: dict, hashes: dict, slug: str, home: Path, configs: list[str]
-) -> tuple[list[str], list[tuple[str, list[str]]], list[str], str | None]:
+) -> tuple[list[str], list[tuple[str, list[str]]], list[str], str | None, list[str]]:
     """What *slug* wrote in a relocated root that is a package (#7355): ``(files to delete,
     [(package file, its hook handlers in it)], files changed since install, the shared
     apm-hooks.json holding its entries)``.
@@ -778,12 +801,27 @@ def _root_link_items(
     created, changed = list(dict.fromkeys(created)), list(dict.fromkeys(changed))
     sidecar = root / "apm-hooks.json"
     has_ours, only_ours = _sidecar_entries(sidecar, slug)
-    merged = [
-        (str(root / name), handlers)
-        for name in configs
-        if (handlers := _apm_hook_handlers(root / name, sidecar, slug)[1])
-    ]
-    return created, merged, changed, str(sidecar) if has_ours or only_ours else None
+    merged, unproven, runs = [], [], []
+    # An entry no record attributes that runs one of these files may be the bundle's (the
+    # canonical owner's S4 candidate): it is unproven too, so it and its files stay.
+    tails = [Path(path).relative_to(root).as_posix() for path in created]
+    for name in configs:
+        doubtful: list[str] = []
+        found = _apm_hook_handlers(root / name, sidecar, slug, doubtful, (runs, tails))
+        if handlers := found[1]:
+            merged.append((str(root / name), handlers))
+        unproven += [f"{root / name} {place}" for place in doubtful]
+    # A file a kept, unproven entry runs stays with it (#7372): no live hook loses its script.
+    ran = [path for path in created if _runs(runs, Path(path), root)]  # kept with its runner
+    created = [path for path in created if path not in ran]
+    sidecar_step = str(sidecar) if has_ours or only_ours else None
+    return created, merged, changed, sidecar_step, unproven + ran
+
+
+def _runs(commands: list[str], path: Path, root: Path) -> bool:
+    """Whether any of *commands* names *path*, spelled from *root* (through any link)."""
+    tail = path.relative_to(root).as_posix()
+    return any(tail in command for command in commands)
 
 
 def _sidecar_entries(sidecar: Path, slug: str) -> tuple[bool, bool]:
@@ -807,8 +845,19 @@ def _sidecar_entries(sidecar: Path, slug: str) -> tuple[bool, bool]:
     return bool(ours), bool(ours) and len(ours) == len(entries)
 
 
-def _apm_hook_handlers(config: Path, sidecar: Path, slug: str) -> tuple[bool, list[str]]:
-    """``(every handler in *config* is APM's and it holds nothing else, APM's handlers)``.
+def _apm_hook_handlers(
+    config: Path,
+    sidecar: Path,
+    slug: str,
+    unproven: list[str] | None = None,
+    scripts: tuple[list[str], list[str]] | None = None,
+) -> tuple[bool, list[str]]:
+    """``(every handler in *config* is APM's and it holds nothing else, APM's handlers)``;
+    *unproven* receives each entry that may be *slug*'s but whose owner no record proves
+    uniquely (#7372): it is kept and none of its handlers is named. With *scripts*
+    ``(runs, tails)``, an entry no owner holds that runs a file of *tails* (*slug*'s
+    placed files, root-relative) is unproven too, and *runs* receives the commands every
+    unproven entry runs, so the files they name stay.
 
     Every disk entry is attributed with the whole ``apm-hooks.json``, every owner's
     records, before *slug*'s are picked (#7372): an entry equal to a recorded one goes to
@@ -820,6 +869,7 @@ def _apm_hook_handlers(config: Path, sidecar: Path, slug: str) -> tuple[bool, li
     """
     from ...hook_contract import display_hook_command
 
+    unproven = [] if unproven is None else unproven
     data = _read_hook(config)
     if not data:
         return False, []
@@ -831,6 +881,13 @@ def _apm_hook_handlers(config: Path, sidecar: Path, slug: str) -> tuple[bool, li
     for event, entries in hooks.items():
         for i, entry in enumerate(entries if isinstance(entries, list) else (), 1):
             owner, places = owners.get((event, i), (None, set()))
+            ran = list(_commands(entry)) if scripts is not None else []
+            if (isinstance(owner, frozenset) and slug in owner) or (
+                owner is None and any(tail in run for tail in scripts[1] for run in ran)
+            ):
+                unproven.append(f"{event} entry {i}")
+                if scripts is not None:
+                    scripts[0].extend(ran)
             nested = isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
             for j, handler in enumerate(entry["hooks"] if nested else [entry], 1):
                 if owner != slug or j not in places:
@@ -844,10 +901,13 @@ def _apm_hook_handlers(config: Path, sidecar: Path, slug: str) -> tuple[bool, li
     return bool(ours) and not theirs, ours
 
 
-def _entry_owners(hooks: dict, recorded: dict) -> dict[tuple[str, int], tuple[str, set[int]]]:
+def _entry_owners(
+    hooks: dict, recorded: dict
+) -> dict[tuple[str, int], tuple[str | frozenset[str], set[int]]]:
     """``{(event, 1-based entry): (owner slug, its 1-based handler places)}`` for every disk
     entry an owner provably holds: inline markers, then exact records through the canonical
-    owner, then a left-over record's handlers inside a mixed entry."""
+    owner, then a left-over record's handlers inside a mixed entry. An entry that may be
+    several bundles' (or one's, unproven) maps to the frozenset of them and no place."""
     import copy
 
     from ...integration.hook_event_validation import reinject_apm_source_from_sidecar
@@ -887,12 +947,38 @@ def _entry_owners(hooks: dict, recorded: dict) -> dict[tuple[str, int], tuple[st
             )
             if hit is not None:
                 left.remove(hit)
+        # Across the whole event (#7372): an entry is a record's only when that record is
+        # the one fitting it and fits no other entry. Anything else proves no owner, so no
+        # handler of it is named (fail closed: under-naming keeps the user's bytes).
+        fits = {
+            i: [(n, places) for n, record in enumerate(left) if (places := _fits(entry, record))]
+            for i, entry in loose
+        }
         for i, entry in loose:
-            claim = _mixed_claim(entry, left)
-            if claim is not None:
-                record, places = claim
-                left.remove(record)
-                found[(event, i)] = (slug_of(record.get("_apm_source")), places)
+            candidates = fits[i]
+            if not candidates:
+                # Holding a record's handlers only once matchers are spelled alike (a shared
+                # root keeps one harness's shape, #7372): unproven, so kept and never named.
+                maybe = frozenset(
+                    slug_of(record.get("_apm_source"))
+                    for record in left
+                    if _respelled(entry, record)
+                )
+                if maybe:
+                    found[(event, i)] = (maybe, set())
+                continue
+            n, places = candidates[0]
+            unique = (
+                len(candidates) == 1
+                and sum(any(m == n for m, _p in other) for other in fits.values()) == 1
+            )
+            if unique:
+                found[(event, i)] = (slug_of(left[n].get("_apm_source")), places)
+            else:  # the bundles that may own it: none is named, the entry is kept
+                found[(event, i)] = (
+                    frozenset(slug_of(left[m].get("_apm_source")) for m, _p in candidates),
+                    set(),
+                )
     return found
 
 
@@ -915,31 +1001,53 @@ def _left_records(records: Any, slug_of: Any, plain: Any) -> list[dict]:
     return left
 
 
-def _mixed_claim(entry: Any, records: list[dict]) -> tuple[dict, set[int]] | None:
-    """The first record (sidecar order) whose handlers *entry* holds beside others, with
-    their 1-based places in *entry*; ``None`` when no record fits."""
+def _respelled(entry: Any, record: dict) -> bool:
+    """Whether *entry* holds *record*'s handlers (all of them, maybe beside others) once
+    matchers are spelled alike (absent, empty and ``*`` match every tool): it may be the
+    record's, but nothing proves it (#7372)."""
+    from ...integration.hook_shared_scope import _matcher_key
+
     if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
-        return None
+        return False
+    wanted = record.get("hooks")
+    if not isinstance(wanted, list):
+        return False
+
+    def shape(node: dict) -> dict:
+        kept = {k: v for k, v in node.items() if k not in ("hooks", "_apm_source")}
+        return {**kept, "matcher": _matcher_key(kept.get("matcher"))}
+
+    if shape(entry) != shape(record):
+        return False
+    free = list(entry["hooks"])
+    for handler in wanted:
+        if handler not in free:
+            return False
+        free.remove(handler)
+    return True
+
+
+def _fits(entry: Any, record: dict) -> set[int]:
+    """The 1-based places of *record*'s handlers inside *entry* when it holds them beside
+    others (a user's), else an empty set; an entry equal to a record is the canonical
+    owner's to prove, never this fallback's."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return set()
     handlers = entry["hooks"]
+    wanted = record.get("hooks")
     shape = {k: v for k, v in entry.items() if k not in ("hooks", "_apm_source")}
-    for record in records:
-        wanted = record.get("hooks")
-        if not isinstance(wanted, list):
-            continue
-        if {k: v for k, v in record.items() if k not in ("hooks", "_apm_source")} != shape:
-            continue
-        if len(wanted) >= len(handlers):
-            continue  # an entry equal to a record is the canonical owner's to prove, or no one's
-        places, free = set(), list(enumerate(handlers, 1))
-        for handler in wanted:
-            hit = next((j for j, h in free if h == handler), None)
-            if hit is None:
-                break
-            places.add(hit)
-            free = [(j, h) for j, h in free if j != hit]
-        else:
-            return record, places
-    return None
+    if not isinstance(wanted, list) or len(wanted) >= len(handlers):
+        return set()
+    if {k: v for k, v in record.items() if k not in ("hooks", "_apm_source")} != shape:
+        return set()
+    places, free = set(), list(enumerate(handlers, 1))
+    for handler in wanted:
+        hit = next((j for j, h in free if h == handler), None)
+        if hit is None:
+            return set()
+        places.add(hit)
+        free = [(j, h) for j, h in free if j != hit]
+    return places
 
 
 def _commands(node: Any):
