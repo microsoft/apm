@@ -58,7 +58,7 @@ class _Proxy(http.server.BaseHTTPRequestHandler):
             if n: f.read(n)
             parts = line.split(" ")
             with self.lock:
-                _Proxy.rec_t.append(time.time()) or self.rec.append(f"REQ {parts[0] if parts else '?'} https://{host}{parts[1] if len(parts) > 1 else ''}")
+                _Proxy.rec_t.append(time.time()) or self.rec.append(f"REQ {parts[0] if parts else '?'} https://{host}{parts[1] if len(parts) > 1 else ''}" + (f" [auth={hdrs['authorization'].split()[0]}]" if hdrs.get("authorization") else ""))
             tls.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         except Exception as e:
             with self.lock:
