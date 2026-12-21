@@ -17,6 +17,7 @@ import json
 import os
 import re
 import select
+import shlex
 import subprocess
 import sys
 import time
@@ -218,8 +219,18 @@ def test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest(
     assert listed.count("local bundle 'hookpkg': hooks denied by org policy") == 1, listed
     commands = re.findall(r"apm approve '([^']+)'", pending.stdout)
     assert commands == [other_key], pending.stdout
+    assert not re.search(r"<\w+>", pending.stdout), pending.stdout  # no template to fill in
     for command in commands:  # every printed command, run verbatim, succeeds
         assert world.apm(consumer, "approve", command).returncode == 0
+    # The package section names its concrete command too: run verbatim it pins, and a
+    # rerun changes no byte.
+    package = re.search(r"run '(apm approve [^']*gitpkg[^']*)' to pin", listed)
+    assert package, listed
+    argv = shlex.split(package.group(1))
+    assert world.apm(consumer, *argv[1:]).returncode == 0
+    pinned = (consumer / "apm.yml").read_bytes()
+    assert world.apm(consumer, *argv[1:]).returncode == 0
+    assert (consumer / "apm.yml").read_bytes() == pinned  # I2
 
     approved = world.apm(consumer, "approve", "--all", expect=None)
 

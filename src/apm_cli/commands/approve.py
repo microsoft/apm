@@ -731,7 +731,18 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
             abbreviated += _echo_pins(decl, pins, states)
         _rich_echo("")
         _echo_abbreviation_footer(abbreviated)
-        _rich_info(EXECUTABLES_UNAPPROVED.sentence(), symbol="info")
+        # The keys are known: name the command that pins them, never an <package> template
+        # (#7371). A package org policy denies is left out: approving cannot lift it.
+        from ..security.trust import _shell_argument, approve_command
+
+        denied = _policy_denials(manifest, pending, logger=logger)
+        keys = [_identity(d) for d in pending if _identity(d) not in denied]
+        if keys:
+            user_scope = _install_command(manifest).endswith("-g")
+            command = approve_command(keys[0], user_scope=user_scope) + "".join(
+                f" {_shell_argument(key)}" for key in keys[1:]
+            )
+            _rich_info(EXECUTABLES_UNAPPROVED.with_command(command).sentence(), symbol="info")
     if bundles:
         _show_pending_bundles(manifest, bundles, logger=logger)
 
