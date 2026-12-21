@@ -13,12 +13,16 @@ target whose writer needs an existing root (codex, cursor, gemini, kiro, derived
 from KNOWN_TARGETS) x SELECT={apm.yml targets, --target}; codex x CODEX_HOME missing.
 Controls: the registry route, an existing root, the targets whose writer creates
 its root (claude, copilot), Antigravity (no user-scope hooks) and a target the
-user did not select (its root is not created).
+user did not select (its root is not created). A target that loads a packed
+bundle as a native plugin (D6=B, #7186; ``plugin_harnesses``) keeps each promise
+in its native form: the plugin copy carries the hooks and MCP servers, the
+settings file declares it, and nothing is written loose.
 OWNER: install/phases/targets.py ``target_roots_to_create``.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import shutil
@@ -30,6 +34,7 @@ from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.integration.hook_root_rule import hook_writer_reaches
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
+from apm_cli.native_plugins.scopes import plugin_harnesses
 from apm_cli.security.executables import local_bundle_approval_key
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, write
@@ -61,6 +66,28 @@ _ROOT_CREATING = sorted(n for n, p in _HOOKED.items() if not _needs_existing_roo
 _NO_USER_HOOKS = sorted(
     n for n, p in KNOWN_TARGETS.items() if "hooks" in p.primitives and n not in _HOOKED
 )
+
+
+# A packed bundle loads natively where a harness loads plugins (D6=B, #7186).
+_NATIVE_AT_PROJECT_SCOPE = plugin_harnesses(agent_plugin=False, user_scope=False)
+_NATIVE_AT_USER_SCOPE = plugin_harnesses(agent_plugin=False, user_scope=True)
+
+
+def _native_plugin(lockfile: Path, deploy_root: Path) -> Path:
+    """The plugin copy the lock records as natively deployed (``native_plugin.root``)."""
+    rows = [row for row in load_yaml(lockfile)["dependencies"] if row.get("native_plugin")]
+    assert len(rows) == 1, rows
+    return deploy_root / rows[0]["native_plugin"]["root"]
+
+
+def _enabled(settings: Path) -> list[str]:
+    """The plugin keys a harness settings file enables."""
+    data = json.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
+    return sorted(key for key, on in (data.get("enabledPlugins") or {}).items() if on)
+
+
+def _servers(config: Path) -> set[str]:
+    return set(json.loads(config.read_text(encoding="utf-8")).get("mcpServers") or {})
 
 
 _SERVER = {
@@ -294,9 +321,37 @@ def test_targets_that_need_no_existing_root_behave_as_before(
     installed = _install(world, bundle, [])
 
     assert planned.returncode == installed.returncode == 0, evidence(installed)
+    if target in _NATIVE_AT_USER_SCOPE:
+        _assert_native_user_install(world, bundle, target, planned, installed, before)
+        return
     assert _plan(world, planned) == _written(world, before), evidence(planned)
     hooks = _hook_files(_root(world, target)) if target in _user_profiles() else set()
     assert bool(hooks) is (target in _ROOT_CREATING), evidence(installed)
+
+
+def _assert_native_user_install(world, bundle, target, planned, installed, before) -> None:
+    """D6=B (#7186): the root-creating writer is the native route. The plugin copy carries
+    the bundle's hooks, the target's settings declare it, and the install writes exactly
+    the plugin copy, its marketplace index and that settings file; nothing loose."""
+    home = world.isolated.home
+    # The dry run names the bundle it installs and wrote nothing (asserted above); the
+    # listing of every file the native route writes is #7287's.
+    named = [line for line in planned.stdout.splitlines() if bundle.name in line]
+    assert any(line.rstrip().endswith("-> install") for line in named), evidence(planned)
+    plugin = _native_plugin(home / ".apm" / "apm.lock.yaml", home)
+    settings = home / _user_profiles()[target].native_plugin_settings
+    assert [key.split("@")[0] for key in _enabled(settings)] == [plugin.name], evidence(installed)
+    assert (plugin / "hooks.json").is_file(), evidence(installed)
+    assert any(p.name == "x.sh" for p in plugin.rglob("*")), evidence(installed)
+    assert _hook_files(_root(world, target)) == set(), evidence(installed)  # never loose
+    written = _written(world, before)
+    index = plugin.parent / ".claude-plugin" / "marketplace.json"
+    assert {w for w in written if plugin not in w.parents} == {index, settings}, sorted(written)
+    again = _state(world)
+    _install(world, bundle, [])
+    assert not {
+        c for c in _changed(again, _state(world)) if not f"{c}/".startswith(_apm_state(world))
+    }
 
 
 @pytest.mark.parametrize("target", _ROOT_NEEDED[:1])
@@ -393,6 +448,9 @@ def test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_regis
 
         client = ClientFactory.create_client(target, project_root=project, user_scope=False)
         config = Path(client.peek_config_path())
+        if route == "bundle" and target in _NATIVE_AT_PROJECT_SCOPE:
+            configs[route] = _native_bundle_mcp(world, project, source, target, config, first)
+            continue
         assert config.is_file(), evidence(first)  # the reported write is real
         # Guard: every "wrote:" line names a file the install left behind.
         reported = re.findall(r"wrote: (\S+)", first.stdout + first.stderr)
@@ -405,4 +463,32 @@ def test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_regis
         assert again.returncode == 0, evidence(again)
         assert config.read_bytes() == written
         configs[route] = config.relative_to(project).as_posix()
+        loose = config
+    if target in _NATIVE_AT_PROJECT_SCOPE:
+        # Both routes give the harness the same servers: the registry route loose, the
+        # bundle in its native plugin copy (D6=B, #7186).
+        assert _servers(Path(configs["bundle"])) == _servers(loose) == {_SERVER["name"]}
+        return
     assert configs["bundle"] == configs["registry"]
+
+
+def _native_bundle_mcp(world, project: Path, source: str, target: str, config: Path, first):
+    """D6=B (#7186): the bundle's MCP server is carried in its native plugin copy, the
+    target's settings declare the plugin, and no loose MCP config is written (a loose
+    .mcp.json beside the native plugin is the negative control). A rerun converges."""
+    plugin = _native_plugin(project / "apm.lock.yaml", project)
+    carried = plugin / ".mcp.json"
+    assert _SERVER["name"] in _servers(carried), evidence(first)
+    settings = project / KNOWN_TARGETS[target].native_plugin_settings
+    assert [key.split("@")[0] for key in _enabled(settings)] == [plugin.name], evidence(first)
+    assert not config.exists(), evidence(first)  # never also loose
+    said = " ".join((first.stdout + first.stderr).split())
+    assert "native plugin(s) deployed" in said and settings.name in said, said
+    # Guard: every "wrote:" line names a file the install left behind.
+    reported = re.findall(r"wrote: (\S+)", first.stdout + first.stderr)
+    assert [p for p in reported if not (project / Path(p).expanduser()).is_file()] == []
+    written = carried.read_bytes()
+    again = world.apm(project, "install", source, "--target", target, expect=None)
+    assert again.returncode == 0, evidence(again)
+    assert carried.read_bytes() == written and not config.exists(), evidence(again)
+    return str(carried)
