@@ -447,13 +447,26 @@ def test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_
 
 
 _ROOT_PLACED = re.compile(
-    r"placed files inside the package at (\S+) through the link (\S+): (.+?)\. Delete those "
-    r"files(?:, then the folders they leave empty: (.+?))?(?:\. Keep (.+?): changed since APM "
-    r"installed it)?(?:\. Remove the entries recorded for local bundle '[^']+' from (\S+))?"
-    r"((?:\. Remove APM's hook handlers from \S+, then any entry or event they "
+    r"placed files inside the package at (\S+) through the link (\S+)(?:: (.+?)\. Delete those "
+    r"files(?:, then the folders they leave empty: (.+?))?)?(?:\. Keep (.+?): changed since "
+    r"APM installed it)?(?:\. Remove the entries recorded for local bundle '[^']+' from "
+    r"(\S+), then any event they leave empty)?((?:\. Remove APM's hook handlers from \S+, then any entry or event they "
     r"leave empty: .+?)*)\. Point (\w+(?: and \w+)*) at a regular folder outside the "
     r"package\. No APM writes were made\."
 )
+_SKILLS_STAY = re.compile(r"Skills local bundle '([^']+)' deployed stay under (\S+): ")
+
+
+def _drop_recorded(sidecar: Path, slug: str) -> None:
+    """The printed manual step: take *slug*'s entries out of an apm-hooks.json."""
+    data = json.loads(sidecar.read_text(encoding="utf-8"))
+    data = {
+        event: [e for e in entries if e.get("_apm_source") != f"local-bundle::{slug}"]
+        for event, entries in data.items()
+    }
+    sidecar.write_text(json.dumps({k: v for k, v in data.items() if v}), encoding="utf-8")
+
+
 _REMOVE = re.compile(
     r"Remove APM's hook handlers from (\S+), then any entry or event they leave empty: "
     r"(.+?)(?=\. Remove APM's|$)"
@@ -604,10 +617,11 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
     found = _ROOT_PLACED.search(output)
     assert found, output
     package, link, files, folders, changed, sidecar, removals, variable = found.groups()
-    assert sidecar is None, sidecar  # one bundle: its apm-hooks.json is its own
+    # A shared-format file is never deleted, only its APM entries taken out (#7355 v6).
+    assert "apm-hooks.json" not in (files or "") and "settings.json" not in (files or "")
     assert (Path(package), Path(link), variable) == (real / "apm.yml", root, _VARIABLE[target])
     assert "apm uninstall" not in output, "a command that cannot converge was promised"
-    named = [Path(name) for name in files.split(", ")]
+    named = [Path(name) for name in files.split(", ")] if files else []
     # Never a package file, nor a user-edited one, to delete: only what APM created.
     assert all(path.relative_to(real).as_posix() not in pristine for path in named), named
     assert edited not in named
@@ -615,8 +629,7 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
     edits = _REMOVE.findall(removals)
     # Deletion is advised only for a config the provenance record shows APM created where
     # it is; a root moved after install loses that proof, so only APM's handlers go.
-    merged = shape == "moved" and target != "copilot"  # copilot merges into no config
-    assert bool(edits) == (own or twist == "mixed" or merged), removals
+    assert bool(edits) == (target != "copilot"), removals  # copilot merges into no config
     # The steps, as printed.
     for path in named:
         path.unlink()
@@ -624,17 +637,19 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
         Path(name).rmdir()
     for config, places in edits:
         _drop_handlers(Path(config), places)
+    if sidecar:
+        _drop_recorded(Path(sidecar), _NAME)
     fresh = tmp_path / f"{target}-config"
     fresh.mkdir()
     world.env[variable] = str(fresh)
 
     left = tree_digest(real)
     kept = {edited.relative_to(real).as_posix()} if edited else set()
-    for config, _places in edits:
+    for config in [config for config, _places in edits] + ([sidecar] if sidecar else []):
         name = Path(config).relative_to(real).as_posix()
-        if name not in pristine and twist != "mixed":  # APM's, unproven: emptied, kept
+        if name not in pristine and (twist, name) != ("mixed", "settings.json"):  # emptied, kept
             kept.add(name)
-            assert "hooks" not in json.loads(left[name]), left[name]
+            assert _NAME not in left[name].decode(), left[name]
     if twist == "mixed":  # never deleted whole: the user's handler stays, in its entry
         kept.add("settings.json")
         (entry,) = json.loads(left["settings.json"])["hooks"]["SessionStart"]
@@ -680,63 +695,75 @@ def _shared_root_in_package(tmp_path: Path, apm_binary_path: Path, package: bool
     return world, home, root, real
 
 
+@pytest.mark.parametrize("package", [False, True], ids=["plain-shared-root", "package-root"])
 def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles_writes(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, package: bool
 ) -> None:
-    """#7355 (Cloud F): two bundles share a relocated root that is a link into a package.
-    `uninstall -g scripts` refuses with steps naming only what the real uninstall removes
-    for 'scripts' (never 'other''s hook config or script, never a skill), its entries in
-    the shared apm-hooks.json, and every variable naming the link. Run verbatim, the steps
-    leave 'other' byte for byte, and no hook record points at a deleted script."""
+    """#7355 v6 (Cloud F): two bundles share a relocated root (CLAUDE_CONFIG_DIR and
+    COPILOT_HOME one link). Inside a package, `uninstall -g scripts` refuses with steps
+    naming only what the real uninstall removes for 'scripts' (never 'other''s files or
+    any skill), shared-format files only as entries to take out, one line that skills
+    stay, and every variable naming the link. Run verbatim (or, on a plain root, the real
+    uninstall), 'other' and the skills stay byte for byte, `install -g --frozen` changes
+    nothing, and a second uninstall is a no-op."""
     twin, _home, _root, twin_real = _shared_root_in_package(
         tmp_path / "twin", apm_binary_path, False
     )
     before = tree_digest(twin_real)
     twin.apm("uninstall", "-g", "scripts")
     removed = set(before) - set(tree_digest(twin_real))
-    world, home, root, real = _shared_root_in_package(tmp_path / "pkg", apm_binary_path, True)
+    world, home, root, real = _shared_root_in_package(tmp_path / "pkg", apm_binary_path, package)
     others = {
         name: data
         for name, data in tree_digest(real).items()
-        if name.startswith(("hooks/other-hooks.json", "hooks/scripts/other/"))
+        if name.startswith(("hooks/other-hooks.json", "hooks/scripts/other/", "skills/"))
     }
-    assert len(others) == 2, sorted(tree_digest(real))
-    snapshot = _snapshot(home, real)
-
-    refused = world.apm("uninstall", "-g", "scripts", expect=1)
-
-    assert _snapshot(home, real) == snapshot, "a refused uninstall changed bytes"
-    output = " ".join((refused.stdout + refused.stderr).split())
-    found = _ROOT_PLACED.search(output)
-    assert found, output
-    _package, link, files, folders, _changed, sidecar, removals, variables = found.groups()
-    assert Path(link) == root, link
-    named = {Path(name).relative_to(real).as_posix() for name in files.split(", ")}
-    assert named <= removed, sorted(named - removed)  # never more than the real uninstall
-    assert not named & set(others), sorted(named & set(others))
-    assert sidecar == str(real / "apm-hooks.json"), output
-    assert set(variables.split(" and ")) == {"CLAUDE_CONFIG_DIR", "COPILOT_HOME"}, variables
-    for name in named:
-        (real / name).unlink()
-    for name in folders.split(", ") if folders else ():
-        Path(name).rmdir()
-    data = json.loads((real / "apm-hooks.json").read_text(encoding="utf-8"))
-    data = {
-        event: [e for e in entries if e.get("_apm_source") != "local-bundle::scripts"]
-        for event, entries in data.items()
-    }
-    (real / "apm-hooks.json").write_text(json.dumps(data), encoding="utf-8")
-    for config, places in _REMOVE.findall(removals):
-        _drop_handlers(Path(config), places)
+    assert len(others) == 3, sorted(tree_digest(real))
+    if not package:  # the real uninstall: the control the printed steps are measured by
+        world.apm("uninstall", "-g", "scripts")
+    else:
+        snapshot = _snapshot(home, real)
+        refused = world.apm("uninstall", "-g", "scripts", expect=1)
+        assert _snapshot(home, real) == snapshot, "a refused uninstall changed bytes"
+        said = refused.stdout + refused.stderr
+        output = " ".join(said.split())
+        found = _ROOT_PLACED.search(output)
+        assert found, output
+        _pkg, link, files, folders, _changed, sidecar, removals, variables = found.groups()
+        assert Path(link) == root, link
+        named = {Path(name).relative_to(real).as_posix() for name in files.split(", ")}
+        assert named <= removed, sorted(named - removed)  # never more than the real uninstall
+        assert not named & set(others), sorted(named & set(others))
+        assert not named & {"apm-hooks.json", "settings.json"}, named  # entries only (v6)
+        assert sidecar == str(real / "apm-hooks.json"), output
+        stays = [line for line in said.splitlines() if _SKILLS_STAY.search(line)]
+        assert len(stays) == 1 and str(real / "skills") in stays[0], said
+        assert set(variables.split(" and ")) == {"CLAUDE_CONFIG_DIR", "COPILOT_HOME"}, variables
+        for name in named:
+            (real / name).unlink()
+        for name in folders.split(", ") if folders else ():
+            Path(name).rmdir()
+        _drop_recorded(real / "apm-hooks.json", "scripts")
+        for config, places in _REMOVE.findall(removals):
+            _drop_handlers(Path(config), places)
+        (real / "apm.yml").unlink()  # the package moves away: "a regular folder" again
 
     left = tree_digest(real)
     assert {name: left.get(name) for name in others} == others, "the other bundle changed"
-    assert "scripts" not in json.dumps(json.loads(left["apm-hooks.json"])), left["apm-hooks.json"]
+    assert "local-bundle::scripts" not in left.get("apm-hooks.json", b"").decode()
     assert not [name for name in left if name.startswith("hooks/scripts/scripts/")]
-    lock = (home / ".apm/apm.lock.yaml").read_bytes()
-    for variable in variables.split(" and "):
-        world.env[variable] = str(tmp_path / "fresh-root")
-    (tmp_path / "fresh-root").mkdir()
+    state = _snapshot(home, real)
+    frozen = world.apm("install", "-g", "--frozen", expect=None)
+    said = frozen.stdout + frozen.stderr
+    if package:
+        # The lock still records 'scripts' (no command converges there yet, #7366): frozen
+        # refuses honestly, and never over 'other'.
+        assert frozen.returncode == 1 and "[x] --frozen:" in said, said
+        assert "Traceback" not in said and "is not in the subpath" not in said, said
+        assert "other" not in said.replace(str(tmp_path), ""), said
+    else:
+        assert frozen.returncode == 0, said
+    assert _snapshot(home, real) == state, "a frozen install after the steps changed bytes"
     again = world.apm("uninstall", "-g", "scripts", expect=1)
     assert "scripts is not installed" in again.stdout + again.stderr
-    assert (home / ".apm/apm.lock.yaml").read_bytes() == lock
+    assert _snapshot(home, real) == state

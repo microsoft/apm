@@ -457,7 +457,16 @@ def _refuse_root_link(root: tuple, slug: str, rows: dict, hashes: dict, logger: 
     if changed:
         steps += f". Keep {', '.join(changed)}: changed since APM installed it"
     if recorded:
-        steps += f". Remove the entries recorded for local bundle '{slug}' from {recorded}"
+        steps += (
+            f". Remove the entries recorded for local bundle '{slug}' from {recorded}, then "
+            "any event they leave empty"
+        )
+    if (top / "skills").is_dir():
+        logger.warning(
+            f"Skills local bundle '{slug}' deployed stay under {top / 'skills'}: uninstall "
+            "removes a local bundle's hooks only, and APM cannot tell which bundle placed a "
+            "skill there."
+        )
     for config, handlers in merged:
         steps += (
             f". Remove APM's hook handlers from {config}, then any entry or event they leave "
@@ -537,16 +546,15 @@ def _root_link_items(
     apm-hooks.json holding its entries)``.
 
     Its files are *rows*, the hook files and scripts uninstall attributes to *slug*
-    (bundle_hook_paths), never another installed bundle's: each with its recorded bytes,
-    looked up by the row as the lock spells it (a changed one is named and kept). Its
-    ``apm-hooks.json`` is deleted when it holds only *slug*'s entries, else its entries
-    are named. A harness config is deleted only when the provenance owner would delete it
-    once emptied: APM created it and every handler in it is *slug*'s. In any other config
-    only *slug*'s handlers are named, by place and redacted command, as its
-    ``apm-hooks.json`` entries identify them (event and entry, never command text alone).
+    (bundle_hook_paths), never another installed bundle's and never a skill: each with
+    its recorded bytes, looked up by the row as the lock spells it (a changed one is named
+    and kept). A shared-format file (``apm-hooks.json``, ``settings.json``,
+    ``hooks.json``) is never listed for deletion (#7355 v6): its ``apm-hooks.json``
+    entries are named for removal, and in a harness config only *slug*'s handlers, by
+    place and redacted command, as those entries identify them (event and entry, never
+    command text alone).
     """
     from ...install.local_bundle_hook_trust import _relative_value
-    from ...integration.config_file_provenance import may_delete_emptied_config
 
     spelled = {_relative_value(value, home): value for value in hashes}
     created: list[str] = []
@@ -559,23 +567,14 @@ def _root_link_items(
         ours = _placed_copy(path, recorded) is not None
         (created if ours else changed).append(str(real))
     created, changed = list(dict.fromkeys(created)), list(dict.fromkeys(changed))
-    sidecar, shared = root / "apm-hooks.json", None
+    sidecar = root / "apm-hooks.json"
     commands, only_ours = _sidecar_commands(sidecar, slug)
-    if only_ours:
-        created.append(str(sidecar))
-    elif commands:
-        shared = str(sidecar)
-    merged: list[tuple[str, list[str]]] = []
-    for name in ("settings.json", "hooks.json"):
-        config = root / name
-        all_ours, handlers = _apm_hook_handlers(config, sidecar, slug)
-        if all_ours and may_delete_emptied_config(
-            config, root=root, empty=True, require_created=True
-        ):
-            created.append(str(config))
-        elif handlers:
-            merged.append((str(config), handlers))
-    return created, merged, changed, shared
+    merged = [
+        (str(root / name), handlers)
+        for name in ("settings.json", "hooks.json")
+        if (handlers := _apm_hook_handlers(root / name, sidecar, slug)[1])
+    ]
+    return created, merged, changed, str(sidecar) if commands or only_ours else None
 
 
 def _sidecar_commands(sidecar: Path, slug: str) -> tuple[set[str], bool]:
