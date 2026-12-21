@@ -2,7 +2,7 @@
   "issue": 7450,
   "pr": 7582,
   "fixed_in": "Unreleased",
-  "summary": "Two dependencies apm.yml declares, redirected by replace: to the same local source, installed that source once per declared name: its package block printed twice and its hooks registered twice. A source now binds to one declared name: the replacement owner (ReplacementIndex.bind) refuses a second rule selecting a source another rule selected, at resolution time before anything is written. apm install, --dry-run and --frozen print the same refusal naming both rules, apm audit --ci fails a replace-one-source check with the same line (and skips the drift replay), and the printed 'apm uninstall <second name>' converges. Unused rules and rules selecting different sources behave as before.",
+  "summary": "Two dependencies apm.yml declares, redirected by replace: to the same local source, installed that source once per declared name: its package block printed twice and its hooks registered twice. A source now binds to one declared name: the replacement owner (ReplacementIndex.bind) refuses a second rule selecting a source another rule selected, at resolution time before anything is written. apm install, --dry-run and --frozen print the same refusal naming both rules, apm audit --ci fails a replace-one-source check with the same line (and skips the drift replay), and either printed 'apm uninstall <name>' (with -g at user scope) converges. Unused rules and rules selecting different sources behave as before.",
   "failure_modes": [
     "outcome",
     "reference"
@@ -14,7 +14,9 @@
     "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
-    "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_two_names_replaced_to_one_source_refuse_before_any_write",
+    "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_two_names_replaced_to_one_source_refuse_before_any_write[project-keep-first]",
+    "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_two_names_replaced_to_one_source_refuse_before_any_write[project-keep-second]",
+    "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_two_names_replaced_to_one_source_refuse_before_any_write[user-keep-first]",
     "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_a_v1_0_0_lock_with_both_rows_gets_one_answer_from_frozen_and_audit",
     "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_names_that_select_different_sources_install_as_before[one-name]",
     "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_names_that_select_different_sources_install_as_before[two-sources]",
