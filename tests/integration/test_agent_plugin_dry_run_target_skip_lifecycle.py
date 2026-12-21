@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
+from apm_cli.agent_plugins.constants import MCP_SCHEMA_ID, PLUGIN_SCHEMA_ID
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -580,3 +580,34 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     assert _tree_bytes(project) == before, _evidence(installed)
     assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
     assert not (project / "apm_modules").exists(), _evidence(installed)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_skipped_plugin_s_own_mcp_server_does_not_rescue_the_install(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """The target-excluded Agent Plugin declares its own MCP server and is the only
+    dependency: its server reaches no selected target, so it cannot satisfy #2796 and
+    the install fails and writes nothing, as on main (#7559)."""
+    project, apm = _runner(tmp_path, apm_binary_path, target, ("kit",))
+    _write(
+        project / "vendor" / "ap-kit" / "mcp.json",
+        json.dumps(
+            {
+                "$schema": MCP_SCHEMA_ID,
+                "mcpServers": {"plug-srv": {"type": "stdio", "command": "echo"}},
+            },
+            sort_keys=True,
+        ),
+    )
+    before = _tree_bytes(project)
+
+    installed = apm("install", "--trust-transitive-mcp")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert _tree_bytes(project) == before, _evidence(installed)
+    assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
