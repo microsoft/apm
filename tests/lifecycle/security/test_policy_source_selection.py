@@ -17,6 +17,7 @@ Contents API. Blocked runs also assert no durable change (I4, I7).
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -57,6 +58,8 @@ pytestmark = [
 SSH_HOST = "ssh.lifecycle.test"
 SOURCE_HOST = routes.MIRROR_HOSTS[0]
 NETRC_SECRET = "netrc-sentinel-5547"
+_EXPLICIT_USER = "alice"
+_EXPLICIT_SECRET = "explicit-sentinel-5793"
 _ALLOW = {"name": "selected-allow", "version": "1.0", "enforcement": "block"}
 
 
@@ -492,6 +495,121 @@ def test_selected_url_receives_no_ambient_credentials(lifecycle_world: World) ->
     for request in requests:
         names = {name.lower() for name, _ in request.headers}
         assert "authorization" not in names, request.headers
+
+
+def _netrc_for_source(world: World) -> None:
+    netrc = world.home / ".netrc"
+    netrc.write_text(f"machine {SOURCE_HOST} login apm password {NETRC_SECRET}\n")
+    netrc.chmod(0o600)
+
+
+def _secret_forms() -> tuple[str, ...]:
+    forms = [NETRC_SECRET, _EXPLICIT_SECRET]
+    for user, secret in (("apm", NETRC_SECRET), (_EXPLICIT_USER, _EXPLICIT_SECRET)):
+        forms.append(base64.b64encode(f"{user}:{secret}".encode()).decode("ascii"))
+        forms.append(base64.b64encode(secret.encode()).decode("ascii"))
+    return tuple(forms)
+
+
+def _assert_no_secret_in_cache(world: World) -> list[Path]:
+    assert world.cache_root is not None
+    files = [path for path in world.cache_root.rglob("*") if path.is_file()]
+    text = "\n".join(path.read_text(encoding="utf-8", errors="ignore") for path in files)
+    for form in _secret_forms():
+        assert form not in text, f"secret form written to the policy cache: {form!r}"
+    return files
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_private_raw_policy_source_names_refusal_and_remedies(
+    lifecycle_world: World, status: int
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _netrc_for_source(world)
+    _select(world, _serve(world, "private.yml", b"", status=status))
+
+    result = _install_exec(world)
+
+    output = " ".join(_output(result).split())
+    assert result.returncode == 1, _output(result)
+    assert f"HTTP {status}" in output, output
+    assert SOURCE_HOST in output, output
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "explicit credential in the URL" in output, output
+    assert "forge source form" in output, output
+    assert "owner/repo" in output, output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(result)
+    _assert_no_secret_in_cache(world)
+
+
+def test_explicit_credential_remedy_succeeds_for_private_raw_policy_source(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _netrc_for_source(world)
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    path = "/policies/private.yml"
+    world.services.script(SOURCE_HOST, path, 401, {"Content-Type": "text/plain"}, b"private")
+    world.services.script(
+        SOURCE_HOST,
+        path,
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    _select(world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}{path}")
+
+    result = _install_exec(world)
+
+    assert result.returncode == 0, _output(result)
+    fetched = [
+        request for request in world.services.proxy.requests_to(SOURCE_HOST) if request.path == path
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(result)
+    assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
+
+
+@pytest.mark.parametrize(
+    "host,port",
+    [(routes.MIRROR_HOSTS[1], None), (SOURCE_HOST, 8443)],
+    ids=["other-host", "other-port"],
+)
+def test_raw_policy_url_sends_no_netrc_secret_to_other_origins(
+    lifecycle_world: World, host: str, port: int | None
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _netrc_for_source(world)
+    world.services.script(
+        host,
+        "/policies/allow.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+    )
+    authority_port = f":{port}" if port is not None else ""
+    _select(world, f"https://{host}{authority_port}/policies/allow.yml")
+
+    result = _install_exec(world)
+
+    assert result.returncode == 0, _output(result)
+    assert world.services.proxy.requests_to(host, port), "the fetch was never recorded"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(result)
 
 
 @pytest.mark.parametrize("op", ["install", "update", "lock"])

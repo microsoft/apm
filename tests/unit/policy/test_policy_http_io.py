@@ -2,11 +2,45 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-cached-policy-shape")]
+
+_CANARY_USER = "canary-user"
+_CANARY_PASSWORD = "canary-netrc-secret-5793"
+_EXPLICIT_USER = "alice"
+_EXPLICIT_PASSWORD = "explicit-url-secret-5793"
+_POLICY_BODY = b"name: test-policy\nversion: '1.0'\nenforcement: warn\n"
+
+
+def _capture_adapter(sent, status: int = 200):
+    import requests
+
+    def _send(_adapter, request, **_kwargs):
+        sent.append(request)
+        response = requests.Response()
+        response.status_code = status
+        response._content = _POLICY_BODY
+        response.url = request.url
+        response.request = request
+        return response
+
+    return _send
+
+
+def _netrc_for_host_a(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    netrc = tmp_path / "netrc"
+    netrc.write_text(
+        f"machine host-a.example login {_CANARY_USER} password {_CANARY_PASSWORD}\n",
+        encoding="utf-8",
+    )
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    return netrc
 
 
 def test_url_credentials_become_an_explicit_basic_header(tmp_path) -> None:
@@ -136,3 +170,187 @@ def test_a_refused_policy_host_is_still_asked_each_time() -> None:
                 assert not isinstance(raised.value, requests.exceptions.Timeout)
 
     assert len(sent) == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX netrc permissions")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://host-a.example/apm-policy.yml",
+        "https://host-a.example:8443/apm-policy.yml",
+        "https://host-b.example/apm-policy.yml",
+    ],
+)
+def test_raw_policy_url_sends_no_ambient_netrc_canary(tmp_path, monkeypatch, url) -> None:
+    """A netrc credential for host A is never sent to a raw policy URL (#5793)."""
+    import base64
+
+    import requests
+
+    from apm_cli.policy.discovery import _fetch_from_url
+
+    _netrc_for_host_a(tmp_path, monkeypatch)
+    sent: list[requests.PreparedRequest] = []
+    with patch(
+        "requests.adapters.HTTPAdapter.send",
+        autospec=True,
+        side_effect=_capture_adapter(sent),
+    ):
+        result = _fetch_from_url(url, tmp_path, no_cache=True)
+
+    assert result.error is None
+    assert len(sent) == 1
+    assert "Authorization" not in sent[0].headers
+    canary_basic = base64.b64encode(f"{_CANARY_USER}:{_CANARY_PASSWORD}".encode()).decode("ascii")
+    assert canary_basic not in sent[0].headers.values()
+    assert _CANARY_PASSWORD not in result.source
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX netrc permissions")
+def test_raw_policy_url_keeps_explicit_url_credential_and_hides_secrets(
+    tmp_path, monkeypatch
+) -> None:
+    """Userinfo in the URL is still sent explicitly; no secret lands in the source label."""
+    import base64
+
+    import requests
+
+    from apm_cli.policy.discovery import _fetch_from_url
+
+    _netrc_for_host_a(tmp_path, monkeypatch)
+    raw = f"https://{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}@host-a.example:8443/apm-policy.yml"
+    sent: list[requests.PreparedRequest] = []
+    with patch(
+        "requests.adapters.HTTPAdapter.send",
+        autospec=True,
+        side_effect=_capture_adapter(sent),
+    ):
+        result = _fetch_from_url(raw, tmp_path, no_cache=True)
+
+    assert result.error is None
+    assert len(sent) == 1
+    expected = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}".encode()).decode("ascii")
+    assert sent[0].headers["Authorization"] == f"Basic {expected}"
+    assert _EXPLICIT_PASSWORD not in result.source
+    assert _CANARY_PASSWORD not in result.source
+    assert expected not in result.source
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_private_raw_policy_url_without_explicit_credential_gets_named_error(
+    tmp_path, status
+) -> None:
+    """A private raw URL with no URL credential fails with the named, actionable error (#5793)."""
+    import requests
+
+    from apm_cli.policy.discovery import _fetch_from_url
+
+    sent: list[requests.PreparedRequest] = []
+    with patch(
+        "requests.adapters.HTTPAdapter.send",
+        autospec=True,
+        side_effect=_capture_adapter(sent, status=status),
+    ):
+        result = _fetch_from_url(
+            "https://policy.example.com/apm-policy.yml", tmp_path, no_cache=True
+        )
+
+    message = result.error or result.fetch_error or ""
+    assert f"HTTP {status}" in message
+    assert "https://policy.example.com/apm-policy.yml" in message
+    assert "private raw policy URL with no explicit credential" in message
+    assert "explicit credential in the URL" in message
+    assert "forge source form" in message
+    assert "owner/repo" in message
+
+
+def test_rejected_explicit_url_credential_keeps_generic_error(tmp_path) -> None:
+    """With an explicit URL credential, a 401 stays the generic HTTP error, not the named one."""
+    import base64
+
+    import requests
+
+    from apm_cli.policy.discovery import _fetch_from_url
+
+    sent: list[requests.PreparedRequest] = []
+    raw = f"https://{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}@policy.example.com/apm-policy.yml"
+    with patch(
+        "requests.adapters.HTTPAdapter.send",
+        autospec=True,
+        side_effect=_capture_adapter(sent, status=401),
+    ):
+        result = _fetch_from_url(raw, tmp_path, no_cache=True)
+
+    message = result.error or result.fetch_error or ""
+    assert "401" in message
+    assert "private raw policy URL" not in message
+    assert _EXPLICIT_PASSWORD not in message
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}".encode()).decode(
+        "ascii"
+    )
+    assert explicit_basic not in message
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX netrc permissions")
+def test_raw_policy_fetch_leaves_no_secret_in_cache_or_error(tmp_path, monkeypatch) -> None:
+    """With the cache enabled, no canary or explicit secret (plain or base64) is persisted (#5793)."""
+    import base64
+
+    import requests
+
+    from apm_cli.policy.discovery import _fetch_from_url
+
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("APM_CACHE_DIR", str(cache_root))
+    monkeypatch.delenv("APM_NO_CACHE", raising=False)
+    _netrc_for_host_a(tmp_path, monkeypatch)
+
+    sent: list[requests.PreparedRequest] = []
+    raw = f"https://{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}@host-a.example:8443/apm-policy.yml"
+    with patch(
+        "requests.adapters.HTTPAdapter.send",
+        autospec=True,
+        side_effect=_capture_adapter(sent),
+    ):
+        result = _fetch_from_url(raw, tmp_path, no_cache=False)
+
+    assert result.error is None, result.error
+    assert len(sent) == 1
+    cache_files = [path for path in cache_root.rglob("*") if path.is_file()]
+    assert cache_files, "the successful fetch wrote no cache entry to scan"
+    cached_text = "\n".join(
+        path.read_text(encoding="utf-8", errors="ignore") for path in cache_files
+    )
+
+    forbidden = [
+        _CANARY_PASSWORD,
+        _EXPLICIT_PASSWORD,
+        base64.b64encode(_CANARY_PASSWORD.encode()).decode("ascii"),
+        base64.b64encode(_EXPLICIT_PASSWORD.encode()).decode("ascii"),
+        base64.b64encode(f"{_CANARY_USER}:{_CANARY_PASSWORD}".encode()).decode("ascii"),
+        base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}".encode()).decode("ascii"),
+    ]
+    for secret_form in forbidden:
+        assert secret_form not in cached_text
+
+    sent.clear()
+    with patch(
+        "requests.adapters.HTTPAdapter.send",
+        autospec=True,
+        side_effect=_capture_adapter(sent, status=401),
+    ):
+        refused = _fetch_from_url(
+            "https://elsewhere.example.com/apm-policy.yml", tmp_path, no_cache=False
+        )
+
+    message = refused.error or refused.fetch_error or ""
+    assert message, "the refused fetch produced no error to scan"
+    for secret_form in forbidden:
+        assert secret_form not in message
+    cached_text = "\n".join(
+        path.read_text(encoding="utf-8", errors="ignore")
+        for path in cache_root.rglob("*")
+        if path.is_file()
+    )
+    for secret_form in forbidden:
+        assert secret_form not in cached_text
