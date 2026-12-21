@@ -1,0 +1,19 @@
+{
+  "issue": 7391,
+  "pr": 7395,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall <local bundle> removes only the bundle's hooks; its MCP servers and its other files stay installed, as the uninstall reference documents. The command named the count of other files but never the MCP servers it left. The uninstall summary in commands/uninstall/local_bundle.py now prints one [i] line naming the bundle's MCP servers (apm.lock.yaml mcp_config_provenance under the bundle's owner token) and the count of other files, at project scope and -g; without MCP servers the line is unchanged, and a hooks-only bundle prints none.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_bundle_uninstall_kept_lifecycle.py::test_uninstalling_a_bundle_names_the_mcp_servers_and_files_that_stay",
+    "tests/integration/test_local_bundle_uninstall_kept_lifecycle.py::test_uninstalling_a_hooks_only_bundle_says_nothing_stays",
+    "tests/integration/test_local_bundle_uninstall_kept_lifecycle.py::test_an_aliased_bundle_with_only_an_mcp_server_left_names_it"
+  ],
+  "why_missed": "The local-bundle uninstall cells used bundles without an MCP server, so the summary line's coverage stopped at the file count and no cell compared what stays with what the output names.",
+  "negative_control": "On main d2de7448 (red-first commit f796cd75) both names_the_mcp_servers cells fail at project scope and -g: the line reads '1 other file(s) from local bundles stay installed' and names no MCP server. Mutation: drop the MCP clause from the summary line in commands/uninstall/local_bundle.py (stays = [] before the file count); both names_the_mcp_servers cells go red again. The hooks-only controls pass on main, on the fix and under the mutation; in every cell the tree and lockfile change only by the bundle's hook files and their bookkeeping. The aliased cells (installed with --as, MCP owner = package id != slug, no other file kept) fail on main (no line at all) and under the mutation that drops the package id from the owners mark_bundle_retiring returns."
+}

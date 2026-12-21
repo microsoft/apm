@@ -327,22 +327,26 @@ def _retiring(entry: Any) -> list[str]:
     return [str(t) for t in types] if isinstance(types, list) else []
 
 
-def mark_bundle_retiring(scope_dir: Path, slug: str, exec_type: str) -> None:
+def mark_bundle_retiring(scope_dir: Path, slug: str, exec_type: str) -> str | None:
     """Note, before uninstall removes anything, that it is retiring *exec_type* (#4987).
 
     A retry after a failed :func:`drop_bundle_exec_type` finds the note and
-    finishes; a bundle whose *exec_type* is only parked carries none. Raises
+    finishes; a bundle whose *exec_type* is only parked carries none. Returns the
+    approval key the bundle's install recorded, if any (#7391). Raises
     ``ValueError`` when the record exists but cannot be read.
     """
     bundles = _read_strict(scope_dir)
     entry = bundles.get(slug)
+    key = entry.get("approval_key") if isinstance(entry, dict) else None
+    key = key if isinstance(key, str) else None
     types = entry.get("exec_types") if isinstance(entry, dict) else None
     if not isinstance(types, list) or exec_type not in types:
-        return
+        return key
     if exec_type in _retiring(entry):
-        return
+        return key
     bundles[slug] = {**entry, "retiring": sorted({*_retiring(entry), exec_type})}
     _write(scope_dir, bundles)
+    return key
 
 
 def retiring_bundle_slugs(scope_dir: Path, exec_type: str) -> set[str]:
