@@ -332,8 +332,13 @@ def _scan_deployed_trees(
     user_scope: bool = False,
     cache: dict[PrimitiveSurface, FileScanResult] | None = None,
     personal: frozenset[str] = frozenset(),
+    written_by: Mapping[Path, str] | None = None,
 ) -> FileScanResult:
-    """Discover recognized primitives without consulting a deployment baseline."""
+    """Discover recognized primitives without consulting a deployment baseline.
+
+    A file *written_by* records for another target is that target's, read by the
+    claimed-file scan in its writer's format, never this surface's (#7524).
+    """
     from ..integration.targets import resolve_targets
 
     scoped = (
@@ -349,6 +354,8 @@ def _scan_deployed_trees(
                 label = _label(path, surface, project_root)
                 if label in personal:
                     continue  # one developer's personal copy, never the team's audit
+                if (written_by or {}).get(path, surface.target) != surface.target:
+                    continue
                 result = _scan_primitive(
                     path,
                     surface,
@@ -445,8 +452,13 @@ def _scan_claimed_files(
     user_scope: bool = False,
     cache: dict[PrimitiveSurface, FileScanResult] | None = None,
     recorded_hashes: dict[str, str] | None = None,
+    writers: Mapping[str, str] | None = None,
 ) -> FileScanResult:
-    """Scan one canonical deployment-claim projection."""
+    """Scan one canonical deployment-claim projection.
+
+    *writers* maps a claim to the selected target the deployment ledger records as
+    its writer; that target's surface reads it (#7524).
+    """
     from ..integration.targets import KNOWN_TARGETS
 
     # Catalog profiles classify historical claims; only selected profiles are
@@ -459,6 +471,18 @@ def _scan_claimed_files(
     ] + list(reversed(targets))
     surfaces = primitive_surfaces(project_root, profiles, user_scope=user_scope)
     candidates_for = surface_candidates(surfaces)
+    by_writer: dict[str, Callable[[Path], list[PrimitiveSurface]]] = {}
+
+    def writer_candidates(name: str) -> Callable[[Path], list[PrimitiveSurface]]:
+        # The writing harness's own surfaces: on a folder two harnesses share, one
+        # filename pattern belongs to each, and only the writer's decides the format.
+        if name not in by_writer:
+            own = [target for target in targets if target.name == name]
+            by_writer[name] = surface_candidates(
+                primitive_surfaces(project_root, own, user_scope=user_scope)
+            )
+        return by_writer[name]
+
     results: list[FileScanResult] = []
     cache = {} if cache is None else cache
     for rel_path, owner in claims.items():
@@ -466,21 +490,13 @@ def _scan_claimed_files(
             continue
 
         safe_path = rel_path.rstrip("/")
-        abs_path = project_root / rel_path
-        if "://" in rel_path:
-            decoded = next(
-                (
-                    target.decode_external_locator(rel_path, target.managed_deploy_root)
-                    for target in targets
-                    if target.managed_deploy_root is not None
-                    and any(rel_path.startswith(scheme) for scheme in target.lockfile_uri_schemes)
-                ),
-                None,
-            )
-            if decoded is None:
-                continue
-            abs_path = decoded
-        candidates = candidates_for(abs_path)
+        abs_path = _claim_path(project_root, rel_path, targets)
+        if abs_path is None:
+            continue
+        writer = (writers or {}).get(rel_path)
+        candidates = (writer_candidates(writer)(abs_path) if writer else []) or candidates_for(
+            abs_path
+        )
         try:
             if candidates and not safe_surface_path(candidates[0], abs_path):
                 continue
@@ -683,6 +699,7 @@ def scan_project_result(
         )
     )
     claims = DeploymentLedgerCodec.legacy_deployed_file_claims(lock) if lock else {}
+    writers = _recorded_writers(lock, scoped)
     cache: dict[PrimitiveSurface, FileScanResult] = {}
     result = _scan_claimed_files(
         deploy_root,
@@ -692,15 +709,61 @@ def scan_project_result(
         user_scope=user_scope,
         cache=cache,
         recorded_hashes=DeploymentLedgerCodec.deployed_file_hashes(lock) if lock else {},
+        writers=writers,
     )
     if include_deployed_trees:
         personal = frozenset() if user_scope else _personal_copies(deploy_root, claims)
+        written_by = {
+            path: target
+            for claim, target in writers.items()
+            if (path := _claim_path(deploy_root, claim, scoped)) is not None
+        }
         result = result.merged(
             _scan_deployed_trees(
-                deploy_root, scoped, user_scope=user_scope, cache=cache, personal=personal
+                deploy_root,
+                scoped,
+                user_scope=user_scope,
+                cache=cache,
+                personal=personal,
+                written_by=written_by,
             )
         )
     return result
+
+
+def _claim_path(project_root: Path, claim: str, targets: Sequence[TargetProfile]) -> Path | None:
+    """The absolute path a lock *claim* names, or ``None`` for an undecodable URI."""
+    if "://" not in claim:
+        return project_root / claim
+    return next(
+        (
+            target.decode_external_locator(claim, target.managed_deploy_root)
+            for target in targets
+            if target.managed_deploy_root is not None
+            and any(claim.startswith(scheme) for scheme in target.lockfile_uri_schemes)
+        ),
+        None,
+    )
+
+
+def _recorded_writers(lock: LockFile | None, targets: Sequence[TargetProfile]) -> dict[str, str]:
+    """Each claim the deployment ledger records for exactly one selected target (#7524).
+
+    On a folder two harnesses share, the folder cannot say whose a hook file is;
+    the ledger records the harness that wrote it. A claim with no such record, or
+    one recorded for two targets, keeps the surface lookup. No file is read.
+    """
+    if lock is None:
+        return {}
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+
+    names = {target.name for target in targets}
+    seen: dict[str, set[str]] = {}
+    for record in DeploymentLedgerCodec.from_lockfile(lock).records.values():
+        if record.locator.target in names:
+            claim = DeploymentLedgerCodec.legacy_value(record.locator)
+            seen.setdefault(claim, set()).add(record.locator.target)
+    return {claim: next(iter(owners)) for claim, owners in seen.items() if len(owners) == 1}
 
 
 def _personal_copies(project_root: Path, claims: Mapping[str, object]) -> frozenset[str]:

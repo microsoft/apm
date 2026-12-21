@@ -249,6 +249,8 @@ class DeploymentIntent:
     """Values this run declared but skipped, kept or refused: never stale (#4230)."""
     hook_script_dir: str | None = None
     """The owner's hook-scripts directory name (its install dir; an alias names it)."""
+    writers: Mapping[str, str] = field(default_factory=dict, compare=False)
+    """The target this run's write of a value was recorded for (#7524)."""
 
 
 @dataclass(frozen=True)

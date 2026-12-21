@@ -202,10 +202,16 @@ def union_preserving(
     ]
 
     def _target_for(path: str) -> str:
-        for name, prefixes, schemes in attribution_governance:
-            if is_governed_by_install(path, prefixes, schemes):
-                return name
-        return UNATTRIBUTED_TARGET
+        governing = [
+            name
+            for name, prefixes, schemes in attribution_governance
+            if is_governed_by_install(path, prefixes, schemes)
+        ]
+        # A folder two targets share cannot say whose a file is; this run's writer can (#7524).
+        writer = intent.writers.get(path)
+        if writer is not None and writer in attribution_profiles:
+            return writer
+        return governing[0] if governing else UNATTRIBUTED_TARGET
 
     def _locator(path: str) -> DeploymentLocator:
         return DeploymentLocator(
@@ -538,6 +544,7 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
     retained_values: frozenset[str] = frozenset(),
     protected_values: frozenset[str] = frozenset(),
     script_dir: str | None = None,
+    writers: Mapping[str, str] | None = None,
 ) -> tuple[list[str], dict[str, str]] | tuple[list[str], dict[str, str], DeploymentLedger]:
     """Reconcile one deployed-state block and safely remove dropped paths.
 
@@ -595,6 +602,7 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
             verified_absent_values=verified_absent,
             hook_script_dir=script_dir,
             retained_values=retained_values,
+            writers=writers or {},
         ),
         project_root=project_root,
         diagnostics=diagnostics,
@@ -981,3 +989,11 @@ def reconcile_project_deployed_state(
     if changed:
         lockfile.save(lock_path)
     return changed
+
+
+def written_targets(ctx: Any) -> dict[str, str]:
+    """The target that wrote each lock value this install wrote (#7524), from its session."""
+    skill = (getattr(ctx, "integrators", None) or {}).get("skill")
+    session = getattr(skill, "_materialization_session", None)
+    written = getattr(session, "written_targets", None)
+    return written() if callable(written) else {}

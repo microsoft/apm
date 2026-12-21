@@ -315,7 +315,7 @@ class LockfileBuilder:
         gates (#1716). See :mod:`apm_cli.install.manifest_reconcile`.
         """
         from apm_cli.install import empty_team
-        from apm_cli.install.manifest_reconcile import reconcile_deployed_block
+        from apm_cli.install.manifest_reconcile import reconcile_deployed_block, written_targets
         from apm_cli.install.phases.cleanup import deployment_evidence, kept_prior_values
         from apm_cli.install.phases.targets import declared_target_profiles
         from apm_cli.install.target_governance import hook_script_dir
@@ -353,12 +353,10 @@ class LockfileBuilder:
 
             diagnostics = DiagnosticCollector()
         cleanup_retained = getattr(self.ctx, "package_cleanup_retained", {})
-        # `apm lock` (lockfile_only) reconciles the lockfile without touching
-        # the working tree: dropped-target files must stay on disk, with the
-        # physical prune deferred to the next `apm install` (issue #2296). In
-        # that mode we also skip ghost-drop accounting -- rows are preserved,
-        # not removed, so a "Repaired inactive-target entries" report would be
-        # misleading.
+        # `apm lock` (lockfile_only) reconciles the lockfile without touching the working
+        # tree: dropped-target files stay on disk, the physical prune deferred to the next
+        # `apm install` (#2296). Ghost-drop accounting is skipped then too -- rows are
+        # preserved, so a "Repaired inactive-target entries" report would mislead.
         lockfile_only = getattr(self.ctx, "lockfile_only", False)
         from apm_cli.install.service import InstallService
 
@@ -427,6 +425,7 @@ class LockfileBuilder:
                 user_scope=is_user_scope(getattr(self.ctx, "scope", None)),
                 completed_reintegration=completed,
                 retained_values=frozenset(kept_prior_values(self.ctx, prior_files)),
+                writers=written_targets(self.ctx),
             )
             if not files and completed is None:
                 # Nothing this install governs and nothing to carry forward;

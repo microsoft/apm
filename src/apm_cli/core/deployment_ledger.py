@@ -672,6 +672,14 @@ class DeploymentMaterializationSession:
                 self._written[key] = value
         self._dirty = True
 
+    def written_targets(self) -> dict[str, str]:
+        """The target each entry this session wrote was recorded for (#7524)."""
+        return {
+            v: self._records[k].locator.target
+            for k, v in self._written.items()
+            if k in self._records
+        }
+
     def written_entries(self) -> list[str]:
         """Return the deployed entries this session wrote, sorted."""
         return sorted(set(self._written.values()))
