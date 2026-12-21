@@ -32,9 +32,8 @@ from tests.integration.test_user_scope_linked_root_uninstall_lifecycle import (
 )
 
 pytestmark = [
-    pytest.mark.integration,
+    pytest.mark.component,
     pytest.mark.requires_apm_binary,
-    pytest.mark.e2e,
     pytest.mark.promise("P-INV-I7"),
 ]
 
