@@ -298,6 +298,48 @@ _DECLARED_IN_BOTH = (
 )
 
 
+class _ReloadWorld:
+    """A trusted project with the local Claude plugin ``kit``, installed under a block policy."""
+
+    def __init__(self, tmp_path: Path, binary: Path, targets: list[str]) -> None:
+        from apm_cli.native_plugins.scopes import project_marketplace_name
+
+        isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+        self.isolated, self.targets = isolated, targets
+        self.project = _kit_project(isolated, targets, "./vendor/kit")
+        # Claude trusts the project, so no trust remedy is printed (#6443).
+        trusted = {"projects": {str(self.project.resolve()): {"hasTrustDialogAccepted": True}}}
+        (isolated.home / ".claude.json").write_text(json.dumps(trusted), encoding="utf-8")
+        self.policy = isolated.work_root / "org-policy.yml"
+        self.policy.write_text(_POLICY, encoding="ascii")
+        self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=120)
+        self.env = isolated.subprocess_env(overrides={"COLUMNS": "400"})
+        self.key = f"kit@{project_marketplace_name(self.project, None, None)}"
+
+    def install(self) -> CommandResult:
+        return self.runner.run(
+            ("install", "--policy", str(self.policy)), cwd=self.project, env=self.env
+        )
+
+    def turn_off(self, harnesses: list[str]) -> None:
+        for harness in harnesses:
+            path = self.project / _SETTINGS[harness]
+            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            data.setdefault("enabledPlugins", {})[self.key] = False
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def touch_plugin(self) -> None:
+        """A changed plugin file makes the next install redeploy the plugin and report it."""
+        skill = self.project / "vendor" / "kit" / "skills" / "alpha" / "SKILL.md"
+        skill.write_text("---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n", "ascii")
+
+    def enabled(self, harness: str) -> object:
+        path = self.project / _SETTINGS[harness]
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        return data.get("enabledPlugins", {}).get(self.key)
+
+
 @pytest.mark.promise("P-LAW-outcome.status_matches_state")
 @pytest.mark.parametrize(
     ("targets", "off", "summary"),
@@ -319,41 +361,20 @@ def test_reload_hint_names_only_harnesses_that_will_load_the_plugin(
     control: main's summary, byte for byte. The hint names a harness exactly when its
     settings file holds true for ``kit`` after the install. Cells co-authored with
     @bodapatisaikrishna (#7403)."""
-    from apm_cli.native_plugins.scopes import project_marketplace_name
-
-    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
-    project = _kit_project(isolated, targets, "./vendor/kit")
-    # Claude trusts the project, so no trust remedy is printed (#6443).
-    trusted = {"projects": {str(project.resolve()): {"hasTrustDialogAccepted": True}}}
-    (isolated.home / ".claude.json").write_text(json.dumps(trusted), encoding="utf-8")
-    policy = isolated.work_root / "org-policy.yml"
-    policy.write_text(_POLICY, encoding="ascii")
-    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
-    env = isolated.subprocess_env(overrides={"COLUMNS": "400"})
-    key = f"kit@{project_marketplace_name(project, None, None)}"
-
-    def turn_off() -> None:
-        for harness in off:
-            path = project / _SETTINGS[harness]
-            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-            data.setdefault("enabledPlugins", {})[key] = False
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
+    world = _ReloadWorld(tmp_path, apm_binary_path, targets)
+    project, key = world.project, world.key
     if len(off) == 2:
         # Both off before the first install: with no previous lock no enable value is
         # APM's, so neither false is flipped (with one, APM owns Copilot's value here).
-        turn_off()
+        world.turn_off(off)
     else:
-        first = runner.run(("install", "--policy", str(policy)), cwd=project, env=env)
+        first = world.install()
         assert first.returncode == 0, _evidence(first)
-        turn_off()
-        # A changed plugin file makes the next install redeploy the plugin and report it.
-        skill = project / "vendor" / "kit" / "skills" / "alpha" / "SKILL.md"
-        skill.write_text("---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n", "ascii")
+        world.turn_off(off)
+        world.touch_plugin()
     before = {h: (project / p).read_bytes() for h, p in _SETTINGS.items() if (project / p).exists()}
 
-    result = runner.run(("install", "--policy", str(policy)), cwd=project, env=env)
+    result = world.install()
 
     assert result.returncode == 0, _evidence(result)
     assert "enforcement=block" in result.stdout + result.stderr, _evidence(result)
@@ -373,3 +394,68 @@ def test_reload_hint_names_only_harnesses_that_will_load_the_plugin(
     if len(off) < 2:
         after = {h: (project / p).read_bytes() for h, p in _SETTINGS.items() if h in before}
         assert after == before, _evidence(result)
+
+
+def test_reload_hint_follows_the_copilot_key_apm_owns(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7204 (copilot-off-dual): in a claude+copilot project the Copilot key of a plugin
+    APM declares to Claude Code is APM's (install-plugins.md, "Claude Code and Copilot read
+    each other's file"). The user's false there is set back to true, the [!] line names
+    the key once, and the hint names Copilot because it will load the plugin. The line's
+    remedy is run: the dependency's targets: [claude] has APM write Copilot's key false
+    and the hint name Claude Code only; a rerun then changes no byte and warns nothing."""
+    world = _ReloadWorld(tmp_path, apm_binary_path, ["claude", "copilot"])
+    first = world.install()
+    assert first.returncode == 0, _evidence(first)
+    world.turn_off(["copilot"])
+    world.touch_plugin()
+
+    result = world.install()
+
+    _assert_clean(result)
+    assert world.enabled("copilot") is True, _evidence(result)
+    assert world.enabled("claude") is True, _evidence(result)
+    warnings = [ln.strip() for ln in result.stdout.splitlines() if "it was false" in ln]
+    assert len(warnings) == 1, _evidence(result)
+    assert warnings[0].startswith(f"[!] Set {world.key} to true in "), _evidence(result)
+    assert ".github/copilot/settings.json to follow the plugin's targets;" in warnings[0]
+    assert _summaries(result) == [
+        _DEPLOYED + " in .github/copilot/settings.json (GitHub Copilot)." + _DUAL_HINT
+    ], _evidence(result)
+
+    _kit_project(world.isolated, world.targets, {"path": "./vendor/kit", "targets": ["claude"]})
+    remedy = world.install()
+
+    _assert_clean(remedy)
+    assert world.enabled("copilot") is False, _evidence(remedy)
+    assert world.enabled("claude") is True, _evidence(remedy)
+    assert "[!] Set " not in remedy.stdout + remedy.stderr, _evidence(remedy)
+    assert _summaries(remedy) == [
+        _DEPLOYED + " in .github/copilot/settings.json (GitHub Copilot)." + _CLAUDE_HINT
+    ], _evidence(remedy)
+
+    before = _tree_bytes(world.project)
+    rerun = world.install()
+
+    _assert_clean(rerun)
+    assert "[!] Set " not in rerun.stdout + rerun.stderr, _evidence(rerun)
+    assert _tree_bytes(world.project) == before, _evidence(rerun)
+
+
+def _assert_clean(result: CommandResult) -> None:
+    assert result.returncode == 0, _evidence(result)
+    assert "enforcement=block" in result.stdout + result.stderr, _evidence(result)
+    assert (result.stdout + result.stderr).isascii(), _evidence(result)
+
+
+def _summaries(result: CommandResult) -> list[str]:
+    return [ln.strip() for ln in result.stdout.splitlines() if "native plugin(s) deployed" in ln]
+
+
+def _tree_bytes(project: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(project).as_posix(): path.read_bytes()
+        for path in sorted(project.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
