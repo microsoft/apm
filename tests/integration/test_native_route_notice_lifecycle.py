@@ -213,11 +213,13 @@ def test_reload_hint_matches_native_declarations(
 _POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
 _COPILOT_HINT = " Start a new session in GitHub Copilot."
 _CLAUDE_HINT = " Start a new session, or run /reload-plugins in Claude, to load them."
-# Captured from main edcf0b0b: the summary each single-harness project prints.
-_SINGLE_HARNESS_ON_MAIN = {
+# The summary each single-harness project prints. A claude-only project writes
+# Copilot's settings only to turn the plugin off there, so that file is named as
+# turned off, not as declaring it (#7457); the copilot-only line is main's (edcf0b0b).
+_SINGLE_HARNESS_SUMMARY = {
     "claude": "1 native plugin(s) deployed to .agents/plugins/ and declared in "
-    ".claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
-    + _CLAUDE_HINT,
+    ".claude/settings.json (Claude Code) and turned off in .github/copilot/settings.json "
+    "(GitHub Copilot)." + _CLAUDE_HINT,
     "copilot": "1 native plugin(s) deployed to .agents/plugins/ and declared in "
     ".github/copilot/settings.json (GitHub Copilot)." + _COPILOT_HINT,
 }
@@ -250,7 +252,8 @@ def test_reload_hint_says_start_a_new_session_once(
 ) -> None:
     """#7224: with Claude Code and GitHub Copilot both loading ``kit``, the summary gives
     one reload step per harness and says "Start a new session" once (main: twice). A
-    single-harness project prints main's summary byte for byte. The notice's printed
+    claude-only project names Copilot's settings as turned off, not as declaring it (#7457); a
+    copilot-only project prints main's summary byte for byte. The notice's printed
     remedy (skills: ["*"]) is run and deploys the plugin's skills loose."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     project = _kit_project(isolated, targets, "./vendor/kit")
@@ -272,7 +275,7 @@ def test_reload_hint_says_start_a_new_session_once(
     assert len(summaries) == 1, _evidence(result)
     summary = summaries[0]
     if len(targets) == 1:
-        assert summary == _SINGLE_HARNESS_ON_MAIN[targets[0]], _evidence(result)
+        assert summary == _SINGLE_HARNESS_SUMMARY[targets[0]], _evidence(result)
         assert (result.stdout + result.stderr).isascii(), _evidence(result)
         return
     assert summary == _DUAL_HARNESS_SUMMARY, _evidence(result)
