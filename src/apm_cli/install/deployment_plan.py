@@ -568,9 +568,29 @@ def prepare_package_deployment(  # noqa: PLR0913
         )
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     claude = native_claude_plugin
+    _record_service_deployment(ctx, package_name, package_info, mcp=mcp, lsp=lsp)
     return PackageDeploymentPlan(
         selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck
     )
+
+
+def _record_service_deployment(
+    ctx: Any, package_name: str, package_info: Any, *, mcp: bool, lsp: bool
+) -> None:
+    """Note a package whose MCP or LSP servers a selected target receives (#7559).
+
+    Reached only with a non-empty target selection: a package that deploys no file
+    but declares an approved server (a dependency's MCP server needs
+    --trust-transitive-mcp) still takes part in the install, so a target-excluded
+    Agent Plugin beside it does not fail the run.
+    """
+    keys = getattr(ctx, "service_deploying_keys", None)
+    package = getattr(package_info, "package", None)
+    if keys is None or package is None or getattr(package, "agent_plugin", None) is not None:
+        return
+    servers = mcp and getattr(ctx, "trust_transitive_mcp", False) and package.get_mcp_dependencies()
+    if servers or (lsp and package.get_lsp_dependencies()):
+        keys.add(package_name)
 
 
 def _report_parked_hooks(

@@ -267,13 +267,16 @@ def deploying_package_count(ctx: Any) -> int:
     """Packages this run leaves deployed to a selected target (#2796, #7512).
 
     A package counts when it owns a deployed file, written now or already current
-    (a frozen install, a replay), or when its native deployment was admitted. A
+    (a frozen install, a replay), when its native deployment was admitted, or when a
+    selected target receives its approved MCP or LSP servers. A
     target-excluded or parked plugin, a package its own ``targets:`` skips and a
     package with no deployable content own none, so they do not count.
     """
     files = getattr(ctx, "package_deployed_files", None) or {}
     native = len(getattr(ctx, "claude_native_plugins", None) or {})
     native += len(getattr(ctx, "codex_native_plugins", None) or {})
+    # A package that deploys no file but whose MCP or LSP server is configured (#7559).
+    native += len(getattr(ctx, "service_deploying_keys", None) or ())
     return sum(1 for paths in files.values() if paths) + native
 
 
