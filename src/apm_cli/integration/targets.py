@@ -1861,6 +1861,9 @@ def resolve_targets(
     """
     if user_scope:
         raw = active_targets_user_scope(explicit_target, create_config=create_config)
+        from apm_cli.integration.user_root_paths import refuse_shared_root_outside_home
+
+        refuse_shared_root_outside_home(t.name for t in raw)
     else:
         raw = active_targets(project_root, explicit_target, create_config=create_config)
 

@@ -112,6 +112,9 @@ The additive setting does not derive trust settings for `apm run` children or co
 - Absolute path (`~` is expanded): that directory, inside or outside your home.
 - Relative path: rejected with an error naming the variable. APM never resolves
   it against the current directory.
+- Two selected harnesses whose variables name one folder outside your home:
+  rejected before anything is written. Point them at different folders, or keep
+  the shared folder inside your home.
 
 `XDG_CONFIG_HOME` selects OpenCode's root as `$XDG_CONFIG_HOME/opencode`. As
 the XDG Base Directory spec requires, it applies only when set to an absolute

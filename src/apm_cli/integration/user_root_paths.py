@@ -215,6 +215,39 @@ def resolve_configured_root(configured: Path) -> Path:
         raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
 
 
+def refuse_shared_root_outside_home(target_names) -> None:
+    """Refuse two selected harnesses whose configured user roots are one folder outside HOME.
+
+    Such a folder never worked: v1.0.0 refused any root outside HOME, and two
+    harnesses writing one foreign folder disagree on what each owns there
+    (#7543). Called once by user-scope target resolution, before any write. A
+    single root outside HOME, and a folder shared inside HOME, are accepted.
+    Cost: one resolve per configured root and one identity compare per pair.
+    """
+    from apm_cli.utils.path_security import PathTraversalError
+
+    home = Path.home().resolve(strict=False)
+    outside: list[tuple[str, Path]] = []
+    for name in dict.fromkeys(target_names):
+        configured = configured_user_root(name)
+        if configured is None:
+            continue
+        root = resolve_configured_root(configured)
+        if root.is_relative_to(home):
+            continue
+        for other, seen in outside:
+            if root == seen or _same_entry(root, seen):
+                first = USER_ROOT_VARIABLES[other].env_var
+                second = USER_ROOT_VARIABLES[name].env_var
+                raise PathTraversalError(
+                    f"{first} and {second} both point at {root}, a folder outside your "
+                    "home folder; two harnesses cannot share one user root there. Point "
+                    f"{first} and {second} at different folders, or keep them inside "
+                    "your home folder, then run the same command again."
+                )
+        outside.append((name, root))
+
+
 _MOVED_ROOT_LISTED = 5
 
 
