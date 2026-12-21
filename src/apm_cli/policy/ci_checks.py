@@ -1756,6 +1756,16 @@ def _check_hook_approval_pins(
     )
 
 
+def _refuses_shared_source(manifest: APMPackage, result: CIAuditResult) -> bool:
+    """Fail as install does when two declared names select one replace: source (#7450)."""
+    from ..models.dependency.replacement import shared_source_refusal
+
+    refusal = shared_source_refusal(manifest)
+    if refusal:
+        result.checks.append(CheckResult("replace-one-source", passed=False, message=refusal))
+    return refusal is not None
+
+
 @read_only_plugin_pass()
 def run_baseline_checks(
     project_root: Path,
@@ -1805,7 +1815,7 @@ def run_baseline_checks(
     manifest: APMPackage | None = None
     if apm_yml_path.exists():
         manifest = cast("APMPackage | None", _parse_apm_yml_safe(apm_yml_path, result))
-        if manifest is None:
+        if manifest is None or _refuses_shared_source(manifest, result):
             return result
 
     # Check 1: Lockfile exists and is readable (manifest already parsed, pass it in)

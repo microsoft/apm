@@ -48,6 +48,10 @@ class ReplacementCollisionError(ValueError):
     """
 
 
+class ReplacementSharedSourceError(ReplacementCollisionError):
+    """Two ``replace:`` rules select one source: a source installs under one name (#7450)."""
+
+
 class ReplacementCycleError(ValueError):
     """A local replacement path creates a dependency cycle."""
 
@@ -338,6 +342,7 @@ class ReplacementIndex:
         self._by_key: dict[tuple[str, int | None, str, str | None], ReplacementRule] = {}
         self._bindings: dict[tuple[str, int | None, str, str | None], ReplacementBinding] = {}
         self._identities: dict[str, str] = {}
+        self._sources: dict[object, ReplacementBinding] = {}
         for rule in self._rules:
             key = rule.selector.key
             if key in self._by_key:
@@ -398,6 +403,7 @@ class ReplacementIndex:
             binding = ReplacementBinding(dep, rule, consumer_root)
             self._bindings[rule.selector.key] = binding
         binding.record(dep, parent, is_dev)
+        self._bind_source_once(binding)
         effective = project_effective_reference(dep, rule)
         effective.replacement = binding
         if effective.is_local:
@@ -406,6 +412,25 @@ class ReplacementIndex:
                 raise ReplacementCycleError("Local replacement cycle: source is the consumer root")
             effective.anchored_local_path = source.as_posix()
         return effective
+
+    def _bind_source_once(self, binding: ReplacementBinding) -> None:
+        """Refuse a second rule selecting a source another rule selected: the source
+        would install, and register its hooks, once per declared name (#7450)."""
+        source = binding.rule.source
+        if isinstance(source, LocalReplacementSource):
+            key: object = binding.local_source_path()
+            shown = source.path
+        else:
+            key = (source.host, source.port, source.repo_url, source.subpath, source.ref)
+            shown = f"{source.git}#{source.ref}"
+        first = self._sources.setdefault(key, binding)
+        if first is binding:
+            return
+        kept, second = first.original.get_unique_key(), binding.original.get_unique_key()
+        raise ReplacementSharedSourceError(
+            f"replace: rules for {kept} and {second} both select {shown}; a source "
+            f"installs under one declared name. Keep {kept}: run 'apm uninstall {second}'."
+        )
 
     @property
     def unused_rules(self) -> list[ReplacementRule]:
@@ -647,6 +672,18 @@ def project_manifest_dependencies(
         for is_dev, dependencies in groups
         for dep in dependencies
     ]
+
+
+def shared_source_refusal(manifest: APMPackage) -> str | None:
+    """The refusal install prints when two declared names select one ``replace:``
+    source (#7450), so ``audit --ci`` gives the same answer; ``None`` otherwise."""
+    if not manifest.replace_rules:
+        return None
+    try:
+        project_manifest_dependencies(manifest)
+    except ReplacementSharedSourceError as exc:
+        return str(exc)
+    return None
 
 
 # ---------------------------------------------------------------------------
