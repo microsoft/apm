@@ -9,6 +9,8 @@ Following KISS principle - simple, pragmatic implementation.
 """
 
 import builtins
+import contextlib
+import contextvars
 import functools
 import os
 import re
@@ -137,6 +139,9 @@ class UnifiedLinkResolver:
         self.deployment_frame: tuple[Path, Path] | None = None
         self.deployed_link_targets: Mapping[Path, Path] | None = None
         self.skill_mirror_source: Callable[[Path], Path | None] | None = None
+        # The install's scope, set by the integrator (init_link_resolver) from the
+        # integration entry's authoritative scope; picks the link rule (#7410).
+        self.user_scope = False
 
     def register_contexts(self, primitives) -> None:
         """Build registry of all available context files.
@@ -484,7 +489,9 @@ class UnifiedLinkResolver:
             if deployed is not None
             else self._live_context_source(actual_file, ctx)
         )
-        relative = canonical_link_relpath(source, self._live_target_location(ctx))
+        relative = canonical_link_relpath(
+            source, self._live_target_location(ctx), user_scope=self.user_scope
+        )
         # None across incompatible drives: the link stays as written.
         return None if relative is None else f"{relative}{suffix}"
 
@@ -852,6 +859,7 @@ class UnifiedLinkResolver:
             relative_path = canonical_link_relpath(
                 candidate_in_deployment,
                 self._live_target_location(ctx),
+                user_scope=self.user_scope,
             )
         except (OSError, ValueError):
             return None
@@ -859,34 +867,72 @@ class UnifiedLinkResolver:
         return f"{relative_path}{suffix}" if relative_path is not None else None
 
 
-def canonical_link_relpath(source: Path, target: Path) -> str | None:
+# The scope the running integration deploys at, set by its entry point (#7410).
+_USER_SCOPE_LINKS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "apm_user_scope_links", default=False
+)
+
+
+@contextlib.contextmanager
+def links_for_scope(user_scope: bool):
+    """Integrate with links rendered for *user_scope*, the install's authoritative scope."""
+    token = _USER_SCOPE_LINKS.set(bool(user_scope))
+    try:
+        yield
+    finally:
+        _USER_SCOPE_LINKS.reset(token)
+
+
+def links_for_install_scope(integrate):
+    """Decorate an integration entry so it renders links for the scope it deploys at:
+    its ``scope`` keyword, or a user-scope replay (``native_claude_user_scope``)."""
+
+    @functools.wraps(integrate)
+    def integrate_at_scope(*args, **kwargs):
+        from apm_cli.core.scope import is_user_scope
+
+        user_scope = is_user_scope(kwargs.get("scope")) or bool(
+            kwargs.get("native_claude_user_scope")
+        )
+        with links_for_scope(user_scope):
+            return integrate(*args, **kwargs)
+
+    return integrate_at_scope
+
+
+def links_at_user_scope() -> bool:
+    """The scope the running integration renders links for (project outside one)."""
+    return _USER_SCOPE_LINKS.get()
+
+
+def canonical_link_relpath(source: Path, target: Path, *, user_scope: bool) -> str | None:
     """Link text from *target* to *source*, the one rule install and audit's replay use (#7410).
 
-    The scope is the source's root. A user-scope source (under APM_HOME) links from
-    the target's real location, the source real too except that APM_HOME keeps its own
-    name below its real parent: a linked HOME, ancestor or harness root (macOS /var too)
-    writes one link that reaches the file, and a dotfiles-linked ``~/.apm`` keeps the
-    logical ``.apm/...`` text. A project-scope source keeps the spelling it had before
-    (project bytes are unchanged). Where neither path crosses a link the text is unchanged.
+    *user_scope* is the install's scope, never inferred from the paths. At user scope
+    the link runs from the target's real location to the real source, except that a
+    source under APM_HOME keeps APM_HOME's own name below its real parent: a linked
+    HOME, ancestor or harness root (macOS /var too) writes one link that reaches the
+    file, and a dotfiles-linked ``~/.apm`` keeps the logical ``.apm/...`` text. At
+    project scope the text is the one it was before (project bytes are unchanged).
+    Where neither path crosses a link the text is unchanged.
     """
+    if not user_scope:
+        return portable_link_relpath(source, target)
     try:
-        user_source = _user_scope_source(Path(source))
-        if user_source is None:
-            return portable_link_relpath(source, target)
-        return portable_link_relpath(user_source, Path(target).resolve())
+        return portable_link_relpath(_user_scope_source(Path(source)), Path(target).resolve())
     except (OSError, RuntimeError):
         return portable_link_relpath(source, target)
 
 
-def _user_scope_source(source: Path) -> Path | None:
-    """*source* as the user-scope rule spells it, or None for a source outside APM_HOME."""
+def _user_scope_source(source: Path) -> Path:
+    """*source* as the user-scope rule spells it: real, APM_HOME by its own name."""
     from apm_cli.core.scope import get_apm_home
 
     real = source.resolve()
     physical, logical = _apm_home_spellings(str(get_apm_home()))
     if real == physical or real.is_relative_to(physical):
         return logical / real.relative_to(physical)
-    return None
+    return real
 
 
 @functools.lru_cache(maxsize=8)
