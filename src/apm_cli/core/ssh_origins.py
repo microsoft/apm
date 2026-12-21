@@ -90,6 +90,47 @@ def is_ssh_host_port(host: str | None, port: int | None) -> bool:
         return key in _ORIGINS
 
 
+# Repositories an explicit SSH command-line source named this run (#7482):
+# (host, port, repository) -> SSH user. apm.yml records them as shorthand
+# (req-mf-009), so the install that reads it back still starts over SSH.
+_SSH_SOURCES: dict[tuple[str, int | None, str], str] = {}
+
+
+def _source_key(host: str | None, port: int | None, repo_url: str | None):
+    if not host or not repo_url:
+        return None
+    return _canonical_host(host), port, repo_url.strip("/").lower()
+
+
+def note_ssh_source(dep_ref) -> None:
+    """Record a command-line dependency declared over SSH (``ssh://`` or ``user@host:``)."""
+    if (getattr(dep_ref, "explicit_scheme", None) or "").lower() != "ssh":
+        return
+    key = _source_key(
+        getattr(dep_ref, "host", None), getattr(dep_ref, "port", None), dep_ref.repo_url
+    )
+    if key is not None:
+        with _LOCK:
+            _SSH_SOURCES[key] = dep_ref.ssh_user or "git"
+
+
+def forget_ssh_sources() -> None:
+    """Start a new run's record of SSH command-line sources (tests run many per process)."""
+    with _LOCK:
+        _SSH_SOURCES.clear()
+
+
+def noted_ssh_user(host: str | None, port: int | None, repo_url: str | None) -> str | None:
+    """The SSH user of a repository an SSH command-line source named this run, or None."""
+    if not _SSH_SOURCES:
+        return None
+    key = _source_key(host, port, repo_url)
+    if key is None:
+        return None
+    with _LOCK:
+        return _SSH_SOURCES.get(key)
+
+
 # Git config keys whose values are paths a child resolves against HOME.
 _PATH_CONFIG_SUFFIXES = (".sslcainfo", ".sslcapath", ".sslcert", ".sslkey")
 

@@ -512,10 +512,31 @@ def ssh_port_reference(dep_ref, *, prefer_ssh: bool):
     return dep_ref
 
 
+def _noted_ssh_source(dep_ref):
+    """*dep_ref* as the SSH command-line source of this run that named it, or None."""
+    from dataclasses import is_dataclass, replace
+
+    from ..core.ssh_origins import noted_ssh_user
+
+    if getattr(dep_ref, "explicit_scheme", None) or not is_dataclass(dep_ref):
+        return None
+    user = noted_ssh_user(dep_ref.host, dep_ref.port, dep_ref.repo_url)
+    if user is None or dep_ref.is_azure_devops():
+        return None
+    return replace(dep_ref, explicit_scheme="ssh", ssh_user=user, transport_unknown=False)
+
+
 def noted_ssh_reference(dep_ref):
     """A transport-unknown lock row on a (host, port) an ``ssh://`` source of this run
-    declared is that SSH dependency: its plan is SSH alone (#7253 G3-b)."""
-    if dep_ref is None or getattr(dep_ref, "transport_unknown", False) is not True:
+    declared is that SSH dependency: its plan is SSH alone (#7253 G3-b). A scheme-free
+    reference to a repository an SSH command-line source named this run is that
+    source: its explicit scheme is SSH (#7482)."""
+    if dep_ref is None:
+        return dep_ref
+    noted = _noted_ssh_source(dep_ref)
+    if noted is not None:
+        return noted
+    if getattr(dep_ref, "transport_unknown", False) is not True:
         return dep_ref
     from ..core.ssh_origins import is_ssh_host_port
 

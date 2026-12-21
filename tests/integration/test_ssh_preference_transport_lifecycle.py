@@ -818,3 +818,105 @@ def test_cache_filled_over_ssh_is_contacted_over_https_without_a_preference(
     assert plain.ssh_targets == (), plain.output
     assert plain.git_calls, plain.output
     assert all(url.startswith("https://") for _, url in plain.git_calls), plain.git_calls
+
+
+@pytest.mark.parametrize(
+    ("source", "shorthand", "ssh_target"),
+    [
+        (f"ssh://git@github.com/{_SLUG}.git", _SLUG, "git@github.com"),
+        (f"git@gitlab.com:{_SLUG}.git", f"gitlab.com/{_SLUG}", "git@gitlab.com"),
+    ],
+    ids=["github-ssh-url", "gitlab-scp"],
+)
+def test_explicit_ssh_cli_argument_installs_over_ssh_first(
+    cache_world: _World, source: str, shorthand: str, ssh_target: str
+) -> None:
+    """``apm install ssh://...`` (or ``git@host:...``) without --ssh validates, resolves,
+    caches and clones over SSH in that run, with no HTTPS Git request; apm.yml records
+    the req-mf-009 shorthand (#7482)."""
+    w = cache_world
+    project = w.project(f"explicit-{ssh_target.split('@')[1].split('.')[0]}")
+
+    installed = w.run(("install", "--policy", str(w.policy), source), project)
+
+    _ok(installed)
+    assert set(installed.ssh_targets) == {ssh_target}, installed.output
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert installed.git_calls, installed.output
+    assert all(not url.startswith("https://") for _, url in installed.git_calls)
+    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [shorthand]
+    assert [row["resolved_commit"] for row in _locked_rows(project)] == [w.commit.sha]
+
+
+def test_explicit_ssh_cli_argument_for_a_private_repository_installs_over_ssh(
+    private_world: _World,
+) -> None:
+    """A private github.com repository (REST 404) named by ``ssh://`` without --ssh
+    installs over SSH and never asks the REST API (#7482, #7486)."""
+    w = private_world
+    project = w.project("explicit-private")
+
+    installed = w.run(
+        ("install", "--policy", str(w.policy), f"ssh://git@github.com/{_SLUG}.git"), project
+    )
+
+    _ok(installed)
+    assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert not [row for row in installed.https if row[0] == "api.github.com"], installed.https
+
+
+def test_explicit_ssh_cli_argument_with_protocol_fallback_tries_ssh_then_https(
+    world: _World,
+) -> None:
+    """``apm install --allow-protocol-fallback ssh://git@github.com/...`` with the key
+    refused tries SSH first, then HTTPS, never HTTPS first; nothing changes (#7482)."""
+    project = world.project("explicit-fallback")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = world.run(
+        (
+            "install",
+            "--allow-protocol-fallback",
+            "--policy",
+            str(world.policy),
+            f"ssh://git@github.com/{_SLUG}.git",
+        ),
+        project,
+        APM_TEST_SSH_REFUSE="1",
+    )
+
+    assert result.result.returncode == 1, result.output
+    urls = [u for _, u in result.git_calls]
+    assert urls and urls[0].startswith("git@github.com:"), urls
+    first_https = next((i for i, u in enumerate(urls) if u.startswith("https://")), len(urls))
+    assert all(u.startswith("git@github.com:") for u in urls[:first_https]), urls
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_hand_declared_ssh_url_stays_on_ssh(world: _World) -> None:
+    """Control: a hand-declared ``ssh://`` entry installs and reinstalls over SSH."""
+    url = f"ssh://git@github.com/{_SLUG}.git"
+    project = world.project("declared-ssh", [url])
+
+    first = world.run(("install", "--policy", str(world.policy)), project)
+    again = world.run(("install", "--policy", str(world.policy)), project)
+
+    _ok(first)
+    _ok(again)
+    for run in (first, again):
+        assert run.remote_https_execs == 0, run.git_calls
+        assert all(not u.startswith("https://") for _, u in run.git_calls), run.git_calls
+    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [url]
+
+
+def test_shorthand_cli_argument_without_preference_stays_on_https(world: _World) -> None:
+    """Control, as on main: ``apm install acme/tools`` with no SSH preference and no
+    SSH source in the run tries HTTPS and no SSH."""
+    project = world.project("shorthand-https")
+
+    result = world.run(("install", "--policy", str(world.policy), _SLUG), project)
+
+    assert result.result.returncode == 1, result.output
+    assert result.ssh_targets == (), result.output
+    assert any(u.startswith("https://github.com/") for _, u in result.git_calls), result.git_calls
