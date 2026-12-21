@@ -37,3 +37,5 @@ S142 (21 Dec, Cloud E): CREDENTIAL-ABSENCE checks must run the MITM with realist
   A 502 ends the fetch before APM's authenticated retry; GitHub's contents API retries with "Authorization: token <cred>" only
   after an anonymous 401/404. Use sshworld._Proxy.status_code = 404 and 401 (see ssh7460i.py). The #7460 "without credentials"
   first answer (run-20261221T121336Z) was wrong for this reason and was corrected with QL/L1/VER.
+S142 ruling (QL, 21 Dec 12:2x): sshworld DEFAULT upstream = realistic TLS-MITM answering 404 (VER_MITM_STATUS=401 other realistic
+  variant); 502 refusal only as a NAMED variant (VER_MITM_STATUS=502). Every credential or egress check reports BOTH 502 and 404/401.

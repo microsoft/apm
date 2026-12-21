@@ -25,7 +25,8 @@ class _Proxy(http.server.BaseHTTPRequestHandler):
     rec = []
     rec_t = []
     req_headers = []
-    status_code = 502  # MITM answer; tests may set 404/401 to mimic a private repo
+    overrides = []  # [(host, path_prefix, code, body_bytes)]: per-request answer; else status_code
+    status_code = 404  # S142 default (realistic); 502 only via VER_MITM_STATUS=502
     lock = threading.Lock()
 
     def _log(self, m):
@@ -63,7 +64,16 @@ class _Proxy(http.server.BaseHTTPRequestHandler):
             parts = line.split(" ")
             with self.lock:
                 _Proxy.rec_t.append(time.time()) or self.rec.append(f"REQ {parts[0] if parts else '?'} https://{host}{parts[1] if len(parts) > 1 else ''}" + (f" [auth={hdrs['authorization'].split()[0]}]" if hdrs.get("authorization") else ""))
-            tls.sendall(f"HTTP/1.1 {_Proxy.status_code} {dict([(502, 'Bad Gateway'), (404, 'Not Found'), (401, 'Unauthorized'), (403, 'Forbidden')]).get(_Proxy.status_code, 'X')}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+            code, body = _Proxy.status_code, b""
+            pth = parts[1] if len(parts) > 1 else ""
+            for oh, op, oc, ob in _Proxy.overrides:
+                if oh == host and pth.startswith(op):
+                    code, body = oc, ob; break
+            reason = {200: "OK", 502: "Bad Gateway", 404: "Not Found", 401: "Unauthorized", 403: "Forbidden"}.get(code, "X")
+            ctype = "Content-Type: application/json\r\n" if body else ""
+            tls.sendall(f"HTTP/1.1 {code} {reason}\r\n{ctype}Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+            with self.lock:
+                if _Proxy.req_headers and _Proxy.req_headers[-1]["host"] == host: _Proxy.req_headers[-1]["status"] = code
         except Exception as e:
             with self.lock:
                 _Proxy.rec_t.append(time.time()) or self.rec.append(f"TLS-ERR {self.path} {type(e).__name__}")
@@ -121,8 +131,14 @@ POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\
 
 
 class World:
-    def __init__(self, tag, mitm=False):
+    def __init__(self, tag, mitm=True):
+        # S142 (QL ruling, 21 Dec): the DEFAULT upstream is realistic -- a TLS-MITM answering 404 (a private/missing repo);
+        # VER_MITM_STATUS=401 is the other realistic variant and VER_MITM_STATUS=502 the named "refusing" variant.
+        _Proxy.status_code = int(os.environ.get("VER_MITM_STATUS", "404"))
+        _Proxy.overrides = []
+        mitm = True
         self.mitm = mitm
+        self.upstream_status = _Proxy.status_code
         self.root = Path(tempfile.mkdtemp(prefix=f"ver-ssh-{tag}-", dir="/opt/ver"))
         (self.root / safe_rm.MARK).write_text(safe_rm.OWNER_ID + "\n")
         self.user = os.environ.get("USER") or subprocess.check_output(["id", "-un"], text=True).strip()
