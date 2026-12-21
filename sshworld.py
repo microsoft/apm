@@ -94,7 +94,9 @@ W = %(w)r
 a = sys.argv[1:]
 rec = {"argv": a, "t": time.time(), "key": os.environ.get("VER_SSH_KEY", "good")}
 key = W + "/sshd/" + ("bad_key" if rec["key"] == "bad" else "good_key")
-base = ["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+auth = [] if rec["key"] == "agent" else ["-i", key, "-o", "IdentitiesOnly=yes"]  # agent: only keys in SSH_AUTH_SOCK
+rec["agent_sock"] = os.environ.get("SSH_AUTH_SOCK", "")
+base = ["ssh", "-F", "/dev/null", *auth, "-o", "BatchMode=yes",
         "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
 if "-G" in a:
     rec["kind"] = "G"
