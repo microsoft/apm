@@ -72,6 +72,29 @@ def _regular_files(*roots: Path) -> dict[str, bytes]:
     return found
 
 
+_REMOVE = "Remove the symlink and rerun the command."
+_REPLACE = "Replace the symlink with a regular {} and rerun the command."
+
+
+def _apply_remedy(said: str, link: Path) -> None:
+    """Run the printed remedy literally on the named link: remove it, or replace it with a
+    regular file or folder holding what the link held (nothing, for a dangling link)."""
+    if _REMOVE in said:
+        link.unlink()
+    elif _REPLACE.format("directory") in said:
+        held = [(p.relative_to(link), p.read_bytes()) for p in link.rglob("*") if p.is_file()]
+        link.unlink()
+        link.mkdir()
+        for relative, data in held:
+            (link / relative).parent.mkdir(parents=True, exist_ok=True)
+            (link / relative).write_bytes(data)
+    else:
+        assert _REPLACE.format("file") in said, said
+        held = link.read_bytes() if link.exists() else b""
+        link.unlink()
+        link.write_bytes(held)
+
+
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
 @pytest.mark.parametrize("route", ["declared", "argument"])
 @pytest.mark.parametrize(
@@ -133,15 +156,18 @@ def test_a_linked_plugins_folder_is_refused_before_a_plugin_folder_writes_anythi
         assert not target.exists() and not target.parent.exists()
     else:
         assert list(target.iterdir()) == []
-    remedy = "Replace the symlink with a regular directory and rerun the command."
+    # A dangling link holds nothing: removing it converges; a resolving one is replaced.
+    remedy = _REMOVE if kind == "dangling" else _REPLACE.format("directory")
     assert real.count(remedy) == 1, real
 
-    # The remedy, as printed: a regular folder in place of the link, then the same command.
-    link.unlink()
-    link.mkdir()
+    # The remedy, run as printed on the named link, then the same command; a repeat is a no-op.
+    _apply_remedy(real, link)
     rerun = scope.apm("install", *scope.flags, *source)
     assert rerun.returncode == 0, _evidence(rerun)
     assert (link / _FOLDER_PLUGIN / ".claude-plugin" / "plugin.json").is_file(), _evidence(rerun)
+    converged = _regular_files(*roots)
+    again = scope.apm("install", *scope.flags, *source)
+    assert again.returncode == 0 and _regular_files(*roots) == converged, _evidence(again)
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
@@ -259,25 +285,23 @@ def test_a_linked_project_settings_file_is_refused_before_a_native_plugin_writes
     assert not (scope.root / ".agents").exists()
     if kind.startswith("dangling"):
         assert not target.exists()
+    # A dangling link holds nothing: removing it converges; a resolving one is replaced.
     kind_named = "directory" if kind.endswith("folder") else "file"
-    remedy = f"Replace the symlink with a regular {kind_named} and rerun the command."
+    remedy = _REMOVE if kind.startswith("dangling") else _REPLACE.format(kind_named)
     assert real.count(remedy) == 1, real
 
-    # The remedy, as printed, on the named link: a regular file or folder (holding what the
-    # link held).
-    kept = settings.read_bytes() if settings.exists() else None
-    link.unlink()
-    if kind.endswith("folder"):
-        link.mkdir()
-    if kept is not None:
-        settings.write_bytes(kept)
+    # The remedy, run as printed on the named link, then the same command; a repeat is a no-op.
+    _apply_remedy(real, link)
     rerun = scope.apm("install", *tail)
     assert rerun.returncode == 0, _evidence(rerun)
     assert not settings.is_symlink() and not folder.is_symlink()
     declared = json.loads(settings.read_text(encoding="utf-8"))
     assert any(key.startswith(f"{name}@") for key in declared["enabledPlugins"]), declared
-    if kept is not None:
+    if not kind.startswith("dangling"):
         assert declared["user"] == "keep", declared
+    converged = _regular_files(*roots)
+    again = scope.apm("install", *tail)
+    assert again.returncode == 0 and _regular_files(*roots) == converged, _evidence(again)
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
@@ -334,7 +358,7 @@ def test_a_remote_marketplace_plugin_with_a_linked_settings_file_changes_nothing
     assert "Installed" not in dry and "Errno" not in dry, dry
     assert installed.returncode == 1, evidence(installed)
     assert real.count(f"{_REFUSAL}: {settings}.") == 1 and "Errno" not in real, real
-    assert real.count("Replace the symlink with a regular file and rerun the command.") == 1, real
+    assert real.count(_REPLACE.format("file")) == 1, real
     after = _regular_files(*roots)
     changed = sorted(
         Path(k).relative_to(tmp_path).as_posix()
@@ -345,9 +369,8 @@ def test_a_remote_marketplace_plugin_with_a_linked_settings_file_changes_nothing
     assert settings.is_symlink() and target.read_bytes() == b'{"user": "keep"}\n'
     assert not (project / ".agents").exists()
 
-    # The remedy, as printed: a regular file holding what the link held, then the command.
-    settings.unlink()
-    settings.write_bytes(target.read_bytes())
+    # The remedy, run as printed on the named link, then the same command.
+    _apply_remedy(real, settings)
     rerun = world.apm(project, "install", expect=None)
     assert rerun.returncode == 0, evidence(rerun)
     declared = json.loads(settings.read_text(encoding="utf-8"))
