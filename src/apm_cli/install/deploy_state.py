@@ -195,6 +195,20 @@ def snapshot_kind(path: Path) -> str:
             return kind
     from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError as Refusal
     from apm_cli.compilation.output_writer import special_file_refusal
+    from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    raise Refusal(special_file_refusal(printable_ascii_text(str(path))))
+    shown = printable_ascii_text(_shown(Path(os.path.abspath(path))))
+    raise Refusal(
+        f"{special_file_refusal(shown, 'install')} {DEPLOYED_PATH_NOT_REGULAR.sentence()}"
+    )
+
+
+def _shown(path: Path) -> str:
+    """*path* as the refusal names it: below the working folder, else ``~/`` below HOME."""
+    cwd, home = Path(os.path.abspath(Path.cwd())), Path(os.path.abspath(Path.home()))
+    if path.is_relative_to(cwd) and cwd != home:
+        return path.relative_to(cwd).as_posix()
+    if path.is_relative_to(home):
+        return "~/" + path.relative_to(home).as_posix()
+    return path.as_posix()

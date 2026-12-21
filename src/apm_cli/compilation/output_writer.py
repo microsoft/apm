@@ -99,10 +99,11 @@ def refuse_unsafe_output(path: Path, base_dir: Path, *, managed: bool) -> None:
         raise CompiledOutputSpecialFileError(special_file_refusal(shown))
 
 
-def special_file_refusal(shown: str) -> str:
-    """The refusal every compiled output path that is not a regular file shows (#5187)."""
+def special_file_refusal(shown: str, action: str = "compile") -> str:
+    """The refusal a path that is not a regular file shows: compile output (#5187), or an
+    install write the deployment snapshot refuses, with ``action="install"`` (#7338)."""
     return (
-        f"Refusing to compile: {shown} is not a regular file "
+        f"Refusing to {action}: {shown} is not a regular file "
         "(a FIFO, socket, device or directory), so it was not read."
     )
 

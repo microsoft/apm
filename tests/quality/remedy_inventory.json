@@ -3620,6 +3620,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/deploy_state.py::snapshot_kind | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "deployed-path-not-regular"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/deployable_source_plan.py::DeployableSourcePlan.create.warn_agent_symlink | apm install",
       "command": "apm install",
       "placeholders": [],
