@@ -1,0 +1,20 @@
+{
+  "issue": 7072,
+  "pr": 7171,
+  "fixed_in": "Unreleased",
+  "summary": "When apm.yml omits targets:, apm install --target <h> re-applied saved personal harnesses from .git/apm/harness-overlay.json without explaining why extra harnesses were deployed or how to remove them (#7072). saved_personal_notice() now prints a single info line naming the re-applied saved harnesses and the apm targets remove <harness> --local remedy, while keeping deployed harnesses identical to before and staying silent when no saved personal harnesses are re-applied.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_saved_personal_notice_e2e.py::test_install_target_announces_saved_personal_and_clears_after_local_remove",
+    "tests/integration/test_saved_personal_notice_replay.py::test_fast_output_announce_targets_emits_saved_notice_and_clears_on_remove",
+    "tests/unit/install/test_saved_personal_notice.py::test_saved_personal_notice_lists_reapplied_harnesses_and_remedy",
+    "tests/unit/install/test_saved_personal_notice.py::test_command_logger_announces_saved_personal_only_once"
+  ],
+  "why_missed": "The overlay selection line named saved harnesses as '(saved for this clone)' without surfacing the local removal command on install, and no E2E test checked that a harness-neutral install --target <h> prints that remedy exactly once when saved harnesses are re-applied and omits it when none are saved or after local removal.",
+  "negative_control": "Without saved_personal_notice() in fast_output._announce_targets(), test_install_target_announces_saved_personal_and_clears_after_local_remove fails because the remedy line count is 0 instead of 1 when cursor is saved in the local overlay."
+}
