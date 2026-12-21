@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.integration._claude_plugin_bundle_kit import _evidence, _Scope, _World
+from tests.integration._marketplace_pack_kit import MarketplacePackWorld, evidence, remote_url
 
 pytestmark = [
     pytest.mark.integration,
@@ -274,3 +275,77 @@ def test_a_linked_project_settings_file_is_refused_before_a_native_plugin_writes
     assert any(key.startswith(f"{name}@") for key in declared["enabledPlugins"]), declared
     if kept is not None:
         assert declared["user"] == "keep", declared
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+def test_a_remote_marketplace_plugin_with_a_linked_settings_file_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A marketplace plugin fetched from a remote loads natively, which is known only once it
+    is fetched: with the project settings file it would be declared in reached through a
+    link, the install refuses at the declaration and its rollback leaves the project, HOME
+    and the link's target byte-identical. The dry run, which fetches nothing, claims no
+    install of it. The printed remedy converges."""
+    world = MarketplacePackWorld.create(tmp_path / "world", apm_binary_path)
+    tree = tmp_path / "plugin-src" / "packages" / "plug"
+    (tree / ".claude-plugin").mkdir(parents=True)
+    (tree / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": _FOLDER_PLUGIN, "version": "1.0.0", "description": "d"}), "utf-8"
+    )
+    (tree / "skills" / "s").mkdir(parents=True)
+    (tree / "skills" / "s" / "SKILL.md").write_text(
+        "---\nname: s\ndescription: marker\n---\nReply.\n", "utf-8"
+    )
+    world.publish("plugins", tmp_path / "plugin-src")
+    catalog = world.isolated.work_root / "catalog"
+    catalog.mkdir()
+    entry = {
+        "name": _FOLDER_PLUGIN,
+        "source": {"source": "git-subdir", "url": remote_url("plugins"), "path": "packages/plug"},
+    }
+    (catalog / "marketplace.json").write_text(
+        json.dumps({"name": "acme", "owner": {"name": "a"}, "plugins": [entry]}), "utf-8"
+    )
+    project = world.consumer(
+        "consumer",
+        targets=["claude", "copilot"],
+        deps=[{"name": _FOLDER_PLUGIN, "marketplace": "acme"}],
+    )
+    world.apm(project, "marketplace", "add", str(catalog), "--name", "acme")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "settings.json"
+    target.write_text('{"user": "keep"}\n', "utf-8")
+    settings = project / ".github" / "copilot" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.symlink_to(target)
+    roots = (project, world.isolated.home, outside)
+    before = _regular_files(*roots)
+
+    planned = world.apm(project, "install", "--dry-run", expect=None)
+    assert _regular_files(*roots) == before, evidence(planned)
+    installed = world.apm(project, "install", expect=None)
+
+    dry = " ".join((planned.stdout + planned.stderr).split())
+    real = " ".join((installed.stdout + installed.stderr).split())
+    assert "Installed" not in dry and "Errno" not in dry, dry
+    assert installed.returncode == 1, evidence(installed)
+    assert real.count(f"{_REFUSAL}: {settings}.") == 1 and "Errno" not in real, real
+    after = _regular_files(*roots)
+    changed = sorted(
+        Path(k).relative_to(tmp_path).as_posix()
+        for k in after.keys() | before.keys()
+        if after.get(k) != before.get(k)
+    )
+    assert changed == [], (changed, real)
+    assert settings.is_symlink() and target.read_bytes() == b'{"user": "keep"}\n'
+    assert not (project / ".agents").exists()
+
+    # The remedy, as printed: a regular file holding what the link held, then the command.
+    settings.unlink()
+    settings.write_bytes(target.read_bytes())
+    rerun = world.apm(project, "install", expect=None)
+    assert rerun.returncode == 0, evidence(rerun)
+    declared = json.loads(settings.read_text(encoding="utf-8"))
+    assert declared["user"] == "keep", declared
+    assert any(key.startswith(f"{_FOLDER_PLUGIN}@") for key in declared["enabledPlugins"])

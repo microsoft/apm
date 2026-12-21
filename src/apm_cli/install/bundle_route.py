@@ -250,9 +250,8 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]
     # A Claude plugin folder loads natively too (dependency route): the same preflight
     # before any write, wherever a harness that loads it natively is deployed.
-    folders = _native_plugin_folders(declared)
     loads = _loads_native(names, global_)
-    if (bundles and reached) or (folders and loads):
+    if (bundles and reached) or (loads and _has_native_plugin_folder(declared)):
         # The named route's preflights, in the preview too: the dry run refuses alike.
         _refuse_linked_native_state(scope, loads | (reached & {"claude"}))
     if not reached:
@@ -290,21 +289,19 @@ def refuse_resolved_native_links(
         for dependency in apm_package.get_apm_dependencies()
         if getattr(dependency, "is_local", False) and dependency.local_path
     }
-    folders = _native_plugin_folders(
-        [
-            _declared_path(base, dependency.local_path)
-            for dependency in resolved or ()
-            if getattr(dependency, "is_local", False)
-            and dependency.local_path
-            and str(dependency.local_path) not in named
-        ]
-    )
-    if not folders:
+    unnamed = [
+        _declared_path(base, dependency.local_path)
+        for dependency in resolved or ()
+        if getattr(dependency, "is_local", False)
+        and dependency.local_path
+        and str(dependency.local_path) not in named
+    ]
+    if not unnamed:
         return
     loads = _loads_native(
         _run_target_names(scope, apm_package, cli_target)[0], is_user_scope(scope)
     )
-    if not loads:
+    if not loads or not _has_native_plugin_folder(unnamed):
         return
     try:
         _refuse_linked_native_state(scope, loads)
@@ -329,12 +326,13 @@ def _refuse_linked_native_state(scope: Any, harnesses: frozenset[str] | None = N
         raise click.ClickException(f"Native plugin declaration failed: {exc}") from exc
 
 
-def _native_plugin_folders(declared: list[Path]) -> list[Path]:
-    """Declared local dependencies that are a Claude plugin folder (its
-    ``.claude-plugin/plugin.json``, the admission's own probe): one stat each."""
+def _has_native_plugin_folder(declared: list[Path]) -> bool:
+    """Whether a local dependency is a Claude plugin folder (its
+    ``.claude-plugin/plugin.json``, the admission's own probe). Asked only when a deployed
+    target loads it natively; one stat per dependency, up to the first folder."""
     from ..claude_plugins.admission import claude_manifest_path
 
-    return [path for path in declared if claude_manifest_path(path, sealed_root=False)]
+    return any(claude_manifest_path(path, sealed_root=False) for path in declared)
 
 
 def _loads_native(names: frozenset[str], user_scope: bool) -> frozenset[str]:
