@@ -126,6 +126,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "required-package-unlocked": "executed end to end by "
     "tests/integration/test_policy_refusal_stderr_lifecycle.py (RA-015)",
     "unmanaged-file-track": _POLICY,
+    "user-policy-source-clear": "proved end to end by journey step J10:28 and "
+    "tests/lifecycle/security/test_policy_source_selection.py::"
+    "test_printed_user_scope_forge_remedy_loads_after_clearing_the_selection (#5793)",
     "user-policy-source-unset": "proved end to end by "
     "tests/lifecycle/security/test_user_scope_policy_source.py, which sets the key and "
     "asserts -g enforces it",

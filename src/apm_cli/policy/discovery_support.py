@@ -156,14 +156,15 @@ def raw_policy_url_credential_refusal(status: int, url: str, safe_url: str) -> s
         return None
     if has_explicit_credential:
         return None
+    from ..core.remediation import USER_POLICY_SOURCE_CLEAR
+
     return (
         f"HTTP {status} fetching {safe_url}: "
         "private raw policy URL with no explicit credential; "
         "raw policy URLs send no ambient credentials, so put an "
         "explicit credential in this URL, or clear the selected raw URL "
-        "source (unset APM_POLICY_SOURCE, or remove the user-scope "
-        "policy-source setting) and pass a forge source (owner/repo) "
-        "with the --policy option"
+        f"source (unset APM_POLICY_SOURCE, or {USER_POLICY_SOURCE_CLEAR.clause()}) "
+        "and pass a forge source (owner/repo) with the --policy option"
     )
 
 

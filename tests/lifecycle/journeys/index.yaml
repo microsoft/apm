@@ -1971,6 +1971,42 @@ journeys:
     - O6
     - O8a
     - O9
+  - n: 29
+    cmd: apm config set policy-source https://proxy.lifecycle.test/artifactory/github/apm-policy.yml
+    argv:
+    - - apm
+      - config
+      - set
+      - policy-source
+      - https://proxy.lifecycle.test/artifactory/github/apm-policy.yml
+    kind: apm
+    exit: 0
+    key_lines:
+    - User-scope (-g) installs, updates and uninstalls now enforce it.
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 30
+    cmd: user policy-source is a private raw URL returning 401; apm install -g --target claude refuses; follow 'apm config unset policy-source'
+    argv:
+    - - apm
+      - install
+      - -g
+      - --target
+      - claude
+    kind: apm
+    exit: 1
+    key_lines:
+    - private raw policy URL with no explicit credential
+    - run 'apm config unset policy-source' to remove the user-scope policy-source setting
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
 - id: J11
   persona: consumer
   title: Deploy a bundle
