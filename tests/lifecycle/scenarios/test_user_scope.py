@@ -343,29 +343,58 @@ def _said(result) -> str:
 
 
 _MOVED_REMEDY = re.compile(
-    r"Move (\S+) aside to (\S+) \(its pins re-resolve\), then run '(apm [^']+)'"
+    r"(?:(?:Remove|remove) extraKnownMarketplaces\.(\S+) and every enabledPlugins key ending in"
+    r" @\S+ from (.+?), )?(?:(?:Delete|delete) (.+?), )?[Mm]ove (\S+) aside to (\S+)"
+    r" \(its pins re-resolve\), then run '(apm [^']+)'"
 )
 
 
+def _home_path(home: Path, shown: str) -> Path:
+    return Path(shown.replace("~", str(home), 1))
+
+
+def _run_cleanup(home: Path, old: str, files: str, paths: str) -> None:
+    """The remedy's printed first steps, as written: drop the named settings keys from
+    the named files, then delete the named paths."""
+    for shown in filter(None, files.split(" and ")):
+        settings = _home_path(home, shown)
+        document = json.loads(settings.read_text(encoding="utf-8"))
+        document.get("extraKnownMarketplaces", {}).pop(old, None)
+        enabled = document.get("enabledPlugins", {})
+        for key in [key for key in enabled if key.endswith(f"@{old}")]:
+            del enabled[key]
+        settings.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    for shown in filter(None, paths.split(" and ")):
+        path = _home_path(home, shown)
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+
+
+@pytest.mark.parametrize("settings", ("left-behind", "carried", "whole-home"))
 def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
-    lifecycle_world,
+    lifecycle_world, settings: str
 ) -> None:
     """#7408: a user-scope lock holding a Claude native plugin, carried to another HOME
     and APM_HOME (dotfiles), is refused by install and by --frozen alike: nothing is
     written, and both print one remedy that, run as printed, lets --frozen pass there.
+    Old settings entries are named only when the carried settings still declare them.
     On the machine that wrote it the same lock still verifies byte for byte."""
     world = lifecycle_world
-    scenario, name = from_source(world, "native-plugin", scope="user")
+    scenario, name = from_source(world, "native-plugin", scope="user")  # policy on (allow)
     scenario.run(f"install {name}")
     scenario.run(f"approve {name}")
     scenario.run("install")
     written = (world.apm_home / "apm.lock.yaml").read_bytes()
     other = world.root / "elsewhere" / "home"
-    (other / ".apm").mkdir(parents=True)
-    seed_home_harnesses_once(other)
-    for carried in world.apm_home.iterdir():
-        if carried.is_file():
-            shutil.copy2(carried, other / ".apm" / carried.name)
+    if settings == "whole-home":
+        shutil.copytree(world.home, other, symlinks=True)
+    else:
+        (other / ".apm").mkdir(parents=True)
+        seed_home_harnesses_once(other)
+        for carried in world.apm_home.iterdir():
+            if carried.is_file():
+                shutil.copy2(carried, other / ".apm" / carried.name)
+    if settings == "carried":
+        shutil.copy2(world.home / ".claude/settings.json", other / ".claude/settings.json")
     there = {"home": other}
     before = law_c.capture(there)
 
@@ -376,28 +405,38 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
             said = _said(refused)
             assert refused.returncode == 1, said
             assert "APM changed nothing." in said, said
-            assert "remove the old entries" not in said, said
             after = law_c.capture(there)
-            assert not law_c.unexempt(before, after, result=refused), (
-                law_c.writes(before, after),
-                said,
-            )
+            writes = law_c.writes(before, after)
+            assert not law_c.unexempt(before, after, result=refused), (writes, said)
+            # No exemption for the plugin root: its catalog stays byte for byte (#7408 F).
+            assert not [write for write in writes if write[1].startswith(".agents/")], said
             remedies.update(_MOVED_REMEDY.findall(said))
         assert len(remedies) == 1, remedies
-        ((lockfile, kept, command),) = remedies
-        lock = Path(lockfile.replace("~", str(other), 1))
-        aside = Path(kept.replace("~", str(other), 1))
+        ((named, files, paths, lockfile, kept, command),) = remedies
+        assert bool(named) == (settings != "left-behind"), remedies
+        assert bool(paths) == (settings == "whole-home"), remedies
+        _run_cleanup(other, named, files, paths)
+        lock = _home_path(other, lockfile)
+        aside = _home_path(other, kept)
         lock.rename(aside)
         repaired = driver.run(world, tuple(command.split()[1:]), scope="user")
         assert repaired.returncode == 0, _said(repaired)
         rewritten = lock.read_bytes()
+        converged = law_c.capture(there)
         frozen = driver.run(world, ("install", "--frozen"), scope="user")
         assert frozen.returncode == 0, _said(frozen)
+        settled = law_c.capture(there)
+        assert not law_c.unexempt(converged, settled, result=frozen), (
+            law_c.writes(converged, settled),
+            _said(frozen),
+        )
     assert lock.read_bytes() == rewritten != written
     assert aside.read_bytes() == written, "the moved lock is kept as it was"
     assert (other / ".agents/plugins" / name / ".claude-plugin/plugin.json").is_file()
-    settings = json.loads((other / ".claude/settings.json").read_text(encoding="utf-8"))
-    assert any(key.split("@")[0] == name for key in settings.get("enabledPlugins") or {}), settings
+    declared = json.loads((other / ".claude/settings.json").read_text(encoding="utf-8"))
+    enabled = declared.get("enabledPlugins") or {}
+    assert any(key.split("@")[0] == name for key in enabled), declared
+    assert not any(key.endswith(f"@{named}") for key in enabled if named), declared
 
     roots = law_c.world_roots(world)
     mine = law_c.capture(roots)

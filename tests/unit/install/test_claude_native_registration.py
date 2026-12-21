@@ -522,22 +522,31 @@ def test_the_replay_ignores_mode_bits_on_windows(tmp_path: Path) -> None:
 def test_a_moved_binding_remedy_names_only_the_steps_that_apply_here(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: bool
 ) -> None:
-    """#7408: old entries are removed only where a settings file here names the old marketplace."""
+    """#7408: the remedy names the exact settings keys and paths present here, and only
+    those; a lock from another home leaves only the lock to move."""
     home = tmp_path / "home"
     settings = home / ".claude/settings.json"
     settings.parent.mkdir(parents=True)
     entries = {"enabledPlugins": {f"p@{_NAME}": True}} if declared else {"theme": "dark"}
     settings.write_text(json.dumps(entries), encoding="utf-8")
+    plugins = home / ".agents/plugins"
+    if declared:
+        (plugins / "p").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    record = NativePluginRecord("p", "sha256:" + "0" * 64, _NAME, "/elsewhere/.agents/plugins")
 
     steps = registrar._binding_moved_steps(
-        {(_NAME, "/elsewhere/.agents/plugins")},
+        {"o/p": registrar.NativeOwnership(record, "pin", False)},
         [settings],
-        home / ".agents/plugins",
+        plugins,
         home / ".apm/apm_modules",
         True,
     )
 
     assert steps["lockfile"] == "~/.apm/apm.lock.yaml"
     assert steps["kept"] == "~/.apm/apm.lock.yaml.moved"
-    assert ("remove the old entries" in steps["cleanup"]) is declared
+    expected = (
+        f"remove extraKnownMarketplaces.{_NAME} and every enabledPlugins key ending in "
+        f"@{_NAME} from ~/.claude/settings.json, delete ~/.agents/plugins/p, "
+    )
+    assert steps["cleanup"] == (expected if declared else "")

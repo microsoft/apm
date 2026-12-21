@@ -31,6 +31,7 @@ from apm_cli.native_plugins.claude_marketplaces import (
     sync_project_marketplace,
 )
 from apm_cli.native_plugins.layout import (
+    CATALOG_RELATIVE,
     NativeLayoutError,
     attributes_enabled,
     deploy_plugin,
@@ -383,7 +384,6 @@ def reconcile_native_plugins(
             deploy_root=deploy_root,
             previous=previous,
         )
-        rollback.marketplace = marketplace
         if prior_bindings and prior_bindings != {(marketplace, path)}:
             raise NativeSettingsError(
                 "The previous apm.lock.yaml declared native plugins under "
@@ -391,7 +391,7 @@ def reconcile_native_plugins(
                 + f"; this scope now uses {marketplace} at {path}. APM changed nothing. "
                 + CLAUDE_PLUGIN_BINDING_MOVED.bind(
                     **_binding_moved_steps(
-                        prior_bindings, settings_paths.values(), root, modules_dir, user_scope
+                        prior, settings_paths.values(), root, modules_dir, user_scope
                     )
                 )
                 .with_command(hint)
@@ -414,6 +414,9 @@ def reconcile_native_plugins(
         )
         for harness, target in settings_paths.items():
             _refuse_binding(preview_declaration(target, declarations[harness]), target, marketplace)
+        # Every refusal above has written nothing; only from here may undo restore the
+        # catalog, so a refused run never rewrites it (#7408).
+        rollback.marketplace = marketplace
         legacy = _migratable(legacy, harnesses, run_targets, logger, rejected)
         rollback.snapshot(legacy.settings_files if legacy else ())
         if legacy is not None:
@@ -1029,29 +1032,37 @@ def _declared_plugins(
 
 
 def _binding_moved_steps(
-    prior_bindings: Collection[tuple[str, str]],
+    prior: Mapping[str, NativeOwnership],
     settings_paths: Collection[Path],
     root: Path,
     modules_dir: Path,
     user_scope: bool,
 ) -> dict[str, str]:
-    """The moved-binding remedy's steps that apply on this machine (#7408).
-
-    Old entries to remove exist only where a settings file here still names a previous
-    marketplace; a lock written under another home names one nothing here declares.
+    """The moved-binding remedy's steps that apply on this machine, naming exact keys
+    and paths (#7408): the settings entries a file here still declares under a previous
+    marketplace, the previous plugin roots and catalog present here. A lock written
+    under another home names a marketplace nothing here declares, so only the lock moves.
     """
     lockfile = Path(modules_dir).parent / "apm.lock.yaml"
     shown = _display_path(lockfile, Path.home(), True) if user_scope else lockfile.name
-    old = any(
-        declares_marketplace(path, name)
-        for name, _where in prior_bindings
-        for path in settings_paths
-    )
-    cleanup = (
-        f"remove the old entries from the harness settings and {_display_root(root, user_scope)}, "
-        if old
-        else ""
-    )
+    base = Path.home() if user_scope else root.parent.parent
+    steps = []
+    for old in sorted({own.record.marketplace for own in prior.values()}):
+        files = [path for path in settings_paths if declares_marketplace(path, old)]
+        if files:
+            where = " and ".join(_display_path(path, base, user_scope) for path in files)
+            steps.append(
+                f"remove extraKnownMarketplaces.{old} and every enabledPlugins key ending in "
+                f"@{old} from {where}"
+            )
+    stale = [root / name for name in sorted({own.record.name for own in prior.values()})]
+    stale += [root / CATALOG_RELATIVE]
+    present = [path for path in stale if path.exists() or path.is_symlink()]
+    if present:
+        steps.append(
+            "delete " + " and ".join(_display_path(path, base, user_scope) for path in present)
+        )
+    cleanup = "".join(f"{step}, " for step in steps)
     return {"cleanup": cleanup, "lockfile": shown, "kept": f"{shown}.moved"}
 
 
