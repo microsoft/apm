@@ -23,6 +23,7 @@ import os
 import re
 import shlex
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,7 @@ _POLICY = (
 _SKILL = (
     "---\nname: t-link\ndescription: Links out.\n---\n\nRead [the guide](../../docs/guide.md).\n"
 )
+_OTHER_SKILL = "---\nname: t-other\ndescription: Plain.\n---\n\nNo links here.\n"
 _REFUSAL = "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml."
 _VERIFIED = "verified against apm.lock.yaml"
 _REASON = re.compile(r"^\s+- (\S+): expected sha256:", re.M)
@@ -119,12 +121,8 @@ def _relink_apm(world: World, layout: str) -> None:
         os.symlink(real, modules)
 
 
-def _world(
-    world: World, target: str, harness: str, layout: str, *, link_harness: bool, link_apm: bool
-) -> Path:
-    """User manifest + policy, then install, with the harness / APM folders linked first."""
-    assert world.apm_home == world.home / ".apm", world.apm_home
-    world.env.pop("APM_HOME", None)
+def _declare(world: World, scope: str, target: str) -> Path:
+    """Policy on, a local package of two skills declared at *scope*; return its root."""
     policy = world.root / "org-policy.yml"
     policy.write_text(_POLICY, encoding="utf-8")
     configured = driver.run(world, ["config", "set", "policy-source", str(policy)])
@@ -132,24 +130,58 @@ def _world(
     factory = LocalPackageFactory(world.root / "link-packages")
     package = factory.create("t-link", version="1.0.0")
     factory.add_skill(package, "t-link", _SKILL)
+    factory.add_skill(package, "t-other", _OTHER_SKILL)
     (package.root / "docs").mkdir(exist_ok=True)
     (package.root / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
-    world.apm_home.mkdir(parents=True, exist_ok=True)
+    root = world.apm_home if scope == "user" else world.project
+    root.mkdir(parents=True, exist_ok=True)
     manifest = {
-        "name": "user",
+        "name": "user" if scope == "user" else "project",
         "version": "1.0.0",
         "targets": [target],
         "dependencies": {"apm": [package.root.as_posix()]},
     }
-    (world.apm_home / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
-    if link_harness:
-        _link_in(world, harness)
-    if link_apm:
-        _relink_apm(world, layout)
-    installed = driver.run(world, ["install"], scope="user")
+    (root / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    return root
+
+
+def _install(world: World, scope: str) -> None:
+    installed = driver.run(world, ["install"], scope=scope)
     output = _text(installed)
     assert installed.returncode == 0, output
     assert "no enforcement applied" not in output, output
+
+
+def _deployed(base: Path, name: str) -> Path:
+    found = sorted(base.glob(f"*/skills/{name}/SKILL.md"))
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _world(
+    world: World,
+    target: str,
+    harness: str,
+    layout: str,
+    *,
+    link_harness: bool,
+    link_apm: bool,
+    link_skills: bool = False,
+) -> Path:
+    """User manifest + policy, then install, with the harness / APM folders linked first."""
+    assert world.apm_home == world.home / ".apm", world.apm_home
+    world.env.pop("APM_HOME", None)
+    _declare(world, "user", target)
+    if link_harness:
+        _link_in(world, harness)
+    if link_skills:  # a link one level below the harness folder
+        real = world.home / "dotfiles" / f"{harness.lstrip('.')}-skills"
+        real.mkdir(parents=True)
+        (world.home / harness).mkdir(exist_ok=True)
+        os.symlink(real, world.home / harness / "skills")
+    if link_apm:
+        _relink_apm(world, layout)
+    _install(world, "user")
     return world.home / harness / "skills" / "t-link" / "SKILL.md"
 
 
@@ -177,6 +209,18 @@ def _cells():
                 yield pytest.param(
                     layout, target, harness, case, marks=marks, id=f"{layout}-{harness}-{case}"
                 )
+    for target, harness in _HARNESSES:
+        for case in ("move", "edit"):
+            # The move relinks apm_modules too, so its audit leg meets #7481.
+            marks = [_AUDIT_REPLAY.mark()] if case == "move" else []
+            yield pytest.param(
+                "skills-link",
+                target,
+                harness,
+                case,
+                marks=marks,
+                id=f"skills-link-{harness}-{case}",
+            )
     yield pytest.param("plain", "copilot", ".agents", "edit", id="plain-.agents-edit")
 
 
@@ -186,16 +230,28 @@ def test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record(
 ) -> None:
     """Red on main 6f0a7b47 in every linked cell: rc 0, "Deployed files verified against
     apm.lock.yaml", the skill and its deployment receipt rewritten off the lock. The
-    plain cell is the control: main already refuses it."""
+    plain cell is the control: main already refuses it. The skills-link cells link the
+    harness's skills folder (one level below it) and pin that a refused install
+    restores through that link, writes nothing, and converges."""
     world = lifecycle_world
-    linked = layout != "plain"
+    # The default ~/.claude: the folder is found by name, not through an override.
+    world.env.pop("CLAUDE_CONFIG_DIR", None)
+    deeper = layout == "skills-link"
+    linked = layout not in {"plain", "skills-link"}
     skill = _world(
-        world, target, harness, layout, link_harness=linked and case == "move", link_apm=False
+        world,
+        target,
+        harness,
+        layout,
+        link_harness=linked and case == "move",
+        link_apm=False,
+        link_skills=deeper,
     )
     locked = skill.read_bytes()
     if linked and case == "edit":
         _link_in(world, harness)  # moved into dotfiles with APM's folder, then edited
-    _relink_apm(world, layout)
+    if not (deeper and case == "edit"):
+        _relink_apm(world, "modules-link" if deeper else layout)
     if case == "edit":
         skill.write_bytes(locked + b"\nMy own note.\n")
 
@@ -298,3 +354,69 @@ def test_a_shared_skill_folder_two_harnesses_read_verifies(
         return
     audit = driver.run(world, ["audit", "--ci"], scope="apm-home")
     assert audit.returncode == 0, "audit --ci after convergence: " + _text(audit)
+
+
+def _scope_root(world: World, scope: str) -> Path:
+    return world.home if scope == "user" else world.project
+
+
+def _audit_scope(scope: str) -> str:
+    return "apm-home" if scope == "user" else "project"
+
+
+_INTEGRITY_FAILED = re.compile(r"\[x\]\s+\|\s+content-integrity")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("shape", ["hard-link", "linked-folder"])
+def test_a_deployed_file_reaching_another_locked_file_is_refused(
+    lifecycle_world: World, scope: str, shape: str
+) -> None:
+    """A locked file whose path now reaches another locked file's bytes is judged on its
+    own locked hash: --frozen refuses and writes nothing, and audit --ci agrees (I3)."""
+    if sys.platform == "win32" and shape == "linked-folder":
+        pytest.skip("folder links need POSIX here")
+    world = lifecycle_world
+    world.env.pop("APM_HOME", None)
+    _declare(world, scope, "copilot")
+    _install(world, scope)
+    base = _scope_root(world, scope)
+    first, second = _deployed(base, "t-link"), _deployed(base, "t-other")
+    if shape == "hard-link":
+        second.unlink()
+        os.link(first, second)
+    else:
+        shutil.rmtree(second.parent)
+        os.symlink(first.parent, second.parent)
+
+    before = _tree(base)
+    for _ in range(2):
+        refused = driver.run(world, ["install", "--frozen"], scope=scope)
+        output = _text(refused)
+        assert refused.returncode == 1, output
+        assert _VERIFIED not in output, output
+        assert _tree(base) == before, output
+    audit = driver.run(world, ["audit", "--ci"], scope=_audit_scope(scope))
+    output = _text(audit)
+    assert audit.returncode == 1, output
+    if shape == "hard-link":
+        assert _REFUSAL in _text(refused), _text(refused)
+        assert _INTEGRITY_FAILED.search(output), output
+
+
+def test_a_project_frozen_install_verifies_matching_bytes_as_before(
+    lifecycle_world: World,
+) -> None:
+    """Control: a project with plain folders verifies, unchanged, and audits clean."""
+    world = lifecycle_world
+    _declare(world, "project", "copilot")
+    _install(world, "project")
+    before = _tree(world.project)
+    for _ in range(2):
+        frozen = driver.run(world, ["install", "--frozen"])
+        output = _text(frozen)
+        assert frozen.returncode == 0, output
+        assert _VERIFIED in output, output
+        assert _tree(world.project) == before, output
+    audit = driver.run(world, ["audit", "--ci"])
+    assert audit.returncode == 0, _text(audit)

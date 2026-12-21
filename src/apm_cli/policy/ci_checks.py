@@ -13,8 +13,9 @@ Exit-code contract (consumed by the ``apm audit --ci`` command):
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from stat import S_ISREG
 from typing import TYPE_CHECKING, Sequence, cast  # noqa: UP035
 
@@ -957,27 +958,27 @@ def resolve_claim_scope(
     return deploy_root, user_scope, claim_targets
 
 
-def _claim_place(
-    file_path: Path, value: str, root: Path | None, roots: dict[Path, object]
-) -> object:
-    """Where a claim lands: (physical identity of its root, root-relative path).
+def _same_place(first: Path, second: Path) -> bool:
+    """Two claimed paths name one place: one root-relative path under one physical root.
 
-    *root* is the deployment root for a project-relative claim; for a
-    target-relative one it is the folder *value* is relative to. Each root is
-    stat'ed once per verification (*roots* caches it).
+    The root is what is left after their common trailing components, so
+    ``~/.claude/skills/s/SKILL.md`` and ``~/dotfiles/claude/skills/s/SKILL.md``
+    name one place when ``~/.claude`` links to ``~/dotfiles/claude``. Only
+    called for a mismatch on a file another claim also reaches.
     """
-    parts = PurePosixPath(value).parts
-    if root is None:
-        if not parts or tuple(file_path.parts[-len(parts) :]) != parts:
-            return ("path", file_path.as_posix())
-        root = file_path.parents[len(parts) - 1]
-    if root not in roots:
-        try:
-            found = root.stat()
-            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
-        except OSError:
-            roots[root] = root.as_posix()
-    return (roots[root], "/".join(parts))
+    if first == second:
+        return True
+    shared = 0
+    for left, right in zip(reversed(first.parts), reversed(second.parts), strict=False):
+        if left != right:
+            break
+        shared += 1
+    if not shared:
+        return False
+    try:
+        return os.path.samefile(first.parents[shared - 1], second.parents[shared - 1])
+    except (OSError, IndexError):
+        return False
 
 
 def verify_deployed_file_hashes(
@@ -1003,8 +1004,7 @@ def verify_deployed_file_hashes(
     # Per-file hash verification across canonical deployment records.
     hash_mismatches: list[DeployedHashDrift] = []
     unresolved_hash_paths: list[str] = []
-    claimed: list[tuple[str, str, str, Path, object, object]] = []
-    roots: dict[Path, object] = {}
+    claimed: list[tuple[str, str, str, Path, object]] = []
     for record in ledger.records.values():
         expected_hash = record.content_hash
         if expected_hash is None:
@@ -1047,26 +1047,27 @@ def verify_deployed_file_hashes(
         if file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
-        root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else None
-        place = _claim_place(file_path, locator.value, root, roots)
         inode = (stat_result.st_dev, stat_result.st_ino) if stat_result.st_ino else file_path
-        claimed.append(
-            (record.active_owner or "", locator.value, expected_hash, file_path, inode, place)
-        )
+        claimed.append((record.active_owner or "", locator.value, expected_hash, file_path, inode))
 
-    # Claims naming one place (one physical harness root, one root-relative path:
-    # two targets configured on the same folder) pass when its bytes match any of
-    # their locked hashes. Every other claim is judged against its own hash.
-    locked_by_place: dict[object, set[str]] = {}
-    for _owner, _value, expected_hash, _path, _inode, place in claimed:
-        locked_by_place.setdefault(place, set()).add(expected_hash)
-    observed: dict[object, str] = {}  # each physical file is hashed once
-    for owner, value, expected_hash, file_path, inode, place in claimed:
+    # Each claim is judged against its own locked hash. A mismatch passes only
+    # when another claim names the same place (two targets configured on one
+    # folder) and the bytes match that claim's locked hash. Each file is
+    # hashed once.
+    observed: dict[object, str] = {}
+    sharing: dict[object, list[tuple[str, Path]]] = {}
+    for _owner, _value, expected_hash, file_path, inode in claimed:
+        sharing.setdefault(inode, []).append((expected_hash, file_path))
+    for owner, value, expected_hash, file_path, inode in claimed:
         if inode not in observed:
             observed[inode] = compute_file_hash(file_path)
         actual_hash = observed[inode]
-        if actual_hash not in locked_by_place[place]:
-            hash_mismatches.append(DeployedHashDrift(owner, value, expected_hash, actual_hash))
+        if actual_hash == expected_hash or any(
+            other_hash == actual_hash and _same_place(file_path, other_path)
+            for other_hash, other_path in sharing[inode]
+        ):
+            continue
+        hash_mismatches.append(DeployedHashDrift(owner, value, expected_hash, actual_hash))
 
     return hash_mismatches, unresolved_hash_paths
 
