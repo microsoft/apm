@@ -1,0 +1,18 @@
+{
+  "issue": 7448,
+  "pr": 7479,
+  "fixed_in": "Unreleased",
+  "summary": "Under a strict SSH preference (--ssh without protocol fallback), an SSH key failure on GitHub or GitLab printed HTTPS credential advice first (GitHub: 'No token available ... gh auth login'; GitLab: 'configure SSH keys or a git credential helper'), and the GitLab command-line form said 'not accessible or doesn't exist' without naming SSH. The download, validation and --update preflight owners now print only core/remediation.SSH_KEY_REMEDY ('ssh-add <key-file>') on its own line on every host, as #7430 did for Azure DevOps Services.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_strict_ssh_key_failure_on_github_and_gitlab_names_only_the_ssh_remedy",
+    "tests/unit/deps/test_bare_cache_clone_failure.py::test_strict_ssh_key_failure_prints_only_the_ssh_remedy"
+  ],
+  "why_missed": "The SSH remedy cells covered Azure DevOps Services only (#7430); GitHub and GitLab strict SSH key failures were pinned as byte-equal-to-main controls, so their HTTPS credential advice was recorded as expected output instead of being refused.",
+  "negative_control": "With main 6f0a7b47 src, all six GitHub/GitLab x validation/download/update-preflight cells fail: the remedy line is glued after GitHub's token steps or GitLab's credential-helper advice, and the GitLab command-line form prints 'not accessible or doesn't exist'. On this head they pass and converge over SSH once the key is accepted."
+}
