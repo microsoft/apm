@@ -1,0 +1,17 @@
+{
+  "issue": 7204,
+  "pr": 7403,
+  "fixed_in": "Unreleased",
+  "summary": "_report() built the native plugin reload hint from the intended harnesses map instead of checking post-write enabledPlugins values, so it told users to reload a harness where every deployed plugin was set to false. _enabled_for_reload() now filters to harnesses with at least one deployed plugin set to true after write, keeping ownership and settings bytes unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "existing reload-hint cells only tested newly enabled plugins and never set an enabledPlugins entry to false before a subsequent install.",
+  "regression_tests": [
+    "tests/integration/test_native_route_notice_lifecycle.py::test_reload_hint_skips_harnesses_with_all_plugins_disabled"
+  ],
+  "negative_control": "mutation: omit reload_harnesses in registrar.py -> [claude-disabled-dual], [claude-only-disabled], and [copilot-only-disabled] fail because the reload hint still names the disabled harness, while [both-enabled] keeps passing unchanged."
+}
