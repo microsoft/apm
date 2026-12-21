@@ -27,7 +27,6 @@ from ..deps.lockfile import (
     LockedDependency,
     LockFile,
     installed_apm_version,
-    resolve_lockfile_path_for_read,
 )
 from ..models.apm_package import APMPackage, DependencyReference
 from ..models.dependency.subsets import skill_subset_filter_tokens
@@ -43,6 +42,7 @@ from ..utils.path_security import PathTraversalError, ensure_path_within, safe_r
 from ..utils.paths import portable_relpath
 from .attest import verify_attested_file
 from .credential_files import refuse_credential_files
+from .pack_lock import read_pack_lockfile, warn_unlocked_dependencies
 from .packer import PackResult
 from .plugin_layout import (
     PLUGIN_ROOT_DIRS,
@@ -1213,13 +1213,13 @@ def export_plugin_bundle(
         :class:`PackResult` describing what was produced.
     """
     project_root = project_root.resolve()
-    # 1. Read lockfile
-    lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=dry_run)
-    lockfile = LockFile.read(lockfile_path)
-
-    # 2. Read apm.yml
+    # 1. Read apm.yml, then the lock it packs from (#7443)
     apm_yml_path = manifest_file(project_root)
     package = APMPackage.from_apm_yml(apm_yml_path)
+    lockfile = read_pack_lockfile(
+        project_root, package, dry_run=dry_run, servers_from_manifest=True
+    )
+    warn_unlocked_dependencies(package, lockfile, logger)
     pkg_name = package.name
     pkg_version = package.version or "0.0.0"
 

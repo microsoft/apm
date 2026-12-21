@@ -6,9 +6,8 @@ from pathlib import Path
 
 from apm_cli.core.scope import manifest_file
 
-from ..core.remediation import PACK_INSTALLED_FILES_MISSING, PACK_LOCKFILE_MISSING
+from ..core.remediation import PACK_INSTALLED_FILES_MISSING
 from ..core.target_detection import detect_target
-from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read
 from ..models.apm_package import APMPackage
 from ..utils.archive import (
     projected_archive_path,
@@ -21,6 +20,7 @@ from .attest import verify_attested_file
 from .credential_files import refuse_credential_files
 from .formats import BundleFormat, coerce_bundle_format
 from .lockfile_enrichment import _filter_files_by_target, enrich_lockfile_for_pack
+from .pack_lock import read_pack_lockfile, warn_unlocked_dependencies
 
 
 @dataclass
@@ -138,10 +138,7 @@ def pack_bundle(
             ),
         )
 
-    lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=dry_run)
-    lockfile = LockFile.read(lockfile_path)
-    if lockfile is None:
-        raise FileNotFoundError(f"apm.lock.yaml not found -- {PACK_LOCKFILE_MISSING.clause()}.")
+    lockfile = read_pack_lockfile(project_root, None, dry_run=dry_run, required=True)
 
     # 2. Read apm.yml for name / version / config target
     apm_yml_path = manifest_file(project_root)
@@ -189,6 +186,7 @@ def pack_bundle(
                     f"Local dependencies are for development only. Replace them with "
                     f"remote references (e.g., 'owner/repo') before packing."
                 )
+        warn_unlocked_dependencies(package, lockfile, logger)
     except ValueError:
         raise
     except FileNotFoundError:
