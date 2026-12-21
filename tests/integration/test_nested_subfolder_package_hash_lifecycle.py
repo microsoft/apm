@@ -621,3 +621,83 @@ def test_a_named_install_records_the_outer_hash_against_the_final_lock(
         _result_evidence(frozen)
     )
     _assert_unchanged(after_named, _state(scenario, root))
+
+
+def _nested_hash(root: Path) -> str | None:
+    rows = load_yaml(root / "apm.lock.yaml")["dependencies"]
+    return next((r.get("content_hash") for r in rows if r.get("virtual_path") == "plugins/y"), None)
+
+
+@pytest.mark.parametrize(
+    ("existing", "pinned"),
+    [(True, True), (True, False), (False, True)],
+    ids=["beside-a-dependency", "beside-a-dependency-unpinned", "empty-project"],
+)
+def test_a_named_add_records_a_new_nested_package_as_a_fresh_install_does(
+    tmp_path: Path, apm_binary_path: Path, existing: bool, pinned: bool
+) -> None:
+    """``apm install <outer>`` adding a package that declares its own plugin.json-only
+    subfolder records that nested row's hash as a fresh install of the same apm.yml
+    does, beside an existing dependency or in an empty project (I1, I2, I3)."""
+    scenario = _new_scenario(tmp_path / "nested", apm_binary_path)
+    source = scenario.isolated.package_root / _NAME
+    _write(source / ".apm/skills/root-skill/SKILL.md", _skill("root-skill"))
+    plugin = {"name": "y", "version": "1.0.0", "description": "Nested plugin"}
+    _write(source / "plugins/y/.claude-plugin/plugin.json", json.dumps(plugin))
+    dump_yaml(
+        {"name": _NAME, "version": "1.0.0", "dependencies": {"apm": [{"path": "./plugins/y"}]}},
+        source / "apm.yml",
+    )
+    catalog = scenario.repositories.create(_NAME, source_tree=source)
+    sha = scenario.repositories.commit(catalog, message="seed").sha
+    flat_source = scenario.isolated.package_root / "flat-kit"
+    _write(flat_source / ".apm/skills/flat-skill/SKILL.md", _skill("flat-skill"))
+    dump_yaml({"name": "flat-kit", "version": "1.0.0"}, flat_source / "apm.yml")
+    flat = scenario.repositories.create("flat-kit", source_tree=flat_source)
+    flat_sha = scenario.repositories.commit(flat, message="seed").sha
+    scenario.environment.update(
+        scenario.repositories.url_rewrite_subprocess_env_many(
+            [
+                (catalog, f"https://github.com/{_OWNER}/{_NAME}"),
+                (flat, f"https://github.com/{_OWNER}/flat-kit"),
+            ]
+        )
+    )
+    scenario.environment["CLAUDE_CONFIG_DIR"] = str(scenario.isolated.home / ".claude")
+    scenario.environment["APM_POLICY_SOURCE"] = str(_write(tmp_path / "policy.yml", _POLICY))
+    manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
+    deps = [f"{_OWNER}/flat-kit#{flat_sha}"] if existing else []
+    root = scenario.isolated.work_root / "consumer"
+    root.mkdir(parents=True)
+    dump_yaml({**manifest, "dependencies": {"apm": deps}}, root / "apm.yml")
+    if existing:
+        first = _install(scenario, root, user=False, label="install")
+        assert first.returncode == 0, _result_evidence(first)
+
+    named = _apm(
+        scenario,
+        root,
+        "install",
+        _KEY + (f"#{sha}" if pinned else ""),
+        "--parallel-downloads",
+        "0",
+        label="add",
+    )
+    assert named.returncode == 0, _result_evidence(named)
+    fresh = scenario.isolated.work_root / "fresh"
+    fresh.mkdir()
+    (fresh / "apm.yml").write_bytes((root / "apm.yml").read_bytes())
+    installed = _install(scenario, fresh, user=False, label="fresh")
+    assert installed.returncode == 0, _result_evidence(installed)
+    assert _nested_hash(fresh) is not None
+    assert _nested_hash(root) == _nested_hash(fresh), (_nested_hash(root), _nested_hash(fresh))
+
+    after_add = _state(scenario, root)
+    audited, payload = _audit(scenario, root, label="audit")
+    assert audited.returncode == 0 and payload["passed"] is True, _result_evidence(audited)
+    frozen = _frozen(scenario, root, label="frozen")
+    assert frozen.returncode == 0, _result_evidence(frozen)
+    again = _install(scenario, root, user=False, label="again")
+    out = again.stdout + again.stderr
+    assert again.returncode == 0 and _MISMATCH not in out, _result_evidence(again)
+    _assert_unchanged(after_add, _state(scenario, root))

@@ -192,9 +192,10 @@ def _resolve_download_strategy(
                 and not update_refs
             )
         fetch_commit = getattr(dep_ref, "fetch_commit", None)
-        if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
+        # A package new to the lock has no locked commit to move from (#7384).
+        if locked_dep and isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
             # #5525: its same-repo children were pinned to fetch_commit; reuse only that.
-            copy_check = bool(locked_dep) and locked_dep.resolved_commit == fetch_commit
+            copy_check = locked_dep.resolved_commit == fetch_commit
             if not copy_check:
                 # A moved commit is a changed ref (vetoes cache shortcuts, as branch_ref_drift).
                 ref_changed = True
