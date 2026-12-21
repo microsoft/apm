@@ -1,0 +1,22 @@
+{
+  "issue": 7615,
+  "pr": 7615,
+  "fixed_in": "Unreleased",
+  "summary": "A native plugin's executable type set (security/trust.native_plugin_exec_types) omitted hooks declared in a skill's frontmatter, which the split install already counted. With the executables gate on, such a plugin was judged with no hooks type, so install, audit --ci, install --frozen and approve --pending disagreed about it. The native union now adds hooks when hooked_skill_files finds one, asked only when the gate is on now.",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "why_missed": "The skill frontmatter gate cells covered APM packages and a plugin dissected for cursor; no cell installed a Claude plugin whose only executable is a skill frontmatter hook on the native route, with the gate on or turned on after a gate-off install.",
+  "regression_tests": [
+    "tests/integration/test_skill_frontmatter_hooks_gate_lifecycle.py::test_a_native_plugin_hooked_only_by_a_skill_waits_for_approval",
+    "tests/integration/test_skill_frontmatter_hooks_gate_lifecycle.py::test_a_user_scope_native_plugin_hooked_only_by_a_skill_is_judged_once_the_gate_is_on",
+    "tests/integration/test_skill_frontmatter_hooks_gate_lifecycle.py::test_the_gate_judges_a_native_plugin_as_before_without_a_skill_hook",
+    "tests/unit/security/test_trust_admission.py::test_a_native_plugin_skill_frontmatter_hook_is_a_hooks_type"
+  ],
+  "negative_control": "mutation: make the skill_hooks branch of _walk_native_plugin_exec_types unreachable -> test_a_native_plugin_hooked_only_by_a_skill_waits_for_approval[gate-off] fails at audit --ci rc 0 and [gate-on] at the settings declaring plug while unapproved."
+}
