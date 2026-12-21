@@ -748,11 +748,13 @@ def _build_ado_validation_attempts(
     log: Callable[[str], None],
 ) -> list[AttemptSpec]:
     """Build ordered AttemptSpec entries for Azure DevOps Services or Server."""
-    from .transport_selection import initial_transport_scheme, is_fallback_allowed
+    from .transport_selection import contact_scheme, is_ado_services, is_fallback_allowed
 
     attempts: list[AttemptSpec] = []
     use_ssh_first = (
-        not is_insecure and initial_transport_scheme(dep_ref, downloader._protocol_pref) == "ssh"
+        not is_insecure
+        and is_ado_services(dep_ref)
+        and contact_scheme(dep_ref, downloader._protocol_pref) == "ssh"
     )
     allow_fallback = (
         is_fallback_allowed() if downloader._allow_fallback is None else downloader._allow_fallback
@@ -760,15 +762,7 @@ def _build_ado_validation_attempts(
     if use_ssh_first:
         try:
             ssh_url = downloader._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
-            ssh_ctx = dep_auth_ctx or downloader.auth_resolver.resolve_for_remote(
-                dep_ref.host or "dev.azure.com",
-                ssh_url,
-                dependency_repository_owner(dep_ref),
-                port=dep_ref.port,
-                host_type=dep_ref.host_type,
-            )
-            ssh_env = downloader.auth_resolver.git_env_for_remote(ssh_ctx, ssh_url)
-            attempts.append(AttemptSpec("SSH", ssh_url, ssh_env))
+            attempts.append(AttemptSpec("SSH", ssh_url, _ssh_clone_env(downloader)))
         except Exception as exc:
             log(f"  [!] SSH URL build skipped: {exc}")
         if not allow_fallback:

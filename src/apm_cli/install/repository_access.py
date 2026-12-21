@@ -11,7 +11,7 @@ from __future__ import annotations
 import shlex
 
 from apm_cli.core.auth_outcome import classify_auth_outcome, reports_repository_not_found
-from apm_cli.deps.transport_selection import contact_scheme
+from apm_cli.deps.transport_selection import contact_scheme, is_ado_services
 from apm_cli.install.errors import AuthenticationError
 from apm_cli.install.validation import _uses_clone_root_probe
 from apm_cli.models.dependency.host_virtual import dependency_repository_owner
@@ -76,7 +76,7 @@ def probe_failure_reason(
             "credentials have read access"
         )
         return reason if verbose else reason + " (run with --verbose for the full probe log)"
-    ado_repository = dep_ref.is_azure_devops() and not dep_ref.is_virtual
+    ado_repository = is_ado_services(dep_ref) and not dep_ref.is_virtual
     if (clone_root_probe or ado_repository) and initial_scheme == "ssh":
         reason = "git ls-remote over SSH failed -- verify that your SSH key has read access to the repository"
         return reason if verbose else reason + " (run with --verbose for the git output)"
@@ -112,7 +112,7 @@ def raise_if_managed_auth_failure(
     """Raise ``AuthenticationError`` with transport-appropriate context on auth failures."""
     host = dep_ref.host or "dev.azure.com"
     stderr_text = result.stderr or ""
-    if getattr(failed_attempt, "scheme", None) == "ssh":
+    if getattr(failed_attempt, "scheme", None) == "ssh" and is_ado_services(dep_ref):
         outcome = classify_auth_outcome(
             host_info=auth_resolver.classify_host(
                 host,

@@ -267,6 +267,20 @@ def is_azure_devops_hostname(hostname: str | None) -> bool:
     )
 
 
+def is_azure_devops_services_hostname(hostname: str | None) -> bool:
+    """Return True for Azure DevOps Services hosts only, never a configured Server.
+
+    ``dev.azure.com``, ``ssh.dev.azure.com`` and ``*.visualstudio.com``; an
+    on-prem Azure DevOps Server named by ``ADO_HOST`` / ``APM_ADO_HOSTS`` is not.
+    """
+    if not hostname:
+        return False
+    h = _normalize_configured_host(hostname)
+    return bool(h) and (
+        h in ("dev.azure.com", "ssh.dev.azure.com") or h.endswith(".visualstudio.com")
+    )
+
+
 def is_visualstudio_legacy_hostname(hostname: str | None) -> bool:
     """Return True if hostname is a legacy ``*.visualstudio.com`` ADO host.
 

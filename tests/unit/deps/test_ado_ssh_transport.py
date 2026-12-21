@@ -199,3 +199,62 @@ def test_non_ado_ssh_flag_keeps_the_https_cache_env_and_diagnostic() -> None:
         protocol_pref=ProtocolPreference.SSH,
     )
     assert "git ls-remote over SSH failed" not in reason
+
+
+@pytest.mark.parametrize(
+    ("spec", "host_env"),
+    [
+        ("ssh://git@gitlab.com/acme/tools.git", None),
+        ("ssh://git@ado.corp.test/acmeorg/proj/tools", "ado.corp.test"),
+    ],
+    ids=["gitlab-ssh-url", "ado-server-ssh-url"],
+)
+def test_explicit_ssh_dependency_off_ado_services_keeps_mains_https_cache_env(
+    monkeypatch: pytest.MonkeyPatch, spec: str, host_env: str | None
+) -> None:
+    """Off Azure DevOps Services, the default cache git env stays main's HTTPS env
+    (use_ssh=False), even for an explicit ssh:// dependency under --ssh."""
+    monkeypatch.setenv("GITLAB_APM_PAT", "glpat-" + "LifecycleCacheEnvParity".ljust(20, "0"))
+    monkeypatch.setenv("ADO_APM_PAT", "LifecycleCacheEnvParityAdo".ljust(52, "0"))
+    if host_env:
+        monkeypatch.setenv("ADO_HOST", host_env)
+    dep_ref = DependencyReference.parse(spec)
+    dl = GitHubPackageDownloader(auth_resolver=AuthResolver(), protocol_pref=ProtocolPreference.SSH)
+    https_url = dl._build_repo_url(dep_ref.repo_url, use_ssh=False, dep_ref=dep_ref)
+
+    assert dl._cache_git_env(dep_ref) == dl._cache_git_env(dep_ref, remote_url=https_url)
+
+
+def test_ado_server_shorthand_with_ssh_flag_keeps_mains_https_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An Azure DevOps Server shorthand under --ssh stays as on main (#7288 scope):
+    HTTPS-only validation attempts, the canonical cache remote and HTTPS diagnostics."""
+    from apm_cli.deps.cache_remote import cache_remote
+    from apm_cli.deps.transport_selection import contact_scheme
+
+    monkeypatch.setenv("ADO_HOST", "ado.corp.test")
+    monkeypatch.delenv("ADO_APM_PAT", raising=False)
+    dep_ref = DependencyReference.parse("ado.corp.test/acmeorg/proj/_git/tools")
+    assert dep_ref.is_azure_devops()
+    dl = GitHubPackageDownloader(
+        auth_resolver=AuthResolver(),
+        protocol_pref=ProtocolPreference.SSH,
+        allow_fallback=False,
+    )
+
+    attempts = gdv._build_validation_attempts(dl, dep_ref, lambda _m: None)
+
+    assert attempts, "expected the HTTPS validation attempt"
+    assert all(a.url.startswith("https://ado.corp.test/") for a in attempts), attempts
+    assert "SSH" not in [a.label for a in attempts]
+    assert contact_scheme(dep_ref, ProtocolPreference.SSH) == "https"
+    assert cache_remote(dep_ref, AuthResolver(), ProtocolPreference.SSH) == dep_ref.to_github_url()
+    reason = repository_access.probe_failure_reason(
+        dep_ref,
+        "ado.corp.test/acmeorg/proj/_git/tools",
+        AuthResolver(),
+        verbose=False,
+        protocol_pref=ProtocolPreference.SSH,
+    )
+    assert "git ls-remote over SSH failed" not in reason

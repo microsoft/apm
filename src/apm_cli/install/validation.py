@@ -880,11 +880,13 @@ def _validate_parse_failure_fallback(
 
 
 def _ado_transport_options(dep_ref, protocol_pref, allow_protocol_fallback) -> dict:
-    """The install's transport choice for an Azure DevOps virtual probe (#7307).
+    """The install's transport choice for an Azure DevOps Services virtual probe (#7307).
 
     Other hosts keep the downloader's configured defaults, as before.
     """
-    if not dep_ref.is_azure_devops():
+    from apm_cli.deps.transport_selection import is_ado_services
+
+    if not is_ado_services(dep_ref):
         return {}
     return {"protocol_pref": protocol_pref, "allow_protocol_fallback": allow_protocol_fallback}
 
@@ -894,19 +896,32 @@ def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
 
     A virtual subdirectory on a non-GitHub, non-ADO host validates its clone
     root with git rather than the virtual downloader, so SSH/credential-helper
-    flows are preserved. The same applies on GitHub or Azure DevOps hosts when
-    the initial transport is SSH (#3164, #7307): the downloader probes are
+    flows are preserved. The same applies on a GitHub host when the initial
+    transport is SSH (e.g. an SSH-registered marketplace, #3164), and on Azure
+    DevOps Services when SSH is selected (#7307): the downloader probes are
     HTTPS-only, while the download step uses SSH.
     """
-    from apm_cli.deps.transport_selection import contact_scheme
+    from apm_cli.deps.transport_selection import (
+        contact_scheme,
+        initial_transport_scheme,
+        is_ado_services,
+    )
     from apm_cli.utils.github_host import is_github_hostname
 
-    host = dep_ref.host or default_host()
-    is_ssh = contact_scheme(dep_ref, protocol_pref) == "ssh"
+    ado_services_ssh = is_ado_services(dep_ref) and contact_scheme(dep_ref, protocol_pref) == "ssh"
     return bool(
         dep_ref.is_virtual
         and dep_ref.is_virtual_subdirectory()
-        and (is_ssh or (not is_github_hostname(host) and not dep_ref.is_azure_devops()))
+        and (
+            ado_services_ssh
+            or (
+                (
+                    not is_github_hostname(dep_ref.host or default_host())
+                    or initial_transport_scheme(dep_ref) == "ssh"
+                )
+                and not dep_ref.is_azure_devops()
+            )
+        )
     )
 
 

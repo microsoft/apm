@@ -138,12 +138,24 @@ def contact_scheme(
 
     An explicit scheme wins on every host. The SSH preference (``--ssh``,
     ``APM_GIT_PROTOCOL=ssh``, ``prefer-ssh``) moves only an Azure DevOps
-    shorthand onto SSH (#7307); every other shorthand keeps the HTTPS probes
-    and cache remote it had before.
+    Services shorthand onto SSH (#7307); every other shorthand, an Azure
+    DevOps Server one included, keeps the HTTPS probes and cache remote it
+    had before.
     """
-    if dep_ref is not None and dep_ref.is_azure_devops():
+    if is_ado_services(dep_ref):
         return initial_transport_scheme(dep_ref, cli_pref or ProtocolPreference.NONE)
     return initial_transport_scheme(dep_ref)
+
+
+def is_ado_services(dep_ref: DependencyReference | None) -> bool:
+    """Whether *dep_ref* names an Azure DevOps Services repository (not a Server)."""
+    from ..utils.github_host import is_azure_devops_services_hostname
+
+    return bool(
+        dep_ref is not None
+        and dep_ref.is_azure_devops()
+        and is_azure_devops_services_hostname(getattr(dep_ref, "host", None))
+    )
 
 
 _FALLBACK_NOTICES: set[str] = set()
