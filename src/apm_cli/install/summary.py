@@ -20,7 +20,7 @@ from apm_cli.install.outcome import (
     finalize_install_result,
     report_refusal_reason,
 )
-from apm_cli.models.results import InstallResult
+from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.utils.themed_console import _rich_blank_line
 
 
@@ -132,6 +132,13 @@ def render_post_install_summary(
         )
     apply_install_command_outcome(result)
     report_refusal_reason(logger, result)
+    refused = False
+    if result.disposition is InstallDisposition.DRY_RUN:
+        # A block verdict this dry run showed means the real run is refused and
+        # writes nothing, so the summary counts nothing (#7426).
+        from apm_cli.policy.install_preflight import dry_run_refused
+
+        refused = dry_run_refused()
     logger.install_summary(
         apm_count=apm_count,
         mcp_count=mcp_count,
@@ -140,5 +147,6 @@ def render_post_install_summary(
         stale_cleaned=logger.stale_cleaned_total,
         elapsed_seconds=elapsed_seconds,
         disposition=result.disposition,
+        refused=refused,
     )
     return result
