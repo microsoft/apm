@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1047,6 +1047,13 @@ class DeploymentLedgerCodec(RowProjection):
         for path in lockfile.local_deployed_files:
             claims.setdefault(path, ".")
         return claims
+
+    @staticmethod
+    def unrecorded_claims(lockfile: LockFile, deployed: Iterable[str]) -> frozenset[str]:
+        """The *deployed* paths *lockfile* does not record; ``--frozen`` refuses any (#7388)."""
+        return frozenset(deployed).difference(
+            DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
+        )
 
     @staticmethod
     def legacy_deployed_file_hash_paths(lockfile: LockFile) -> frozenset[str]:

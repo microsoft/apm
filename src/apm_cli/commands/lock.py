@@ -53,7 +53,7 @@ from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write
 from apm_cli.install.locking import serialized_lifecycle
 
 from ..core.command_logger import InstallLogger
-from ..core.target_detection import TargetParamType
+from ..core.target_detection import TargetParamType, merge_repeated_target_option
 from ..export.formats import FORMAT_CYCLONEDX, SUPPORTED_FORMATS
 from ..install.errors import (
     AuthenticationError,
@@ -127,7 +127,9 @@ def _handle_lock_error(e: Exception, verbose: bool) -> None:
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         "Agent target(s) to scope policy enforcement during resolution "
