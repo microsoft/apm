@@ -232,7 +232,12 @@ def script_row_owner(
     """
     slugs = script_row_slugs(project_root, value, bases)
     folded = {os.path.normcase(slug) for slug in known}
-    named = [slug for slug in slugs if os.path.normcase(slug) in folded]
+    # One bundle may read under both bases (Claude's and Copilot's): it is one reading.
+    named = list(
+        {
+            os.path.normcase(slug): slug for slug in slugs if os.path.normcase(slug) in folded
+        }.values()
+    )
     if runs is not None and len(named) > 1:
         running = [slug for slug in named if runs(slug, value)]
         # Both run it, or neither: no one bundle may remove it (#7373).
