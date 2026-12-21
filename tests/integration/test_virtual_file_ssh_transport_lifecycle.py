@@ -48,7 +48,7 @@ _POLICY = (
     "dependencies:\n  deny:\n    - contoso/forbidden\n"
 )
 _HTTPS_FILE_API = "HTTPS file API"
-_PRINTED_COMMAND = re.compile(r"ships: (apm install .+)$", re.MULTILINE)
+_PRINTED_COMMAND = re.compile(r"as a package: (apm install .+)$", re.MULTILINE)
 # Seeded credentials: their values must never reach command output.
 _SECRETS = {
     "GITHUB_APM_PAT": "ghp_" + "LifecycleVirtualFileSecret".ljust(36, "0"),
@@ -239,8 +239,10 @@ def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     assert refused.returncode == 1, output
     assert f"[x] {spec} -- " in refused.stderr, output
     assert _HTTPS_FILE_API in refused.stderr, output
-    assert f"ships: apm install --ssh {shlex.quote(repository)}" in refused.stderr, output
-    assert "not accessible or doesn't exist" not in refused.stderr, output
+    assert f"package: apm install --ssh {shlex.quote(repository)}" in refused.stderr, output
+    # The probe's own cause comes first, then the HTTPS file API sentence (QL (a)).
+    cause = refused.stderr.find("not accessible or doesn't exist")
+    assert 0 <= cause < refused.stderr.index(_HTTPS_FILE_API), output
     assert output.isascii(), output
     assert not [name for name, value in _SECRETS.items() if value in output], output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
@@ -317,3 +319,35 @@ def test_ado_route_with_a_space_in_the_project_is_shell_safe_and_keeps_the_ref(
     output = hinted.stdout + hinted.stderr
     assert "dev.azure.com/acmeorg/My Project/tools#main" in output, output
     assert "Usage:" not in output, output
+
+
+def test_ssh_inaccessible_repository_names_the_probe_cause_and_no_route(world: _World) -> None:
+    """A single file under --ssh whose repository SSH also refuses: the refusal names the
+    probe's own cause and prints no SSH route, which could not converge (QL (a))."""
+    project = world.project("ssh-refused")
+    refuse = world.isolated.root / "ssh_refuse.py"
+    refuse.write_text(
+        "import sys\n"
+        "if '-G' in sys.argv:\n    sys.exit(0)\n"
+        "sys.stderr.write('git@github.com: Permission denied (publickey).\\n')\n"
+        "sys.exit(255)\n",
+        encoding="ascii",
+    )
+    env = {
+        **world.env,
+        "GIT_SSH_COMMAND": f'"{Path(sys.executable).as_posix()}" "{refuse.as_posix()}"',
+    }
+    spec = "github.com/acme/tools/prompts/review.prompt.md"
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    refused = world.run(
+        ("install", "--ssh", "--policy", str(world.policy), spec), project, env, "vfile-ssh-refused"
+    )
+
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert f"[x] {spec} -- " in refused.stderr, output
+    assert _HTTPS_FILE_API not in output, output
+    assert "declare its repository as a package" not in output, output
+    assert _PRINTED_COMMAND.findall(output) == [], output
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before

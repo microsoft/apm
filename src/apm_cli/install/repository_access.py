@@ -35,7 +35,8 @@ def https_file_api_reason(dep_ref, protocol_pref=None, *, scope=None) -> str | N
 
     GitHub and Azure DevOps Services serve one file through their HTTPS file API
     even when SSH is selected (#7435); the repository declared as a package, at the
-    same ref, installs over SSH.
+    same ref, installs over SSH. Only for a repository this run's own SSH ref
+    listing reached (no further request): otherwise the route could not converge.
     """
     from apm_cli.core.host_providers import url_authority
     from apm_cli.core.scope import is_user_scope
@@ -49,14 +50,19 @@ def https_file_api_reason(dep_ref, protocol_pref=None, *, scope=None) -> str | N
         return None
     if _initial_scheme(dep_ref, protocol_pref or ProtocolPreference.NONE) != "ssh":
         return None
+    from apm_cli.deps.git_reference_resolver import listed_origin_commits
+
+    if not listed_origin_commits(dep_ref, ProtocolPreference.SSH):
+        return None
     package = f"{url_authority(host, dep_ref.port)}/{dep_ref.repo_url}"
     if dep_ref.reference:
         package += f"#{dep_ref.reference}"
     route = f"apm install {'-g ' if is_user_scope(scope) else ''}--ssh {shlex.quote(package)}"
     return (
-        f"{host}'s HTTPS file API did not serve this file: a single-file dependency is "
-        "downloaded over HTTPS even when SSH is selected. To install over SSH, declare "
-        f"its repository as a package, which installs every primitive it ships: {route}"
+        f"{host}'s HTTPS file API did not serve this file (a wrong path, or a repository "
+        "its HTTPS API does not serve): a single-file dependency is downloaded over HTTPS "
+        "even when SSH is selected. To install over SSH, declare its repository as a "
+        f"package: {route}"
     )
 
 
@@ -97,7 +103,28 @@ def probe_failure_reason(
     scope=None,
     protocol_pref=None,
 ) -> str:
-    """Explain why the install probe could not reach ``package``, keeping its scope."""
+    """Explain why the install probe could not reach ``package``, keeping its scope.
+
+    The probe's own cause comes first; a single-file dependency whose repository
+    answered over SSH then gets the HTTPS file API sentence and its SSH route (#7435).
+    """
+    cause = _probe_cause(
+        dep_ref, package, auth_resolver, verbose, scope=scope, protocol_pref=protocol_pref
+    )
+    file_api = https_file_api_reason(dep_ref, protocol_pref, scope=scope)
+    return f"{cause} {file_api}" if file_api else cause
+
+
+def _probe_cause(
+    dep_ref,
+    package: str,
+    auth_resolver,
+    verbose: bool,
+    *,
+    scope=None,
+    protocol_pref=None,
+) -> str:
+    """The install probe's own cause for ``package`` (see :func:`probe_failure_reason`)."""
     from apm_cli.core.scope import is_user_scope
 
     clone_root_probe = _uses_clone_root_probe(dep_ref, protocol_pref=protocol_pref)

@@ -38,7 +38,7 @@ _POLICY = (
     "name: org\nversion: '1.0'\nenforcement: block\n"
     "dependencies:\n  deny:\n    - contoso/forbidden\n"
 )
-_ROUTE = re.compile(r"ships: (apm install .+)$", re.MULTILINE)
+_ROUTE = re.compile(r"as a package: (apm install .+)$", re.MULTILINE)
 
 
 def _serve_private_over_ssh(world: World, *, https_too: bool = False) -> Path:

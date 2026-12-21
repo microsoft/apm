@@ -23,10 +23,12 @@ steps:
     exit: 1
     files: []
     key_lines:
-      - "github.com's HTTPS file API did not serve this file"
-      - "ships: apm install --ssh github.com/acme/release-kit"
-    forbidden_lines: ["not accessible or doesn't exist"]
-    note: the refusal names the HTTPS file fetch and the route; nothing changes on disk
+      - "not accessible or doesn't exist"
+      - "github.com's HTTPS file API did not serve this file (a wrong path, or a repository its HTTPS API does not serve)"
+      - "as a package: apm install --ssh github.com/acme/release-kit"
+    note: >-
+      the refusal names the probe's cause first, then the HTTPS file fetch and the
+      route (the repository answered over SSH); nothing changes on disk
   - n: 2
     edit:
       - {unreachable: acme/release-kit}
