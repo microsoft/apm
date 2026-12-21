@@ -1,0 +1,22 @@
+{
+  "issue": 7273,
+  "pr": 7329,
+  "fixed_in": "Unreleased",
+  "summary": "After a user-scope install of a local bundle converged on its native plugin, the next apm install -g still rewrote ~/.apm: the deployment receipts and their previous copy. The converging run's package integrate met the files the loose local-bundle route had written (shared .agents/skills skill, Claude and Cursor rules) with the same bytes and read that receipt as unchanged, so only the next run recorded them under the package. A receipt only the loose bundle route wrote is now handed to the package that deploys the same bytes in that run (core/deployment_ledger.DeploymentMaterializationSession.hands_over_loose_receipt, used by integration/base_integrator._check_adopt_or_skip and requires_target_write for skills). The lockfile relabel of the shared row is fixed in #7186's lock build (install/phases/lockfile.LockfileBuilder._preserve_existing_local_state). No new lockfile field. A loose skill folder whose every file the lock claims now counts as managed (integration/skill_adoption.claimed_skill_dir), so the converge integrates the remaining target's copy in the same run.",
+  "failure_modes": [
+    "idempotency",
+    "ownership"
+  ],
+  "properties": [
+    "idempotency.byte_stable",
+    "upgrade.previous_release_state_accepted"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_user_bundle_install_for_claude_writes_its_skill_to_one_folder",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_an_ungated_user_bundle_install_converges_in_one_run",
+    "tests/lifecycle/upgrade/test_packed_bundle_native_convergence.py::test_a_user_loose_install_for_claude_and_copilot_converges_in_one_run",
+    "tests/lifecycle/upgrade/test_packed_bundle_native_convergence.py::test_an_approved_loose_install_registers_and_frozen_agrees"
+  ],
+  "why_missed": "The user bundle cell's rerun oracle excluded ~/.apm (only deployed files were compared), and the upgrade convergence cells covered a Claude-only loose install, where no remaining target shares the loose files; so no oracle saw the receipt that a converging run left under the loose route (law: a converged command changes no bytes).",
+  "negative_control": "On #7186 a407a416 with the full-HOME oracle, the approved-bundle cell fails with ~/.apm/apm.lock.yaml, the receipts JSON and previous/ changed (Cloud A, d05b22ba). With only the lock-build fix (fddabc9f) it still fails with only deployment-receipts/<id>.json changed: three records move from local-bundle to the package. With the receipt handover (0371968d) it passes. The ungated cell is a control: it passes before and after the fix (Cloud A, a407a416 and da0e1d8b)."
+}

@@ -966,7 +966,8 @@ class InstallService:
         if deployed:
             from apm_cli.install.local_edits import frozen_deployed_tip
 
-            tip = frozen_deployed_tip(drifted, unresolved, lockfile_path, repair=_FROZEN_REPAIR_TIP)
+            repair = _frozen_repair_tip(user_scope)
+            tip = frozen_deployed_tip(drifted, unresolved, lockfile_path, repair=repair)
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
             advice = frozen_file_advice(drifted, committed, user_scope)
@@ -984,10 +985,10 @@ class InstallService:
         )
 
 
-_FROZEN_REPAIR_TIP = (
-    "Tip: the files were still deployed; only the lockfile write was withheld. "
-    f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
-)
+def _frozen_repair_tip(user_scope: bool) -> str:
+    """The withheld-lockfile tip, its command naming -g at user scope (run verbatim)."""
+    withheld = remediation.FROZEN_LOCKFILE_WITHHELD.for_scope(user_scope=user_scope)
+    return f"Tip: the files were still deployed; only the lockfile write was withheld. {withheld.sentence()}"
 
 
 def _frozen_lockfile_path(request: InstallRequest) -> Path:
