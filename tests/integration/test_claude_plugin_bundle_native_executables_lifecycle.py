@@ -491,22 +491,42 @@ def test_a_repacked_bundle_is_refused_honestly_and_its_remedy_converges(
     assert _regular_files(scope.root) == settled
 
 
-@pytest.mark.parametrize("selector", ["installed-name", "path"])
+# An enforcing org policy with a real rule (an empty one enforces nothing).
+_BLOCK_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny: ['acme/never-installed']\n"
+)
+
+
+@pytest.mark.parametrize("selector", ["installed-name", "path", "lock-key"])
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_natively_installed_bundle_is_uninstalled_by_its_name_or_path(
     tmp_path: Path, apm_binary_path: Path, scope_name: str, selector: str
 ) -> None:
-    """uninstall.md: a bundle installed with `apm install <bundle>` is removed by its path or
-    its installed name, on the native route too (#7186): the dry run exits as the uninstall
-    and writes nothing; the uninstall removes the plugin copy, its declaration and its lock
-    row, and the next install keeps it gone."""
+    """uninstall.md: a bundle installed with `apm install <bundle>` is removed by its path,
+    its installed name or the `_local/<name>-<version>` key `apm deps list` prints, on the
+    native route too (#7186), with an enforcing org policy on: the dry run exits as the
+    uninstall and writes nothing; the uninstall removes the plugin copy, its declaration
+    and its lock row, and the next install keeps it gone."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle = scope.world.pack()[0]
-    installed = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_BLOCK_POLICY, encoding="utf-8")
+    if scope.user:  # user scope reads the policy-source key, a project APM_POLICY_SOURCE
+        assert scope.apm("config", "set", "policy-source", str(policy)).returncode == 0
+    else:
+        scope.world.env["APM_POLICY_SOURCE"] = str(policy)
+    installed = scope.apm("install", *scope.flags, str(bundle))
     assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in installed.stdout + installed.stderr  # policy ON, applied
     plugin = scope.root / ".agents" / "plugins" / "rh-pack"
     assert (plugin / ".claude-plugin" / "plugin.json").is_file(), _evidence(installed)
-    target = "rh-pack" if selector == "installed-name" else str(bundle)
+    lock = (scope.world.home / ".apm" if scope.user else scope.root) / "apm.lock.yaml"
+    key = f"_local/{bundle.name}"
+    assert f"repo_url: {key}" in lock.read_text(encoding="utf-8"), lock.read_text("utf-8")
+    listed = scope.apm("deps", "list", *scope.flags)
+    assert key in listed.stdout, _evidence(listed)  # the key the user copies
+    target = {"installed-name": "rh-pack", "path": str(bundle), "lock-key": key}[selector]
     before = _regular_files(scope.root, scope.world.home)
 
     planned = scope.apm("uninstall", *scope.flags, target, "--dry-run")
@@ -517,7 +537,6 @@ def test_a_natively_installed_bundle_is_uninstalled_by_its_name_or_path(
     assert removed.returncode == 0, _evidence(removed)
     assert not plugin.exists(), _evidence(removed)
     assert '"rh-pack@' not in scope.settings.read_text(encoding="utf-8"), _evidence(removed)
-    lock = (scope.world.home / ".apm" if scope.user else scope.root) / "apm.lock.yaml"
     assert "rh-pack" not in lock.read_text(encoding="utf-8"), _evidence(removed)
     again = scope.apm("install", *scope.flags)
     assert again.returncode == 0, _evidence(again)
