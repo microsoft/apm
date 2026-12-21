@@ -1152,7 +1152,9 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) 
 def _external_harness_root(world, root: str) -> Path:
     """Move a harness root into dotfiles outside HOME; return the skill file deployed there.
 
-    ``claude-linked``: ~/.claude a link (CLAUDE_CONFIG_DIR names ~/.claude);
+    ``claude-linked``: ~/.claude a dotfiles link with CLAUDE_CONFIG_DIR explicitly set to
+    ~/.claude, as the world sets it (builder.py); the set variable makes the target an
+    external root, so its replay needs the frame (#7481);
     ``claude-linked-in-home``: the same link into ~/dotfiles, inside HOME;
     ``claude-config-dir``: CLAUDE_CONFIG_DIR names the dotfiles folder itself;
     ``agents-linked``: ~/.agents a link, a root inside the user deploy root (control)."""
