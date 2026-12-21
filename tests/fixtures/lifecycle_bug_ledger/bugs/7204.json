@@ -1,5 +1,6 @@
 {
   "issue": 7204,
+  "pr": 7421,
   "fixed_in": "Unreleased",
   "summary": "After apm install deployed a native plugin, the reload hint named every harness APM declared it to, even one whose settings file keeps the user's false under enabledPlugins: the user reloaded and the plugin stayed off. The settings writer (native_plugins/settings.apply_declaration) now records in SettingsChange.off each declared plugin the file keeps false, and the hint composer (claude_plugins/registrar._report) names a harness only for plugins it will load, with no extra settings read; with the plugin off for both harnesses, no reload hint is printed. Settings bytes are unchanged.",
   "failure_modes": [
