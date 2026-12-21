@@ -38,6 +38,8 @@ def restore_gitignore_edited_this_command() -> None:
         path.unlink(missing_ok=True)
     else:
         write_seam.write_text(path, text, newline="")
+    # Its "Added ... to .gitignore" line was printed at the edit: say it did not stay.
+    _rich_info(".gitignore restored to its previous state.")
 
 
 def update_gitignore_for_apm_modules(logger=None):

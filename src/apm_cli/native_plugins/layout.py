@@ -20,7 +20,11 @@ from pathlib import Path
 
 from apm_cli.utils.atomic_io import atomic_write_text
 from apm_cli.utils.content_hash import native_plugin_files
-from apm_cli.utils.path_security import ensure_path_within, has_symlink_component, safe_rmtree
+from apm_cli.utils.path_security import (
+    ensure_path_within,
+    first_symlink_component,
+    safe_rmtree,
+)
 
 from .record import PLUGINS_RELATIVE
 
@@ -44,17 +48,48 @@ def plugins_root(deploy_root: Path) -> Path:
 
 def _checked(root: Path, path: Path) -> Path:
     ensure_path_within(path, root)
-    # A dangling link is no folder either: refused by name, never an errno (#7186).
-    if (root.exists() or root.is_symlink()) and has_symlink_component(root.parent, path):
-        raise NativeLayoutError(f"Refusing to change native plugin state through a symlink: {path}")
+    # A dangling link is no folder either: refused by name, never an errno (#7186). APM
+    # owns the plugins folder whole: a link at or under it is refused at either scope,
+    # wherever it points (a user's dotfiles too).
+    if root.exists() or root.is_symlink():
+        link = _linked_at(root.parent, path)
+        if link is not None:
+            raise _link_refusal(link, path)
     return path
 
 
-def refuse_linked_native_state(deploy_root: Path, *, user_scope: bool) -> None:
-    """Refuse, before any write, the native state a Claude install would change when it is
-    reached through a link: the plugins folder (the check :func:`_checked` runs at the
-    write) and, at project scope, Claude's project settings, which the loose hook layer
-    never reads through a link. A user's settings linked into dotfiles is written through.
+def _linked_at(base: Path, path: Path) -> Path | None:
+    """The first link below *base* on the way to *path*, a followed user link included;
+    *path* itself when a component cannot be inspected (a refusal, never a pass)."""
+    try:
+        return first_symlink_component(base, path, user_links=False)
+    except (OSError, ValueError):
+        return path
+
+
+def _link_refusal(link: Path, path: Path) -> NativeLayoutError:
+    """The refusal naming the link itself, with the one remedy for what it stands in for
+    (as compile refuses a linked output folder, reference/cli/compile.md). A dangling file
+    link holds nothing to keep, and an empty file in its place is no settings document:
+    removing it lets the install create the file."""
+    kind = "file" if link == path else "directory"
+    if kind == "file" and os.path.islink(link) and not os.path.exists(link):
+        remedy = "Remove the symlink and rerun the command."
+    else:
+        remedy = f"Replace the symlink with a regular {kind} and rerun the command."
+    return NativeLayoutError(
+        f"Refusing to change native plugin state through a symlink: {link}. {remedy}"
+    )
+
+
+def refuse_linked_native_state(
+    deploy_root: Path, *, user_scope: bool, harnesses: Iterable[str] | None = None
+) -> None:
+    """Refuse, before any write, the native state a native install would change when it is
+    reached through a link (a dangling one too): the plugins folder (the check
+    :func:`_checked` runs at the write) and, at project scope, the project settings of each
+    harness in *harnesses* (Claude's when ``None``). A user's settings linked into dotfiles
+    is written through.
     """
     root = plugins_root(deploy_root)
     _checked(root, root / CATALOG_RELATIVE)
@@ -63,11 +98,11 @@ def refuse_linked_native_state(deploy_root: Path, *, user_scope: bool) -> None:
     from .scopes import CLAUDE, settings_path
 
     project = Path(deploy_root).absolute()
-    settings = settings_path(CLAUDE, user_scope=False, project_root=project)
-    if has_symlink_component(project, settings):
-        raise NativeLayoutError(
-            f"Refusing to change native plugin state through a symlink: {settings}"
-        )
+    for harness in sorted({CLAUDE} if harnesses is None else set(harnesses)):
+        settings = settings_path(harness, user_scope=False, project_root=project)
+        link = _linked_at(project, settings)
+        if link is not None:
+            raise _link_refusal(link, settings)
 
 
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
