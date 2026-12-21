@@ -1,0 +1,19 @@
+{
+  "issue": 7562,
+  "pr": 7387,
+  "fixed_in": "Unreleased",
+  "summary": "With CLAUDE_CONFIG_DIR and COPILOT_HOME outside HOME as separate folders whose hooks/ link into one dotfiles folder, Claude bundle 'scripts' and Copilot bundle 'other' installed, `apm uninstall -g scripts` released other's script row (or, depending on the two roots' names, deleted the script): other's hook command spells the script through its own root while the lock records it at the resolved dotfiles path, and the runner compared the two as written, so no bundle was seen running it. The runner (local_bundle_hook_entries.bundle_script_runner) now also matches a command to a row by file identity (resolves_to_script), so the bundle whose recorded hook runs the file owns it whatever the roots are named; other's script and lock row stay, and `apm uninstall -g other` then removes both.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_copilot_script_behind_hooks_links_two_roots_share_stays_its_bundles"
+  ],
+  "why_missed": "The shared-root cells put both harnesses on one configured root (one spelling), and the linked-hooks cell used one pair of root names; no cell recorded a row at the resolved spelling of a folder two differently named roots link to, nor ran the later uninstall of the other bundle to catch a released row.",
+  "negative_control": "With bundle_script_runner matching commands to rows only as written (b89961bd~1), all 6 name pairs fail: other's start.sh lock row is gone after `uninstall -g scripts`, so the later `uninstall -g other` would leave the script behind."
+}
