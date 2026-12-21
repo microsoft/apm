@@ -954,9 +954,40 @@ def test_a_file_reached_through_a_home_link_is_judged_by_its_home_spelling(tmp_p
     (home / "notes.md").write_bytes(_MINE)
 
     files = law_a._walk(home, law_a._SKIPPED_HOME)
-    spelled = law_a._through_home_links(home, files, law_a._SKIPPED_HOME)
+    managed = (".agents/skills/p/SKILL.md",)
+    spelled = law_a._through_home_links(home, files, law_a._SKIPPED_HOME, managed)
 
     assert spelled[".agents/skills/p/SKILL.md"] == skill.read_bytes()
     assert not any(rel.startswith(("dots/", ".apm/")) for rel in spelled), sorted(spelled)
     assert spelled["notes.md"] == _MINE
     assert spelled[".agents"].startswith(b"symlink:")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links")
+def test_a_user_file_under_a_linked_dotfiles_folder_stays_the_users(tmp_path) -> None:
+    """QL 20:35: only APM-managed HOME links (.apm, claimed roots) are respelled. A file
+    of the user's under ~/dots, beside or behind a link APM does not manage, keeps its
+    own spelling, and rewriting it, or a user file inside a managed root, fails Law A."""
+    home = tmp_path / "home"
+    for name in ("agents", "vim"):
+        (home / "dots" / name).mkdir(parents=True)
+        (home / f".{name}").symlink_to(home / "dots" / name, target_is_directory=True)
+    mine = {
+        home / "dots" / "README.md": "dots/README.md",
+        home / "dots" / "vim" / "vimrc": "dots/vim/vimrc",
+        home / "dots" / "agents" / "mine.md": ".agents/mine.md",
+    }
+    for path in mine:
+        path.write_bytes(_MINE)
+    managed = (".agents/skills/p/SKILL.md",)
+
+    def state():
+        files = law_a._walk(home, law_a._SKIPPED_HOME)
+        return _state(law_a._through_home_links(home, files, law_a._SKIPPED_HOME, managed))
+
+    before = state()
+    assert set(mine.values()) <= set(before.files), sorted(before.files)
+    for path in mine:
+        path.write_bytes(_MINE + b"rewritten\n")
+    found = law_a.judge(before, state(), ())
+    assert sorted(found) == sorted(f"A1 rewrote user-owned {rel}" for rel in mine.values())

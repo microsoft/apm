@@ -82,7 +82,7 @@ def _copilot_hooks_nested_groups(values: Mapping[str, Any]) -> str:
 
 
 # A Markdown link's target, up to a fragment, a space or the closing parenthesis.
-_LINK_TARGET = re.compile(r"\]\(([^)\s#]+)")
+_LINK_TARGET = re.compile(r"\]\(([^)\s#?]+)")
 
 
 def _earlier_link_spelling(values: Mapping[str, Any]) -> str:
@@ -358,14 +358,6 @@ def _alias_prefixes_for(home: str, apm_home_text: str) -> list[tuple[str, str]]:
     return sorted(pairs.items(), key=lambda pair: -len(pair[0]))
 
 
-def _respelled(path: str, prefixes: list[tuple[str, str]]) -> str:
-    """*path* with a HOME or APM_HOME physical prefix in its lexical spelling."""
-    for physical, lexical in prefixes:
-        if path == physical or path.startswith(physical.rstrip(os.sep) + os.sep):
-            return lexical + path[len(physical) :]
-    return path
-
-
 def _target(folder: str, link: str) -> str | None:
     """The path *link* names from *folder*, its '..' taken as written; never resolved."""
     if "://" in link or link.startswith(("/", "\\", "mailto:")):
@@ -373,14 +365,26 @@ def _target(folder: str, link: str) -> str | None:
     return os.path.normpath(os.path.join(folder, link))
 
 
+def _spellings(path: str, prefixes: list[tuple[str, str]]) -> set[str]:
+    """*path* and every spelling of it with a HOME or APM_HOME prefix swapped between its
+    physical and lexical forms (two swaps at most, for a prefix inside another)."""
+    found = {path}
+    for _ in range(2):
+        for known in list(found):
+            for physical, lexical in prefixes:
+                for old, new in ((physical, lexical), (lexical, physical)):
+                    if known == old or known.startswith(old.rstrip(os.sep) + os.sep):
+                        found.add(new + known[len(old) :])
+    return found
+
+
 def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] | None:
     """``{new: old}`` for each link target *deployed* spells differently from *rendered*,
-    when everything else is equal and each old target names the new one's file with
-    only a HOME or APM_HOME prefix re-spelled (lexical vs physical). A target through
-    any other symbolic link is not a re-spelling.
-
-    The new target is followed from the file's real folder; the old one from the
-    folder as HOME spells it, or from the real folder.
+    when everything else is equal and each old target is EXACTLY the text the earlier
+    rule wrote: the relative path from a spelling of the file's folder to a spelling of
+    the new target, where a spelling only swaps a HOME or APM_HOME prefix between its
+    lexical and physical forms. Nothing is normalized: a ``dir/..`` or ``./`` the
+    earlier rule never wrote, or a target through any other symbolic link, is not it.
     """
     new_parts = _LINK_TARGET.split(rendered)
     old_parts = _LINK_TARGET.split(deployed)
@@ -388,7 +392,9 @@ def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] |
         return None
     prefixes = _alias_prefixes()
     real = os.path.realpath(live.parent)
-    folders = {os.path.abspath(live.parent), real, _respelled(real, prefixes)}
+    folders = set()
+    for folder in (os.path.abspath(live.parent), real):
+        folders |= _spellings(folder, prefixes)
     links: dict[str, str] = {}
     for new, old in zip(new_parts[1::2], old_parts[1::2], strict=True):
         if new == old:
@@ -396,10 +402,13 @@ def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] |
         named = _target(real, new)
         if named is None or not os.path.isfile(named):
             return None
-        earlier = {_target(folder, old) for folder in folders} - {None}
-        if _respelled(named, prefixes) not in {_respelled(path, prefixes) for path in earlier}:
-            return None
-        if links.setdefault(new, old) != old:
+        sources = _spellings(named, prefixes) | _spellings(os.path.realpath(named), prefixes)
+        written = set()
+        for source in sources:
+            for folder in folders:
+                with contextlib.suppress(ValueError):
+                    written.add(os.path.relpath(source, folder).replace("\\", "/"))
+        if old not in written or links.setdefault(new, old) != old:
             return None
     return links or None
 
