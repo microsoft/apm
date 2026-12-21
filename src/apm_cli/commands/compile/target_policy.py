@@ -59,12 +59,13 @@ def compile_target_policy_allows(
     policy, source = resolved
     from ...install.overlay_withhold import policy_constrains_targets
 
-    if policy is None or policy.enforcement == "off" or not policy_constrains_targets(policy):
+    enforcement = getattr(policy, "enforcement", "block")
+    if policy is None or enforcement == "off" or not policy_constrains_targets(policy):
         return True
     check = _target_check(policy, target, root)
     if check is None or check.passed:
         return True
-    if policy.enforcement == "warn":
+    if enforcement == "warn":
         for subject in check.violation_subjects():
             logger.warning(f"Policy violation: {subject.ref} -- {subject.reason}")
         return True
