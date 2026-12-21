@@ -4529,7 +4529,9 @@
       "command": "apm install {...}--ssh {...}",
       "placeholders": [
         "{...}"
-      ]
+      ],
+      "step": "J39:2",
+      "outcome": "the printed route, run as printed with HTTPS to acme/release-kit down, installs the repository over SSH: apm.lock.yaml records acme/release-kit"
     },
     {
       "id": "src/apm_cli/install/repository_access.py::inaccessible_package_reason | apm install {scope}--verbose {...}",
