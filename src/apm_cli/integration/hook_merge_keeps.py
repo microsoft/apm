@@ -503,7 +503,7 @@ def withhold_beside_unproven_copy(
     managed_files,
     user_scope: bool,
     diagnostics,
-    bundle_source: str | None = None,
+    bundle_source: tuple[str, ...] | None = None,
 ) -> list[Path] | None:
     """The scripts a withheld merge keeps, or ``None`` when the merge goes ahead (#7320).
 
@@ -592,8 +592,8 @@ def _name_withheld(
         sidecar, unreadable = {}, True
     state = _ho._record_state(json_path, sidecar, unreadable)
     rerun = "apm install -g" if user_scope else "apm install"
-    if bundle_source:
-        rerun += f" {shlex.quote(printable_ascii_text(bundle_source))}"
+    for arg in bundle_source or ():  # the bundle's path, then --as <alias> when named
+        rerun += f" {shlex.quote(printable_ascii_text(arg))}"
     line = kept_note(
         f"the hook entries in {shown}",
         f"{target.root_dir}/apm-hooks.json {state}, so APM cannot prove which hook entries "

@@ -108,8 +108,9 @@ class LocalBundleInfo:
         is_archive: ``True`` when the source path was a ``.zip`` or ``.tar.gz``.
         temp_dir: Extraction directory for tarballs (caller must clean up).
             ``None`` for directory bundles.
-        source_arg: Absolute form of the path the user installed from, so a
-            printed fix can repeat that install (#7320). ``None`` until set.
+        source_args: The install arguments a printed fix repeats (#7320): the
+            absolute form of the path the user installed from, then ``--as
+            <alias>`` when the install named one. ``None`` until set.
     """
 
     source_dir: Path
@@ -121,11 +122,13 @@ class LocalBundleInfo:
     agent_plugin: AgentPlugin | None = None
     is_archive: bool = False
     temp_dir: Path | None = None
-    source_arg: str | None = None
+    source_args: tuple[str, ...] | None = None
 
-    def with_source(self, arg: str) -> LocalBundleInfo:
-        """This bundle, recording the absolute form of the path the user installed from."""
-        return dataclasses.replace(self, source_arg=os.path.abspath(arg))
+    def with_source(self, arg: str, alias: str | None = None) -> LocalBundleInfo:
+        """This bundle, recording the install arguments a printed fix repeats: the
+        absolute path installed from, and ``--as <alias>`` (the slug it lives under)."""
+        args = (os.path.abspath(arg), *(("--as", alias) if alias else ()))
+        return dataclasses.replace(self, source_args=args)
 
 
 # ---------------------------------------------------------------------------

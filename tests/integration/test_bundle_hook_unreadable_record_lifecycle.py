@@ -114,7 +114,7 @@ def _install(world: MarketplacePackWorld, root: Path, bundle: Path, user: bool):
     return world.apm(root, *args, expect=None)
 
 
-def _package_entries(config: Path) -> list[str]:
+def _package_entries(config: Path, name: str = "hookpkg") -> list[str]:
     """Each live hook entry in *config* that runs the bundle's script, as JSON text."""
     text = config.read_text(encoding="utf-8") if config.exists() else "{}"
 
@@ -122,7 +122,7 @@ def _package_entries(config: Path) -> list[str]:
         if isinstance(node, dict):
             # A matcher group ({"hooks": [...]}) or a flat Cursor entry ({"command": ...}).
             entry = isinstance(node.get("hooks"), list) or isinstance(node.get("command"), str)
-            if entry and "hookpkg" in json.dumps(node):
+            if entry and name in json.dumps(node):
                 found.append(json.dumps(node, sort_keys=True))
                 return
             for value in node.values():
@@ -217,20 +217,20 @@ def test_an_unproven_record_keeps_one_copy_and_the_named_fix_converges(
     assert (config.read_bytes(), record.read_bytes()) == settled  # I2
 
 
-def _drop_package_entries(node: object) -> None:
+def _drop_package_entries(node: object, name: str = "hookpkg") -> None:
     if isinstance(node, dict):
         for key, value in list(node.items()):
             if isinstance(value, list):
                 node[key] = [
                     item
                     for item in value
-                    if not (isinstance(item, dict) and "hookpkg" in json.dumps(item))
+                    if not (isinstance(item, dict) and name in json.dumps(item))
                 ]
             else:
-                _drop_package_entries(value)
+                _drop_package_entries(value, name)
     elif isinstance(node, list):
         for value in node:
-            _drop_package_entries(value)
+            _drop_package_entries(value, name)
 
 
 def test_a_readable_record_upgrades_to_one_copy(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -335,3 +335,42 @@ def test_a_withheld_upgrade_writes_no_owner_marker_into_the_native_config(
     assert "_apm_source" not in config.read_text(encoding="utf-8"), evidence(upgraded)
     assert record.read_bytes() == sibling_only, evidence(upgraded)
     assert "sibpkg" in config.read_text(encoding="utf-8")
+
+
+def test_an_aliased_bundles_printed_fix_keeps_its_alias(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A bundle installed ``--as custom`` whose upgrade is withheld: the printed fix
+    repeats ``--as custom``, so running it verbatim keeps the slug, its hook paths and
+    ownership, with exactly one live copy, and a rerun changes no byte (#7324 review)."""
+    world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, "claude", False)
+    alias = "custom"
+    first = world.apm(root, "install", str(v1), "--as", alias, expect=None)
+    assert first.returncode == 0, evidence(first)
+    old = _package_entries(config, alias)
+    assert len(old) == 1, evidence(first)
+    record = config.parent / "apm-hooks.json"
+    record.unlink()
+
+    upgraded = world.apm(root, "install", str(v2), "--as", alias, expect=None)
+
+    assert upgraded.returncode == 0, evidence(upgraded)
+    named = [ln for ln in (upgraded.stdout + upgraded.stderr).splitlines() if _WITHHELD in ln]
+    assert len(named) == 1, evidence(upgraded)
+    assert _package_entries(config, alias) == old, evidence(upgraded)
+    data = json.loads(config.read_text(encoding="utf-8"))
+    _drop_package_entries(data, alias)
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    printed, fixed = _run_printed(world, root, named[0])
+
+    assert printed == ["apm", "install", str(v2), "--as", alias], named
+    assert fixed.returncode == 0, evidence(fixed)
+    entries = _package_entries(config, alias)
+    assert len(entries) == 1 and entries != old, evidence(fixed)  # v2 under the alias, once
+    assert len(_package_entries(config, "")) == 1, evidence(fixed)  # no default-slug copy
+    assert alias in record.read_text(encoding="utf-8"), evidence(fixed)  # its ownership
+    settled = (config.read_bytes(), record.read_bytes())
+    again = world.apm(root, "install", str(v2), "--as", alias, expect=None)
+    assert again.returncode == 0, evidence(again)
+    assert (config.read_bytes(), record.read_bytes()) == settled  # I2
