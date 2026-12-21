@@ -371,11 +371,14 @@ def _validate_ado_git_package(
         dep_ref=dep_ref,
     )
     dep_ctx = None if is_generic else auth_resolver.resolve_for_dep(dep_ref)
+    # A strict SSH plan has no HTTPS attempt: its token is never looked up, so no
+    # credential helper runs before the SSH probe.
+    https_attempts = not candidate_uses_ssh or resolved_fallback
     transport_plan = ado_downloader._transport_selector.select(
         dep_ref=dep_ref,
         cli_pref=resolved_pref,
         allow_fallback=resolved_fallback,
-        has_token=bool(dep_ctx and getattr(dep_ctx, "token", None)),
+        has_token=https_attempts and bool(dep_ctx and getattr(dep_ctx, "token", None)),
         candidate_url=candidate_url,
     )
     attempts: list[tuple[object, str, dict[str, str]]] = []

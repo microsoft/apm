@@ -325,7 +325,8 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
             if _use_ssh:
                 from .repository_access import preflight_reports_ssh_failure, preflight_ssh_failure
 
-                if not preflight_reports_ssh_failure(dep, stderr_text):
+                # 2: authenticated, no branch matched (a tags-only repository).
+                if result.returncode == 2 or not preflight_reports_ssh_failure(dep, stderr_text):
                     continue  # any other SSH failure: the download phase names it
                 if _dl._allow_fallback:
                     # The install plan retries over HTTPS: anonymously on an ssh:// port
