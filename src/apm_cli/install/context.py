@@ -132,6 +132,8 @@ class InstallContext:
     service_candidate_keys: set[str] = field(default_factory=set)
     # Declaring packages whose servers the services stage left on a target (#7559).
     service_deploying_owners: frozenset[str] | None = None
+    # Packages whose admitted hook entries a selected target's merged config holds (#7570).
+    hook_deploying_keys: set[str] = field(default_factory=set)
 
     dry_run: bool = False
     lockfile_only: bool = False
