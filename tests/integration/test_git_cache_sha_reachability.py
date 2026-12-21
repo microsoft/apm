@@ -242,6 +242,10 @@ class _Dep:
     def to_github_url() -> str:
         return _UPSTREAM
 
+    @staticmethod
+    def is_azure_devops() -> bool:
+        return False
+
 
 class TestVerdictScope:
     def test_a_verdict_through_a_mirror_never_stands_for_the_origin(
