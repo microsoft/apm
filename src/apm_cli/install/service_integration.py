@@ -124,8 +124,11 @@ def run_service_integrations(  # noqa: PLR0913
         logger=ctx.logger,
         claude_native_keys=claude_native_keys,
     )
-    from apm_cli.install.overlay_services import judged_service_writes
+    from apm_cli.install.overlay_services import judged_service_writes, note_personal_service_skip
 
+    note_personal_service_skip(
+        "lsp", prepared_lsp.personal_only and bool(prepared_lsp.dependencies)
+    )
     # A server the target policy never judged is not written (#6608 FPpH4).
     prepared_lsp = replace(
         prepared_lsp,

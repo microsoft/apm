@@ -548,3 +548,32 @@ def test_a_personal_install_keeps_a_legacy_lock_without_mcp_ownership_as_read(
     assert world.server not in deployed["mcpServers"], deployed
     assert deployed["mcpServers"]["mine"] == _USER_MCP["mcpServers"]["mine"], deployed
     assert world.server not in json.dumps(world.lock().get("mcp_configs", {}))
+
+
+@pytest.mark.parametrize("services", ["lsp-only", "mcp-and-lsp"])
+def test_a_personal_list_names_a_skipped_transitive_lsp_server_once(
+    tmp_path: Path, apm_binary_path: Path, services: str
+) -> None:
+    """I7 (Copilot thread service_integration:324): on a first install, the local
+    dependency's only service is an LSP server (admitted, as a local package's is) that
+    the root apm.yml does not declare; ``--target codex`` writes no LSP config and the
+    [i] line names codex exactly once. With its MCP server skipped too, it still prints
+    once."""
+    world = _World(tmp_path, apm_binary_path, "package")
+    manifest = world.package_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["lsp"] = [_LSP_SERVER]
+    if services == "lsp-only":
+        data["dependencies"]["mcp"] = []
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    before = world.files()
+
+    result = world.apm("install", "--target", "codex")
+
+    assert result.returncode == 0, _evidence(result)
+    assert not (world.project / ".github" / "lsp.json").exists(), _evidence(result)
+    _named_once(result, "codex")
+    added = [rel for rel in world.files() if rel not in before]
+    assert not [rel for rel in added if "lsp" in rel.lower()], _evidence(result)
+    assert not (world.lock().get("lsp_target_servers") or {}), _evidence(result)
+    assert not (world.lock().get("lsp_servers") or []), _evidence(result)

@@ -228,12 +228,7 @@ def keep_personal_only_mcp_state(decision, lock_path, logger, recorded) -> bool:
     if not personal_only_projection(decision):
         return False
     servers, configs, target_servers, provenance, native_hashes, view = recorded
-    if getattr(view, "configs", None):
-        from apm_cli.core.invocation_memo import invocation_memo
-
-        memo = invocation_memo(_SKIPPED_SERVICES_MEMO)
-        if memo is not None:
-            memo["mcp"] = True
+    note_personal_service_skip("mcp", bool(getattr(view, "configs", None)))
     if servers:
         from apm_cli.integration.mcp_integrator import MCPIntegrator
 
@@ -250,12 +245,25 @@ def keep_personal_only_mcp_state(decision, lock_path, logger, recorded) -> bool:
     return True
 
 
+def note_personal_service_skip(kind: str, skipped: bool) -> None:
+    """Record that this command's personal-only list skipped a *kind* server (#7278).
+
+    The LSP phase notes it before ``judged_service_writes`` filters the rows, so a
+    transitive-only server still earns the one [i] line.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SKIPPED_SERVICES_MEMO) if skipped else None
+    if memo is not None:
+        memo[kind] = True
+
+
 def personal_services_skipped() -> bool:
-    """Whether this command's personal-only list skipped a declared MCP server."""
+    """Whether this command's personal-only list skipped a declared MCP or LSP server."""
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_SKIPPED_SERVICES_MEMO)
-    return bool(memo and memo.get("mcp"))
+    return bool(memo and (memo.get("mcp") or memo.get("lsp")))
 
 
 def name_personal_service_targets(before, after, logger, *, writes: bool) -> None:
