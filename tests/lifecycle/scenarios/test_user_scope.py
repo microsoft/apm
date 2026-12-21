@@ -1244,9 +1244,9 @@ def test_linked_homes_moved_after_install_warn_about_no_agent_source(lifecycle_w
     world = lifecycle_world
     _homes_linked_after_install(world)
     frozen = driver.run(world, ("install", "--frozen"), scope="user")
-    said = _said(frozen)
-    assert "Skipped symlinked agent source" not in said, (
-        f"install -g warned about a symlinked agent source: {said}"
+    output = frozen.stdout + frozen.stderr
+    assert "Skipped symlinked agent source" not in output, (
+        f"install -g warned about a symlinked agent source: {_said(frozen)}"
     )
 
 

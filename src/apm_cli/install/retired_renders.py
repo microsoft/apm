@@ -599,7 +599,7 @@ def _untrusted_skill_refusal(
     """Install's own refusal for a deployed skill file no trusted receipt vouches for.
 
     A frozen user-scope install keeps an earlier link spelling only after its skill
-    preflight trusts the file (``DeploymentMaterializationSession.baseline``); without
+    preflight trusts the file (its session baseline, a trusted receipt); without
     that, it refuses with :func:`untrusted_baseline_message`. Audit asks the same
     question and names the same cause and tip (#7523). ``None`` when trusted or not
     a skill member.
@@ -706,11 +706,13 @@ def warn_stale_files(findings: list, user_scope: bool = False) -> list:
     from apm_cli.utils.console import STATUS_SYMBOLS
 
     drift, stale = split_stale(findings)
-    for finding in findings:
-        if finding.kind == UNTRUSTED_KIND:
-            click.echo(f"{STATUS_SYMBOLS['error']} {finding.inline_diff}", err=True)
-    for path in stale:
-        click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path, user_scope)}", err=True)
+    lines = [
+        f"{STATUS_SYMBOLS['error']} {finding.inline_diff}"
+        for finding in findings
+        if finding.kind == UNTRUSTED_KIND
+    ] + [f"{STATUS_SYMBOLS['warning']} {stale_line(path, user_scope)}" for path in stale]
+    for line in lines:
+        click.echo(line, err=True)
     return drift
 
 
