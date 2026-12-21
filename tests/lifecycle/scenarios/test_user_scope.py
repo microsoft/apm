@@ -432,35 +432,52 @@ def _user_state(world) -> dict[str, bytes]:
     return {rel: (world.home / rel).read_bytes() for rel in (".apm/apm.lock.yaml", _LINKED_SKILL)}
 
 
-@pytest.mark.parametrize("first", ("linked-home", "real-home"))
-def test_a_home_reached_through_a_link_writes_the_same_bytes(lifecycle_world, first) -> None:
-    """#7410: the same user-scope install writes the same lockfile and deployed skill
-    whether HOME is the real directory or a symbolic link to it; a rerun through the
-    other path changes no byte, and --frozen passes through either."""
+def _spelling(world, form: str) -> Path:
+    """HOME spelled through a symbolic link: HOME itself (A), an ancestor (B1), or a link
+    the system already has above it, such as macOS /var -> /private/var (B2)."""
+    if form == "home-link":
+        alias = world.root / "home-link"
+        alias.symlink_to(world.home, target_is_directory=True)
+        return alias
+    if form == "ancestor-link":
+        alias = world.root.parent / f"{world.root.name}-alias"
+        alias.symlink_to(world.root, target_is_directory=True)
+        return alias / world.home.relative_to(world.root)
+    if world.home.resolve() == world.home.absolute():
+        pytest.skip("no system symbolic link above this world (macOS /var holds one)")
+    return world.home.resolve()
+
+
+@pytest.mark.parametrize("first", ("link-first", "real-first"))
+@pytest.mark.parametrize("form", ("home-link", "ancestor-link", "system-link"))
+def test_a_home_reached_through_a_link_writes_the_same_bytes(lifecycle_world, form, first) -> None:
+    """#7410: the same user-scope install writes one canonical link, and so the same
+    lockfile and deployed skill, whichever spelling of HOME it runs under; a rerun
+    through the other spelling changes no byte, and --frozen passes under both."""
     world = lifecycle_world
     use_policy(world, "allow")
     spec = _publish_linked(world)
-    alias = world.root / "home-link"
-    alias.symlink_to(world.home, target_is_directory=True)
-    paths = {"linked-home": alias, "real-home": world.home}
-    other = "real-home" if first == "linked-home" else "linked-home"
+    linked = _spelling(world, form)
+    spellings = [linked, world.home] if first == "link-first" else [world.home, linked]
 
-    with _home(world, paths[first]):
+    with _home(world, spellings[0]):
         installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
     assert installed.returncode == 0, _said(installed)
     deployed = (world.home / _LINKED_SKILL).read_text(encoding="ascii")
-    assert "](../../../.apm/apm_modules/" in deployed, deployed
+    assert "Read [the guide](../../../.apm/apm_modules/" in deployed, deployed
     before = _user_state(world)
 
-    with _home(world, paths[other]):
+    with _home(world, spellings[1]):
         rerun = driver.run(world, ("install",), scope="user")
-        frozen = driver.run(world, ("install", "--frozen"), scope="user")
-        audited = driver.run(world, ("audit", "--ci"), scope="user")
-
     assert rerun.returncode == 0, _said(rerun)
-    assert frozen.returncode == 0, _said(frozen)
-    assert audited.returncode == 0, _said(audited)
     assert _user_state(world) == before, _said(rerun)
+    for spelling in spellings:
+        with _home(world, spelling):
+            frozen = driver.run(world, ("install", "--frozen"), scope="user")
+        assert frozen.returncode == 0, _said(frozen)
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert audited.returncode == 0, _said(audited)
+    assert _user_state(world) == before
 
 
 # -- deployed states -------------------------------------------------------------------
