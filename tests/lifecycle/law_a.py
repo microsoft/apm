@@ -194,6 +194,38 @@ def _walk(project: Path, skipped: frozenset[str] = _SKIPPED_TOP) -> dict[str, by
     return files
 
 
+def _through_home_links(
+    root: Path, files: dict[str, bytes], skipped: frozenset[str]
+) -> dict[str, bytes]:
+    """*files* with each one reached through a link in HOME spelled by that link (#7523).
+
+    A dotfiles folder inside HOME (``~/.apm -> ~/dots/apm``) holds the very files the
+    lock and receipts claim as ``.apm/...`` or ``.agents/...``; the walk, which never
+    follows a link, sees them only by their physical spelling. Each is judged by its
+    HOME spelling, and APM's own state (``.apm``) stays out of view, as it does when
+    the folder is not linked.
+    """
+    respell: list[tuple[str, str]] = []
+    for entry in root.iterdir():
+        if not entry.is_symlink() or not entry.is_dir():
+            continue
+        target = entry.resolve()
+        real_root = root.resolve()
+        if target != real_root and target.is_relative_to(real_root):
+            respell.append((target.relative_to(real_root).as_posix() + "/", entry.name))
+    if not respell:
+        return files
+    spelled: dict[str, bytes] = {}
+    for rel, data in files.items():
+        for physical, name in respell:
+            if rel.startswith(physical):
+                rel = "" if name in skipped else f"{name}/{rel[len(physical) :]}"
+                break
+        if rel:
+            spelled[rel] = data
+    return spelled
+
+
 def _tracked(project: Path, env: Mapping[str, str]) -> frozenset[str]:
     clean = {k: v for k, v in env.items() if not k.startswith("GIT_")}
     try:
@@ -543,6 +575,8 @@ def observe(world, since: Ownership | None = None, scope: str = "project") -> Ow
     if scope == "user" and home and apm_home:
         root, lock_dir, skipped = Path(home), Path(apm_home), _SKIPPED_HOME
     files = _walk(root, skipped)
+    if scope == "user" and home and apm_home:
+        files = _through_home_links(root, files, skipped)
     team, dirs = _lock_claims(lock_dir)
     manifest = _read(lock_dir / "apm.yml")
     git_dir, common = _git_dirs(root)

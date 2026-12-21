@@ -937,3 +937,26 @@ def test_a_subproject_reads_only_its_own_receipt_rows(tmp_path) -> None:
     before = _state({sibling: _TEAM, **dict.fromkeys(personal, _TEAM)}, personal=personal)
     found = law_a.judge(before, _state({}), ())
     assert found == [f"A1 removed user-owned {sibling}"], found
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links")
+def test_a_file_reached_through_a_home_link_is_judged_by_its_home_spelling(tmp_path) -> None:
+    """#7523: ~/.agents -> ~/dots/agents and ~/.apm -> ~/dots/apm inside HOME. The
+    claimed skill is judged as .agents/..., and APM's own state stays out of view."""
+    home = tmp_path / "home"
+    for name in ("agents", "apm"):
+        (home / "dots" / name).mkdir(parents=True)
+        (home / f".{name}").symlink_to(home / "dots" / name, target_is_directory=True)
+    skill = home / "dots" / "agents" / "skills" / "p" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(_TEAM)
+    (home / "dots" / "apm" / "apm.lock.yaml").write_bytes(b"lockfile_version: '1'\n")
+    (home / "notes.md").write_bytes(_MINE)
+
+    files = law_a._walk(home, law_a._SKIPPED_HOME)
+    spelled = law_a._through_home_links(home, files, law_a._SKIPPED_HOME)
+
+    assert spelled[".agents/skills/p/SKILL.md"] == skill.read_bytes()
+    assert not any(rel.startswith(("dots/", ".apm/")) for rel in spelled), sorted(spelled)
+    assert spelled["notes.md"] == _MINE
+    assert spelled[".agents"].startswith(b"symlink:")
