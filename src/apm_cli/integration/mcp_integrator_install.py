@@ -1684,39 +1684,6 @@ def _hint_trust_for_written(written_connections: builtins.set, logger, *, user_s
         emit_trust_hints(hints, lambda hint: _rich_info(hint, symbol="info"))
 
 
-def _print_mcp_summary(
-    console,
-    configured_count: int,
-    successful_updates: builtins.set,
-    skipped_count: int = 0,
-) -> None:
-    """Print the MCP install summary footer panel."""
-    if not console:
-        return
-    skipped = f"skipped {skipped_count} server{'s' if skipped_count != 1 else ''}"
-    if skipped_count and configured_count <= 0:
-        verdict_record.unknown("mcp skipped servers")
-        console.print(f"[yellow]{STATUS_SYMBOLS['warning']} {skipped.capitalize()}[/yellow]")
-        return
-    if configured_count > 0:
-        verdict_record.unknown("mcp configured servers")  # a write is never a no-op
-        # Use successful_updates (not servers_to_update) for accurate counts.
-        # servers_to_update = all drift-detected servers (some may have failed).
-        # successful_updates = servers that were re-applied AND succeeded.
-        update_count = builtins.len(successful_updates)
-        new_count = configured_count - update_count
-        parts = []
-        if new_count > 0:
-            parts.append(f"configured {new_count} server{'s' if new_count != 1 else ''}")
-        if update_count > 0:
-            parts.append(f"updated {update_count} server{'s' if update_count != 1 else ''}")
-        if skipped_count:
-            parts.append(skipped)
-        console.print(f"[green]{STATUS_SYMBOLS['success']} {', '.join(parts).capitalize()}[/green]")
-    else:
-        console.print(f"[green]{STATUS_SYMBOLS['success']} All servers up to date[/green]")
-
-
 def run_mcp_install(  # noqa: PLR0913
     mcp_deps: list,
     runtime: str | None = None,
@@ -2063,9 +2030,16 @@ def run_mcp_install(  # noqa: PLR0913
         )
 
     # Close the panel
+    from apm_cli.install.mcp.status_line import apm_written_servers, print_mcp_summary
     from apm_cli.integration.mcp_install_support import SKIPPED_SERVERS
 
-    _print_mcp_summary(console, configured_count, successful_updates, len(SKIPPED_SERVERS))
+    print_mcp_summary(
+        console,
+        configured_count,
+        successful_updates,
+        len(SKIPPED_SERVERS),
+        written_servers=apm_written_servers(mcp_deps, dep_runtimes),
+    )
     SKIPPED_SERVERS.clear()
     _hint_trust_for_written(written_connections, logger, user_scope=user_scope)
     if claude_targeted:
