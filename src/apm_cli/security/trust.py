@@ -656,6 +656,30 @@ def unliftable_deny(
     return None
 
 
+def liftable_keys(keys: Iterable[str], exec_policy: Any) -> list[str]:
+    """The *keys* an ``apm approve`` of them can pin under *exec_policy* (#7541).
+
+    Judged by :func:`unliftable_deny` over the trust context of the running
+    command's scope (the project, or ``$APM_HOME`` under ``-g``).
+    """
+    from types import SimpleNamespace
+
+    from apm_cli.core.remediation import bound_user_scope
+    from apm_cli.core.scope import scope_manifest_path
+
+    from .executables import ALL_EXEC_TYPES, exec_trust_context_for_project
+
+    keys = list(keys)
+    if not keys:
+        return []
+    ctx = exec_trust_context_for_project(
+        scope_manifest_path(Path.cwd(), user_scope=bound_user_scope()),
+        policy=SimpleNamespace(executables=exec_policy),
+        migrate_user_legacy=False,
+    )
+    return [key for key in keys if not unliftable_deny(ctx, (key,), ALL_EXEC_TYPES)]
+
+
 def approve_keys_command(keys: Iterable[str], *, user_scope: bool | None = None) -> str | None:
     """The one concrete ``apm approve`` naming *keys*, or ``None`` with none (#7371, #7541).
 

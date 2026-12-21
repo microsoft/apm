@@ -484,34 +484,6 @@ def _check_required_packages_deployed(
     )
 
 
-def _liftable_required(untrusted: list[str], exec_policy: ExecutablesPolicy) -> list[str]:
-    """The *untrusted* packages an ``apm approve`` of them can pin (#7541).
-
-    Judged by :func:`~apm_cli.security.trust.unliftable_deny` over the trust context
-    of the running command's scope (the project, or ``$APM_HOME`` under ``-g``).
-    """
-    from types import SimpleNamespace
-
-    from ..core.remediation import bound_user_scope
-    from ..core.scope import scope_manifest_path
-    from ..security.executables import ALL_EXEC_TYPES, exec_trust_context_for_project
-    from ..security.trust import unliftable_deny
-
-    if not untrusted:
-        return []
-    user_scope = bound_user_scope()
-    ctx = exec_trust_context_for_project(
-        scope_manifest_path(Path.cwd(), user_scope=user_scope),
-        policy=SimpleNamespace(executables=exec_policy),
-        migrate_user_legacy=False,
-    )
-    return [
-        pkg
-        for pkg in untrusted
-        if not unliftable_deny(ctx, (pkg,), ALL_EXEC_TYPES, user_store=False)
-    ]
-
-
 def _check_required_executable_untrusted(
     deps: list[DependencyReference],
     lock: LockFile | None,
@@ -571,9 +543,9 @@ def _check_required_executable_untrusted(
     # The concrete command for the keys an approval can pin, through the one
     # liftability predicate approve and install use: a deny in any layer it cannot
     # lift leaves the key out (#7541).
-    from ..security.trust import approve_keys_command
+    from ..security.trust import approve_keys_command, liftable_keys
 
-    liftable = _liftable_required(untrusted, exec_policy)
+    liftable = liftable_keys(untrusted, exec_policy)
     if untrusted:
         recommend = set(exec_policy.recommend or ())
         command = approve_keys_command(liftable)
