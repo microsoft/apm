@@ -265,6 +265,30 @@ def _validate_local_package(dep_ref, logger) -> bool:
     return True
 
 
+def _ls_remote_probe(probe_url: str, probe_env: dict[str, str]):
+    """List *probe_url*'s branches, else its tags; a transport failure is a failed probe.
+
+    A repository may advertise only tags (``acme/tools#release``); ``--exit-code``
+    returns 2 when no branch matched, and only then are tags listed. A timeout
+    or OS error never hands the verdict to another probe (#7486).
+    """
+    import subprocess
+
+    from ..utils.git_env import git_remote_refs
+
+    try:
+        result = git_remote_refs(
+            probe_url, timeout=30, env=probe_env, options=("--heads", "--exit-code")
+        )
+        if result.returncode == 2:
+            result = git_remote_refs(
+                probe_url, timeout=30, env=probe_env, options=("--tags", "--exit-code")
+            )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return subprocess.CompletedProcess(["git", "ls-remote"], 128, "", f"git ls-remote: {exc}")
+    return result
+
+
 def _validate_ado_git_package(
     dep_ref,
     auth_resolver,
@@ -422,14 +446,7 @@ def _validate_ado_git_package(
         final_url = None
         final_env = None
         for attempt, probe_url, probe_env in probe_attempts:
-            from ..utils.git_env import git_remote_refs
-
-            run_result = git_remote_refs(
-                probe_url,
-                timeout=30,
-                env=probe_env,
-                options=("--heads", "--exit-code"),
-            )
+            run_result = _ls_remote_probe(probe_url, probe_env)
             final_attempt = attempt
             final_url = probe_url
             final_env = probe_env

@@ -11,7 +11,10 @@
   ],
   "regression_tests": [
     "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_update_preflight_probes_over_ssh",
-    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_update_without_ssh_preference_keeps_the_https_preflight"
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_update_without_ssh_preference_keeps_the_https_preflight",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_env_ssh_update_preflight_probes_over_ssh",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_update_with_the_key_refused_names_ssh_and_sends_no_https",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_update_with_protocol_fallback_tries_ssh_then_https"
   ],
   "why_missed": "The #7307 cells covered Azure DevOps Services only and the proxy oracle missed git HTTPS on hosts whose git lacks remote-https; no cell ran --ssh --update on GitLab, a generic host or Azure DevOps Server with a git-remote-https exec oracle.",
   "negative_control": "Red on #7430 head 1f682663 (installed CLI, GIT_TRACE oracle): the gitlab, generic and ado-server cells record ('ls-remote', 'https://<host>/...') and 2 git-remote-https execs; the github-control and no-preference control pass on both heads."
