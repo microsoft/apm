@@ -34,6 +34,23 @@ CREDENTIAL_MASK = "********"
 CREDENTIAL_PRESENT = f"{CREDENTIAL_MASK} (set)"
 NOT_SET = "Not set"
 REDACTED = "[REDACTED]"
+# What ``apm pack`` writes in place of an MCP secret it withholds from a bundle.
+PACK_REDACTED = "***REDACTED***"
+# A value that is only a reference to one held elsewhere (``${VAR}``, ``${env:VAR}``,
+# ``${{ ns.name }}`` or ``$VAR``): it names a secret, it never holds one. The one owner
+# of that shape for display masking and for pack's credential stripping.
+PURE_REFERENCE_RE = re.compile(
+    r"^(?:\$\{\{\s*[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*\s*\}\}"
+    r"|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*)$"
+)
+
+
+def is_pure_reference(value: object) -> bool:
+    """Whether *value* is, as written, only a reference to a value held elsewhere."""
+    return isinstance(value, str) and PURE_REFERENCE_RE.fullmatch(value) is not None
+
+
 INVALID_URL_PLACEHOLDER = "<redacted-url>"
 
 # Every GitLab token prefix GitLab documents

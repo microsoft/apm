@@ -1,0 +1,19 @@
+{
+  "issue": 7314,
+  "pr": 7318,
+  "fixed_in": "Unreleased",
+  "summary": "apm pack treated a pure ${VAR} MCP reference as a secret: core/plugin_manifest._sanitize_value redacted it after a secret flag (--token ${MY_TOKEN}), as a --token= or TOKEN= value, and dropped env/headers blocks that held only references, so the bundle's .mcp.json shipped ***REDACTED*** and apm install deployed that text silently. Pure references are now kept wherever a redaction would fire (env/headers keep only their reference entries), literals are withheld as before, and installing a bundle that deploys the sentinel warns once naming server.field with the remedy. A credential flag or assignment value in one args item is kept only when the whole remaining item is exactly one pure reference: --token=${VAR} literal, --key ${VAR} literal and TOKEN=${VAR} literal are withheld whole (Copilot review on #7331).",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/core/test_plugin_manifest.py::TestPureReferencesSurvivePack::test_pack_keeps_pure_references_and_withholds_the_rest",
+    "tests/integration/test_pack_pure_reference_lifecycle.py::test_a_packed_reference_reaches_the_deployed_mcp_config",
+    "tests/integration/test_pack_pure_reference_lifecycle.py::test_installing_a_bundle_that_deploys_the_sentinel_warns_once"
+  ],
+  "why_missed": "The sanitizer cells fed only literal secrets (sk-..., ghp_..., Bearer leak) and asserted they were gone; no cell packed a ${VAR} reference and read the bundle's .mcp.json or the deployed config, so over-redaction of a reference passed every oracle.",
+  "negative_control": "Mutation: drop the is_pure_reference checks in _sanitize_value (redact after a secret flag and in --token=/TOKEN= values, drop credential-named blocks whole) -> the shape 1, 2, 3, env-keeps-only-references, headers-keep-only-references and credential-key-reference cells fail and test_a_packed_reference_reaches_the_deployed_mcp_config sees ['--token', '***REDACTED***']; the literal-pat, plugin-root, :-default and shape 4/5 cells stay green. Mutation: restore the word-bounded args-item value (_ITEM_VALUE = (\\$\\{\\{[^}]*\\}\\}.*|\\S+)) -> reference-then-literal-withheld-whole fails (--token=${MY_TOKEN} literal ships with the literal and no warning); whole-value-reference-kept stays green."
+}

@@ -16,3 +16,4 @@ Triagers reproduce, classify and sharpen issues and help contributors navigate t
 | Name | GitHub ID |
 | --- | --- |
 | Shizoqua | [@Shizoqua](https://github.com/Shizoqua) |
+| Mohammed Alkindi | [@MohammedAlkindi](https://github.com/MohammedAlkindi) |

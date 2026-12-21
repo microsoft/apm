@@ -30,7 +30,7 @@ import re
 from pathlib import Path
 
 from ..core.auth import AuthResolver
-from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog
+from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog, attempt_git_env
 from ..core.auth_outcome import AuthAttemptFailed, classify_auth_outcome
 from ..core.tls_trust import tls_failure_guidance
 from ..deps.github_rate_limit import GitHubThrottleError, raise_for_github_throttle
@@ -279,6 +279,7 @@ def _validate_virtual_package(
     surfaces a verbose auth context on failure.
     """
     from apm_cli.deps.github_downloader import GitHubPackageDownloader
+    from apm_cli.deps.host_backends import https_api_reference
 
     from ..deps.egress_route import EgressSurface, is_refused
 
@@ -298,7 +299,7 @@ def _validate_virtual_package(
         if (
             auth_resolver.uses_public_github_anonymous_first(
                 host,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 host_type=dep_ref.host_type,
             )
             is True
@@ -308,7 +309,7 @@ def _validate_virtual_package(
                 "anonymous probe before credential resolution"
             )
         else:
-            ctx = auth_resolver.resolve_for_dep(dep_ref)
+            ctx = auth_resolver.resolve_for_dep(https_api_reference(dep_ref))
             verbose_log(
                 f"Auth resolved: host={host}, org={org}, source={ctx.source}, type={ctx.token_type}"
             )
@@ -347,13 +348,13 @@ def _validate_virtual_package(
     )
     public_github = auth_resolver.uses_public_github_anonymous_first(
         host,
-        port=dep_ref.port,
+        port=dep_ref.https_port,
         host_type=dep_ref.host_type,
     )
     auth_was_resolved = auth_resolver.has_cached_resolution(
         host,
         org,
-        port=dep_ref.port,
+        port=dep_ref.https_port,
         host_type=dep_ref.host_type,
         path=dep_ref.repo_url,
     )
@@ -363,7 +364,7 @@ def _validate_virtual_package(
                 host,
                 f"accessing {package}",
                 org=org,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 dep_url=dep_ref.repo_url,
             )
             for line in err_ctx.splitlines():
@@ -435,13 +436,13 @@ def _validate_ado_git_package(
         and not is_gitlab
     )
 
-    ado_downloader = GitHubPackageDownloader(auth_resolver=auth_resolver)
-    if dep_ref.host:
-        ado_downloader.github_host = dep_ref.host
-
     resolved_pref = (
         protocol_pref if isinstance(protocol_pref, ProtocolPreference) else protocol_pref_from_env()
     )
+    ado_downloader = GitHubPackageDownloader(auth_resolver, protocol_pref=resolved_pref)
+    if dep_ref.host:
+        ado_downloader.github_host = dep_ref.host
+
     resolved_fallback = (
         is_fallback_allowed() if allow_protocol_fallback is None else allow_protocol_fallback
     )
@@ -487,7 +488,7 @@ def _validate_ado_git_package(
             )
         if attempt_ctx is None:
             raise RuntimeError("Git validation could not resolve host authentication policy")
-        probe_env = auth_resolver.git_env_for_remote(attempt_ctx, policy_url)
+        probe_env = attempt_git_env(auth_resolver, attempt, attempt_ctx, policy_url)
         attempts.append((attempt, probe_url, probe_env))
 
     if verbose_log:
@@ -602,7 +603,7 @@ def _validate_ado_git_package(
             None,
         )
         for attempt, probe_url, probe_env in attempts:
-            if is_ado and _scheme_of(probe_url) == "https":
+            if is_ado and _scheme_of(probe_url) == "https" and attempt.anonymous is not True:
                 outcome = _probe_ado_https(attempt, probe_url)
             else:
                 outcome = _probe_attempts([(attempt, probe_url, probe_env)])
@@ -694,7 +695,7 @@ def _validate_github_package(
     from ..deps.egress_route import EgressSurface, is_refused
 
     host = dep_ref.host or default_host()
-    port = dep_ref.port
+    port = getattr(dep_ref, "https_port", dep_ref.port)  # the REST API origin (#7253)
     org = dependency_repository_owner(dep_ref)
     host_info = auth_resolver.classify_host(host, port=port)
 
@@ -827,7 +828,7 @@ def _validate_parse_failure_fallback(
     def _check_repo_fallback(token, git_env) -> bool:
         import requests
 
-        host_info = auth_resolver.classify_host(host)
+        host_info = auth_resolver.classify_host(host, port=None)  # default_host() is bare
         api_url = f"{host_info.api_base}/repos/{repo_path}"
         headers = {
             "Accept": "application/vnd.github+json",
@@ -856,6 +857,7 @@ def _validate_parse_failure_fallback(
             host,
             _check_repo_fallback,
             org=org,
+            port=None,
             path=repo_path,
             unauth_first=True,
             verbose_callback=verbose_log,

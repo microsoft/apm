@@ -138,6 +138,58 @@ def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     )
 
 
+def target_roots_to_create(
+    targets: Iterable[TargetProfile], project_root: Path, explicit: object
+) -> list[tuple[TargetProfile, Path]]:
+    """``(target, root)`` for each missing target root an install creates (#7295).
+
+    The one selection rule: an explicitly selected target (``--target`` or
+    ``apm.yml`` ``targets:``) or an ``auto_create`` one gets its root, unless the
+    skill integrator creates it on demand or the target deploys outside the
+    project tree. :func:`_create_target_dirs` and the local-bundle route both ask here.
+    """
+    return [
+        (target, project_root / target.root_dir)
+        for target in targets
+        if target.resolved_deploy_root is None
+        and (target.auto_create or explicit)
+        and not target.skills_only
+        and not (project_root / target.root_dir).exists()
+    ]
+
+
+def deploy_with_selected_roots(
+    deploy: Any,
+    targets: Iterable[TargetProfile],
+    project_root: Path,
+    explicit: object,
+    dry_run: bool,
+    logger: Any,
+    create_config: bool,
+) -> dict:
+    """Run a local bundle's *deploy* after creating each selected target's missing root (#7295).
+
+    The roots are :func:`target_roots_to_create`'s, as the registry route makes
+    them; a dry run creates none (``local_bundle_hooks._selected_roots`` plans
+    them), and a failed deploy removes the roots it made, left empty.
+    """
+    from ..transaction_journal import deploy_put_back_on_failure
+
+    created: list[Path] = []
+    try:
+        if not dry_run:  # each root is recorded as it is made, so a partial run rolls back
+            _create_target_dirs(targets, project_root, explicit, logger, created=created)
+        return deploy_put_back_on_failure()(deploy)(
+            dry_run=dry_run, logger=logger, create_config=create_config
+        )
+    except BaseException:
+        from ..deploy_snapshot import remove_empty_directories
+
+        # The registry route's rollback owner (InstallTransaction._remove_created_target_roots).
+        remove_empty_directories(Path(root) for root in created)
+        raise
+
+
 def _create_target_dirs(
     targets: Iterable[TargetProfile],
     project_root: Path,
@@ -165,15 +217,8 @@ def _create_target_dirs(
     for _t in targets:
         refuse_unusable_link(project_root, _t.root_dir, _t.name)
     created = [] if created is None else created
-    for _t in targets:
-        if not _t.auto_create and not explicit:
-            continue
-        if _t.skills_only:
-            # The skill integrator creates the root when it writes a skill, so
-            # an install that deploys nothing leaves no empty directory behind.
-            continue
+    for _t, _target_dir in target_roots_to_create(targets, project_root, explicit):
         _root = _t.root_dir
-        _target_dir = project_root / _root
         if not _target_dir.exists():
             try:
                 # Through the seam: a -g root behind a link another user owns is refused (#5578).
