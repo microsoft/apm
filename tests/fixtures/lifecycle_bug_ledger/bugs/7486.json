@@ -1,0 +1,24 @@
+{
+  "issue": 7486,
+  "pr": 7517,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --ssh <owner>/<repo> (or github.com/<owner>/<repo>, project or -g) for a private github.com repository failed at the REST pre-check (404 or 401) and never tried SSH. Under an SSH preference or an explicit ssh:// scheme the repository is now validated with git ls-remote over SSH, so the REST answer never decides existence, and a refused key names the SSH probe without credential advice. The SSH probe lists tags when no branch matches (a tags-only repository), and a probe timeout is a failed SSH probe, never a REST fallback.",
+  "failure_modes": [
+    "outcome",
+    "auth"
+  ],
+  "properties": [
+    "outcome.transport_parity",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_private_github_repository_installs_over_ssh_from_a_cli_argument",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_private_github_repository_installs_over_ssh_under_every_spelling",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_private_github_repository_with_the_key_refused_names_ssh",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_private_github_repository_without_ssh_preference_still_fails_the_api_probe",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_tags_only_repository_installs_over_ssh",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_probe_timeout_fails_naming_ssh_without_the_rest_api"
+  ],
+  "why_missed": "Hermetic cells refused api.github.com, which the validator treats as inconclusive and lets the SSH download through; no cell served a real 404/401 for a private repository while SSH worked.",
+  "negative_control": "Red on #7430 head 1f682663: all six CLI-argument cells (owner/repo and github.com forms, project and -g, 404, 401, token without access) exit 1 with 'All packages failed validation', and the refused-key cell prints 'not accessible or doesn't exist'; the no-preference control passes on both heads. Red on 0d0c4e2f: the tags-only cell exits 1 ('git ls-remote over SSH failed') and the timeout cell records ('api.github.com', '/repos/acme/tools', 404)."
+}

@@ -339,6 +339,15 @@ def catalog() -> Mapping[str, Remediation]:
 
 # -- Lockfile and deployed state (apm audit, apm install) --------------------
 
+# The one SSH key remedy: it loads the key, so running it converges (#7307 B5).
+SSH_KEY_REMEDY = (
+    "Verify that the key is available to SSH. For a passphrase-protected key, "
+    "unlock it before running APM (for example, with 'ssh-add <key-file>'). "
+    "In CI, load a dedicated deploy key non-interactively, or switch the "
+    "dependency to token-backed HTTPS. APM does not open an interactive "
+    "passphrase prompt during clone."
+)
+
 LOCKFILE_MISSING = _entry("lockfile-missing", "apm install", "generate apm.lock.yaml")
 DEPLOYED_FILES_MISSING = _entry(
     "deployed-files-missing", "apm install", "restore the missing deployed files"

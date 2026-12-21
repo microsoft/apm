@@ -130,6 +130,39 @@ def initial_transport_scheme(
     return "ssh" if cli_pref == ProtocolPreference.SSH else "https"
 
 
+def contact_scheme(
+    dep_ref: DependencyReference | None,
+    cli_pref: ProtocolPreference | None = ProtocolPreference.NONE,
+) -> str:
+    """The scheme APM's probes, cache remote and diagnostics use for *dep_ref*.
+
+    An explicit scheme wins on every host. The SSH preference (``--ssh``,
+    ``APM_GIT_PROTOCOL=ssh``, ``prefer-ssh``) moves only an Azure DevOps
+    Services shorthand onto SSH (#7307); every other shorthand, an Azure
+    DevOps Server one included, keeps the HTTPS probes and cache remote it
+    had before.
+    """
+    if is_ado_services(dep_ref):
+        return initial_transport_scheme(dep_ref, cli_pref or ProtocolPreference.NONE)
+    return initial_transport_scheme(dep_ref)
+
+
+def ado_services_ssh(dep_ref: DependencyReference | None, cli_pref=None) -> bool:
+    """Whether *dep_ref* is an Azure DevOps Services repository reached over SSH (#7307)."""
+    return is_ado_services(dep_ref) and contact_scheme(dep_ref, cli_pref) == "ssh"
+
+
+def is_ado_services(dep_ref: DependencyReference | None) -> bool:
+    """Whether *dep_ref* names an Azure DevOps Services repository (not a Server)."""
+    from ..utils.github_host import is_azure_devops_services_hostname
+
+    return bool(
+        dep_ref is not None
+        and dep_ref.is_azure_devops()
+        and is_azure_devops_services_hostname(getattr(dep_ref, "host", None))
+    )
+
+
 _FALLBACK_NOTICES: set[str] = set()
 _FALLBACK_NOTICES_LOCK = threading.Lock()
 

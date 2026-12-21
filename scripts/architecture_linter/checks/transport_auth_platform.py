@@ -696,7 +696,7 @@ def _check_marketplace_package_remote(provider: FactsProvider) -> tuple[Violatio
         (
             "src/apm_cli/install/validation.py",
             "_uses_clone_root_probe",
-            ("initial_transport_scheme(dep_ref) == 'ssh'",),
+            ("initial_transport_scheme(dep_ref, protocol_pref) == 'ssh'",),
         ),
         (
             "src/apm_cli/deps/git_reference_resolver.py",

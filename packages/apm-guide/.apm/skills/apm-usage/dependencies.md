@@ -209,7 +209,9 @@ Cross-protocol retry remains off unless `--allow-protocol-fallback`,
 `APM_ALLOW_PROTOCOL_FALLBACK=1`, or
 `apm config set allow-protocol-fallback true` enables it.
 The selected protocol also governs remote tag enumeration when APM resolves a
-Git-source semver range.
+Git-source semver range. It also governs the install checks: under SSH, APM validates the
+repository and runs the `--update` check over SSH, so a private github.com
+repository installs with an SSH key and no token.
 
 Match local `git clone` behavior by configuring `insteadOf` once:
 

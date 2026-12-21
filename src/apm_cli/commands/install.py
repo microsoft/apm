@@ -483,7 +483,8 @@ def _resolve_package_references(
                 or https_file_api_reason(dep_ref, protocol_pref, scope=scope)
             )
             if not reason:
-                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, scope=scope)
+                _kw = {"scope": scope, "protocol_pref": protocol_pref}
+                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, **_kw)
             _reject(invalid_outcomes, logger, package, reason)
 
     # A package that will not install records no ref pin (#4322).
