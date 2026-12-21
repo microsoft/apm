@@ -1676,3 +1676,37 @@ def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
     assert folder.is_dir(), said
     assert link.is_symlink() and Path(os.readlink(link)) == folder, said
     _assert_logical_lock_rows(world)
+
+
+@pytest.mark.parametrize("kind", ["file-in-path", "unreadable-parent"])
+def test_a_configured_root_apm_cannot_reach_fails_as_before_never_as_a_loop(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """CODEX_HOME through a regular file, or under a folder APM may not read: the strict
+    resolve that catches a loop (#7501) leaves the outcome as it was, the error that
+    names the path, never the loop refusal, and nothing in HOME changes."""
+    if kind == "unreadable-parent" and os.geteuid() == 0:
+        pytest.skip("root reads a folder whatever its mode")
+    world, _ = _user_world(tmp_path, apm_binary_path, "codex")
+    home = world.isolated.home
+    if kind == "file-in-path":
+        (home / "afile").write_text("x", encoding="utf-8")
+        root, errno_text = home / "afile" / "sub", "Not a directory"
+    else:
+        (home / "locked").mkdir()
+        root, errno_text = home / "locked" / "codex", "Permission denied"
+    world.env["CODEX_HOME"] = str(root)
+    before = _home_state(home)
+    if kind == "unreadable-parent":
+        (home / "locked").chmod(0)
+    try:
+        result = world.apm("install", "-g", cwd=home, expect=None)
+    finally:
+        if kind == "unreadable-parent":
+            (home / "locked").chmod(0o755)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, text
+    assert errno_text in text and str(root) in text, text
+    assert "symlink loop" not in text, text
+    assert _home_state(home) == before, text

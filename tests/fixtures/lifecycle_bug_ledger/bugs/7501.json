@@ -2,7 +2,7 @@
   "issue": 7501,
   "pr": 7515,
   "fixed_in": "Unreleased",
-  "summary": "On CPython 3.13, Path.resolve(strict=False) returns through a symlink cycle instead of raising, so integration/user_root_paths.resolve_configured_root stopped refusing a looping configured user root (CODEX_HOME, COPILOT_HOME) by name (#5648) and APM went on to deploy through it. The owner now resolves strictly, which raises ELOOP on every supported Python; only a root not created yet falls back to the non-strict form. Cost: none on an existing root (one strict resolve replaces one non-strict resolve); a root not created yet costs one more resolve.",
+  "summary": "On CPython 3.13, Path.resolve(strict=False) returns through a symlink cycle instead of raising, so integration/user_root_paths.resolve_configured_root stopped refusing a looping configured user root (CODEX_HOME, COPILOT_HOME) by name (#5648) and APM went on to deploy through it. The owner now resolves strictly, which raises ELOOP on every supported Python; any other error of the strict form (a root not created yet, a regular file in the path, an unreadable parent) falls back to the non-strict form, so only a loop changes the outcome. Every user-root variable routes through it: CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, HERMES_HOME, PI_CODING_AGENT_DIR and OpenCode's XDG_CONFIG_HOME (integration/targets.py, one call site). Cost: none on an existing root (one strict resolve replaces one non-strict resolve); a strict-form error other than a loop costs one more resolve.",
   "failure_modes": [
     "routing"
   ],
@@ -12,8 +12,9 @@
   "why_missed": "CI and the release binary run Python 3.12, where a non-strict resolve still raises on a cycle; no lane ran the loop cell on 3.13, which pyproject allows (>=3.11).",
   "regression_tests": [
     "tests/unit/integration/test_configured_user_root_cycle.py::test_a_looping_configured_root_is_refused_by_name",
-    "tests/unit/integration/test_configured_user_root_cycle.py::test_an_unreadable_configured_root_is_not_reported_as_a_loop"
+    "tests/unit/integration/test_configured_user_root_cycle.py::test_an_unreadable_configured_root_is_not_reported_as_a_loop",
+    "tests/integration/test_user_scope_links_lifecycle.py::test_a_configured_root_apm_cannot_reach_fails_as_before_never_as_a_loop"
   ],
-  "negative_control": "With main 6f0a7b47's user_root_paths.py on CPython 3.13.18, resolve_configured_root returns the cycle's path for a real a -> b -> a loop behind ~/.codex (no refusal); with the fix it raises the named loop refusal. On 3.12 both refuse. A root that does not exist yet still resolves on both versions. Mutation: resolve with strict=False again; the loop cell goes red on 3.13.",
+  "negative_control": "With main 6f0a7b47's user_root_paths.py on CPython 3.13.18, resolve_configured_root returns the cycle's path for a real a -> b -> a loop behind ~/.codex (no refusal); with the fix it raises the named loop refusal. On 3.12 both refuse. A root that does not exist yet still resolves on both versions. Mutation: resolve with strict=False again; the loop cell goes red on 3.13. Controls: CODEX_HOME through a regular file and under a chmod-0 folder make `apm install -g` exit 1 with the same error ('Not a directory', 'Permission denied') and no HOME change with main's src and with the fix (installed-CLI cell run against both trees).",
   "component_only": "pure-function: the loop decision is the owner's resolve; the installed CLI and CI run Python 3.12, where the defect does not reproduce, so the 3.13 proof is the owner cell run on 3.13 (VER B2)"
 }
