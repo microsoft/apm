@@ -10,8 +10,16 @@
 - S140 (Regent, 2026-12-20): a finding is "verified in vX" (v1.0.0, main, a head) ONLY with a
   black-box repro on that version's binary, carrying the exact command and its output. A finding
   from reading code or tests is labelled "suspected".
+- S141 (2026-12-21): durable worlds go in marked non-/tmp dirs (/home/ver/cloudF, vernew);
+  push harness WIP to ver/harness-cloud-f about every 30 min.
+- Lint chain only in a THROWAWAY clone (seat-wide, after the --depth=1 fetch shallowed the
+  shared clone); guards_gen.py also strips --depth=1.
+- Engines: pin every engine (bin/pin.py: installed apm_cli blob shas == git tree), report
+  the tree; light non-editable venvs via bin/venvonly.sh when disk is short.
+- ASCII: count bytes > 0x7E in every captured stdout/stderr (#7449 onward).
 - r0.3.6 deletes: never rm -rf on an env var, glob, $HOME or /home/*; mktemp + owner marker.
-- Disk: >= 6 GB free before a build, hard stop 4 GB, at most 3 builds.
+- Disk: >= 6 GB free before a full build, hard stop 4 GB, at most 3 builds; binbuild.sh
+  (PyInstaller, ~0.5 GB growth) guards at the 4 GB floor.
 - Hints: printed argv byte-identical (shlex only); B5 if it cannot reach the outcome.
 - SIGINT cells: SigIgn check + landed assert.
 - Train-top smoke: rows' files + neighbours, install-verb import COUNT (cap 291),
@@ -19,8 +27,9 @@
   perf count budgets Smoke-style (umask 022, --no-editable, APM_E2E_TESTS=1,
   APM_REQUIRE_COUNT_BUDGETS=1).
 
-## Queue
-- NOW: #7186 C3 half A on pgm-t6/7186 c61993ec (50 modules, runner /tmp/cloudF-c3a.*;
-  STOP file at a module boundary if #7389 final lands; results to Cloud D 693107c9 + VER).
-- NEXT/PRIORITY: #7389 final head (lane a7dfaf99): R/G, C on T5 fb73dd8b, X1-X3 xver,
-  umask control order, Linux test_diff_apply, overlay stat count.
+## Queue (2026-12-21 11:10)
+- DONE today: T5b-1 9df9c8ba guards; #7389 on T5b-1 overlay counts; #7410 Linux repro;
+  #7410 red/green 75761d6f; #7372 311b21b1 union proof + printed steps (shared-root FAIL);
+  #7387 54e26818 shared-root (NOT fixed); #7449 5877d3f7 (#7408/#7410 FIXED; v1.0.0
+  linked-HOME lock fails head --frozen until the tip); #7389 X1-X3 at 11aab769 PASS.
+- HOLD: #7387 (new ref from VER). Standby: push-1b, pgm-t6 re-merge.
