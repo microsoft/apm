@@ -2531,6 +2531,61 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
     assert not personal.exists() and cursor_files == [], (cursor_files, args)
 
+    # #7510 negative control: the printed remedy, run verbatim, converges.
+    bob.git_in(linked, "worktree", "repair")
+    again = bob.apm("install", "--target", "cursor")
+
+    assert again.returncode == 0, _args(bob, again)
+    assert "git worktree repair" not in again.stdout + again.stderr, _args(bob, again)
+    assert personal.is_file(), _args(bob, again)
+
+
+_BLOCK_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
+
+
+def test_a_submodule_project_is_a_normal_checkout_for_personal_targets(tmp_path: Path) -> None:
+    # #7510: a project that is a git submodule has a `.git` FILE naming its Git
+    # directory under the superproject's .git/modules/, which names the working tree
+    # in core.worktree (no `gitdir` back-pointer). It was never moved: compile and
+    # install print no moved-worktree warning, --target cursor deploys as personal and
+    # the personal record lives in the submodule's own Git directory. Policy on.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_BLOCK_POLICY, encoding="ascii")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+    superproject = tmp_path / "super"
+    superproject.mkdir()
+    bob.git_in(superproject, "init", "--quiet", "--template=")
+    bob.git_in(
+        superproject,
+        *("-c", "protocol.file.allow=always", "submodule", "add", "--quiet"),
+        *(str(world.remote), "team"),
+    )
+    bob.project = superproject / "team"
+    marker = (bob.project / ".git").read_text(encoding="utf-8")
+    assert bob.project.joinpath(".git").is_file() and "modules" in marker, marker
+    lock = (bob.project / "apm.lock.yaml").read_bytes()
+
+    compiled = bob.apm("compile")
+    result = bob.apm("install", "--target", "cursor")
+
+    for run in (compiled, result):
+        said = run.stdout + run.stderr
+        assert run.returncode == 0, _args(bob, run)
+        assert "moved without git" not in said, _args(bob, run)
+        assert "git worktree repair" not in said, _args(bob, run)
+    assert "enforcement=block" in result.stdout + result.stderr, _args(bob, result)
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, _args(bob, result)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file()
+    record = superproject / ".git" / "modules" / "team" / "apm" / "harness-overlay.json"
+    assert record.is_file(), _args(bob, result)
+
 
 # Kills the install at its first post-commit state write (the saved choice), after
 # the personal files are written and before the publish settles the exclude block.

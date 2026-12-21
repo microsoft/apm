@@ -79,9 +79,35 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
         back = Path(read_small(target / "gitdir").strip())
     except OSError:
         back = None
+    if back is None and _submodule_worktree(target) == norm_path(candidate):
+        # A submodule's own Git directory (<super>/.git/modules/<name>) names its
+        # working tree in core.worktree, not in a gitdir file (#7510).
+        return Path(os.path.realpath(target))
     if back is None or norm_path(back) != norm_path(marker):
         raise MovedWorktreeError(f"The Git directory {target} does not belong to this checkout.")
     return Path(os.path.realpath(target))
+
+
+def _submodule_worktree(git_dir: Path) -> str | None:
+    """The normalized ``core.worktree`` of a Git directory that is not a linked
+    worktree's (no ``commondir``), as a submodule's records it; else ``None``."""
+    if (git_dir / "commondir").exists():
+        return None
+    try:
+        text = read_small(git_dir / "config")
+    except OSError:
+        return None
+    section = ""
+    for raw in text.splitlines():
+        line = raw.split(";")[0].split("#")[0].strip()
+        if line.startswith("["):
+            section = line.strip("[]").strip().lower()
+        elif section == "core" and "=" in line:
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "worktree" and value.strip():
+                worktree = Path(value.strip().strip('"'))
+                return norm_path(worktree if worktree.is_absolute() else git_dir / worktree)
+    return None
 
 
 def find_git_checkout(project: Path) -> GitCheckout | None:
