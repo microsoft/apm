@@ -100,7 +100,15 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
 
     cost: none with a record; otherwise one plugin-manifest probe per locked row.
     """
-    from apm_cli.claude_plugins.admission import loads_whole, native_claude_harnesses
+    from apm_cli.claude_plugins.admission import loads_whole
+
+    harnesses, effective = _routed_harnesses(dep, package_info, targets, key)
+    return bool(harnesses) and loads_whole([t.name for t in effective], harnesses)
+
+
+def _routed_harnesses(dep: Any, package_info: Any, targets: Any, key: str) -> tuple[Any, Any]:
+    """The harnesses install routes *dep* to natively, and its effective targets."""
+    from apm_cli.claude_plugins.admission import native_claude_harnesses
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.target_filter import resolve_effective_package_targets
 
@@ -116,7 +124,7 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
     if record is not None:
         harnesses = record_harnesses(dep.package_type, record.marketplace_path)
     elif package_info is None or not getattr(package_info, "install_path", None):
-        return False
+        return set(), effective.targets
     else:
         harnesses = native_claude_harnesses(
             package_info,
@@ -127,7 +135,7 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
                 selection.skill_subset, selection.skill_pairing, effective.targets
             ),
         )
-    return bool(harnesses) and loads_whole([t.name for t in effective.targets], harnesses)
+    return harnesses, effective.targets
 
 
 # Lock package types the native route can take (``native_claude_harnesses``: a
@@ -137,7 +145,7 @@ _PLUGIN_PACKAGE_TYPES = frozenset({AGENT_PLUGIN_TYPE, "marketplace_plugin", "ski
 
 
 def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozenset[str]:
-    """Lock keys routed whole to a native harness, admitted or parked, from the lock (#7419).
+    """Lock keys install routes to a native harness, admitted or parked, from the lock (#7419).
 
     The same answer install's routing phase records in ``claude_native_keys``,
     for a command that runs no routing phase (``apm update`` reconciling MCP and
@@ -161,10 +169,12 @@ def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozens
         if not install_path.is_dir():
             continue
         try:
-            whole = replays_whole(dep, _build_package_info(dep, install_path), targets, key)
+            routed, _targets = _routed_harnesses(
+                dep, _build_package_info(dep, install_path), targets, key
+            )
         except (OSError, ValueError):  # AgentPluginError is a ValueError
             continue
-        if whole:
+        if routed:  # any native route, as install's claude_native_keys records it
             keys.add(key)
     return frozenset(keys)
 

@@ -547,10 +547,10 @@ def _run_mcp_lsp_integration(
     diagnostics: Any,
     logger: InstallLogger,
     verbose: bool,
-    effective_allow_executables: dict[str, dict[str, bool]] | None = None,
-    effective_allow_resolved: bool = False,
+    executable_context: tuple[dict[str, dict[str, bool]] | None, bool] = (None, False),
     force: bool = False,
     trust_transitive_mcp: bool = False,
+    native_route: tuple[frozenset[str], Any] = (frozenset(), None),
 ) -> None:
     """Reconcile MCP and LSP servers against the current apm.yml.
 
@@ -598,19 +598,22 @@ def _run_mcp_lsp_integration(
         target_context=(apm_config, effective_target, scope),
         target_decision=target_decision,
         diagnostics=diagnostics,
-        executable_context=(effective_allow_executables, effective_allow_resolved),
+        executable_context=executable_context,
     )
     prepared_lsp.require_capable_target()
 
-    # The routing install records, from the lock update already holds: a plugin
-    # install parked contributes no MCP server here either (#7419).
-    from apm_cli.install.plan_admission import manifest_targets
+    # The keys this run's install pipeline routed natively (added or re-keyed rows
+    # included), plus the locked rows it did not re-route: a plugin install parked
+    # contributes no MCP server here either (#7419). No lock is read again.
+    from apm_cli.install.plan_admission import command_targets
     from apm_cli.native_plugins.scopes import locked_native_keys
 
-    native_keys = locked_native_keys(
+    # (keys the install pipeline routed natively, the command's explicit target)
+    routed_native_keys, explicit_target = native_route
+    native_keys = routed_native_keys | locked_native_keys(
         existing_lock,
         apm_modules_path,
-        manifest_targets(apm_package, project_root, user_scope=user_scope),
+        command_targets(apm_package, project_root, user_scope=user_scope, explicit=explicit_target),
     )
     try:
         with journal_mcp_writes(project_root, user_scope=user_scope, logger=logger):
@@ -633,7 +636,7 @@ def _run_mcp_lsp_integration(
                 explicit_target=effective_target,
                 target_decision=target_decision,
                 scope=scope,
-                executable_context=(effective_allow_executables, effective_allow_resolved),
+                executable_context=executable_context,
                 pre_install_lock=existing_lock,
                 claude_native_keys=native_keys,
             )
@@ -655,8 +658,8 @@ def _run_mcp_lsp_integration(
         target_context=(apm_config, effective_target, scope),
         target_decision=target_decision,
         fail_on_write_error=True,
-        effective_allow_executables=effective_allow_executables,
-        effective_allow_resolved=effective_allow_resolved,
+        effective_allow_executables=executable_context[0],
+        effective_allow_resolved=executable_context[1],
         force=force,
         prepared=prepared_lsp,
     )
@@ -1779,10 +1782,16 @@ def _run_dep_update_locked(
                 diagnostics=getattr(result, "diagnostics", None),
                 logger=logger,
                 verbose=verbose,
-                effective_allow_executables=getattr(result, "exec_allow_map", None),
-                effective_allow_resolved=getattr(result, "exec_allow_resolved", False),
+                executable_context=(
+                    getattr(result, "exec_allow_map", None),
+                    getattr(result, "exec_allow_resolved", False),
+                ),
                 force=force,
                 trust_transitive_mcp=trust_transitive_mcp,
+                native_route=(
+                    frozenset(getattr(result, "claude_native_keys", None) or ()),
+                    target_decision.value if target_decision is not None else target,
+                ),
             )
         except RequiredIntegrationError as e:
             logger.error(str(e))

@@ -268,6 +268,23 @@ def manifest_targets(apm_package: Any, project_root: Path, *, user_scope: bool) 
         return None
 
 
+def command_targets(
+    apm_package: Any, project_root: Path, *, user_scope: bool, explicit: Any = None
+) -> list | None:
+    """The targets a command deploys to: its effective decision (``--target`` or the
+    one install resolved) when given, else what the manifest selects."""
+    if not explicit:
+        return manifest_targets(apm_package, project_root, user_scope=user_scope)
+    from apm_cli.integration.targets import resolve_targets
+
+    try:
+        return resolve_targets(
+            project_root, user_scope=user_scope, explicit_target=explicit, create_config=False
+        )
+    except Exception:
+        return None
+
+
 def _retired_kinds(
     dep: Any,
     package_info: Any,
