@@ -14,7 +14,7 @@ from ...bundle.formats import (
     cli_plugin_format_choices,
     resolve_bundle_format,
 )
-from ...core.target_detection import TargetParamType
+from ...core.target_detection import TargetParamType, merge_repeated_target_option
 from ...install.locking import serialized_lifecycle
 from ..init import _perform_init, _refuse_ide_target_first
 
@@ -28,6 +28,8 @@ from ..init import _perform_init, _refuse_ide_target_first
     "--target",
     "target_flag",
     type=TargetParamType(),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help="Comma-separated target list (skip prompt, write directly)",
 )

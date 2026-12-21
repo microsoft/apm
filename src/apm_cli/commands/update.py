@@ -77,7 +77,7 @@ from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger
 from ..core.deprecations import UPDATE_REFRESHES_DEPENDENCIES, deprecation_message
 from ..core.target_catalog import target_help_fragment
-from ..core.target_detection import TargetParamType
+from ..core.target_detection import TargetParamType, merge_repeated_target_option
 from ..deps.github_downloader import GitHubPackageDownloader
 from ..deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ..deps.revision_pins import (
@@ -908,6 +908,8 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
     "--target",
     "-t",
     type=TargetParamType(),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         f"Agent target(s) to update for. {target_help_fragment('update')} "  # noqa: S608

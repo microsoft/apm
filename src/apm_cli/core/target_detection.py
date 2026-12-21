@@ -716,6 +716,29 @@ class TargetParamType(click.ParamType):
         return parsed
 
 
+def merge_repeated_target_option(
+    ctx: click.Context | None,
+    param: click.Parameter | None,
+    value: tuple[str | list[str], ...],
+) -> str | list[str] | None:
+    """Click callback merging repeated ``--target`` flags (#7405).
+
+    Each occurrence is already converted by :class:`TargetParamType`
+    (a ``str`` or a comma-split ``list``); flatten them in order and
+    re-parse so dedupe, single-token collapse, and the ``all``-mixing
+    refusal match the comma form exactly. No flag stays ``None``.
+    """
+    if not value:
+        return None
+    tokens: list[str] = []
+    for item in value:
+        tokens.extend(item if isinstance(item, list) else [item])
+    try:
+        return parse_target_field(tokens)
+    except ValueError as e:
+        raise click.BadParameter(str(e), ctx=ctx, param=param) from None
+
+
 # ---------------------------------------------------------------------------
 # v2 Resolution algorithm (#1154)
 # ---------------------------------------------------------------------------

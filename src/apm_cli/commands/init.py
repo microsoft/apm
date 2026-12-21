@@ -26,6 +26,7 @@ from ..core.target_catalog import AUTO_DETECT_ORDER, is_vendor_target_id
 from ..core.target_detection import (
     EXPLICIT_ONLY_TARGETS,
     TargetParamType,
+    merge_repeated_target_option,
     detect_signals,
 )
 from ..install.locking import serialized_lifecycle_unless
@@ -133,6 +134,8 @@ def _option_targets_or_exit(target_flag, logger):
     "--target",
     "target_flag",
     type=TargetParamType(),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help="Comma-separated target list (skip prompt, write directly)",
 )

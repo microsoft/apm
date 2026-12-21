@@ -747,3 +747,39 @@ class TestDetectTargetGrokBuild:
         desc = get_target_description("grok-build")
         assert ".grok/" in desc
         assert desc != "unknown target"
+
+
+class TestMergeRepeatedTargetOption:
+    """Repeated --target flags merge instead of keeping only the last (#7405)."""
+
+    def test_no_flag_stays_none(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        assert merge_repeated_target_option(None, None, ()) is None
+
+    def test_repeated_flags_merge_in_order(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        assert merge_repeated_target_option(None, None, ("claude", "codex")) == [
+            "claude",
+            "codex",
+        ]
+
+    def test_comma_and_repeated_forms_combine_and_dedupe(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        merged = merge_repeated_target_option(
+            None, None, (["claude", "codex"], "codex", "antigravity")
+        )
+        assert merged == ["claude", "codex", "antigravity"]
+
+    def test_single_repeated_value_collapses(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        assert merge_repeated_target_option(None, None, ("claude", "claude")) == "claude"
+
+    def test_all_mixed_with_other_target_is_refused(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        with pytest.raises(click.BadParameter):
+            merge_repeated_target_option(None, None, ("all", "claude"))

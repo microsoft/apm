@@ -26,7 +26,7 @@ from ...core.deployment_ledger import DeploymentLedgerCodec
 from ...core.deprecations import deprecation_message
 from ...core.project_name import DEFAULT_BOOTSTRAP_PROJECT_NAME
 from ...core.target_catalog import target_all_exclusion_help, target_help_fragment
-from ...core.target_detection import TargetParamType
+from ...core.target_detection import TargetParamType, merge_repeated_target_option
 from ...deps.lock_parent_placement import installed_manifest_children, place_legacy_lock_parents
 from ...deps.lockfile import LockedDependency, LockfileConflictError
 from ...deps.lockfile_regular import LockfileNotRegularError
@@ -1223,6 +1223,8 @@ def clean(dry_run: bool, yes: bool):
     "--target",
     "-t",
     type=TargetParamType(),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         f"Target platform (comma-separated). {target_help_fragment('update')} "
