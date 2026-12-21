@@ -143,3 +143,31 @@ def test_a_project_not_yet_committed_inside_a_repository_keeps_every_file(tmp_pa
     _compile(root)
 
     assert _HTML_RULE in (root / "src" / "pages" / "AGENTS.md").read_text(encoding="utf-8")
+
+
+def test_an_ignored_subtree_under_an_untracked_folder_is_skipped(tmp_path) -> None:
+    """git collapses an uncommitted newsrc/ to ``? newsrc/``; its ignored public/ still
+    never places, so the output equals the committed state's (#7478 review)."""
+    root = tmp_path
+    _git(root, "init", "-q")
+    _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
+    _write(
+        root,
+        ".apm/instructions/html.instructions.md",
+        f"---\ndescription: html\napplyTo: '**/*.html'\n---\n\n{_HTML_RULE}\n",
+    )
+    _write(root, ".gitignore", "public/\n")
+    _write(root, "newsrc/app.py")
+    _write(root, "newsrc/public/index.html", "<html></html>\n")
+    _git(root, "add", ".gitignore", "apm.yml", ".apm")
+    _git(root, "commit", "-q", "-m", "team")
+
+    _compile(root)
+    untracked = (root / "AGENTS.md").read_bytes()
+    _git(root, "add", "newsrc/app.py")
+    _git(root, "commit", "-q", "-m", "newsrc")
+    _compile(root)
+
+    assert not (root / "newsrc" / "public" / "AGENTS.md").exists()
+    assert not (root / "newsrc" / "AGENTS.md").exists()
+    assert (root / "AGENTS.md").read_bytes() == untracked

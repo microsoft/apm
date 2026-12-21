@@ -894,6 +894,11 @@ def _run_compile_journey(work: Path, apm: list[str]) -> dict[str, tuple]:
             [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl", fs=False
         )
         assert first.returncode == 0, first.stdout[-2000:] + first.stderr[-2000:]
+        # A team checkout: what install deployed is committed, public/ stays ignored.
+        identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid"}
+        identity |= {"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        for argv in (("add", "-A"), ("commit", "-q", "-m", "team")):
+            subprocess.run(["git", *argv], cwd=project, env={**env, **identity}, check=True)
         world.reset_traffic()
         result, counts = run_counted(
             [*apm, "compile"], cwd=project, env=env, log=work / f"{journey}.jsonl"

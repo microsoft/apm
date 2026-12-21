@@ -175,6 +175,31 @@ def test_a_project_that_is_not_a_git_repository_is_unchanged(lifecycle_world):
     scenario.finish()
 
 
+def test_an_apply_to_folder_git_ignores_never_receives_the_placement(lifecycle_world):
+    """``applyTo: 'public/**/*.html'`` names the ignored folder itself: compile writes the
+    same bytes with and without public/, and ``audit --ci`` agrees (#7478 review)."""
+    scenario = _project(lifecycle_world)
+    project = lifecycle_world.project
+    rule = project / ".apm" / "instructions" / "site.instructions.md"
+    rule.write_text(
+        "---\ndescription: site\napplyTo: 'public/**/*.html'\n---\n\nShip static pages.\n",
+        encoding="ascii",
+    )
+    scenario.run("compile")
+    with_public = _context_files(project)
+
+    shutil.rmtree(project / "public")
+    audited = scenario.run("audit --ci", read_only=True, exit=0)
+    recompiled = scenario.run("compile")
+
+    assert audited.result.returncode == 0, audited.output
+    assert not (project / "public").exists()
+    assert recompiled.changed == frozenset(), recompiled.changed
+    assert _context_files(project) == with_public
+    assert not [path for path in with_public if path.startswith("public/")], with_public
+    scenario.finish()
+
+
 @pytest.mark.parametrize("target", ["copilot", "claude", "codex"])
 def test_an_ignore_file_with_no_matches_changes_nothing(lifecycle_world, target):
     """Control: when git ignores none of the project's files, removing .gitignore

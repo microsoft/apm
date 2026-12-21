@@ -31,6 +31,12 @@ class GitIgnored:
     kept_dirs: frozenset[tuple[str, ...]] = frozenset()
     other_dirs: frozenset[tuple[str, ...]] = frozenset()
     listed: bool = False
+    # Ignored files and folders inside an untracked folder git collapsed.
+    ignored_files: frozenset[tuple[str, ...]] = frozenset()
+    ignored_dirs: frozenset[tuple[str, ...]] = frozenset()
+
+    def _in_ignored_dir(self, parts: tuple[str, ...]) -> bool:
+        return any(parts[:depth] in self.ignored_dirs for depth in range(1, len(parts) + 1))
 
     def __bool__(self) -> bool:
         return self.listed
@@ -42,12 +48,16 @@ class GitIgnored:
         """Whether the directory at *parts* holds nothing git tracks or would add."""
         if not self.listed or not parts:
             return False
+        if self._in_ignored_dir(parts):
+            return True
         return parts not in self.kept_dirs and not self._in_other_dir(parts)
 
     def covers_file(self, parts: tuple[str, ...]) -> bool:
         """Whether the file at *parts* is ignored and untracked."""
         if not self.listed:
             return False
+        if parts in self.ignored_files or self._in_ignored_dir(parts[:-1]):
+            return True
         return parts not in self.kept_files and not self._in_other_dir(parts[:-1])
 
 
@@ -75,4 +85,12 @@ def git_ignored(root: Path) -> GitIgnored:
     kept_files = frozenset(_parts(path) for path in listing.tracked | listing.other_files)
     kept_dirs = {parts[:depth] for parts in kept_files for depth in range(1, len(parts))}
     kept_dirs |= {parts[:depth] for parts in other_dirs for depth in range(1, len(parts) + 1)}
-    return GitIgnored(kept_files, frozenset(kept_dirs), other_dirs, listed=True)
+    ignored = listing.ignored_in_other
+    return GitIgnored(
+        kept_files,
+        frozenset(kept_dirs),
+        other_dirs,
+        listed=True,
+        ignored_files=frozenset(_parts(p) for p in ignored if not p.endswith("/")),
+        ignored_dirs=frozenset(_parts(p.rstrip("/")) for p in ignored if p.endswith("/")),
+    )

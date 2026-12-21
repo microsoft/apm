@@ -859,6 +859,12 @@ class ContextOptimizer:
 
         return placements
 
+    def _git_ignored_dir(self, name: str) -> bool:
+        """Whether the top-level folder *name* is git-ignored and untracked (#7446): an
+        applyTo folder that only some checkouts hold never receives the placement."""
+        inventory = self._inventory
+        return inventory is not None and inventory.git_ignored().covers_directory((name,))
+
     def _extract_intended_directory_from_pattern(self, pattern: str) -> Path | None:
         """Extract the intended directory from a pattern like 'docs/**/*.md' -> 'docs'.
 
@@ -891,6 +897,7 @@ class ContextOptimizer:
                     intended_dir.exists()
                     and intended_dir.is_dir()
                     and not self._should_exclude_subdir(intended_dir)
+                    and not self._git_ignored_dir(first_part)
                 ):
                     return intended_dir
 
