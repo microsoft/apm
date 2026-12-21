@@ -1137,10 +1137,13 @@ def test_denying_an_approved_bundle_leaves_nothing_of_it_active(
 def test_a_target_that_runs_neither_skips_the_server_and_the_hook_once_each(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """(7) codex: the hooked bundle's MCP server (pack-mcp) and hook script
-    (scripts/start.sh) both run from ${CLAUDE_PLUGIN_ROOT}, so codex skips each, named
-    exactly once; codex's MCP config and hooks get no entry for them, no literal variable
-    is written anywhere in the project, and the skill is deployed."""
+    """(7) codex, per the #6823 record (v9): the hooked bundle's MCP server (pack-mcp) runs
+    from ${CLAUDE_PLUGIN_ROOT}, which codex cannot resolve for it, so it is skipped and
+    named exactly once with no MCP entry. Codex's hook integration resolves the variable
+    to the deployed path, so the hook is deployed and runs the real deployed script, and
+    no "Skipped packed bundle path" line names a path that was deployed (main printed one
+    for scripts/start.sh while deploying it). No literal variable is written anywhere in
+    the project, and the skill is deployed."""
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
@@ -1150,13 +1153,23 @@ def test_a_target_that_runs_neither_skips_the_server_and_the_hook_once_each(
 
     assert result.returncode == 0, _evidence(result)
     said = (result.stdout + result.stderr).splitlines()
-    for name in (f"'{_SERVER}'", "scripts/start.sh"):
-        assert len([line for line in said if name in line]) == 1, (name, _evidence(result))
+    assert len([line for line in said if f"'{_SERVER}'" in line]) == 1, _evidence(result)
     codex = scope.root / KNOWN_TARGETS["codex"].root_dir
-    for path in (p for p in codex.rglob("*") if p.is_file()) if codex.is_dir() else ():
-        content = path.read_text(encoding="utf-8", errors="replace")
-        assert _SERVER not in content and "start.sh" not in content, path
-    assert not [p for p in scope.root.rglob("start.sh") if "apm_modules" not in p.parts]
+    commands = [
+        hook["command"]
+        for event in json.loads((codex / "hooks.json").read_text(encoding="utf-8"))[
+            "hooks"
+        ].values()
+        for entry in event
+        for hook in entry["hooks"]
+    ]
+    assert len(commands) == 1 and commands[0].endswith("scripts/start.sh"), commands
+    assert (scope.root / commands[0]).is_file(), commands  # the real deployed script
+    for path in (p for p in codex.rglob("*") if p.is_file()):
+        assert _SERVER not in path.read_text(encoding="utf-8", errors="replace"), path
+    skipped = re.findall(r"Skipped packed bundle path '([^']+)'", "\n".join(said))
+    deployed = {p.relative_to(scope.root).as_posix() for p in scope.root.rglob("*") if p.is_file()}
+    assert not [s for s in skipped if any(d.endswith(s) for d in deployed)], (skipped, said)
     for path in scope.root.rglob("*"):
         if path.is_file() and "apm_modules" not in path.parts and ".git" not in path.parts:
             assert _VARIABLE not in path.read_text(encoding="utf-8", errors="replace"), path

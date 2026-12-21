@@ -36,6 +36,7 @@ pytestmark = [
     pytest.mark.promise("P-INV-I1", "P-INV-I7", "P-INV-I8"),
 ]
 
+_NAME = "nb-hooked"  # --as keeps the bundle route on every target (pgm-t6 pin, QL)
 _REMOVED = "Removed hooks from local bundle 'nb-hooked'"
 
 
@@ -90,7 +91,7 @@ def test_uninstall_g_refuses_a_hooks_link_that_resolves_nowhere(
     link = home / ".copilot" / "hooks"
     link.parent.mkdir(parents=True)
     os.symlink(folder, link, target_is_directory=True)
-    world.apm("install", "-g", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", _NAME, str(bundle), cwd=home)
     placed = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
     assert placed, "install -g wrote nothing through the link"
     link.unlink()
@@ -130,7 +131,7 @@ def test_uninstall_g_through_an_ordinary_hooks_folder_is_unchanged(
     world, bundle = _world(tmp_path, apm_binary_path)
     home = world.isolated.home
     (home / ".copilot").mkdir()
-    world.apm("install", "-g", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", _NAME, str(bundle), cwd=home)
     hooks = home / ".copilot" / "hooks"
     assert [p for p in hooks.rglob("*") if p.is_file()]
 
@@ -151,7 +152,7 @@ def test_uninstalling_a_name_no_longer_installed_says_so(
     world, bundle = _world(tmp_path, apm_binary_path)
     home = world.isolated.home
     (home / ".copilot").mkdir()
-    world.apm("install", "-g", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", _NAME, str(bundle), cwd=home)
     first = world.apm("uninstall", "-g", "nb-hooked", cwd=home)
     assert _REMOVED in first.stdout + first.stderr
     before = _state(home)
@@ -185,7 +186,7 @@ def test_uninstall_g_refuses_an_unresolved_hooks_link_under_a_relocated_root(
     world.env[variable] = str(root)
     link = root / "hooks"
     os.symlink(folder, link, target_is_directory=True)
-    world.apm("install", "-g", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", _NAME, str(bundle), cwd=home)
     assert [p for p in folder.rglob("*") if p.is_file()], "install -g wrote nothing through it"
     link.unlink()
     os.symlink("hooks" if kind == "loop" else str(tmp_path / "relocated" / "gone"), link)
@@ -238,7 +239,7 @@ def test_uninstall_g_names_an_unsearchable_hooks_root_as_itself(
     folder.mkdir(parents=True)
     link = root / "hooks"
     os.symlink(folder, link, target_is_directory=True)
-    world.apm("install", "-g", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", _NAME, str(bundle), cwd=home)
     lock = world.isolated.config_root / "apm.lock.yaml"
     before = _state(home, root)
     root.chmod(0)
@@ -310,7 +311,7 @@ def _linked_hooks_world(tmp_path: Path, apm_binary_path: Path, target: str, relo
     folder.mkdir(parents=True)
     os.symlink(folder, root / "hooks", target_is_directory=True)
     bundle = _claude_plugin_bundle(world, "nb-hooked")
-    world.apm("install", "-g", "--target", target, str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", _NAME, "--target", target, str(bundle), cwd=home)
     assert any(p.name == "start.sh" for p in folder.rglob("*")), "nothing written through it"
     return world, home, root, folder
 
@@ -375,7 +376,9 @@ def test_a_broken_claude_hooks_link_never_blocks_another_bundle(
     world, home, root, _folder = _relocated_claude_world(tmp_path, apm_binary_path)
     b_world_bundle = _claude_plugin_bundle(world, "nb-other")
     (home / ".copilot").mkdir(exist_ok=True)
-    world.apm("install", "-g", "--target", "copilot", str(b_world_bundle), cwd=home)
+    world.apm(
+        "install", "-g", "--as", "nb-other", "--target", "copilot", str(b_world_bundle), cwd=home
+    )
     link = root / "hooks"
     link.unlink()
     os.symlink("hooks", link)
@@ -426,7 +429,7 @@ def test_uninstall_g_of_a_bundle_named_twice_removes_it_once(
     world, bundle = _world(tmp_path, apm_binary_path)
     home = world.isolated.home
     (home / ".copilot").mkdir()
-    world.apm("install", "-g", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", _NAME, str(bundle), cwd=home)
 
     removed = world.apm("uninstall", "-g", str(bundle), str(bundle), cwd=home, expect=None)
 
@@ -455,7 +458,7 @@ def test_uninstall_g_of_a_command_only_bundle_ignores_a_broken_hooks_link(
     )
     (home / ".claude").mkdir()
     bundle = _command_only_claude_bundle(world, "nb-cmd")
-    world.apm("install", "-g", "--target", "claude", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", "nb-cmd", "--target", "claude", str(bundle), cwd=home)
     settings = home / ".claude" / "settings.json"
     assert "echo guard" in settings.read_text(encoding="utf-8")
     link = home / ".claude" / "hooks"
@@ -495,7 +498,9 @@ def test_uninstall_g_never_reports_success_with_hooks_left_behind_an_unsearchabl
     claude.mkdir()
     (home / ".copilot").mkdir()
     bundle = _claude_plugin_bundle(world, "nb-two")
-    world.apm("install", "-g", "--target", "claude,copilot", str(bundle), cwd=home)
+    world.apm(
+        "install", "-g", "--as", "nb-two", "--target", "claude,copilot", str(bundle), cwd=home
+    )
     assert "start.sh" in (claude / "settings.json").read_text(encoding="utf-8")
     lock = world.isolated.config_root / "apm.lock.yaml"
     before = _state(home)
@@ -535,7 +540,7 @@ def test_uninstall_g_of_a_bundle_with_nothing_behind_an_unsearchable_hooks_folde
     copilot = home / ".copilot"
     copilot.mkdir()
     bundle = _claude_plugin_bundle(world, "nb-copilot")
-    world.apm("install", "-g", "--target", "copilot", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", "nb-copilot", "--target", "copilot", str(bundle), cwd=home)
     lock = world.isolated.config_root / "apm.lock.yaml"
     assert "start.sh" in lock.read_text(encoding="utf-8")
     assert any(p.name == "start.sh" for p in copilot.rglob("*"))
@@ -570,7 +575,7 @@ def test_uninstall_g_refuses_a_command_only_bundle_whose_root_cannot_be_searched
     claude = home / ".claude"
     claude.mkdir()
     bundle = _command_only_claude_bundle(world, "nb-cmd")
-    world.apm("install", "-g", "--target", "claude", str(bundle), cwd=home)
+    world.apm("install", "-g", "--as", "nb-cmd", "--target", "claude", str(bundle), cwd=home)
     assert "echo guard" in (claude / "settings.json").read_text(encoding="utf-8")
     assert "nb-cmd" in (claude / "apm-hooks.json").read_text(encoding="utf-8")
     before = _state(home)

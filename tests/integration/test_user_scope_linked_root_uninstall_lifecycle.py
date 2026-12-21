@@ -35,7 +35,7 @@ pytestmark = [
 ]
 
 _VARIABLE = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "copilot": "COPILOT_HOME"}
-_NAME = "nb-hooked"
+_NAME = "nb-hooked"  # --as keeps the bundle route on every target (pgm-t6 pin, QL)
 # An enforcing org policy with a real rule (an empty one enforces nothing).
 _POLICY = (
     "name: org\nversion: '1.0'\nenforcement: block\n"
@@ -159,7 +159,7 @@ def test_uninstall_g_removes_what_install_wrote_through_a_dotfiles_link(
     user_files = {p: p.read_bytes() for p in home.rglob("user-own*.txt")}
     user_files |= {p: p.read_bytes() for p in Path(os.path.realpath(root)).glob("user-own*.txt")}
 
-    installed = world.apm("install", "-g", "--target", target, str(bundle))
+    installed = world.apm("install", "-g", "--as", _NAME, "--target", target, str(bundle))
     assert "enforcement=block" in installed.stdout + installed.stderr  # policy ON, applied
     assert _bundle_traces(home, root), "the install wrote nothing to remove"
     real = Path(os.path.realpath(root))
@@ -192,7 +192,7 @@ def test_uninstall_g_never_says_removed_for_a_script_the_user_edited(
 ) -> None:
     """(g): a hook script the user edited stays, and no "Removed" line claims otherwise."""
     world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, target, layout)
-    world.apm("install", "-g", "--target", target, str(bundle))
+    world.apm("install", "-g", "--as", _NAME, "--target", target, str(bundle))
     real = Path(os.path.realpath(root))
     (script,) = [
         p for top in (real, home / "dotfiles") if top.is_dir() for p in top.rglob("start.sh")
@@ -235,7 +235,7 @@ def test_a_harness_outside_the_relocatable_three_uninstalls_as_before(
     """(e) control: Cursor at its default root (a plain folder) installs and uninstalls as on main."""
     world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, "cursor", "plain")
     root.mkdir(exist_ok=True)  # the ordinary case: Cursor's folder exists
-    world.apm("install", "-g", "--target", "cursor", str(bundle))
+    world.apm("install", "-g", "--as", _NAME, "--target", "cursor", str(bundle))
 
     removed = world.apm("uninstall", "-g", _NAME)
 
@@ -278,7 +278,7 @@ def test_a_row_climbing_out_of_the_scripts_folder_never_removes_a_user_file(
     mine = write(dotfiles / "user-own-hooks.txt", "mine\n")
     (home / ".copilot").mkdir()
     (home / ".copilot/hooks").symlink_to(dotfiles)
-    world.apm("install", "-g", "--target", "copilot", str(bundle))
+    world.apm("install", "-g", "--as", _NAME, "--target", "copilot", str(bundle))
     from apm_cli.utils.yaml_io import load_yaml
 
     recorded = load_yaml(home / ".apm/apm.lock.yaml")["local_deployed_files"]
@@ -295,7 +295,7 @@ def test_a_hooks_link_into_a_package_never_removes_from_the_package(
 ) -> None:
     """The removal never follows a hooks link into a package (the -g link policy)."""
     world, bundle, home, _root, _links = _world(tmp_path, apm_binary_path, "claude", "linkhooks")
-    world.apm("install", "-g", "--target", "claude", str(bundle))
+    world.apm("install", "-g", "--as", _NAME, "--target", "claude", str(bundle))
     dotfiles = home / "dotfiles/claude-hooks"
     (script,) = list(dotfiles.rglob("start.sh"))
     write(dotfiles / "apm.yml", "name: dotfiles\nversion: 1.0.0\n")
@@ -312,7 +312,7 @@ def test_a_folder_below_the_hooks_link_linked_into_a_package_is_never_followed(
     """A link BELOW the user's hooks link, into a package, is refused like the root one:
     uninstall removes nothing inside the package (#7331 review)."""
     world, bundle, home, _root, _links = _world(tmp_path, apm_binary_path, harness, "linkhooks")
-    world.apm("install", "-g", "--target", harness, str(bundle))
+    world.apm("install", "-g", "--as", _NAME, "--target", harness, str(bundle))
     (script,) = list((home / "dotfiles").rglob("start.sh"))
     hooks = next(p for p in script.parents if p.parent == home / "dotfiles")
     folder = hooks / script.relative_to(hooks).parts[0]  # the first folder below the root
@@ -343,7 +343,7 @@ def test_claude_and_copilot_sharing_a_root_uninstall_both_bundles_scripts(
     root = tmp_path / "elsewhere/shared-root"
     root.mkdir(parents=True)
     world.env["CLAUDE_CONFIG_DIR"] = world.env["COPILOT_HOME"] = str(root)
-    world.apm("install", "-g", str(bundle))
+    world.apm("install", "-g", "--as", _NAME, str(bundle))
     assert list(root.rglob("start.sh")), "the install placed no script"
 
     removed = world.apm("uninstall", "-g", _NAME)
@@ -406,7 +406,7 @@ def test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_
     world.env["COPILOT_HOME"] = str(roots["copilot"])
     for target, name in bundles:
         packed = _hooked_bundle(world, tmp_path, name=name)
-        installed = world.apm("install", "-g", "--target", target, str(packed))
+        installed = world.apm("install", "-g", "--as", name, "--target", target, str(packed))
         assert "enforcement=block" in installed.stdout + installed.stderr  # policy ON
     (gone_target, gone), (kept_target, kept) = bundles[removed], bundles[1 - removed]
     gone_script = _script_of(roots[gone_target], gone_target, gone)
@@ -467,7 +467,7 @@ def _root_in_package(tmp_path: Path, apm_binary_path: Path, target: str, shape: 
     if own:
         write(real / "settings.json", '{"model": "package-own"}\n')
     pristine = tree_digest(real)
-    world.apm("install", "-g", "--target", target, str(bundle))
+    world.apm("install", "-g", "--as", _NAME, "--target", target, str(bundle))
     if shape == "moved":
         package = tmp_path / "elsewhere" / f"pkg-{target}"
         root.rename(package)
