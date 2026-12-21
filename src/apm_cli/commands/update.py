@@ -404,18 +404,6 @@ def _gate_retirements_pending(
     return retirements is not None and any(retirements)
 
 
-def _declared_selection_changed(lockfile: LockFile | None, apm_package: Any) -> bool:
-    """Whether a declared dependency's skills/targets selection differs from the lock.
-
-    The same comparison ``--frozen`` refuses on (``frozen_selection_changes``).
-    """
-    if lockfile is None:
-        return False
-    from apm_cli.install.frozen_selection import frozen_selection_changes
-
-    return bool(frozen_selection_changes(apm_package.get_apm_dependencies(), lockfile))
-
-
 def _reconcile_note(exec_reconcile_required: bool, gate_retirement: bool) -> str | None:
     """The info line for an update that reconciles deployed state without moving refs."""
     from apm_cli.install.deploy_replay_state import settled_interrupted_commit
@@ -1562,9 +1550,9 @@ def _run_dep_update_locked(
                 not _cache_rehydration_required
                 and not _restored_provenance
                 and not has_pin_repairs
-                # A declared skills:/targets: selection the lock does not record:
+                # A resolved skills:/targets: selection the lock does not record:
                 # install would redeploy and record it, so update does too (#7507).
-                and not _declared_selection_changed(_existing_lock, apm_package)
+                and not plan.selection_changes
             ):
                 # No changes to apply: pre-update runs as it always has.
                 _fire_pre_update()
