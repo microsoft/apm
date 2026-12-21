@@ -99,6 +99,16 @@ def integrate_mcp_entry(
         else {}
     )
     target_servers_present = _existing_lock._mcp_target_servers_present if _existing_lock else True
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_services import keep_personal_only_mcp_state
+
+    # A personal-only list writes no MCP config: the lock keeps what is deployed (#7278).
+    recorded = (old_servers, old_configs, old_target_servers, old_provenance, old_native_hashes)
+    if keep_personal_only_mcp_state(
+        target_decision, lock_path, logger, (*recorded, SimpleNamespace(configs={name: dep}))
+    ):
+        return 0
     retired = RetiredMcpClaims({}, {})
     if _existing_lock:
         from apm_cli.install.mcp.ownership import resolve_mcp_target_servers

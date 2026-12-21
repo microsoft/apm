@@ -438,3 +438,81 @@ def test_a_personal_install_after_a_server_edit_keeps_the_lock_at_what_was_deplo
     repeat = world.apm("install")
     assert world.files() == before, _evidence(repeat)
     assert (world.project / "apm.lock.yaml").read_bytes() == lock, _evidence(repeat)
+
+
+def _without_targets(world: _World) -> None:
+    """The project declares no ``targets:``; its team is inferred from .claude and .github."""
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    del data["targets"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def test_a_personal_mcp_entry_replacement_keeps_the_lock_at_what_was_deployed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I1/I3 (Copilot thread mcp/integration.py:601): under an inferred team,
+    ``install --mcp s --force --target codex`` replaces a server's command but writes
+    no MCP config, so the lock's baseline stays at the deployed v1. audit --ci and
+    --frozen agree on the unapplied edit; the printed full install converges."""
+    world = _World(tmp_path, apm_binary_path, "package")
+    _without_targets(world)
+    world.apm("install")
+    world.apm("install", "--mcp", "s", "--", "node", "v1.js")
+    assert "v1.js" in (world.project / ".mcp.json").read_text(encoding="utf-8")
+
+    world.apm("install", "--mcp", "s", "--force", "--target", "codex", "--", "node", "v2.js")
+
+    recorded = json.dumps(world.lock().get("mcp_configs", {}).get("s"))
+    deployed = (world.project / ".mcp.json").read_text(encoding="utf-8")
+    assert "v2.js" not in recorded and "v1.js" in recorded, recorded
+    assert "v2.js" not in deployed and "v1.js" in deployed, deployed
+    assert not [rel for rel in world.files() if rel.startswith("~/.codex/")]
+    audit = world.apm_in(world.project, "audit", "--ci")
+    before = world.files()
+    frozen = world.apm_in(world.project, "install", "--frozen")
+    assert audit.returncode == 1, _evidence(audit)
+    assert "s: config differs from lockfile baseline" in audit.stderr, _evidence(audit)
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert "'s' config differs from apm.lock.yaml" in frozen.stdout + frozen.stderr
+    assert world.files() == before, _evidence(frozen)
+
+    world.apm("install")
+
+    recorded = json.dumps(world.lock().get("mcp_configs", {}).get("s"))
+    deployed = (world.project / ".mcp.json").read_text(encoding="utf-8")
+    assert "v2.js" in recorded and "v2.js" in deployed, (recorded, deployed)
+    audit = world.apm_in(world.project, "audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+    before, lock = world.files(), (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("install", "--frozen")
+    repeat = world.apm("install")
+    assert world.files() == before, _evidence(repeat)
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock, _evidence(repeat)
+
+
+def test_a_declared_team_still_refuses_an_mcp_entry_outside_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: with ``targets: [claude, copilot]`` declared, the same replacement with
+    ``--target codex`` is refused before any write, as before."""
+    world = _World(tmp_path, apm_binary_path, "package")
+    world.apm("install", "--mcp", "s", "--", "node", "v1.js")
+    before = world.files()
+
+    refused = world.apm_in(
+        world.project,
+        "install",
+        "--mcp",
+        "s",
+        "--force",
+        "--target",
+        "codex",
+        "--",
+        "node",
+        "v2.js",
+    )
+
+    assert refused.returncode != 0, _evidence(refused)
+    assert (refused.stdout + refused.stderr).isascii(), _evidence(refused)
+    assert world.files() == before, _evidence(refused)
