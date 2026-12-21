@@ -957,29 +957,6 @@ def resolve_claim_scope(
     return deploy_root, user_scope, claim_targets
 
 
-def _claim_place(
-    file_path: Path, value: str, root: Path | None, roots: dict[Path, object]
-) -> object:
-    """Where a claim lands: (physical identity of its locator root, root-relative path).
-
-    *root* is the deployment root for a project-relative claim; a
-    target-relative claim's root is the target folder its *value* is relative
-    to. Each root is stat'ed once per verification (*roots* caches it).
-    """
-    parts = tuple(part for part in value.replace("\\", "/").split("/") if part)
-    if root is None:
-        if not parts or tuple(file_path.parts[-len(parts) :]) != parts:
-            return ("path", file_path.as_posix())
-        root = file_path.parents[len(parts) - 1]
-    if root not in roots:
-        try:
-            found = root.stat()
-            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
-        except OSError:
-            roots[root] = root.as_posix()
-    return (roots[root], "/".join(parts))
-
-
 def verify_deployed_file_hashes(
     deploy_root: Path,
     lock: LockFile,
@@ -993,6 +970,7 @@ def verify_deployed_file_hashes(
     resolve against *deploy_root*, the live deployment root. Missing files
     are skipped: ``deployed-files-present`` owns that signal.
     """
+    from ..core.claim_place import claim_place
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
     from ..integration.targets import KNOWN_TARGETS
@@ -1048,7 +1026,7 @@ def verify_deployed_file_hashes(
             unresolved_hash_paths.append(locator.value)
             continue
         root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else None
-        place = _claim_place(file_path, locator.value, root, roots)
+        place = claim_place(file_path, locator.value, root, roots)
         inode = (stat_result.st_dev, stat_result.st_ino) if stat_result.st_ino else file_path
         claimed.append(
             (record.active_owner or "", locator.value, expected_hash, file_path, inode, place)

@@ -1,0 +1,54 @@
+"""What a frozen install may persist to its deployment receipt (#7537).
+
+``apm install --frozen`` writes no lockfile. Its receipt writes are held to the
+same rule: it persists only records for files it physically created or
+changed, and never re-keys, re-binds or retires an existing record. A frozen
+run that changed no deployed file therefore leaves the receipt byte-identical.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+Loaded = tuple[dict[str, Any], dict[str, str], dict[str, list[str]], dict[str, list[str]]]
+
+
+def frozen_receipt_rows(
+    loaded: Loaded,
+    records: Mapping[str, Any],
+    destinations: Mapping[str, str],
+    bindings: Mapping[str, list[str]],
+) -> tuple | None:
+    """The receipt rows a frozen run persists; ``None`` outside a frozen run.
+
+    Returns ``()`` when the run changed no file the receipt records, else
+    ``(records, destinations, bindings, history)``: the receipt as it was
+    loaded plus each record whose physical file is new or holds new bytes.
+    """
+    # The frozen chokepoint (InstallService.frozen_writes) withholds lockfile
+    # writes through this context; the receipt follows the same switch.
+    from apm_cli.deps.lockfile import _suppressed_writes
+
+    if _suppressed_writes.get() is None:
+        return None
+    old_records, old_destinations, old_bindings, history = loaded
+    by_physical = {path: key for key, path in old_destinations.items()}
+    kept_records, kept_destinations = dict(old_records), dict(old_destinations)
+    kept_bindings = dict(old_bindings)
+    changed = False
+    for key, record in records.items():
+        physical = destinations.get(key)
+        previous = by_physical.get(physical) if physical is not None else None
+        if previous is not None and old_records[previous].content_hash == record.content_hash:
+            continue  # the same bytes under another key or binding: never persisted
+        if previous is not None:
+            for table in (kept_records, kept_destinations, kept_bindings):
+                table.pop(previous, None)
+        kept_records[key], kept_destinations[key] = record, destinations[key]
+        kept_bindings[key] = bindings[key]
+        changed = True
+    if not changed:
+        return ()
+    kept_history = {key: value for key, value in history.items() if key in kept_records}
+    return kept_records, kept_destinations, kept_bindings, kept_history
