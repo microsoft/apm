@@ -623,16 +623,22 @@ _EARLIER_LINK_ROOT = (
 )
 
 
-def test_a_lock_a_linked_home_wrote_before_the_fix_names_one_step_to_rewrite_it(
-    lifecycle_world,
-) -> None:
-    """#7410: a user lock written through a linked HOME by the earlier rule records the
-    detour link. --frozen refuses it and writes nothing, apm audit --ci fails with the
-    same remediation, and the one printed step, run as written, rewrites it once."""
-    world = lifecycle_world
+# The link-spelling proof switched off: an earlier lock is refused and drifts again.
+_LINK_PROOF_OFF = (
+    "import apm_cli.install.retired_renders as r\nr._earlier_links = lambda *args: None\n"
+)
+_KEPT = re.compile(r"^\[i\] (.*kept unchanged.*)$", re.M)
+
+
+def _kept_lines(result) -> list[str]:
+    return _KEPT.findall(result.stdout + result.stderr)
+
+
+def _earlier_state(world, form: str) -> tuple[Path, dict[str, bytes]]:
+    """A user lock and skill the link rule before #7410 wrote through HOME spelled *form*."""
     use_policy(world, "allow")
     spec = _publish_linked(world)
-    alias = _spelling(world, "home-link")
+    alias = _spelling(world, form)
     with _home(world, alias):
         earlier = driver.run(
             world,
@@ -641,44 +647,100 @@ def test_a_lock_a_linked_home_wrote_before_the_fix_names_one_step_to_rewrite_it(
             preload=_EARLIER_LINK_ROOT,
         )
     assert earlier.returncode == 0, _said(earlier)
-    assert "](../../../../home/.apm/" in (world.home / _LINKED_SKILL).read_text(encoding="ascii")
+    deployed = (world.home / _LINKED_SKILL).read_text(encoding="ascii")
+    assert "Read [the guide](../../../.apm/apm_modules/" not in deployed, deployed
+    return alias, _user_state(world)
 
+
+@pytest.mark.parametrize("form", ("home-link", "ancestor-link", "system-link"))
+def test_a_lock_a_linked_home_wrote_before_the_fix_still_verifies(lifecycle_world, form) -> None:
+    """#7410 upgrade (I3, I8): a user lock an earlier release wrote through a linked HOME
+    (Fedora Atomic's /home -> /var/home is the ancestor form) still passes --frozen,
+    which writes nothing and names the kept file once, and apm audit --ci, which warns
+    it is stale. The printed step, run as written, renders today's links once; then a
+    rerun changes no byte. Without the link-spelling proof both refuse."""
+    world = lifecycle_world
+    alias, written = _earlier_state(world, form)
     roots = law_c.world_roots(world)
-    before = law_c.capture(roots)
+
+    with _home(world, alias):
+        off = driver.run(world, ("install", "--frozen"), scope="user", preload=_LINK_PROOF_OFF)
+        off_audit = driver.run(world, ("audit", "--ci"), scope="apm-home", preload=_LINK_PROOF_OFF)
+        assert off.returncode == 1, _said(off)
+        assert off_audit.returncode == 1, _said(off_audit)
+        assert _user_state(world) == written, _said(off)
+        before = law_c.capture(roots)
+        frozen = driver.run(world, ("install", "--frozen"), scope="user")
+        audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    said = _said(frozen)
+    assert frozen.returncode == 0, said
+    assert _user_state(world) == written, said
+    assert not law_c.unexempt(before, law_c.capture(roots), result=frozen), said
+    (kept,) = _kept_lines(frozen)
+    assert kept.startswith(f"{_LINKED_SKILL}: links written by an apm older than 1.0.1"), kept
+    steps = re.findall(r"[Rr]un '(apm install -g --no-frozen)'", kept)
+    assert len(steps) == 1, kept
+    (step,) = steps
+    reported = _said(audited)
+    assert audited.returncode == 0, reported
+    assert f"{_LINKED_SKILL}: rendered by an older apm" in reported, reported
+
+    with _home(world, alias):
+        adopted = driver.run(world, tuple(step.split()[1:]), scope="user")
+        assert adopted.returncode == 0, _said(adopted)
+        after = _user_state(world)
+        assert after["skill"] != written["skill"]
+        again = driver.run(world, ("install", "--frozen"), scope="user")
+        assert again.returncode == 0, _said(again)
+        assert not _kept_lines(again), _said(again)
+        rerun = driver.run(world, ("install",), scope="user")
+        assert rerun.returncode == 0, _said(rerun)
+    assert _user_state(world) == after
+    assert "Read [the guide](../../../.apm/apm_modules/" in (world.home / _LINKED_SKILL).read_text(
+        encoding="ascii"
+    )
+    clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert clean.returncode == 0, _said(clean)
+    assert "rendered by an older apm" not in _said(clean), _said(clean)
+    _assert_links_reach(world, [alias, world.home])
+
+
+def _relock(world, rel: str) -> None:
+    """Record *rel*'s current bytes as its locked hash, as one commit editing both would."""
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    lock = world.apm_home / "apm.lock.yaml"
+    text = lock.read_text(encoding="utf-8")
+    old = re.search(rf"{re.escape(rel)}: (sha256:[0-9a-f]+)", text)
+    assert old, text
+    fresh = compute_file_hash(world.home / rel)
+    lock.write_text(text.replace(old.group(1), fresh), encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", ("text-edit", "re-pointed-link"))
+def test_an_earlier_lock_edited_with_its_hash_is_drift(lifecycle_world, change) -> None:
+    """#7410 negative controls: the link-spelling proof needs both the locked hash and
+    every non-link byte equal. A text edit next to a link, or a link re-pointed at
+    another real file, is drift even when the lock's hash was edited to match."""
+    world = lifecycle_world
+    alias, _written = _earlier_state(world, "home-link")
+    skill = world.home / _LINKED_SKILL
+    text = skill.read_text(encoding="ascii")
+    if change == "text-edit":
+        edited = text.replace(") first.", ") first, always.")
+    else:
+        edited = text.replace("p-linked/docs/guide.md", "p-linked/.apm/context/notes.context.md")
+    assert edited != text
+    skill.write_text(edited, encoding="ascii")
+    _relock(world, _LINKED_SKILL)
 
     with _home(world, alias):
         frozen = driver.run(world, ("install", "--frozen"), scope="user")
         audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
-    said = _said(frozen)
-    assert frozen.returncode == 1, said
-    assert not law_c.unexempt(before, law_c.capture(roots), result=frozen), said
-    listed = re.findall(r"^  - (\S+): expected sha256:", frozen.stdout + frozen.stderr, re.M)
-    assert listed == [_LINKED_SKILL], said
-    (tip,) = re.findall(r"move the listed files aside, then run '(apm [^']+)'", said)
-    # audit --ci fails the same state, naming the same file and the same step (I3).
-    reported = _said(audited)
-    assert audited.returncode == 1, reported
-    assert f"- {_LINKED_SKILL} [lifecycle/{_LINKED}]" in reported, reported
-    assert re.search(r"Move the edited files aside, then run 'apm install( -g)?'", reported), (
-        reported
-    )
-
-    for rel in listed:
-        (world.home / rel).rename(world.home / f"{rel}.aside")
-    with _home(world, alias):
-        rewritten = driver.run(world, tuple(tip.split()[1:]), scope="user")
-        assert rewritten.returncode == 0, _said(rewritten)
-        settled = driver.run(world, ("install", "--frozen"), scope="user")
-        assert settled.returncode == 0, _said(settled)
-        after = law_c.capture(roots)
-        again = driver.run(world, ("install", "--frozen"), scope="user")
-        assert again.returncode == 0, _said(again)
-        assert not law_c.unexempt(after, law_c.capture(roots), result=again), _said(again)
-    assert "Read [the guide](../../../.apm/apm_modules/" in (world.home / _LINKED_SKILL).read_text(
-        encoding="ascii"
-    )
-    assert driver.run(world, ("install", "--frozen"), scope="user").returncode == 0
-    assert driver.run(world, ("audit", "--ci"), scope="apm-home").returncode == 0
+    assert frozen.returncode == 1, _said(frozen)
+    assert not _kept_lines(frozen), _said(frozen)
+    assert audited.returncode == 1, _said(audited)
+    assert _LINKED_SKILL in _said(audited), _said(audited)
 
 
 def test_a_linked_apm_home_installs_audits_and_verifies_alike(lifecycle_world) -> None:
@@ -858,11 +920,6 @@ def test_audit_agrees_with_an_install_through_a_linked_project_apm_modules(
     )
 
 
-_REFUSAL_LEAVES = (
-    "apm_home:apm_modules/.apm-install-unfinished",
-    "apm_home:install-snapshots",
-    "apm_home:deployment-receipts",
-)
 _REFUSAL_UNDER_A_LINKED_APM_HOME_WRITES = KnownFailure(
     "#7473",
     "a refused install -g --frozen under a linked ~/.apm writes receipts and snapshots",
@@ -888,30 +945,31 @@ def _dotfiles_state_by_the_earlier_rule(world) -> tuple[str, Path]:
     return spec, dotfiles
 
 
-def test_an_earlier_dotfiles_lock_names_one_step_to_its_logical_links(lifecycle_world) -> None:
+def test_an_earlier_dotfiles_lock_is_kept_until_its_one_step(lifecycle_world) -> None:
     """#7410 dotfiles layout: a lock the earlier rule wrote records the physical
-    ``dotfiles/...`` link; --frozen refuses it with one tip, and the tip run as printed
-    rewrites the skill once to the logical ``.apm/...`` link, after which --frozen,
-    apm audit --ci and a second run all pass byte for byte."""
+    ``dotfiles/...`` link; --frozen keeps it unchanged with one line naming one step,
+    and that step run as printed rewrites the skill once to the logical ``.apm/...``
+    link, after which --frozen, apm audit --ci and a second run all pass byte for byte."""
     world = lifecycle_world
     _dotfiles_state_by_the_earlier_rule(world)
+    written = _user_state(world)
 
-    # Until #7473 the refusal under a linked ~/.apm leaves these behind; the tip must
-    # still converge through them (its no-write leg is the strict cell below).
-    frozen = driver.run(world, ("install", "--frozen"), scope="user", actor_paths=_REFUSAL_LEAVES)
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
     said = _said(frozen)
-    assert frozen.returncode == 1, said
-    listed = re.findall(r"^  - (\S+): expected sha256:", frozen.stdout + frozen.stderr, re.M)
-    assert listed == [_LINKED_SKILL], said
-    (tip,) = re.findall(r"move the listed files aside, then run '(apm [^']+)'", said)
-    for rel in listed:
-        (world.home / rel).rename(world.home / f"{rel}.aside")
-    rewritten = driver.run(world, tuple(tip.split()[1:]), scope="user")
+    assert frozen.returncode == 0, said
+    assert _user_state(world) == written, said
+    (kept,) = _kept_lines(frozen)
+    assert kept.startswith(f"{_LINKED_SKILL}: links written by an apm older than"), kept
+    steps = re.findall(r"[Rr]un '(apm install -g --no-frozen)'", kept)
+    assert len(steps) == 1, kept
+    (step,) = steps
+    rewritten = driver.run(world, tuple(step.split()[1:]), scope="user")
     assert rewritten.returncode == 0, _said(rewritten)
     deployed = (world.home / _LINKED_SKILL).read_text(encoding="ascii")
     assert "Read [the guide](../../../.apm/apm_modules/" in deployed, deployed
     settled = driver.run(world, ("install", "--frozen"), scope="user")
     assert settled.returncode == 0, _said(settled)
+    assert not _kept_lines(settled), _said(settled)
     assert driver.run(world, ("audit", "--ci"), scope="apm-home").returncode == 0
     before = _user_state(world)
     again = driver.run(world, ("install", "--frozen"), scope="user")
@@ -922,14 +980,15 @@ def test_an_earlier_dotfiles_lock_names_one_step_to_its_logical_links(lifecycle_
 
 @_REFUSAL_UNDER_A_LINKED_APM_HOME_WRITES.mark()
 def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecycle_world) -> None:
-    """I7 (#7473): the refusal of an earlier dotfiles lock changes no byte under HOME or
-    the linked APM_HOME."""
+    """I7 (#7473): a refused --frozen under a linked ~/.apm changes no byte under HOME or
+    the linked APM_HOME (refused here: an earlier dotfiles lock, the proof that keeps
+    it switched off)."""
     world = lifecycle_world
     _, dotfiles = _dotfiles_state_by_the_earlier_rule(world)
     roots = {"home": world.home, "apm_home": dotfiles}
     before = law_c.capture(roots)
 
-    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    frozen = driver.run(world, ("install", "--frozen"), scope="user", preload=_LINK_PROOF_OFF)
 
     assert frozen.returncode == 1, _said(frozen)
     writes = law_c.writes(before, law_c.capture(roots))

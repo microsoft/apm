@@ -24,6 +24,7 @@ import contextlib
 import copy
 import json
 import os
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -79,6 +80,25 @@ def _copilot_hooks_nested_groups(values: Mapping[str, Any]) -> str:
     return json.dumps(payload, indent=2) + "\n"
 
 
+# A Markdown link's target, up to a fragment, a space or the closing parenthesis.
+_LINK_TARGET = re.compile(r"\]\(([^)\s#]+)")
+
+
+def _earlier_link_spelling(values: Mapping[str, Any]) -> str:
+    """A skill file as an APM before #7410 wrote it: today's render with each link
+    target replaced by the earlier text for it (*links*, new -> old).
+
+    The earlier text depended on how HOME was spelled when it was written, so it is
+    never re-rendered from inputs: :func:`_earlier_links` proves the pairing.
+    """
+    parts = _LINK_TARGET.split(values["rendered"])
+    links = values["links"]
+    text = [parts[0]]
+    for target, rest in zip(parts[1::2], parts[2::2], strict=True):
+        text.append(f"]({links.get(target, target)}{rest}")
+    return "".join(text)
+
+
 # Add-only. Never edit or remove a released entry; append a new one.
 RETIRED_RENDERS: tuple[RetiredRender, ...] = (
     RetiredRender(
@@ -89,7 +109,16 @@ RETIRED_RENDERS: tuple[RetiredRender, ...] = (
         retired_by="#6162",
         render=_copilot_hooks_nested_groups,
     ),
+    RetiredRender(
+        id="pre-7410-link-spelling",
+        target="*",
+        primitive="skills",
+        retired_in="1.0.1",
+        retired_by="#7410",
+        render=_earlier_link_spelling,
+    ),
 )
+LINK_SPELLING = RETIRED_RENDERS[1]
 
 # Scratch root -> {absolute rendered path -> inputs}, filled only during a replay
 # (or, for the live deploy root, during a frozen install).
@@ -102,6 +131,7 @@ class _FrozenScope:
 
     deploy_root: Path
     lock: LockFile
+    user_scope: bool = False
     hashes: dict[str, list[str]] | None = None
     kept: list[tuple[str, RetiredRender]] = field(default_factory=list)
 
@@ -215,8 +245,8 @@ def frozen_scope(lockfile_path: Path) -> Iterator[None]:
     if lock is None:
         yield
         return
-    deploy_root, _user_scope, _targets = resolve_audit_scope(lockfile_path.parent, lock)
-    scope = _FrozenScope(Path(deploy_root).resolve(), lock)
+    deploy_root, user_scope, _targets = resolve_audit_scope(lockfile_path.parent, lock)
+    scope = _FrozenScope(Path(deploy_root).resolve(), lock, bool(user_scope))
     root = str(scope.deploy_root)
     _FROZEN.append(scope)
     _CAPTURES[root] = {}
@@ -228,12 +258,115 @@ def frozen_scope(lockfile_path: Path) -> Iterator[None]:
     from apm_cli.core.remediation import STALE_RENDER_ADOPT
     from apm_cli.utils.console import _rich_info
 
+    adopt = STALE_RENDER_ADOPT.for_scope(user_scope=scope.user_scope)
+    adopt = replace(adopt, then=None) if scope.user_scope else adopt  # nothing to commit
+    spelled = [path for path, entry in scope.kept if entry is LINK_SPELLING]
     for path, entry in scope.kept:
+        if entry is not LINK_SPELLING:
+            _rich_info(
+                f"{path} was rendered by an apm older than {entry.retired_in}; kept "
+                f"unchanged. {adopt.sentence()}",
+                symbol="info",
+            )
+    if spelled:  # one line for every file an earlier link spelling kept (#7410)
         _rich_info(
-            f"{path} was rendered by an apm older than {entry.retired_in}; kept unchanged. "
-            f"{STALE_RENDER_ADOPT.sentence()}",
+            f"{', '.join(spelled)}: links written by an apm older than "
+            f"{LINK_SPELLING.retired_in} reach the same files; kept unchanged. "
+            f"{adopt.sentence()}",
             symbol="info",
         )
+
+
+def frozen_user_scope() -> bool:
+    """Whether a frozen install of the user scope is running (#7410)."""
+    return bool(_FROZEN) and _FROZEN[-1].user_scope
+
+
+def keeps_link_spelling(path: Path, rendered: str) -> bool:
+    """Whether a frozen user-scope install keeps *path*, written with an earlier link
+    spelling, instead of writing *rendered* (#7410). Writes nothing.
+
+    Only when the file holds the one hash the committed lock records for it and
+    differs from *rendered* only in link targets, each reaching the same file.
+    """
+    if not frozen_user_scope() or path.is_symlink() or not path.is_file():
+        return False
+    from apm_cli.utils.paths import portable_relpath
+
+    scope = _FROZEN[-1]
+    try:
+        deployed = path.read_bytes()  # sealed-source-exempt: the deployed file, not a source
+        rel = portable_relpath(path.resolve(), scope.deploy_root)
+        if scope.hashes is None:
+            scope.hashes = _locked_hashes(scope.lock)
+        if not _proves_link_spelling(rendered, deployed, scope.hashes.get(rel, []), path):
+            return False
+    except OSError:
+        return False
+    scope.kept.append((rel, LINK_SPELLING))
+    return True
+
+
+def _reached(folder: str, link: str, *, lexical: bool) -> str | None:
+    """The real file *link* reaches from *folder*: '..' taken as spelled or physically."""
+    if "://" in link or link.startswith(("/", "\\", "mailto:")):
+        return None
+    joined = os.path.join(folder, link)
+    real = os.path.realpath(os.path.normpath(joined) if lexical else joined)
+    return real if os.path.isfile(real) else None
+
+
+def _home_spelled(real: str) -> str | None:
+    """*real* as this run's HOME spells it, when it lies under HOME."""
+    home = os.path.abspath(Path.home())
+    try:
+        relative = os.path.relpath(real, os.path.realpath(home))
+    except ValueError:  # another drive
+        return None
+    return None if relative.startswith("..") else os.path.join(home, relative)
+
+
+def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] | None:
+    """``{new: old}`` for each link target *deployed* spells differently from *rendered*,
+    when everything else is equal and each old target reaches the new one's file.
+
+    The new target is followed from the file's real folder; the old one as HOME
+    spelled it then or from the real folder, whichever reaches a file.
+    """
+    new_parts = _LINK_TARGET.split(rendered)
+    old_parts = _LINK_TARGET.split(deployed)
+    if len(new_parts) != len(old_parts) or new_parts[::2] != old_parts[::2]:
+        return None
+    real = os.path.realpath(live.parent)
+    spellings = {os.path.abspath(live.parent), _home_spelled(real)} - {None}
+    links: dict[str, str] = {}
+    for new, old in zip(new_parts[1::2], old_parts[1::2], strict=True):
+        if new == old:
+            continue
+        reached = _reached(real, new, lexical=False)
+        earlier = {_reached(real, old, lexical=False)}
+        earlier |= {_reached(folder, old, lexical=True) for folder in spellings}
+        if reached is None or reached not in earlier or links.setdefault(new, old) != old:
+            return None
+    return links or None
+
+
+def _proves_link_spelling(rendered: str, deployed: bytes, expected: list[str], live: Path) -> bool:
+    """The locked-hash gate, then the link-spelling proof; never one without the other."""
+    from apm_cli.utils.normalization import _normalize_line_endings
+
+    if _normalize_line_endings(deployed) == _normalize_line_endings(rendered.encode("utf-8")):
+        return False
+    if not _locked_hash_matches(expected, live):
+        return False
+    try:
+        text = deployed.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    links = _earlier_links(rendered, text, live)
+    return links is not None and _normalize_line_endings(
+        LINK_SPELLING.render({"rendered": rendered, "links": links}).encode("utf-8")
+    ) == _normalize_line_endings(deployed)
 
 
 def keeps_stale_render(path: Path, rendered: str) -> bool:
@@ -354,6 +487,7 @@ def mark_stale(
     deployment_root: Path,
     lock: LockFile,
     targets: Iterable[TargetProfile] = (),
+    user_scope: bool = False,
 ) -> list[DriftFinding]:
     """Re-kind each ``modified`` finding a retired renderer proves stale.
 
@@ -372,13 +506,29 @@ def mark_stale(
     for finding in findings:
         claim = _claim(finding.path, frame) if finding.kind == "modified" else None
         inputs = captured.get(str(claim[0])) if claim is not None else None
-        if inputs is not None and locked is None:
-            # Once per audit, only when a capture applies.
+        spelled = user_scope and claim is not None and claim[2].suffix == ".md"
+        if (inputs is not None or spelled) and locked is None:
+            # Once per audit, only when a capture or a user-scope Markdown file applies.
             locked = _locked_hashes(lock, deployment_root, external)
-        if inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2]):
+        if (inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2])) or (
+            spelled and _replay_proves_link_spelling(claim, locked.get(claim[1], []))
+        ):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
         marked.append(finding)
     return marked
+
+
+def _replay_proves_link_spelling(claim: tuple[Path, str, Path], expected: list[str]) -> bool:
+    """A user-scope Markdown file the replay rendered with today's links (#7410)."""
+    replayed, _key, live = claim
+    try:
+        if live.is_symlink() or not live.is_file():
+            return False
+        rendered = replayed.read_text(encoding="utf-8")  # sealed-source-exempt: replay output
+        deployed = live.read_bytes()  # sealed-source-exempt: the deployed file, not a source
+        return _proves_link_spelling(rendered, deployed, expected, live)
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def _refresh(user_scope: bool = False) -> Any:

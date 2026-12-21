@@ -71,6 +71,20 @@ def render_skill_markdown(
     return resolve_links(content, source_file, target_file, preserved_source_root=source_root)
 
 
+def keeps_earlier_link_spelling(integrator, source: Path, destination: Path, member: str) -> bool:
+    """Whether a frozen user-scope install keeps *member* as an earlier link spelling
+    wrote it (#7410): renders it only then, and the proof writes nothing."""
+    from apm_cli.install.retired_renders import frozen_user_scope, keeps_link_spelling
+
+    if not frozen_user_scope() or getattr(integrator, "link_resolver", None) is None:
+        return False
+    target, origin = destination / member, source / member
+    if not origin.is_file() or origin.is_symlink() or not target.is_file():
+        return False
+    rendered, count = render_skill_markdown(integrator.resolve_links, origin, target, source)
+    return bool(count) and keeps_link_spelling(target, rendered)
+
+
 def _expected_bytes(
     resolve_links: ResolveLinks, source_file: Path, target_file: Path, source_root: Path
 ) -> bytes:
