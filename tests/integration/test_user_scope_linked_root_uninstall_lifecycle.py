@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -808,3 +809,157 @@ def test_a_shared_package_roots_frozen_remedy_converges(
     assert {name: tree_digest(real).get(name) for name in others} == others
     assert again.returncode == 0, again.stdout + again.stderr
     assert root.is_symlink()
+
+
+def _hooks_bundle(world: ReplayWorld, tmp_path: Path, name: str, hooks: dict) -> Path:
+    """A packed claude-plugin bundle with no script: only the hook *hooks* (#7372)."""
+    source = world.sources / name
+    dist = tmp_path / "dist" / name
+    write(source / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: marker\n---\nHi.\n")
+    write(source / ".apm/hooks/start.json", json.dumps({"hooks": hooks}))
+    write(
+        source / "apm.yml",
+        f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    world.apm("install", "--no-policy", cwd=source)
+    world.apm("pack", "--format", "claude-plugin", "-o", str(dist), cwd=source)
+    (bundle,) = sorted(dist.iterdir())
+    return bundle
+
+
+def _claude_root(tmp_path: Path, apm_binary_path: Path, *bundles: tuple[str, dict]):
+    """CLAUDE_CONFIG_DIR is a link; *bundles* (name, hooks) install through it in order,
+    then its target becomes a package (an apm.yml)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    real = tmp_path / "elsewhere/claude-real"
+    real.mkdir(parents=True)
+    root = home / "claude-link"
+    root.symlink_to(real)
+    world.env["CLAUDE_CONFIG_DIR"] = str(root)
+    for name, hooks in bundles:
+        world.apm(
+            "install", "-g", "--target", "claude", str(_hooks_bundle(world, tmp_path, name, hooks))
+        )
+    write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    return world, home, root, real
+
+
+_COMMON = {"type": "command", "command": "echo common"}
+
+
+def test_a_handler_two_bundles_record_is_named_only_in_the_uninstalled_bundles_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372: bundle 'alpha' merges one SessionStart entry [common, alpha-only] and 'zeta'
+    one entry [common] into a package root's settings.json. Refusing `uninstall -g zeta`,
+    the printed steps name zeta's own entry, never alpha's first handler; run as printed,
+    alpha's entry stays byte for byte."""
+    alpha_hooks = [_COMMON, {"type": "command", "command": "echo alpha-only"}]
+    world, home, _root, real = _claude_root(
+        tmp_path,
+        apm_binary_path,
+        ("alpha", {"SessionStart": [{"hooks": alpha_hooks}]}),
+        ("zeta", {"SessionStart": [{"hooks": [_COMMON]}]}),
+    )
+    settings = real / "settings.json"
+    entries = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    (alpha_entry,) = [entry for entry in entries if entry["hooks"] == alpha_hooks]
+    zeta_at = next(i for i, entry in enumerate(entries, 1) if entry["hooks"] == [_COMMON])
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", "zeta", expect=1)
+
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(" ".join((refused.stdout + refused.stderr).split()))
+    assert found, refused.stdout + refused.stderr
+    edits = _REMOVE.findall(found.group(7))
+    places = [(e, int(i), int(j or 0)) for _c, p in edits for e, i, j in _HANDLER.findall(p)]
+    assert places == [("SessionStart", zeta_at, 1)], (places, refused.stdout)
+    for config, named in edits:
+        _drop_handlers(Path(config), named)
+    if found.group(6):
+        _drop_recorded(Path(found.group(6)), "zeta")
+    left = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    assert left == [alpha_entry], left
+
+
+@pytest.mark.parametrize("twist", ["fifo-hooks-json", "bom-settings"])
+def test_a_package_roots_hook_configs_are_read_as_install_reads_them(
+    tmp_path: Path, apm_binary_path: Path, twist: str
+) -> None:
+    """#7372: a Claude-only root in a package. A FIFO named hooks.json there (no Claude
+    file) never blocks the refusal; a settings.json saved with a UTF-8 BOM still has APM's
+    handler named for removal. Nothing is written either way."""
+    world, home, _root, real = _claude_root(
+        tmp_path,
+        apm_binary_path,
+        (_NAME, {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}),
+    )
+    settings = real / "settings.json"
+    if twist == "fifo-hooks-json":
+        os.mkfifo(real / "hooks.json")
+    else:
+        settings.write_bytes(b"\xef\xbb\xbf" + settings.read_bytes())
+    kept = {
+        p: p.read_bytes() for p in (settings, real / "apm-hooks.json", home / ".apm/apm.lock.yaml")
+    }
+
+    try:
+        refused = subprocess.run(
+            [str(apm_binary_path), "uninstall", "-g", _NAME],
+            cwd=home,
+            env=world.env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("uninstall blocked on a FIFO in the package root")
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, said
+    assert {p: p.read_bytes() for p in kept} == kept, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(said)
+    assert found, said
+    places = [h for c, p in _REMOVE.findall(found.group(7)) for h in _HANDLER.findall(p)]
+    assert [Path(c) for c, _p in _REMOVE.findall(found.group(7))] == [settings], said
+    assert places == [("SessionStart", "1", "1")], said
+
+
+@pytest.mark.parametrize("shape", ["prompt-hook", "legacy-marker"])
+def test_a_scriptless_bundle_in_a_package_root_is_refused_with_nothing_written(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    """#7372: a bundle without scripts whose hook is a prompt hook (no command), or whose
+    merged entry carries the legacy inline _apm_source marker with no apm-hooks.json
+    record, is still refused in a package root: uninstall writes nothing there."""
+    hook = (
+        {"type": "prompt", "prompt": "Check the work."}
+        if shape == "prompt-hook"
+        else {"type": "command", "command": "echo hi"}
+    )
+    event = "Stop" if shape == "prompt-hook" else "SessionStart"
+    world, home, _root, real = _claude_root(
+        tmp_path, apm_binary_path, (_NAME, {event: [{"hooks": [hook]}]})
+    )
+    if shape == "legacy-marker":
+        settings = real / "settings.json"
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        for entry in data["hooks"][event]:
+            entry["_apm_source"] = f"local-bundle::{_NAME}"
+        settings.write_text(json.dumps(data), encoding="utf-8")
+        (real / "apm-hooks.json").unlink()
+    recorded = json.loads((real / "settings.json").read_text(encoding="utf-8"))
+    assert hook in recorded["hooks"][event][0]["hooks"], recorded
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=None)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1 and _ROOT_PLACED.search(said), said
+    assert _snapshot(home, real) == before, "uninstall wrote inside the package"
