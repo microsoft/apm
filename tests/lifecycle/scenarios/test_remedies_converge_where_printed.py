@@ -418,3 +418,65 @@ def test_audit_ci_names_the_install_that_reconciles_an_mcp_server_under_ci(
         assert ran.returncode == 0, (line, _output(ran))
     clean = driver.run(world, ["audit", "--ci"], scope="project")
     assert clean.returncode == 0, _output(clean)
+
+
+def _installed_user_skill(world: World) -> Path:
+    """Install p-skill into the user installation; return its deployed SKILL.md."""
+    use_policy(world, "allow")
+    _declare(world, "user", "p-skill:git")
+    installed = driver.run(world, ["install"], scope="user")
+    assert installed.returncode == 0, _output(installed)
+    deployed = [
+        path
+        for path in world.home.rglob("SKILL.md")
+        if "p-skill" in path.parts
+        and not {"apm_modules", ".apm"} & set(path.relative_to(world.home).parts)
+    ]
+    assert deployed, _output(installed)
+    return deployed[0]
+
+
+def _drop_deployed_records(world: World, name: str) -> None:
+    """Remove every lockfile record of a deployed path naming *name*."""
+    lock_path = world.apm_home / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    for dependency in lock.get("dependencies") or []:
+        files = dependency.get("deployed_files") or []
+        dependency["deployed_files"] = [path for path in files if name not in path]
+        hashes = dependency.get("deployed_file_hashes") or {}
+        dependency["deployed_file_hashes"] = {
+            path: digest for path, digest in hashes.items() if name not in path
+        }
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("drift", ["deployed-file-missing", "deployed-file-unrecorded"])
+def test_audit_of_the_user_installation_prints_drift_remedies_with_g(
+    lifecycle_world: World, drift: str
+) -> None:
+    """#7555 drift lines, audited from APM_HOME: the re-sync remedy (a deployed file
+    removed) and the record remedy (a deployed file the lockfile does not record) name
+    `apm install -g`; each printed install run verbatim from APM_HOME converges and the
+    next audit --ci is clean (#7471 binds the audit's remedy scope). Red on main: they
+    print `apm install`, a project install in APM_HOME."""
+    world = lifecycle_world
+    skill = _installed_user_skill(world)
+    if drift == "deployed-file-missing":
+        skill.unlink()
+        promise = "to re-sync deployed files with the lockfile"
+    else:
+        _drop_deployed_records(world, "p-skill")
+        promise = "to record the deployed files in apm.lock.yaml"
+
+    audited = driver.run(world, ["audit", "--ci"], scope="apm-home")
+
+    output = _output(audited)
+    assert audited.returncode == 1, output
+    assert f"'apm install -g' {promise}" in output, output
+    advised = [line for line in _audit_remedies(audited) if line.startswith("apm install")]
+    assert advised and all("-g" in shlex.split(line) for line in advised), advised
+    for line in advised:
+        ran = _run_verbatim(world, line, "apm-home")
+        assert ran.returncode == 0, (line, _output(ran))
+    clean = driver.run(world, ["audit", "--ci"], scope="apm-home")
+    assert clean.returncode == 0, _output(clean)

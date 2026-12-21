@@ -12,7 +12,8 @@
   "regression_tests": [
     "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_ci_names_the_install_that_locks_a_new_dependency_under_ci",
     "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_ci_names_the_install_that_regenerates_a_skill_subset_under_ci",
-    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_ci_names_the_install_that_reconciles_an_mcp_server_under_ci"
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_ci_names_the_install_that_reconciles_an_mcp_server_under_ci",
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_of_the_user_installation_prints_drift_remedies_with_g"
   ],
   "why_missed": "#7401 routed the catalog remedies through the converging owner, but these three checks built their install command as a literal string outside the catalog, audit never bound the remedy scope, and no cell ran an audit --ci remedy verbatim with CI set.",
   "negative_control": "Red-first commit 969a1bc6 holds the cells on main 3b47f627, where audit --ci prints 'apm install' and the run-verbatim step is refused by the CI-frozen install. Mutation: restore the literal 'apm install' in _check_ref_consistency; the ref-consistency cells go red again."
