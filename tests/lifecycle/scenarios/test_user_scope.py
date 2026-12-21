@@ -1027,14 +1027,6 @@ def test_audit_agrees_with_an_install_through_a_linked_project_apm_modules(
     )
 
 
-_REFUSAL_UNDER_A_LINKED_APM_HOME_WRITES = KnownFailure(
-    "#7473",
-    "a refused install -g --frozen under a linked ~/.apm writes receipts and snapshots",
-    r"Law C: refused install \(exit 1\) wrote",
-    kind="bug",
-)
-
-
 def _dotfiles_state_by_the_earlier_rule(world) -> tuple[str, Path]:
     """A dotfiles layout (~/.apm a symbolic link) installed by the link rule before #7410."""
     use_policy(world, "allow")
@@ -1085,7 +1077,6 @@ def test_an_earlier_dotfiles_lock_is_kept_until_its_one_step(lifecycle_world) ->
     _assert_links_reach(world, [world.home])
 
 
-@_REFUSAL_UNDER_A_LINKED_APM_HOME_WRITES.mark()
 def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecycle_world) -> None:
     """I7 (#7473): a refused --frozen under a linked ~/.apm changes no byte under HOME or
     the linked APM_HOME (refused here: an earlier dotfiles lock, the proof that keeps
