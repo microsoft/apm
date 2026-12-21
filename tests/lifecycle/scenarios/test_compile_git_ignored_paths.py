@@ -153,10 +153,11 @@ def test_a_tracked_file_inside_an_ignored_folder_still_places(lifecycle_world):
     _git(lifecycle_world, "add", "-f", "public/index.html")
     scenario.run("compile")
 
-    placed = _context_files(lifecycle_world.project)
+    public = lifecycle_world.project / "public"
 
-    assert _HTML_RULE in placed["public/AGENTS.md"].decode("ascii"), placed
-    assert not [p for p in placed if p.startswith(("public/a/", "public/b/"))], placed
+    assert _HTML_RULE in (public / "AGENTS.md").read_text(encoding="ascii")
+    assert not (public / "a" / "AGENTS.md").exists()
+    assert not (public / "b" / "AGENTS.md").exists()
     scenario.run("audit --ci", read_only=True, exit=0)
     scenario.finish()
 
@@ -186,6 +187,7 @@ def test_an_ignore_file_with_no_matches_changes_nothing(lifecycle_world, target)
     (project / ".gitignore").unlink()
     again = scenario.run("compile")
 
+    assert again.result.returncode == 0, again.output
     assert again.changed == frozenset(), again.changed
     assert _context_files(project) == compiled
     scenario.finish()
