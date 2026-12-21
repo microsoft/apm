@@ -59,15 +59,24 @@ def _package(root: Path) -> Path:
     (source / ".apm" / "context").mkdir()
     (source / ".apm" / "context" / "notes.context.md").write_text("# Notes\n", encoding="ascii")
     (source / "apm.yml").write_text(f"name: {_LINKED}\nversion: 1.0.0\n", encoding="ascii")
+    (source / ".apm" / "agents").mkdir()
+    (source / ".apm" / "agents" / "p-agent.agent.md").write_text(
+        "---\ndescription: An agent.\n---\n\n"
+        "Keep [the notes](../context/notes.context.md) in mind.\n",
+        encoding="ascii",
+    )
     return source
 
 
-def _linked_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
-    """A user manifest under a real HOME, reached through ``home-link``: (alias, real)."""
+def _linked_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str = "copilot"
+) -> tuple[Path, Path]:
+    """A user manifest for *target* under a real HOME, reached through ``home-link``:
+    (alias, real)."""
     root = tmp_path.resolve()
     real = root / "home"
     (real / ".apm").mkdir(parents=True)
-    (real / ".copilot").mkdir()
+    (real / f".{target}").mkdir()
     alias = root / "home-link"
     alias.symlink_to(real, target_is_directory=True)
     package = _package(root)
@@ -75,7 +84,7 @@ def _linked_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
         {
             "name": "user",
             "version": "1.0.0",
-            "targets": ["copilot"],
+            "targets": [target],
             "dependencies": {"apm": [str(package)]},
         },
         real / ".apm" / "apm.yml",
@@ -167,9 +176,8 @@ def test_a_lock_the_earlier_link_rule_wrote_is_kept_by_frozen_until_its_step(
     assert audited.exit_code == 0, audited.output
     assert _state(real) == written, frozen.output
     kept = [line for line in frozen.output.splitlines() if "kept unchanged" in line]
-    assert len(kept) <= 1, frozen.output
-    if kept:
-        assert "apm install -g --no-frozen" in kept[0], kept[0]
+    assert len(kept) == 1, frozen.output
+    assert "apm install -g --no-frozen" in kept[0], kept[0]
     step = _apm("install", "-g", "--no-frozen", cwd=alias)
     assert step.exit_code == 0, step.output
     assert _links_reach(real / _SKILL) == [], (real / _SKILL).read_text(encoding="utf-8")
@@ -205,3 +213,25 @@ def test_a_project_keeps_its_project_link_text(
 
     assert audited.exit_code == 0, audited.output
     assert skill.read_bytes() == before
+
+
+def test_a_codex_agent_the_earlier_link_rule_wrote_is_kept_by_frozen_and_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Codex agent (``.toml`` embedding the agent's Markdown) the link rule before
+    #7410 wrote through a linked HOME: --frozen keeps it (one kept line, no byte
+    written) and audit --ci passes, as for Markdown files (R12)."""
+    alias, real = _linked_home(tmp_path, monkeypatch, target="codex")
+    _child(alias, "install", "-g", preload=_EARLIER_LINK_ROOT)
+    agent = real / ".codex" / "agents" / "p-agent.toml"
+    assert "](" in agent.read_text(encoding="utf-8")
+    before = (agent.read_bytes(), (real / ".apm" / "apm.lock.yaml").read_bytes())
+
+    frozen = _apm("install", "-g", "--frozen")
+    audited = _apm("audit", "--ci", "--no-policy", cwd=alias / ".apm")
+
+    assert frozen.exit_code == 0, frozen.output
+    assert audited.exit_code == 0, audited.output
+    assert (agent.read_bytes(), (real / ".apm" / "apm.lock.yaml").read_bytes()) == before
+    kept = [line for line in frozen.output.splitlines() if "kept unchanged" in line]
+    assert len(kept) == 1 and "p-agent.toml" in kept[0], frozen.output

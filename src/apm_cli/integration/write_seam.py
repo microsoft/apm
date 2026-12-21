@@ -361,9 +361,9 @@ def _is_real_dir(path: Path) -> bool:
 def write_text_lf(path: Path, data: str) -> None:
     """:func:`apm_cli.utils.atomic_io.write_text_lf` through the seam.
 
-    A frozen user-scope install keeps a Markdown file an earlier link spelling wrote
-    (``retired_renders.keeps_link_spelling``, #7410): agents and commands as well as
-    skills, through the one owner.
+    A frozen user-scope install keeps a file an earlier link spelling wrote
+    (``retired_renders.keeps_link_spelling``, #7410): agents (Codex ``.toml`` ones too)
+    and commands as well as skills, through the one owner.
     """
     if _previewing:
         return
@@ -376,9 +376,10 @@ def write_text_lf(path: Path, data: str) -> None:
 
 
 def _kept_as_earlier_spelling(path: Path, data: str, data_hash: str) -> bool:
-    if path.suffix != ".md":
+    from apm_cli.install.retired_renders import LINK_SPELLING_SUFFIXES, keeps_link_spelling
+
+    if path.suffix not in LINK_SPELLING_SUFFIXES:
         return False
-    from apm_cli.install.retired_renders import keeps_link_spelling
 
     return keeps_link_spelling(path, data, data_hash)
 

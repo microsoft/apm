@@ -1017,3 +1017,18 @@ def test_a_users_file_keeps_its_spelling_as_the_first_claim_arrives_and_the_last
     assert law_a.judge(unclaimed, claimed, ()) == []
     skill.unlink()
     assert law_a.judge(claimed, state({}), ()) == []
+
+
+def test_a_target_root_linked_inside_a_linked_apm_home_keeps_its_own_spelling(tmp_path) -> None:
+    """``~/.apm -> ~/dots`` and ``~/.copilot -> ~/dots/copilot``: a file under the
+    nested link is spelled by ``.copilot``, never swallowed as APM's own state, in
+    whatever order HOME lists the two links (R6)."""
+    dots = tmp_path / "dots"
+    (dots / "copilot" / "agents").mkdir(parents=True)
+    (tmp_path / ".apm").symlink_to(dots, target_is_directory=True)
+    (tmp_path / ".copilot").symlink_to(dots / "copilot", target_is_directory=True)
+    files = {"dots/copilot/agents/a.agent.md": b"agent", "dots/apm.lock.yaml": b"lock"}
+
+    spelled = law_a._through_home_links(tmp_path, files, frozenset({".apm"}))
+
+    assert spelled == {".copilot/agents/a.agent.md": b"agent"}
