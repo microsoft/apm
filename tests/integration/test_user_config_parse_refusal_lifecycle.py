@@ -523,7 +523,7 @@ def test_cursor_hook_config_directory_is_refused_by_name(
         "Refusing to merge hooks into a config that is not a regular file: .cursor/hooks.json."
         in text
     ), text
-    assert "Replace it with a regular file or remove it" in text, text
+    assert "Move it aside, then run 'apm install'" in text, text
     assert "Cursor-native" not in text and "Traceback" not in text, text
     assert config.is_dir() and tree_digest(world.project) == before
 
