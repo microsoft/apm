@@ -407,7 +407,7 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     )
     rows = {rel: bundle_scope.root / rel for rel in rels}
     if root := _configured_root_into_package(bundle_scope.targets, slug, rows.values()):
-        _refuse_root_link(root, slug, rows, hashes, lock, logger, home=bundle_scope.root)
+        _refuse_root_link(root, slug, rows, hashes, logger, home=bundle_scope.root)
     placed, link, package = [], None, None
     for rel, spelled in rows.items():
         reached = _package_link_reached(spelled)
@@ -443,26 +443,21 @@ def _placed_copy(spelled: Path, recorded: str | None) -> str | None:
     return None
 
 
-def _refuse_root_link(
-    root: tuple, slug: str, rows: dict, hashes: dict, lock: Any, logger: Any, *, home: Path
-):
+def _refuse_root_link(root: tuple, slug: str, rows: dict, hashes: dict, logger: Any, *, home: Path):
     """Refuse a configured root that is a link into a package (#7355), naming every APM
-    write there: files to delete and entries to take out of the package's own files. No
-    command converges there yet (#7366), so only these true steps are named."""
-    link, package, variable = root
+    write there for *slug* alone: its files to delete and its entries to take out of
+    shared files. No command converges there yet (#7366), so only these true steps are
+    named; another installed bundle's files are never on the list."""
+    link, package, variables = root
     top = Path(os.path.realpath(link))
-    placed = [
-        real
-        for rel, spelled in rows.items()
-        if (real := _placed_copy(spelled, hashes.get(rel))) is not None
-        and top in Path(real).parents
-    ]
-    placed, merged, changed = _root_link_items(top, placed, lock, slug, home)
+    placed, merged, changed, recorded = _root_link_items(top, rows, hashes, slug, home)
     steps = f": {', '.join(placed)}. Delete those files" if placed else ""
     if folders := _left_empty(placed, top, None):
         steps += f", then the folders they leave empty: {', '.join(folders)}"
     if changed:
         steps += f". Keep {', '.join(changed)}: changed since APM installed it"
+    if recorded:
+        steps += f". Remove the entries recorded for local bundle '{slug}' from {recorded}"
     for config, handlers in merged:
         steps += (
             f". Remove APM's hook handlers from {config}, then any entry or event they leave "
@@ -470,8 +465,8 @@ def _refuse_root_link(
         )
     logger.error(
         f"Local bundle '{slug}' placed files inside the package at {package} through "
-        f"the link {link}{steps}. Point {variable} at a regular folder outside the package. "
-        "No APM writes were made."
+        f"the link {link}{steps}. Point {' and '.join(variables)} at a regular folder outside "
+        "the package. No APM writes were made."
     )
     sys.exit(1)
 
@@ -486,7 +481,7 @@ def _package_link_reached(path: Path) -> tuple[Path, Path] | None:
 
 
 def _configured_root_into_package(targets: Any, slug: str, rows: Any) -> tuple | None:
-    """``(root, package file, variable)`` for a configured relocated root (``CLAUDE_CONFIG_DIR``,
+    """``(root, package file, variables)`` for a configured relocated root (``CLAUDE_CONFIG_DIR``,
     ``CODEX_HOME``, ``COPILOT_HOME``) that is a link the ``-g`` policy refuses because it
     reaches a package, when *slug* wrote there (a recorded row or its ``apm-hooks.json``
     entries). Judged on the root itself, so a bundle without script rows and a root that
@@ -513,38 +508,63 @@ def _configured_root_into_package(targets: Any, slug: str, rows: Any) -> tuple |
         top = Path(os.path.realpath(configured))
         written = any(top in Path(os.path.realpath(row)).parents for row in rows)
         if written or _sidecar_commands(top / "apm-hooks.json", slug)[0]:
-            return configured, found, USER_ROOT_VARIABLES[target.name].env_var
+            variables = [
+                USER_ROOT_VARIABLES[other.name].env_var
+                for other in targets
+                if other.name in USER_ROOT_VARIABLES
+                and _same_configured_root(other.name, configured)
+            ]
+            return configured, found, list(dict.fromkeys(variables))
     return None
 
 
-def _root_link_items(
-    root: Path, placed: list[str], lock: Any, slug: str, home: Path
-) -> tuple[list[str], list[tuple[str, list[str]]], list[str]]:
-    """What APM wrote in a relocated root that is a package (#7355): ``(files to delete,
-    [(package file, APM's hook handlers in it)], files changed since install)``.
+def _same_configured_root(target: str, link: Path) -> bool:
+    """Whether *target*'s configured root is *link* (one root several harnesses share)."""
+    from ...integration.user_root_paths import configured_user_root
+    from ...utils.path_security import PathTraversalError
 
-    Created files are the bundle's hook files, every local-bundle row the lock records
-    there (a relative row resolved from *home*, the deployment root) with its recorded
-    bytes (a changed one is named and kept), APM's ``apm-hooks.json`` when it holds only
-    *slug*'s entries, and a harness config the provenance owner would delete once
-    emptied: APM created it and every handler in it is APM's. In any other config only
-    APM's handlers are named, by place and redacted command, as its ``apm-hooks.json``
-    entries identify them (event and entry, never the command text alone).
+    try:
+        return configured_user_root(target) == link
+    except PathTraversalError:
+        return False
+
+
+def _root_link_items(
+    root: Path, rows: dict, hashes: dict, slug: str, home: Path
+) -> tuple[list[str], list[tuple[str, list[str]]], list[str], str | None]:
+    """What *slug* wrote in a relocated root that is a package (#7355): ``(files to delete,
+    [(package file, its hook handlers in it)], files changed since install, the shared
+    apm-hooks.json holding its entries)``.
+
+    Its files are *rows*, the hook files and scripts uninstall attributes to *slug*
+    (bundle_hook_paths), never another installed bundle's: each with its recorded bytes,
+    looked up by the row as the lock spells it (a changed one is named and kept). Its
+    ``apm-hooks.json`` is deleted when it holds only *slug*'s entries, else its entries
+    are named. A harness config is deleted only when the provenance owner would delete it
+    once emptied: APM created it and every handler in it is *slug*'s. In any other config
+    only *slug*'s handlers are named, by place and redacted command, as its
+    ``apm-hooks.json`` entries identify them (event and entry, never command text alone).
     """
+    from ...install.local_bundle_hook_trust import _relative_value
     from ...integration.config_file_provenance import may_delete_emptied_config
 
-    created, changed = list(placed), []
-    hashes = (getattr(lock, "local_deployed_file_hashes", None) or {}) if lock else {}
-    for value in (getattr(lock, "local_deployed_files", None) or ()) if lock else ():
-        path = Path(value) if Path(value).is_absolute() else home / value
+    spelled = {_relative_value(value, home): value for value in hashes}
+    created: list[str] = []
+    changed: list[str] = []
+    for rel, path in rows.items():
         real = Path(os.path.realpath(path.parent)) / path.name
-        if root in real.parents and str(real) not in created + changed:
-            if real.is_file() and not real.is_symlink():
-                ours = _placed_copy(path, hashes.get(value)) is not None
-                (created if ours else changed).append(str(real))
-    sidecar = root / "apm-hooks.json"
-    if _sidecar_commands(sidecar, slug)[1]:
+        if root not in real.parents or not real.is_file() or real.is_symlink():
+            continue
+        recorded = hashes.get(rel, hashes.get(spelled.get(rel, rel)))
+        ours = _placed_copy(path, recorded) is not None
+        (created if ours else changed).append(str(real))
+    created, changed = list(dict.fromkeys(created)), list(dict.fromkeys(changed))
+    sidecar, shared = root / "apm-hooks.json", None
+    commands, only_ours = _sidecar_commands(sidecar, slug)
+    if only_ours:
         created.append(str(sidecar))
+    elif commands:
+        shared = str(sidecar)
     merged: list[tuple[str, list[str]]] = []
     for name in ("settings.json", "hooks.json"):
         config = root / name
@@ -555,7 +575,7 @@ def _root_link_items(
             created.append(str(config))
         elif handlers:
             merged.append((str(config), handlers))
-    return created, merged, changed
+    return created, merged, changed, shared
 
 
 def _sidecar_commands(sidecar: Path, slug: str) -> tuple[set[str], bool]:
