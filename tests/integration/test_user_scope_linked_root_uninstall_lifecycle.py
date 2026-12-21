@@ -967,6 +967,9 @@ def test_a_script_two_installed_bundles_both_run_is_kept_and_named(
     assert result.returncode == 0, said
     warned = [line for line in said.splitlines() if f"Kept hook script {shared}" in line]
     assert len(warned) == 1 and warned[0].startswith("[!]"), said
+    # The whole output: the shared script is the one kept line; the other bundle's other
+    # files there (its manifest, its skill) are never named (#7387).
+    assert [line for line in said.splitlines() if "Kept hook script" in line] == warned, said
     # Run by both: the next step is the other bundle's uninstall, never a manual delete.
     assert "It goes when the last bundle that runs it is uninstalled." in warned[0], said
     assert "Delete it by hand" not in warned[0], said
@@ -982,13 +985,20 @@ def test_a_script_two_installed_bundles_both_run_is_kept_and_named(
     assert shared not in _recorded(home)
 
 
+def _lock_matches_disk(home: Path) -> list[str]:
+    """Lock rows naming no file on disk (I1): empty when the lockfile claims only real files."""
+    return sorted(str(path) for path in _recorded(home) if not path.exists())
+
+
 def test_a_script_no_installed_bundle_runs_is_kept_and_named(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#7373 v2: Claude bundle 'scripts' ships bin/run.sh (its hook) and bin/start.sh (no
-    hook runs it); both read under Copilot bundle 'bin''s folder too. hooks/scripts/bin/
-    start.sh is run by neither bundle's entries, so no folder name decides: uninstalling
-    'scripts' keeps it byte for byte and names it in one warning, and removes run.sh."""
+    """#7373 v2, #7387: Claude bundle 'scripts' ships bin/run.sh (its hook) and bin/start.sh
+    (no hook runs it); both read under Copilot bundle 'bin''s folder too. Uninstalling
+    'scripts' keeps start.sh byte for byte, names it in the one kept line of the whole
+    output with the manual step, and releases it: the lockfile no longer claims it (I1).
+    Run as printed, the next install is a byte no-op, --frozen is clean, the lockfile names
+    only files on disk at every step, and 'bin' stays byte for byte."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
@@ -1007,27 +1017,34 @@ def test_a_script_no_installed_bundle_runs_is_kept_and_named(
     assert spare.is_file() and ran.is_file(), sorted(root.rglob("*"))
     assert spare in _recorded(home)
     spare_bytes = spare.read_bytes()
+    others = {
+        name: data
+        for name, data in tree_digest(root).items()
+        if name.startswith(("hooks/bin-hooks.json", "hooks/scripts/bin/scripts/"))
+    }
+    assert others, sorted(tree_digest(root))
 
     result = world.apm("uninstall", "-g", "scripts", expect=None)
 
     said = result.stdout + result.stderr
     assert result.returncode == 0, said
-    warned = [line for line in said.splitlines() if f"Kept hook script {spare}" in line]
-    assert len(warned) == 1 and warned[0].startswith("[!]"), said
+    kept = [line for line in said.splitlines() if "Kept hook script" in line]
+    assert len(kept) == 1 and f"Kept hook script {spare}" in kept[0], said
+    assert kept[0].startswith("[!]"), said
+    assert "Delete it by hand once no installed bundle's hooks run it." in kept[0], said
     assert spare.read_bytes() == spare_bytes, "a script no bundle provably owns was changed"
-    assert spare in _recorded(home), "its lockfile row was dropped while the file stays"
+    assert spare not in _recorded(home), "the lockfile still claims a file the user may delete"
     assert not ran.exists() and ran not in _recorded(home)
-    # Run by neither: the printed step is a manual delete. Run it, then the next commands
-    # converge: no kept-script line, and the deleted script never comes back.
-    assert "Delete it by hand once no installed bundle's hooks run it." in warned[0], said
-    assert "It goes when the last bundle" not in warned[0], said
+    assert _lock_matches_disk(home) == []
+    # The printed step: delete it by hand. Then the next commands converge.
     spare.unlink()
-    for argv in (("install", "-g"), ("uninstall", "-g", "bin")):
-        after = world.apm(*argv, expect=None)
-        text = after.stdout + after.stderr
-        assert after.returncode == 0 and "Kept hook script" not in text, text
-        assert not spare.exists(), "the deleted spare script came back"
+    assert _lock_matches_disk(home) == []
     settled = tree_digest(root), (home / ".apm/apm.lock.yaml").read_bytes()
     again = world.apm("install", "-g", expect=None)
-    assert again.returncode == 0, again.stdout + again.stderr
+    text = again.stdout + again.stderr
+    assert again.returncode == 0 and "Kept hook script" not in text, text
     assert (tree_digest(root), (home / ".apm/apm.lock.yaml").read_bytes()) == settled
+    frozen = world.apm("install", "-g", "--frozen", expect=None)
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    assert not spare.exists() and _lock_matches_disk(home) == []
+    assert {name: tree_digest(root).get(name) for name in others} == others, "'bin' changed"

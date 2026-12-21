@@ -486,8 +486,16 @@ def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any
     return failed
 
 
-def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logger: Any) -> None:
-    """Name each script a selected bundle leaves because no one bundle owns it (#7373)."""
+def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logger: Any) -> list:
+    """Name each hook script a selected bundle leaves because no one bundle owns it (#7373),
+    and return the lock rows of those no installed bundle runs: the uninstall releases them
+    (the file becomes the user's, as the printed step says), so the lockfile never claims a
+    file the user is told to delete (#7387, I1).
+
+    Only a script is named: one the hooks of two or more bundles run, or an executable
+    file. Another bundle's other files under the shared folder (a manifest, a skill) are
+    never named, never released: that bundle still owns them.
+    """
     from ...core.remediation import kept_note
     from ...install.local_bundle_hook_configs import shared_script_rows
     from ...install.local_bundle_hook_entries import bundle_script_runner
@@ -496,11 +504,17 @@ def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logge
     root, targets = bundle_scope.root, bundle_scope.targets
     lock_paths = local_bundle_paths(bundle_scope.lock_dir)
     runs, bases = bundle_script_runner(root, targets, lock_paths), script_bases(targets)
+    released: list = []
     for slug in slugs:
         for value, running in shared_script_rows(root, lock_paths, bases, set(known), runs, slug):
+            path = root / _relative_value(value, root)
+            if not running and not _executable(path):
+                continue  # not a script: another installed bundle's file stays its own
+            if not running:
+                released.append(value)
             logger.warning(
                 kept_note(
-                    f"hook script {root / _relative_value(value, root)}",
+                    f"hook script {path}",
                     f"another installed local bundle's hooks may run it, so removing '{slug}' "
                     "leaves it",
                     # Run by two or more: the last uninstall takes it. Run by none: by hand.
@@ -509,6 +523,18 @@ def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logge
                     else "Delete it by hand once no installed bundle's hooks run it.",
                 )
             )
+    return list(dict.fromkeys(released))
+
+
+def _executable(path: Path) -> bool:
+    """Whether *path* is a regular file with an execute bit (a script), never following a link."""
+    import stat
+
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and bool(info.st_mode & 0o111)
 
 
 def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
@@ -884,7 +910,9 @@ def uninstall_local_bundles(
         _report_kept_hooks(logger, slug, ", ".join(paths))
     if in_use:
         sys.exit(1)
-    _report_shared_scripts(bundle_scope, [s for s in slugs if s in deployed], deployed, logger)
+    released = _report_shared_scripts(
+        bundle_scope, [s for s in slugs if s in deployed], deployed, logger
+    )
     if dry_run:
         for slug in slugs:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
@@ -907,6 +935,11 @@ def uninstall_local_bundles(
         )
         if retired.failed_paths:
             unconfirmed[slug] = retired.failed_paths
+    if released and not unconfirmed:
+        # The kept scripts no bundle runs become the user's (#7387): no lock row claims them.
+        from ...install.local_bundle_hook_trust import _drop_lock_rows
+
+        _drop_lock_rows(lock_dir, released)
     left = _owned(bundle_scope)
     for slug, paths in unconfirmed.items():
         left[slug] = tuple(sorted({*left.get(slug, ()), *paths}))
