@@ -265,6 +265,34 @@ def _validate_local_package(dep_ref, logger) -> bool:
     return True
 
 
+def _ls_remote_probe(probe_url: str, probe_env: dict[str, str], *, ssh_plan: bool = False):
+    """List *probe_url*'s branches, else its tags.
+
+    A repository may advertise only tags (``acme/tools#release``); ``--exit-code``
+    returns 2 when no branch matched, and only then are tags listed. Under an
+    SSH plan (*ssh_plan*: an SSH preference or an explicit ``ssh://``) a timeout
+    or OS error is a failed probe, so the REST API never decides (#7486); any
+    other plan re-raises it, as before.
+    """
+    import subprocess
+
+    from ..utils.git_env import git_remote_refs
+
+    try:
+        result = git_remote_refs(
+            probe_url, timeout=30, env=probe_env, options=("--heads", "--exit-code")
+        )
+        if result.returncode == 2:
+            result = git_remote_refs(
+                probe_url, timeout=30, env=probe_env, options=("--tags", "--exit-code")
+            )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        if not ssh_plan:
+            raise
+        return subprocess.CompletedProcess(["git", "ls-remote"], 128, "", f"git ls-remote: {exc}")
+    return result
+
+
 def _validate_ado_git_package(
     dep_ref,
     auth_resolver,
@@ -422,14 +450,7 @@ def _validate_ado_git_package(
         final_url = None
         final_env = None
         for attempt, probe_url, probe_env in probe_attempts:
-            from ..utils.git_env import git_remote_refs
-
-            run_result = git_remote_refs(
-                probe_url,
-                timeout=30,
-                env=probe_env,
-                options=("--heads", "--exit-code"),
-            )
+            run_result = _ls_remote_probe(probe_url, probe_env, ssh_plan=candidate_uses_ssh)
             final_attempt = attempt
             final_url = probe_url
             final_env = probe_env

@@ -28,6 +28,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -79,16 +80,20 @@ _REMOTE_HTTPS = re.compile(r"(exec|run_command): git-remote-https ")
 def _ssh_shim(helper: Path, *, log: Path, origin: Path, git: str) -> None:
     """Write an ``ssh`` stand-in that logs the target and serves *origin*.
 
-    It refuses the key when ``APM_TEST_SSH_REFUSE`` is set in its environment.
+    It refuses the key when ``APM_TEST_SSH_REFUSE`` is set in its environment and
+    hangs past APM's 30 s probe timeout when ``APM_TEST_SSH_HANG`` is set.
     """
     helper.write_text(
-        "import json, os, shlex, subprocess, sys\n"
+        "import json, os, shlex, subprocess, sys, time\n"
         "args = sys.argv[1:]\n"
         "if '-G' in args:\n"
         "    sys.exit(0)\n"
         "remote_cmd, target = args[-1], args[-2]\n"
         f"with open({str(log)!r}, 'a', encoding='utf-8') as stream:\n"
         "    stream.write(json.dumps({'target': target, 'cmd': remote_cmd}) + '\\n')\n"
+        "if os.environ.get('APM_TEST_SSH_HANG'):\n"
+        "    time.sleep(40)\n"
+        "    sys.exit(255)\n"
         "if os.environ.get('APM_TEST_SSH_REFUSE'):\n"
         "    sys.stderr.write(f'{target}: Permission denied (publickey).\\n')\n"
         "    sys.exit(128)\n"
@@ -129,7 +134,14 @@ def _network_url(args: str) -> str | None:
 class _World:
     """A local ``acme/tools`` repository behind an SSH shim and a recording HTTPS proxy."""
 
-    def __init__(self, tmp_path: Path, apm_binary_path: Path, *, private: bool = False) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        apm_binary_path: Path,
+        *,
+        private: bool = False,
+        tags_only: bool = False,
+    ) -> None:
         self._stack = ExitStack()
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
         env = self.isolated.subprocess_env()
@@ -149,6 +161,11 @@ class _World:
         self.commit = repos.commit(repository, message="Seed SSH preference fixture")
         git = shutil.which("git")
         assert git is not None
+        if tags_only:
+            # The origin advertises one tag and no branch.
+            bare = ("git", "--git-dir", str(repository.origin))
+            subprocess.run((*bare, "tag", "release", self.commit.sha), check=True, env=env)
+            subprocess.run((*bare, "update-ref", "-d", "refs/heads/main"), check=True, env=env)
         self.ssh_log = self.isolated.root / "ssh.jsonl"
         self.trace = self.isolated.root / "git-trace.log"
         helper = self.isolated.root / "ssh_shim.py"
@@ -244,6 +261,15 @@ def world(tmp_path: Path, apm_binary_path: Path):
 
 
 @pytest.fixture
+def tags_only_world(tmp_path: Path, apm_binary_path: Path):
+    w = _World(tmp_path, apm_binary_path, tags_only=True)
+    try:
+        yield w
+    finally:
+        w.close()
+
+
+@pytest.fixture
 def private_world(tmp_path: Path, apm_binary_path: Path):
     w = _World(tmp_path, apm_binary_path, private=True)
     try:
@@ -273,8 +299,13 @@ def _ok(egress: _Egress) -> None:
             f"ssh://git@{_ADO_SERVER}/org/proj/_git/tools",
         ),
         ("github.com/acme/tools", "git@github.com", None),
+        (
+            "dev.azure.com/acmeorg/proj/_git/tools",
+            "git@ssh.dev.azure.com",
+            "git@ssh.dev.azure.com:v3/acmeorg/proj/tools",
+        ),
     ],
-    ids=["gitlab", "generic", "ado-server", "github-control"],
+    ids=["gitlab", "generic", "ado-server", "github-control", "ado-services-control"],
 )
 def test_ssh_update_preflight_probes_over_ssh(
     world: _World, spec: str, ssh_target: str, preflight_url: str | None
@@ -317,6 +348,83 @@ def test_update_without_ssh_preference_keeps_the_https_preflight(world: _World) 
     assert updated.result.returncode == 1, updated.output
     assert "https://gitlab.com/acme/tools.git" in updated.git_urls("ls-remote"), updated.git_calls
     assert updated.ssh_targets == (), updated.output
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+@pytest.mark.parametrize(
+    ("spec", "preflight_url"),
+    [
+        ("gitlab.com/acme/tools", "git@gitlab.com:acme/tools.git"),
+        ("gitea.example.org/acme/tools", "git@gitea.example.org:acme/tools.git"),
+        (f"{_ADO_SERVER}/org/proj/_git/tools", f"ssh://git@{_ADO_SERVER}/org/proj/_git/tools"),
+    ],
+    ids=["gitlab", "generic", "ado-server"],
+)
+def test_env_ssh_update_preflight_probes_over_ssh(
+    world: _World, spec: str, preflight_url: str
+) -> None:
+    """``APM_GIT_PROTOCOL=ssh apm install --update`` probes over SSH too: 0 HTTPS Git
+    requests to the dependency host (#7454)."""
+    project = world.project("env-" + spec.split("/", 1)[0].split(".")[0], [spec])
+    argv = ("install", "--policy", str(world.policy))
+    installed = world.run(argv, project, APM_GIT_PROTOCOL="ssh")
+    assert installed.result.returncode == 0, installed.output
+
+    updated = world.run((*argv, "--update"), project, APM_GIT_PROTOCOL="ssh")
+
+    _ok(updated)
+    assert preflight_url in updated.git_urls("ls-remote"), updated.git_calls
+    assert updated.remote_https_execs == 0, updated.git_calls
+    assert not updated.connects_to(spec.split("/", 1)[0]), updated.https
+
+
+def test_ssh_update_with_the_key_refused_names_ssh_and_sends_no_https(world: _World) -> None:
+    """``install --ssh --update`` with the key refused fails naming SSH, sends no HTTPS
+    Git request and changes nothing (#7454)."""
+    spec = "gitlab.com/acme/tools"
+    project = world.project("refused-update", [spec])
+    _ok(world.run(("install", "--ssh", "--policy", str(world.policy)), project))
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    refused = world.run(
+        ("install", "--ssh", "--update", "--policy", str(world.policy)),
+        project,
+        APM_TEST_SSH_REFUSE="1",
+    )
+
+    assert refused.result.returncode == 1, refused.output
+    assert "SSH authentication failed for gitlab.com" in refused.result.stderr, refused.output
+    assert refused.remote_https_execs == 0, refused.git_calls
+    assert all(not u.startswith("https://") for u in refused.git_urls("ls-remote"))
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_ssh_update_with_protocol_fallback_tries_ssh_then_https(world: _World) -> None:
+    """Control: ``--ssh --update --allow-protocol-fallback`` with the key refused tries
+    SSH first, then the documented HTTPS retry (refused here), and changes nothing."""
+    spec = "gitlab.com/acme/tools"
+    project = world.project("fallback-update", [spec])
+    _ok(world.run(("install", "--ssh", "--policy", str(world.policy)), project))
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = world.run(
+        (
+            "install",
+            "--ssh",
+            "--update",
+            "--allow-protocol-fallback",
+            "--policy",
+            str(world.policy),
+        ),
+        project,
+        APM_TEST_SSH_REFUSE="1",
+    )
+
+    assert result.result.returncode == 1, result.output
+    urls = [url for sub, url in result.git_calls if sub in ("ls-remote", "clone", "fetch")]
+    first_https = next(i for i, url in enumerate(urls) if url.startswith("https://gitlab.com/"))
+    assert urls[0].startswith("git@gitlab.com:"), urls
+    assert all(url.startswith("git@gitlab.com:") for url in urls[:first_https]), urls
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
 
@@ -373,6 +481,11 @@ def test_virtual_dependency_resolves_alike_under_every_ssh_spelling(
         assert other.https == flag.https, (spelling, other.https)
         assert _final_lines(other) == _final_lines(flag), (spelling, other.output)
     assert flag.remote_https_execs == 0, flag.git_calls
+    raw = [path for host, path, _ in flag.https if host == "raw.githubusercontent.com"]
+    if spec.endswith(_PROMPT):
+        # The file is fetched at the commit SSH resolved, never at HEAD.
+        assert raw, flag.https
+        assert set(raw) == {f"/{_SLUG}/{world.commit.sha}/{_PROMPT}"}, flag.https
     if ssh_resolution:
         assert flag.ssh_targets, flag.output
         assert set(flag.ssh_targets) == {"git@github.com"}, flag.output
@@ -497,4 +610,79 @@ def test_private_github_repository_without_ssh_preference_still_fails_the_api_pr
     assert "not accessible or doesn't exist" in result.output, result.output
     assert result.ssh_targets == (), result.output
     assert ("api.github.com", f"/repos/{_SLUG}", 404) in result.https, result.https
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_tags_only_repository_installs_over_ssh(tags_only_world: _World) -> None:
+    """``apm install --ssh acme/tools#release`` for a repository that advertises only the
+    tag ``release`` validates and installs over SSH (the SSH probe lists tags too)."""
+    w = tags_only_world
+    project = w.project("tags-only")
+
+    installed = w.run(("install", "--ssh", "--policy", str(w.policy), f"{_SLUG}#release"), project)
+
+    _ok(installed)
+    assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
+    assert installed.remote_https_execs == 0, installed.git_calls
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["resolved_commit"] for row in locked] == [w.commit.sha], locked
+
+
+def test_ssh_probe_timeout_fails_naming_ssh_without_the_rest_api(private_world: _World) -> None:
+    """With fallback off, an SSH probe that times out fails naming SSH and never hands the
+    verdict to the GitHub REST API (0 api.github.com requests)."""
+    w = private_world
+    project = w.project("timeout")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    timed_out = w.run(
+        ("install", "--ssh", "--policy", str(w.policy), _SLUG), project, APM_TEST_SSH_HANG="1"
+    )
+
+    assert timed_out.result.returncode == 1, timed_out.output
+    assert "git ls-remote over SSH failed" in timed_out.output, timed_out.output
+    assert not [row for row in timed_out.https if row[0] == "api.github.com"], timed_out.https
+    assert timed_out.remote_https_execs == 0, timed_out.git_calls
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def _hanging_https_git(directory: Path) -> Path:
+    """A ``git`` on PATH that hangs on an HTTPS ``ls-remote`` and runs real git otherwise."""
+    real_git = shutil.which("git")
+    assert real_git is not None
+    directory.mkdir()
+    shim = directory / "git"
+    shim.write_text(
+        f"#!{Path(sys.executable).as_posix()}\n"
+        "import os, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "if 'ls-remote' in args and any(a.startswith('https://') for a in args):\n"
+        "    time.sleep(40)\n"
+        "    sys.exit(128)\n"
+        f"os.execv({real_git!r}, [{real_git!r}, *args])\n",
+        encoding="ascii",
+    )
+    shim.chmod(0o755)
+    return directory
+
+
+def test_https_probe_timeout_without_ssh_preference_keeps_its_outcome(world: _World) -> None:
+    """Control, as on main 6f0a7b47: with no SSH preference a generic-host HTTPS probe
+    that times out still takes main's path (the REST parse fallback, which refuses a
+    host-qualified slug): it fails as not accessible, tries no SSH, changes nothing."""
+    spec = "gitea.example.org/acme/tools"
+    project = world.project("https-timeout")
+    shim_dir = _hanging_https_git(world.isolated.root / "git-shim")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    timed_out = world.run(
+        ("install", "--policy", str(world.policy), spec),
+        project,
+        PATH=f"{shim_dir}{os.pathsep}{world.env['PATH']}",
+    )
+
+    assert timed_out.result.returncode == 1, timed_out.output
+    assert f"[x] {spec} -- not accessible or doesn't exist" in timed_out.output, timed_out.output
+    assert timed_out.ssh_targets == (), timed_out.output
+    assert "git ls-remote over SSH failed" not in timed_out.output, timed_out.output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
