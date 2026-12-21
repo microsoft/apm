@@ -543,12 +543,12 @@ def _check_required_executable_untrusted(
     # The concrete command for the keys an approval can pin, through the one
     # liftability predicate approve and install use: a deny in any layer it cannot
     # lift leaves the key out (#7541).
-    from ..security.trust import approve_keys_command, liftable_keys
+    from ..security.trust import approve_keys_command, liftable_keys, remedy_user_scope
 
     liftable = liftable_keys(untrusted, exec_policy)
     if untrusted:
         recommend = set(exec_policy.recommend or ())
-        command = approve_keys_command(liftable)
+        command = approve_keys_command(liftable, user_scope=remedy_user_scope())
         remedy = (
             f"Trust them to deploy: `{command}`."
             if command
@@ -568,7 +568,7 @@ def _check_required_executable_untrusted(
         PolicySubject(
             pkg,
             f"required executable present but untrusted -- trust it with "
-            f"`{approve_keys_command([pkg])}`"
+            f"`{approve_keys_command([pkg], user_scope=remedy_user_scope())}`"
             if pkg in liftable
             else "required executable present but untrusted -- org policy denies it",
             remedy=None,

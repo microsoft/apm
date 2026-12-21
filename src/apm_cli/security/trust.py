@@ -656,6 +656,15 @@ def unliftable_deny(
     return None
 
 
+def remedy_user_scope() -> bool:
+    """Whether a printed approve remedy takes ``-g``: the running command is bound to
+    user scope, or an audit runs in ``$APM_HOME`` (the user installation)."""
+    from apm_cli.core.remediation import bound_user_scope
+    from apm_cli.core.scope import is_user_workspace
+
+    return bound_user_scope() or is_user_workspace(Path.cwd())
+
+
 def liftable_keys(keys: Iterable[str], exec_policy: Any) -> list[str]:
     """The *keys* an ``apm approve`` of them can pin under *exec_policy* (#7541).
 
@@ -664,7 +673,6 @@ def liftable_keys(keys: Iterable[str], exec_policy: Any) -> list[str]:
     """
     from types import SimpleNamespace
 
-    from apm_cli.core.remediation import bound_user_scope
     from apm_cli.core.scope import scope_manifest_path
 
     from .executables import ALL_EXEC_TYPES, exec_trust_context_for_project
@@ -673,7 +681,7 @@ def liftable_keys(keys: Iterable[str], exec_policy: Any) -> list[str]:
     if not keys:
         return []
     ctx = exec_trust_context_for_project(
-        scope_manifest_path(Path.cwd(), user_scope=bound_user_scope()),
+        scope_manifest_path(Path.cwd(), user_scope=remedy_user_scope()),
         policy=SimpleNamespace(executables=exec_policy),
         migrate_user_legacy=False,
     )

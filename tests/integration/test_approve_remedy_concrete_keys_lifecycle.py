@@ -86,7 +86,9 @@ def test_install_names_the_command_that_pins_a_content_blind_grant(
     assert pin and "gitpkg" in pin.group(1), text
     _run_twice(world, consumer, pin.group(1))
     after = world.apm(consumer, "install")
+    # All-pinned control: no grant left to pin, so no approve line at all (== main).
     assert "not pinned to content" not in output(after), output(after)
+    assert "apm approve" not in output(after), output(after)
 
 
 def test_audit_names_the_command_that_trusts_a_required_executable(
@@ -106,9 +108,13 @@ def test_audit_names_the_command_that_trusts_a_required_executable(
     message = json.dumps(checks["required-executable-untrusted"])
     trust = re.search(r"Trust them to deploy: `(apm approve [^`]+)`", message)
     assert trust and "gitpkg" in trust.group(1), message
-    # Install, install --frozen and audit name one command for the same parked package.
+    # The parking install, the refused install, install --frozen and audit name one
+    # command for the same parked package (I3).
+    trust_one = re.search(r"Trust one: (apm approve \S+)", output(installed))
+    assert trust_one and trust_one.group(1) == trust.group(1), output(installed)
+    refused = world.apm(consumer, "install", expect=1)
     frozen = world.apm(consumer, "install", "--frozen", expect=None)
-    for result in (installed, frozen):
+    for result in (refused, frozen):
         assert not re.search(r"<\w+>", result.stdout + result.stderr), output(result)
         named = re.search(r"trust it with `(apm approve [^`]+)`", output(result))
         assert named and named.group(1) == trust.group(1), output(result)
@@ -149,9 +155,10 @@ def test_audit_names_only_the_keys_approving_can_lift(
         flag = ("--user",) if layer == "user" else ()
         world.apm(consumer, "deny", *flag, "git.example.invalid/acme/gitpkg")
 
-    audit = world.apm(consumer, "audit", "--ci", "-f", "json", expect=None)
+    audit = world.apm(consumer, "audit", "--ci", "--no-fail-fast", "-f", "json", expect=None)
 
     checks = {c.get("name"): c for c in json.loads(audit.stdout).get("checks", [])}
+    assert "required-executable-untrusted" in checks, audit.stdout
     message = json.dumps(checks["required-executable-untrusted"])
     assert not re.search(r"<\w+>", message), message
     trust = re.search(r"Trust them to deploy: `(apm approve [^`]+)`", message)
@@ -177,7 +184,10 @@ def _user_world(tmp_path: Path, apm_binary_path: Path, executables: dict, policy
         "executables": executables,
     }
     dump_yaml(manifest, home / "apm.yml")
-    world.env["APM_POLICY_SOURCE"] = str(write(world.isolated.root / "org.yml", policy))
+    source = str(write(world.isolated.root / "org.yml", policy))
+    world.env["APM_POLICY_SOURCE"] = source
+    # User scope reads its policy source from the user config, as `-g` users set it.
+    world.apm(world.isolated.work_root, "config", "set", "policy-source", source)
     return world, home
 
 
@@ -206,9 +216,10 @@ def test_user_scope_audit_names_the_g_command(tmp_path: Path, apm_binary_path: P
     world, home = _user_world(tmp_path, apm_binary_path, {}, policy)
     world.apm(home, "install", "-g", expect=None)
 
-    audit = world.apm(home, "audit", "--ci", "-f", "json", expect=None)
+    audit = world.apm(home, "audit", "--ci", "--no-fail-fast", "-f", "json", expect=None)
 
     checks = {c.get("name"): c for c in json.loads(audit.stdout).get("checks", [])}
+    assert "required-executable-untrusted" in checks, audit.stdout
     message = json.dumps(checks["required-executable-untrusted"])
     assert not re.search(r"<\w+>", message), message
     trust = re.search(r"Trust them to deploy: `(apm approve -g [^`]+)`", message)
