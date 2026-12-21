@@ -685,22 +685,20 @@ def _pre_compile_then_validate(
     """
     if run and source_root is not None:
         _fire_pre_compile(logger, verbose, source_root)
-        _validate_project(logger, False, source_root, allow_empty=clean)
+        _validate_project(logger, source_root, allow_empty=clean)
     _enforce_dependency_policy(logger, [source_root or Path.cwd(), Path.cwd()])
 
 
 def _validate_project(
     logger: CommandLogger,
-    dry_run: bool,
     source_root: Path,
     *,
     allow_empty: bool = False,
 ) -> None:
     """Check APM project exists and has content.
 
-    Calls ``sys.exit(1)`` on fatal errors.  In dry-run mode the function
-    emits diagnostic messages but does *not* exit so callers can test the
-    full compile path even without real content.  ``allow_empty`` lets
+    Calls ``sys.exit(1)`` on fatal errors, under ``--dry-run`` too: a preview
+    exits as the real compile would.  ``allow_empty`` lets
     ``compile --clean`` reach the compiler's APM-owned orphan cleanup;
     callers must keep validation and watch modes on the content-required path.
     """
@@ -754,8 +752,7 @@ def _validate_project(
             )
             logger.progress(" To find local packages you can declare: apm init --discover")
 
-        if not dry_run:  # Don't exit on dry-run to allow testing
-            sys.exit(1)
+        sys.exit(1)
 
 
 def _rendered_dependencies(root: Path, *, user_scope: bool) -> list[tuple[str, Any]]:
@@ -1862,7 +1859,6 @@ def compile(  # noqa: PLR0913 -- Click handler
         if not run_scripts:
             _validate_project(
                 logger,
-                dry_run,
                 source_root,
                 allow_empty=clean and not validate and not watch,
             )

@@ -1,0 +1,16 @@
+{
+  "issue": 7428,
+  "fixed_in": "Unreleased",
+  "summary": "In a project with no lockfile and no APM content, apm compile --dry-run printed [x] No APM content found to compile and exited 0, while apm compile exited 1: the one compile preflight (commands/compile/cli._validate_project) skipped its exit under --dry-run. It now exits 1 in both modes, so the preview reports the outcome of the command it previews; it still writes nothing.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_dry_run_exit_parity_lifecycle.py::test_dry_run_exits_like_compile_when_there_is_no_content"
+  ],
+  "why_missed": "No cell compared a --dry-run exit code with the real command's for the same project: compile dry-run cells only ran in projects with content, where both exit 0, and the preflight's own comment kept the dry-run exit open on purpose (to let tests reach the compile path), so no dry == real exit oracle existed.",
+  "negative_control": "Mutation: restore `if not dry_run:` around the sys.exit(1) in _validate_project -> test_dry_run_exits_like_compile_when_there_is_no_content fails (dry-run exit 0 != 1); test_dry_run_and_compile_agree_when_there_is_content keeps passing."
+}
