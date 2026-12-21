@@ -48,7 +48,7 @@ _POLICY = (
     "dependencies:\n  deny:\n    - contoso/forbidden\n"
 )
 _HTTPS_FILE_API = "HTTPS file API"
-_PRINTED_COMMAND = re.compile(r"'(apm install [^']+)'")
+_PRINTED_COMMAND = re.compile(r"ships: (apm install .+)$", re.MULTILINE)
 # Seeded credentials: their values must never reach command output.
 _SECRETS = {
     "GITHUB_APM_PAT": "ghp_" + "LifecycleVirtualFileSecret".ljust(36, "0"),
@@ -176,10 +176,10 @@ def _connects_to(host: str) -> bool:
     ("spec", "host", "selector", "repository", "ssh_target"),
     [
         (
-            "github.com/acme/tools/prompts/review.prompt.md",
+            "github.com/acme/tools/prompts/review.prompt.md#main",
             "github.com",
             "flag",
-            "github.com/acme/tools",
+            "github.com/acme/tools#main",
             "git@github.com",
         ),
         (
@@ -204,7 +204,7 @@ def _connects_to(host: str) -> bool:
             None,
         ),
     ],
-    ids=["github-ssh-flag", "github-env", "ado-ssh-flag", "ado-env"],
+    ids=["github-ssh-flag-ref", "github-env", "ado-ssh-flag", "ado-env"],
 )
 def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     world: _World,
@@ -232,7 +232,7 @@ def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     assert refused.returncode == 1, output
     assert f"[x] {spec} -- " in refused.stderr, output
     assert _HTTPS_FILE_API in refused.stderr, output
-    assert f"'apm install --ssh {repository}'" in refused.stderr, output
+    assert f"ships: apm install --ssh {shlex.quote(repository)}" in refused.stderr, output
     assert "not accessible or doesn't exist" not in refused.stderr, output
     assert output.isascii(), output
     assert not [name for name, value in _SECRETS.items() if value in output], output
@@ -243,7 +243,7 @@ def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
         # validation over SSH; it is exercised on the composed train.
         return
     printed = _PRINTED_COMMAND.findall(refused.stderr)
-    assert printed == [f"apm install --ssh {repository}"], output
+    assert printed == [f"apm install --ssh {shlex.quote(repository)}"], output
     hinted = world.run(tuple(shlex.split(printed[0]))[1:], project, env, f"vfile-route-{host}")
     output = hinted.stdout + hinted.stderr
     assert hinted.returncode == 0, output
@@ -251,7 +251,7 @@ def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     assert world.ssh_targets() == {ssh_target}, output
     assert not _connects_to(host), _RecordingProxyHandler.recorded
     locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
-    assert [row["repo_url"] for row in locked] == [repository.split("/", 1)[1]], locked
+    assert [row["repo_url"] for row in locked] == [repository.split("/", 1)[1].split("#")[0]]
     assert (project / ".github" / "prompts" / "review.prompt.md").is_file(), output
 
 
@@ -291,3 +291,26 @@ def test_full_package_with_ssh_flag_installs_over_ssh_as_on_main(world: _World) 
     assert _HTTPS_FILE_API not in output, output
     assert not [name for name, value in _SECRETS.items() if value in output], output
     assert (project / ".github" / "prompts" / "review.prompt.md").is_file(), output
+
+
+def test_ado_route_with_a_space_in_the_project_is_shell_safe_and_keeps_the_ref(
+    world: _World,
+) -> None:
+    """The printed route quotes an Azure DevOps project name with a space and keeps the
+    ref; run verbatim, the shell passes it as one argument naming the same repository
+    at the same ref (#7435). Installing it over SSH converges once Azure DevOps Services
+    validation runs over SSH (#7430), on the composed train."""
+    spec = "dev.azure.com/acmeorg/My Project/_git/tools/prompts/review.prompt.md#main"
+    route = "apm install --ssh 'dev.azure.com/acmeorg/My Project/tools#main'"
+    project = world.project("ado-space")
+
+    refused = world.run(("install", "--ssh", spec), project, world.env, "ado-space")
+
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert _PRINTED_COMMAND.findall(refused.stderr) == [route], refused.stderr
+    argv = tuple(shlex.split(route))[1:]
+    assert argv == ("install", "--ssh", "dev.azure.com/acmeorg/My Project/tools#main")
+    hinted = world.run(argv, project, world.env, "ado-space-route")
+    output = hinted.stdout + hinted.stderr
+    assert "dev.azure.com/acmeorg/My Project/tools#main" in output, output
+    assert "Usage:" not in output, output

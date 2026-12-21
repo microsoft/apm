@@ -140,9 +140,9 @@ credentials, downgrade to `http://` or change host are refused. Use
 `--allow-protocol-fallback` for a migration window, no longer. `http://` sources
 need `--allow-insecure`.
 
-A GitHub package named on the command line under an SSH preference (for example `apm install --ssh owner/repo`) also makes an unauthenticated metadata request to the GitHub API.
+A GitHub package named on the command line under an SSH preference (for example `apm install --ssh owner/repo`) also makes a metadata request to the GitHub API.
 
-One exception: a single-file dependency (such as `owner/repo/prompts/review.prompt.md`) is downloaded over HTTPS even when SSH is selected. On GitHub, `--ssh` downloads it without credentials (raw.githubusercontent.com, then the GitHub contents API) at the ref you named and does not resolve the ref over SSH; `APM_GIT_PROTOCOL=ssh` and `prefer-ssh` resolve the ref over SSH first, then download the file over HTTPS at that commit. On Azure DevOps, the file is downloaded through the Azure DevOps HTTPS file API. To fetch a single file over SSH, declare its repository as a package instead: `apm install --ssh <host>/<owner>/<repo>`.
+One exception: a single-file dependency (such as `owner/repo/prompts/review.prompt.md`) is downloaded over HTTPS even when SSH is selected. On GitHub, `--ssh` downloads it over HTTPS from raw.githubusercontent.com and then the GitHub contents API, at the ref you named, and does not resolve the ref over SSH; if the anonymous request fails, APM retries the contents API with your GitHub token. `APM_GIT_PROTOCOL=ssh` and `prefer-ssh` resolve the ref over SSH first, then download the file over HTTPS at that commit. On Azure DevOps, the file is downloaded through the Azure DevOps HTTPS file API. To fetch a single file over SSH, declare its repository as a package instead: `apm install --ssh <host>/<owner>/<repo>`.
 
 ## Transitive dependencies and the lockfile
 
