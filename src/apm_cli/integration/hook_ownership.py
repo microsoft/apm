@@ -1179,16 +1179,10 @@ def write_hook_sidecar(
     try:
         with record:
             write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
-    except CompiledOutputSpecialFileError:
-        # The snapshot refused a FIFO, socket or device here: name the one remedy (#7338).
-        from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR
-
-        root = project_root if project_root is not None else path.parent
-        raise PathTraversalError(
-            special_hook_config_refusal(
-                path, root, user_scope=user_scope, remedy=DEPLOYED_PATH_NOT_REGULAR
-            )
-        ) from None
+    except CompiledOutputSpecialFileError as refusal:
+        # The snapshot refused a FIFO, socket or device here; its refusal names the path,
+        # its kind and the one remedy, so it stops install as is (#7338).
+        raise PathTraversalError(str(refusal)) from None
 
 
 def remove_hook_sidecar(path: Path) -> None:

@@ -3620,7 +3620,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/deploy_state.py::snapshot_kind | apm install",
+      "id": "src/apm_cli/install/deploy_state.py::_refuse | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [

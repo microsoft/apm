@@ -111,11 +111,11 @@ def test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remed
     said = _said(refused)
     assert refused.returncode == 1, said
     assert (
-        "Refusing to merge hooks into a config that is not a regular file: "
-        f".claude/apm-hooks.json. {_REMEDY}"
-    ) in said, said
+        f"Refusing to install: .claude/apm-hooks.json is a named pipe (FIFO), not a regular file, so it was not read. {_REMEDY}"
+        in said
+    ), said
     assert said.count(_REMEDY) == 1, said
-    assert "named pipe" not in said and "Traceback" not in said, said
+    assert "Refusing to merge hooks" not in said and "Traceback" not in said, said
     assert record.is_fifo(), said  # never opened or replaced
 
     record.rename(world.isolated.work_root / "apm-hooks.json.aside")  # the printed remedy
@@ -168,9 +168,9 @@ def test_install_g_with_a_fifo_hook_record_converges_through_the_printed_remedy(
     said = _said(refused)
     assert refused.returncode == 1, said
     assert (
-        "Refusing to merge hooks into a config that is not a regular file: "
-        f"~/.claude/apm-hooks.json. {_REMEDY_G}"
-    ) in said, said
+        f"Refusing to install: ~/.claude/apm-hooks.json is a named pipe (FIFO), not a regular file, so it was not read. {_REMEDY_G}"
+        in said
+    ), said
     assert said.count(_REMEDY_G) == 1, said
     assert record.is_fifo(), said
 

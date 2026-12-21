@@ -68,7 +68,6 @@ def special_hook_config_refusal(
     *,
     user_scope: bool = False,
     subject: str = "merge hooks into a config",
-    remedy=None,
 ) -> str:
     """The one refusal of a hook config install cannot read safely (#5561).
 
@@ -81,8 +80,11 @@ def special_hook_config_refusal(
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     shown = shown_config_path(path, project_root, user_scope=user_scope)
-    remedy = remedy or HOOK_CONFIG_NOT_REGULAR
-    remedy = remedy.with_command("apm install -g") if user_scope else remedy
+    remedy = (
+        HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
+        if user_scope
+        else HOOK_CONFIG_NOT_REGULAR
+    )
     return (
         f"Refusing to {subject} that {printable_ascii_text(reason)}: {shown}. {remedy.sentence()}"
     )

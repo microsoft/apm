@@ -38,7 +38,7 @@ pytestmark = [
 
 _SIDECAR = ".claude/apm-hooks.json"
 _AUDIT_HINT = "Run 'apm install' to re-sync deployed files with the lockfile."
-_REFUSAL = f"Refusing to merge hooks into a config that is not a regular file: {_SIDECAR}."
+_REFUSAL = f"Refusing to install: {_SIDECAR} is a named pipe (FIFO), not a regular file, so it was not read."
 _HINT = "Move it aside, then run 'apm install'"
 # Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
 _POLICY = {
@@ -95,7 +95,7 @@ def test_a_fifo_hook_sidecar_is_refused_with_a_remedy_that_converges(
     text = _text(result)
     assert result.returncode == 1, text
     assert text.count(_REFUSAL) == 1 and _HINT in text, text
-    assert "is a named pipe" not in text and "Traceback" not in text, text
+    assert "Refusing to merge hooks" not in text and "Traceback" not in text, text
     assert _full_state(world.project) == before
     assert stat.S_ISFIFO(sidecar.lstat().st_mode)
 
