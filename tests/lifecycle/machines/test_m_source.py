@@ -374,10 +374,11 @@ def _assert_explicit_bundle_row(lock, spec: str) -> None:
     """D6 = B (QL 03:15): a natively installed explicit bundle is declared by its
     path, so its one lock row is exactly ``_local/<archive>``, with main's keys."""
     name = Path(spec).name
+    # This bundle's row only, by its declared path: another local plugin may sit beside it.
     rows = [
         row
         for row in (lock.get_package_dependencies() if lock else ())
-        if (row.repo_url or "").startswith("_local/") and row.native_plugin is not None
+        if row.native_plugin is not None and Path(row.local_path or "").name == name
     ]
     for row in rows:
         assert row.repo_url == f"_local/{name}", (row.repo_url, name)

@@ -47,6 +47,25 @@ def test_every_spelling_that_selects_the_harness_is_kept(selector: tuple[str, st
     assert shlex.split(command) == ["apm", "install", "-g", *selector, "./dist/rh-pack-1.0.0"]
 
 
+@pytest.mark.parametrize(
+    ("spelling", "expected"),
+    [
+        (("-tclaude",), ["-t", "claude"]),
+        (("-gtclaude",), ["-g", "-t", "claude"]),
+        (("-gt", "claude"), ["-g", "-t", "claude"]),
+    ],
+    ids=["attached", "cluster", "cluster-then-value"],
+)
+def test_an_attached_short_option_keeps_its_harness_and_scope(
+    spelling: tuple[str, ...], expected: list[str]
+) -> None:
+    """#7186 review: Click reads -tclaude and -gtclaude as -t claude (and -g); the rerun
+    keeps them, so following the hint installs into the same harness and scope."""
+    command = _command("install", *spelling, "./dist/rh-pack-1.0.0")
+
+    assert shlex.split(command) == ["apm", "install", *expected, "./dist/rh-pack-1.0.0"]
+
+
 def test_headers_env_values_url_credentials_and_a_stdio_command_are_never_echoed() -> None:
     command = _command(
         "--verbose",

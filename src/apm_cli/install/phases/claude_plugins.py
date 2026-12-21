@@ -270,13 +270,20 @@ def _with_reconciled_services(previous: LockFile | None, committed: LockFile | N
         return previous
 
     rollback = copy.deepcopy(previous) if previous is not None else LockFile()
-    rollback.mcp_servers = list(committed.mcp_servers)
-    rollback.mcp_configs = copy.deepcopy(committed.mcp_configs)
+    base = previous if previous is not None else LockFile()
+    mcp = _proven_names(base.mcp_target_servers, committed.mcp_target_servers)
+    lsp = _proven_names(base.lsp_target_servers, committed.lsp_target_servers)
+    rollback.mcp_servers = _proven_list(base.mcp_servers, committed.mcp_servers, mcp)
+    rollback.mcp_configs = _proven_map(base.mcp_configs, committed.mcp_configs, mcp)
     rollback.mcp_omissions = copy.deepcopy(committed.mcp_omissions)
-    rollback.mcp_config_provenance = copy.deepcopy(committed.mcp_config_provenance)
-    rollback.lsp_servers = list(committed.lsp_servers)
-    rollback.lsp_configs = copy.deepcopy(committed.lsp_configs)
-    rollback.lsp_config_provenance = copy.deepcopy(committed.lsp_config_provenance)
+    rollback.mcp_config_provenance = _proven_map(
+        base.mcp_config_provenance, committed.mcp_config_provenance, mcp
+    )
+    rollback.lsp_servers = _proven_list(base.lsp_servers, committed.lsp_servers, lsp)
+    rollback.lsp_configs = _proven_map(base.lsp_configs, committed.lsp_configs, lsp)
+    rollback.lsp_config_provenance = _proven_map(
+        base.lsp_config_provenance, committed.lsp_config_provenance, lsp
+    )
     DeploymentLedgerCodec.replace_mcp_target_servers(
         rollback,
         committed.mcp_target_servers,
@@ -284,6 +291,29 @@ def _with_reconciled_services(previous: LockFile | None, committed: LockFile | N
     )
     DeploymentLedgerCodec.replace_lsp_target_servers(rollback, committed.lsp_target_servers)
     return rollback
+
+
+def _proven_names(before: dict, after: dict) -> tuple[frozenset[str], frozenset[str]]:
+    """``(written, removed)``: the server names a harness config holds after the install
+    and those it held before and no longer holds. Only these changes reached disk; a
+    server a failed native plugin carries is in neither (#7186 review, I7)."""
+    now = frozenset(name for names in after.values() for name in names or ())
+    was = frozenset(name for names in before.values() for name in names or ())
+    return now, was - now
+
+
+def _proven_map(before: dict, after: dict, proven: tuple[frozenset, frozenset]) -> dict:
+    """*before*'s records with only the proven changes of *after* applied."""
+    written, removed = proven
+    merged = {k: copy.deepcopy(v) for k, v in before.items() if k not in removed}
+    merged.update({k: copy.deepcopy(v) for k, v in after.items() if k in written})
+    return merged
+
+
+def _proven_list(before: list, after: list, proven: tuple[frozenset, frozenset]) -> list:
+    written, removed = proven
+    kept = [name for name in before if name not in removed]
+    return kept + [name for name in after if name in written and name not in kept]
 
 
 def _service_records(lock: LockFile) -> str:

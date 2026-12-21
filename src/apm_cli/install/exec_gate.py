@@ -79,9 +79,7 @@ def check_executable_approval(
     # for every executable type, by the trust owner; a split install of the
     # same package uses the per-type and per-item path below.
     if native_install(package_info):
-        return _native_approval(
-            package_name, package_info, allow_executables, tuple(candidate_keys), pkg_key, ctx
-        )
+        return _native_approval(package_name, package_info, allow_executables, pkg_key, ctx)
 
     approved = package_type_approvals(allow_executables, candidate_keys)
     # Pinned hook items admit per file at the source plan (hook_file_admission);
@@ -160,27 +158,18 @@ def _native_approval(
     package_name: str,
     package_info: Any,
     allow_executables: Any,
-    candidate_keys: tuple[str, ...],
     pkg_key: str,
     ctx: InstallContext | None,
 ) -> tuple[bool, bool, bool, bool, bool]:
-    """One trust-owner verdict for a native install's hooks, bin, MCP, canvas and LSP."""
+    """The one native admission owner's verdict (plan_admission.native_plugin_verdict) for
+    a native install's hooks, bin, MCP, canvas and LSP, with this gate's bookkeeping."""
     from dataclasses import replace
 
-    from apm_cli.security.executables import (
-        closed_exec_map,
-        scan_package_executables,
-    )
-    from apm_cli.security.trust import admit_native_plugin, native_declaration
+    from apm_cli.security.executables import scan_package_executables
+    from apm_cli.security.trust import native_declaration
 
     install = Path(package_info.install_path)
-    verdict = admit_native_plugin(
-        closed_exec_map(allow_executables),
-        candidate_keys,
-        install,
-        transitive=_is_transitive(package_info, ctx),
-        one_off=bool(getattr(ctx, "trust_transitive_mcp", False)),
-    )
+    verdict = native_plugin_verdict(package_name, package_info, allow_executables, ctx=ctx)
     if ctx is not None:
         if not verdict.allowed:
             ctx.blocked_executables.append(

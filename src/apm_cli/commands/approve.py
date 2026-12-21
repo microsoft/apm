@@ -328,6 +328,7 @@ def approve_cmd(
         bundles = _resolve_bundle_keys(manifest, bundle_keys)
         packages = _canonical_specs(manifest, packages) if packages else ()
         selected, missing = _select_packages(manifest, packages)
+        _refuse_ungated_bundle_approval(manifest, selected, logger=logger)
         # Refuse a still-denied package before any approval path writes (#4923).
         _refuse_still_denied(manifest, user_scope, deny, selected, logger=logger)
         # The org dependency denylist blocks the package itself: approving cannot lift it (#5236).
@@ -739,6 +740,8 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
 
     pending = _pending_declarations(manifest, logger=logger)
     effective = _effective_trust_context(manifest, logger=logger)
+    if not effective.gate_enabled:  # a packed bundle with no policy waits on nothing (#7186)
+        pending = [d for d in pending if not _bundle_content_keys(manifest, d.package_key)]
     ctx = replace(effective, gate_enabled=True)
     bundles = _pending_bundles(manifest, ctx)
     if not pending and not bundles:
@@ -1027,6 +1030,18 @@ def _reject_quoted_specs(
         )
     if quoted:
         sys.exit(1)
+
+
+def _refuse_ungated_bundle_approval(manifest: Path, selected, *, logger: CommandLogger) -> None:
+    """A packed bundle installed with no executables policy deploys already: approving it
+    would write the first grant and so turn the gate on, a policy change no consent
+    command makes (#7186). Refuse before any write."""
+    bundles = [d for d in selected if _bundle_content_keys(manifest, d.package_key)]
+    if not bundles or _effective_trust_context(manifest, logger=logger).gate_enabled:
+        return
+    for decl in bundles:
+        _rich_error(f"{decl.package_key}: no executables policy to approve against.")
+    sys.exit(1)
 
 
 def _bundle_content_keys(manifest: Path, package_key: str) -> tuple[str, ...]:

@@ -449,18 +449,21 @@ def test_an_exact_content_approval_of_a_relative_bundle_holds_in_frozen_and_audi
     assert _regular_files(scope.root) == before
 
 
+@pytest.mark.parametrize("where", ["dist", "home"])
 @pytest.mark.parametrize("edited", [True, False], ids=["edited", "untouched"])
 def test_an_approval_never_admits_a_hook_script_changed_after_it(
-    tmp_path: Path, apm_binary_path: Path, edited: bool
+    tmp_path: Path, apm_binary_path: Path, edited: bool, where: str
 ) -> None:
     """Consent holds for the approved bytes only (#7186): a declared ./dist bundle
     approved by its exact-content key whose hook script then changes by one byte is
     refused by install --frozen, and the printed remedy run verbatim deploys nothing of
-    the change: it waits for a fresh approval. Control: untouched bytes stay admitted."""
+    the change: it waits for a fresh approval. Control: untouched bytes stay admitted.
+    A bundle declared under ``~`` is keyed by its expanded path alike."""
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
     bundle, _key = scope.world.pack()
-    shutil.copytree(bundle, scope.root / "dist" / bundle.name)
-    declared = f"./dist/{bundle.name}"
+    folder = scope.root / "dist" if where == "dist" else scope.world.home / "bundles"
+    shutil.copytree(bundle, folder / bundle.name)
+    declared = f"./dist/{bundle.name}" if where == "dist" else f"~/bundles/{bundle.name}"
     scope.manifest.write_text(
         scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
     )
@@ -479,7 +482,7 @@ def test_an_approval_never_admits_a_hook_script_changed_after_it(
         assert frozen.returncode == 0, _evidence(frozen)
         assert deployed.read_bytes() == b"#!/bin/sh\necho hi\n", _evidence(frozen)
         return
-    script = scope.root / "dist" / bundle.name / "scripts" / "start.sh"
+    script = folder / bundle.name / "scripts" / "start.sh"
     script.write_bytes(script.read_bytes().replace(b"hi", b"ho"))
     frozen = scope.apm("install", "--frozen")
     assert frozen.returncode != 0, _evidence(frozen)
@@ -489,6 +492,70 @@ def test_an_approval_never_admits_a_hook_script_changed_after_it(
     assert b"ho" not in (deployed.read_bytes() if deployed.is_file() else b""), _evidence(rerun)
     pending = scope.apm("approve", "--pending")
     assert "rh-pack" in pending.stdout + pending.stderr, _evidence(pending)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX directory permissions")
+def test_a_failed_native_registration_leaves_the_lock_as_it_was(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I7 (#7186 review): a native registration that fails after the lock commit (the
+    plugins folder cannot take the copy) restores the previous lock byte for byte: the
+    bundle's MCP server, which reached no harness config, is never recorded."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    plain = scope.world.work / "plain"
+    (plain / ".apm" / "skills" / "p").mkdir(parents=True)
+    (plain / ".apm" / "skills" / "p" / "SKILL.md").write_text(
+        "---\nname: p\ndescription: d\n---\nReply.\n", encoding="utf-8"
+    )
+    (plain / "apm.yml").write_text("name: plain\nversion: 1.0.0\n", encoding="utf-8")
+    seeded = scope.apm("install", "--no-policy", str(plain))
+    assert seeded.returncode == 0, _evidence(seeded)
+    lock = scope.root / "apm.lock.yaml"
+    before = lock.read_bytes()
+    bundle, _key = scope.world.pack()
+    plugins = scope.root / ".agents" / "plugins"
+    plugins.mkdir(parents=True)
+    plugins.chmod(0o555)
+    try:
+        failed = scope.install(bundle)
+    finally:
+        if plugins.is_dir():
+            plugins.chmod(0o755)
+
+    assert failed.returncode != 0, _evidence(failed)
+    assert _SERVER not in lock.read_text(encoding="utf-8"), _evidence(failed)
+    assert lock.read_bytes() == before, _evidence(failed)
+
+
+def test_with_no_executables_policy_approving_a_bundle_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7186: with no executables policy two declared ./dist bundles deploy; approve
+    --pending lists nothing to approve, as main does, and approving one is refused with
+    one line, writing no byte: the gate stays off and both stay deployed byte-equal."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundles = [scope.world.pack()[0], scope.world.pack("rh-other", "other-mcp")[0]]
+    for bundle in bundles:
+        shutil.copytree(bundle, scope.root / "dist" / bundle.name)
+        installed = scope.apm(
+            "install", "--no-policy", "--target", "claude", f"./dist/{bundle.name}"
+        )
+        assert installed.returncode == 0, _evidence(installed)
+
+    pending = scope.apm("approve", "--pending")
+    said = pending.stdout + pending.stderr
+    assert pending.returncode == 0, _evidence(pending)
+    assert "All packages with executables are approved." in said, said
+    assert "<package>" not in said, said
+    before = _regular_files(scope.root)
+    approved = scope.apm("approve", f"./dist/{bundles[0].name}")
+
+    assert approved.returncode == 1, _evidence(approved)
+    lines = [ln for ln in (approved.stdout + approved.stderr).splitlines() if ln.strip()]
+    assert len(lines) == 1, lines
+    assert "no executables policy to approve against" in lines[0], lines
+    assert _regular_files(scope.root) == before, _evidence(approved)
+    assert "executables" not in scope.manifest.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("source_kind", ["clean-git-checkout", "source-date-epoch"])

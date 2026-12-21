@@ -70,6 +70,9 @@ def invoked_install_command():
         if word == "-" or not word.startswith("-"):
             kept.append(redact_url_userinfo(word, drop_query=True))
             continue
+        if not word.startswith("--") and len(word) > 2:  # -tclaude, -gtclaude
+            kept += _short_cluster(word[1:], rest, params)
+            continue
         name, has_value = word.split("=", 1)[0], "=" in word
         param = params.get(name)
         takes_value = param is not None and not getattr(param, "is_flag", False)
@@ -83,3 +86,21 @@ def as_invoked_install(remedy):
     """*remedy* run as :func:`invoked_install_command` when this run is an install."""
     command = invoked_install_command()
     return remedy if command is None else remedy.with_command(command)
+
+
+def _short_cluster(letters, rest, params):
+    """A short-option cluster as Click reads it: flags, then at most one option that
+    takes the rest of the word (or the next word) as its value; kept options expanded."""
+    kept = []
+    for index, letter in enumerate(letters):
+        name = f"-{letter}"
+        param = params.get(name)
+        if param is None:
+            break
+        if getattr(param, "is_flag", False) or getattr(param, "count", False):
+            kept += [name] if name in _RERUN_OPTIONS else []
+            continue
+        value = letters[index + 1 :] or (rest.pop(0) if rest else "")
+        kept += [name, value] if name in _RERUN_OPTIONS and value else []
+        break
+    return kept

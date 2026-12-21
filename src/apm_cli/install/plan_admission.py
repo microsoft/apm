@@ -329,7 +329,8 @@ def _local_bundle_keys(package_info: Any, project_root: Path | None) -> tuple[st
         return ()
     if project_root is None:  # a replay: the manifest root the lock was read from
         project_root = getattr(package_info, "replay_manifest_root", None)
-    local = reference.local_path
+    # A declared ~ path is the user's, as the source loader reads it, never root-relative.
+    local = str(Path(reference.local_path).expanduser()) if reference.local_path else None
     if project_root is None and local and Path(local).is_absolute():
         project_root = Path(local).anchor  # an absolute declared path needs no root
     if not local or project_root is None:

@@ -1792,6 +1792,7 @@ def _map_packed_bundle_instructions(plugin_path: Path, apm_dir: Path) -> None:
     if not isinstance(sealed, dict):
         return
     target = apm_dir / "instructions"
+    swept = False
     for rel in sorted(path for path in sealed if isinstance(path, str)):
         if not (rel.startswith("instructions/") and rel.endswith(".instructions.md")):
             continue
@@ -1799,7 +1800,9 @@ def _map_packed_bundle_instructions(plugin_path: Path, apm_dir: Path) -> None:
         if source.is_symlink() or not source.is_file():
             continue
         ensure_path_within(source, plugin_path)
-        _assert_no_symlink_descendants(target)
+        if not swept:  # the destination as found, once: what this loop adds is its own
+            _assert_no_symlink_descendants(target)
+            swept = True
         destination = target / rel.removeprefix("instructions/")
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
