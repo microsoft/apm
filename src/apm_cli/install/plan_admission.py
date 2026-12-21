@@ -272,16 +272,22 @@ def command_targets(
     apm_package: Any, project_root: Path, *, user_scope: bool, explicit: Any = None
 ) -> list | None:
     """The targets a command deploys to: its effective decision (``--target`` or the
-    one install resolved) when given, else what the manifest selects."""
+    one install resolved) when given, else what the manifest selects.
+
+    ``None`` when the resolver refuses them; a caller then credits no row with a
+    native route. Any other error propagates.
+    """
     if not explicit:
         return manifest_targets(apm_package, project_root, user_scope=user_scope)
+    from apm_cli.core.errors import TargetResolutionError
     from apm_cli.integration.targets import resolve_targets
+    from apm_cli.utils.path_security import PathTraversalError
 
     try:
         return resolve_targets(
             project_root, user_scope=user_scope, explicit_target=explicit, create_config=False
         )
-    except Exception:
+    except (TargetResolutionError, PathTraversalError):
         return None
 
 

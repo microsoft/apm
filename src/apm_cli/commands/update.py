@@ -550,7 +550,7 @@ def _run_mcp_lsp_integration(
     executable_context: tuple[dict[str, dict[str, bool]] | None, bool] = (None, False),
     force: bool = False,
     trust_transitive_mcp: bool = False,
-    native_route: tuple[frozenset[str], Any] = (frozenset(), None),
+    native_route: tuple[frozenset[str], frozenset[str], Any] = (frozenset(), frozenset(), None),
 ) -> None:
     """Reconcile MCP and LSP servers against the current apm.yml.
 
@@ -602,18 +602,24 @@ def _run_mcp_lsp_integration(
     )
     prepared_lsp.require_capable_target()
 
-    # The keys this run's install pipeline routed natively (added or re-keyed rows
-    # included), plus the locked rows it did not re-route: a plugin install parked
-    # contributes no MCP server here either (#7419). No lock is read again.
+    # A row this run's install pipeline resolved is decided by that run alone (its
+    # routed keys, added and re-keyed rows included); every other locked row by the
+    # lock update already holds: a plugin install parked contributes no MCP server
+    # here either (#7419). No lock is read again.
     from apm_cli.install.plan_admission import command_targets
     from apm_cli.native_plugins.scopes import locked_native_keys
 
-    # (keys the install pipeline routed natively, the command's explicit target)
-    routed_native_keys, explicit_target = native_route
-    native_keys = routed_native_keys | locked_native_keys(
-        existing_lock,
-        apm_modules_path,
-        command_targets(apm_package, project_root, user_scope=user_scope, explicit=explicit_target),
+    routed_native_keys, resolved_keys, explicit_target = native_route
+    native_keys = routed_native_keys | (
+        locked_native_keys(
+            existing_lock,
+            apm_modules_path,
+            command_targets(
+                apm_package, project_root, user_scope=user_scope, explicit=explicit_target
+            ),
+            {ref.get_unique_key(): ref for ref in apm_package.get_apm_dependencies()},
+        )
+        - resolved_keys
     )
     try:
         with journal_mcp_writes(project_root, user_scope=user_scope, logger=logger):
@@ -1790,6 +1796,7 @@ def _run_dep_update_locked(
                 trust_transitive_mcp=trust_transitive_mcp,
                 native_route=(
                     frozenset(getattr(result, "claude_native_keys", None) or ()),
+                    frozenset(getattr(result, "active_package_keys", None) or ()),
                     target_decision.value if target_decision is not None else target,
                 ),
             )
