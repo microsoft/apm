@@ -100,6 +100,10 @@ with open(W + "/sshd/server.jsonl", "a") as f:
 t = shlex.split(cmd)
 if not t or t[0] not in ("git-upload-pack", "git"):
     sys.stderr.write("refused: %%s\n" %% cmd); sys.exit(128)
+if os.path.exists(W + "/sshd/mode_tf401019"):
+    sys.stderr.write("remote: TF401019: The Git repository with name or identifier tools does not exist or you do not have permissions for the operation you are attempting.\n")
+    sys.stderr.write("fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n")
+    sys.exit(128)
 sys.exit(subprocess.run([%(git)r, "upload-pack", W + "/origin/tools.git"]).returncode)
 '''
 
