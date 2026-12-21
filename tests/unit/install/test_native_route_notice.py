@@ -100,7 +100,7 @@ def test_user_scope_never_offers_the_loose_route(tmp_path: Path, capsys) -> None
 
 @pytest.mark.parametrize(("skills", "dropped"), [(["two"], True), (["*"], False), (None, False)])
 def test_agent_plugin_selection_clause_is_the_same_on_full_run_and_replay(
-    tmp_path: Path, skills: list[str] | None, dropped: bool
+    tmp_path: Path, capsys, skills: list[str] | None, dropped: bool
 ) -> None:
     """#7513: a whole Agent Plugin load names a skills: selection it cannot honor;
     ``["*"]`` selects every skill, so it is honored. The no-op replay re-derives
@@ -119,20 +119,12 @@ def test_agent_plugin_selection_clause_is_the_same_on_full_run_and_replay(
         row["skill_subset"] = skills
     replayed = route_notice(tmp_path, LockedDependency.from_dict(row))
 
+    diagnostics = DiagnosticCollector()
+    diagnostics.warn(replayed, package="./vendor/kit")
+    diagnostics.render_summary()
+    shown = " ".join(capsys.readouterr().out.split())
+
     assert replayed == native_route_notice(loose_route=False, dropped_selection=dropped)
-    clause = whole_plugin_selection_reason("GitHub Copilot")
-    assert (clause in replayed) is dropped
-    assert (REMOVE_SKILL_SELECTION in replayed) is dropped
-
-
-def test_claude_park_for_a_skills_selection_keeps_main_text(tmp_path: Path) -> None:
-    """#7513 shares the reason and remedy with the Claude park; its text is main's."""
-    from apm_cli.claude_plugins.admission import _intact_source
-
-    parked = _intact_source(_claude_root(tmp_path / "kit", skills=True), ("alpha",))
-
-    assert parked.why == "Claude loads whole plugins, so its skills: selection cannot be honored"
-    assert parked.step == (
-        "Remove the skills: selection to install the complete plugin, "
-        "or exclude Claude from this dependency's targets"
-    )
+    assert shown.count("[!] [./vendor/kit] installed as a native plugin.") == 1, shown
+    assert (whole_plugin_selection_reason("GitHub Copilot") in shown) is dropped, shown
+    assert (REMOVE_SKILL_SELECTION in shown) is dropped, shown

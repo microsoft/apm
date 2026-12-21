@@ -367,15 +367,19 @@ def test_agent_plugin_skills_selection_notice_names_the_whole_load(
         manifest = {"name": "consumer", "version": "1.0.0", "targets": targets}
         manifest["dependencies"] = {"apm": [entry]}
         (root / "apm.yml").write_text(json.dumps(manifest), encoding="ascii")
-        # --policy is project-only; user scope runs with its default policy discovery.
+        # --policy is project-only; -g loads the configured policy-source below.
         argv = ("install", "-g") if user else ("install", "--policy", str(policy))
         cwd = isolated.work_root if user else root
-        return ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180).run(
-            argv, cwd=cwd, env=env
-        )
+        return runner.run(argv, cwd=cwd, env=env)
 
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     policy = isolated.work_root / "org-policy.yml"
     policy.write_text(_POLICY, encoding="ascii")
+    if user:
+        configured = runner.run(
+            ("config", "set", "policy-source", str(policy)), cwd=isolated.home, env=env
+        )
+        assert configured.returncode == 0, _evidence(configured)
     deployed = (isolated.home if user else root) / ".agents" / "plugins" / "kit"
     expected_bytes = {
         name: data
@@ -386,6 +390,7 @@ def test_agent_plugin_skills_selection_notice_names_the_whole_load(
     selected = install(["two"])
 
     assert selected.returncode == 0, _evidence(selected)
+    assert "enforcement=block" in selected.stdout + selected.stderr, _evidence(selected)
     assert (selected.stdout + selected.stderr).isascii(), _evidence(selected)
     assert _notices(selected) == [f"[!] [{key}] {_NOTICE}{_SELECTION_CLAUSE}"], _evidence(selected)
     # Native plugins ship whole: both skills, byte-equal to the source (as on main).
