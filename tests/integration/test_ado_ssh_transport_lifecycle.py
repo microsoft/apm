@@ -419,16 +419,21 @@ def test_ado_ssh_failure_with_protocol_fallback_retries_https(
 _PRINTED_COMMAND = re.compile(r"'(apm [^']+)'|`(apm [^`]+)`")
 
 
-def test_ado_v3_ssh_refusal_hint_runs_over_ssh(failure_world: _FailureWorld) -> None:
+@pytest.mark.parametrize("cache", ["no-cache", "cache"])
+def test_ado_v3_ssh_refusal_hint_runs_over_ssh(failure_world: _FailureWorld, cache: str) -> None:
     """The v3 SSH URL is refused with nothing changed (#7291). Every command the
     refusal prints is run verbatim, and the documented working form
-    (``dev.azure.com/<org>/<project>/_git/<repo>`` with ``--ssh``) installs over SSH."""
+    (``dev.azure.com/<org>/<project>/_git/<repo>`` with ``--ssh``) installs over SSH.
+    The cache twin runs with the persistent cache on, where main contacts HTTPS."""
     w = failure_world
-    project = _project(w.isolated, "hint")
+    project = _project(w.isolated, f"hint-{cache}")
+    serving = dict(w.serving)
+    if cache == "cache":
+        serving.pop("APM_NO_CACHE")
     v3 = f"git@ssh.dev.azure.com:v3/{_ORG}/{_PROJ}/{_REPO}"
     before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
 
-    refused = w.run(("install", "--ssh", v3), project, w.serving, "ado-v3-refused")
+    refused = w.run(("install", "--ssh", v3), project, serving, f"ado-v3-refused-{cache}")
 
     refused_output = refused.stdout + refused.stderr
     assert refused.returncode == 1, refused_output
@@ -438,7 +443,7 @@ def test_ado_v3_ssh_refusal_hint_runs_over_ssh(failure_world: _FailureWorld) -> 
     documented = f"apm install --ssh {_ADO_SPEC}"
     for hint in [*printed, documented]:
         argv = tuple(shlex.split(hint))[1:]
-        hinted = w.run(argv, project, w.serving, "ado-v3-hint")
+        hinted = w.run(argv, project, serving, f"ado-v3-hint-{cache}")
         output = hinted.stdout + hinted.stderr
         assert hinted.returncode == 0, (hint, output)
         assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, (hint, output)

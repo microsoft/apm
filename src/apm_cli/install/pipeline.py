@@ -337,7 +337,8 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
                 if not is_ssh_auth_failure_signal(stderr_text):
                     continue  # non-auth SSH failure (network, unknown host key) -- defer
                 if _dl._allow_fallback:
-                    # The install plan retries over HTTPS on the declared port, anonymously.
+                    # The install plan retries over HTTPS: anonymously on an ssh:// port
+                    # (#7253); an Azure DevOps Services shorthand through the credential chain.
                     continue
                 _trace(f"Preflight: {host_display} -- SSH auth rejected")
                 raise AuthenticationError(

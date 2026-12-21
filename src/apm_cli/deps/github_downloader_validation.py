@@ -748,14 +748,10 @@ def _build_ado_validation_attempts(
     log: Callable[[str], None],
 ) -> list[AttemptSpec]:
     """Build ordered AttemptSpec entries for Azure DevOps Services or Server."""
-    from .transport_selection import contact_scheme, is_ado_services, is_fallback_allowed
+    from .transport_selection import ado_services_ssh, is_fallback_allowed
 
     attempts: list[AttemptSpec] = []
-    use_ssh_first = (
-        not is_insecure
-        and is_ado_services(dep_ref)
-        and contact_scheme(dep_ref, downloader._protocol_pref) == "ssh"
-    )
+    use_ssh_first = not is_insecure and ado_services_ssh(dep_ref, downloader._protocol_pref)
     allow_fallback = (
         is_fallback_allowed() if downloader._allow_fallback is None else downloader._allow_fallback
     )

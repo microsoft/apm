@@ -258,3 +258,27 @@ def test_ado_server_shorthand_with_ssh_flag_keeps_mains_https_validation(
         protocol_pref=ProtocolPreference.SSH,
     )
     assert "git ls-remote over SSH failed" not in reason
+
+
+def test_ado_services_https_port_shorthand_under_ssh_uses_the_default_ssh_port() -> None:
+    """A Services shorthand naming an HTTPS port (``dev.azure.com:8443/...``) under --ssh
+    reaches SSH on its default port, as #7304 rules for other hosts; only the HTTPS
+    attempt keeps 8443."""
+    from apm_cli.deps.cache_remote import cache_remote
+
+    dep_ref = DependencyReference.parse("dev.azure.com:8443/acmeorg/proj/_git/tools")
+    assert dep_ref.port == 8443
+    dl = GitHubPackageDownloader(
+        auth_resolver=AuthResolver(),
+        protocol_pref=ProtocolPreference.SSH,
+        allow_fallback=True,
+    )
+    ssh_url = "git@ssh.dev.azure.com:v3/acmeorg/proj/tools"
+
+    attempts = gdv._build_validation_attempts(dl, dep_ref, lambda _m: None)
+
+    assert [a.url for a in attempts if a.label == "SSH"] == [ssh_url]
+    https = [a.url for a in attempts if a.label != "SSH"]
+    assert https == ["https://dev.azure.com:8443/acmeorg/proj/_git/tools"]
+    assert cache_remote(dep_ref, AuthResolver(), ProtocolPreference.SSH) == ssh_url
+    assert dl._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref) == ssh_url

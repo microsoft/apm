@@ -34,6 +34,7 @@ from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog, attemp
 from ..core.auth_outcome import AuthAttemptFailed
 from ..core.tls_trust import tls_failure_guidance
 from ..deps.github_rate_limit import GitHubThrottleError, raise_for_github_throttle
+from ..deps.transport_selection import ado_downloader_options
 from ..models.dependency.host_virtual import (
     dependency_repository_owner,
     repository_owner,
@@ -271,9 +272,7 @@ def _validate_virtual_package(
     verbose_log,
     package: str,
     logger,
-    *,
-    protocol_pref=None,
-    allow_protocol_fallback: bool | None = None,
+    transport: dict | None = None,
 ) -> bool:
     """Validate a virtual package using ``GitHubPackageDownloader``.
 
@@ -316,11 +315,7 @@ def _validate_virtual_package(
             verbose_log(
                 f"Auth resolved: host={host}, org={org}, source={ctx.source}, type={ctx.token_type}"
             )
-    virtual_downloader = GitHubPackageDownloader(
-        auth_resolver=auth_resolver,
-        protocol_pref=protocol_pref,
-        allow_fallback=allow_protocol_fallback,
-    )
+    virtual_downloader = GitHubPackageDownloader(auth_resolver=auth_resolver, **(transport or {}))
 
     def _warn(msg: str) -> None:
         # Round-4 panel fix (cli-logging + devx-ux converge):
@@ -879,18 +874,6 @@ def _validate_parse_failure_fallback(
         return False
 
 
-def _ado_transport_options(dep_ref, protocol_pref, allow_protocol_fallback) -> dict:
-    """The install's transport choice for an Azure DevOps Services virtual probe (#7307).
-
-    Other hosts keep the downloader's configured defaults, as before.
-    """
-    from apm_cli.deps.transport_selection import is_ado_services
-
-    if not is_ado_services(dep_ref):
-        return {}
-    return {"protocol_pref": protocol_pref, "allow_protocol_fallback": allow_protocol_fallback}
-
-
 def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     """Return True when a virtual subdirectory is validated with ``git ls-remote``.
 
@@ -901,19 +884,14 @@ def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     DevOps Services when SSH is selected (#7307): the downloader probes are
     HTTPS-only, while the download step uses SSH.
     """
-    from apm_cli.deps.transport_selection import (
-        contact_scheme,
-        initial_transport_scheme,
-        is_ado_services,
-    )
+    from apm_cli.deps.transport_selection import ado_services_ssh, initial_transport_scheme
     from apm_cli.utils.github_host import is_github_hostname
 
-    ado_services_ssh = is_ado_services(dep_ref) and contact_scheme(dep_ref, protocol_pref) == "ssh"
     return bool(
         dep_ref.is_virtual
         and dep_ref.is_virtual_subdirectory()
         and (
-            ado_services_ssh
+            ado_services_ssh(dep_ref, protocol_pref)
             or (
                 (
                     not is_github_hostname(dep_ref.host or default_host())
@@ -976,14 +954,9 @@ def _validate_package_exists(
         # to SSH. Those validate the clone root with git, preserving
         # SSH/credential-helper flows.
         if dep_ref.is_virtual and not virtual_subdir_repo_probe:
+            transport = ado_downloader_options(dep_ref, protocol_pref, allow_protocol_fallback)
             return _validate_virtual_package(
-                dep_ref,
-                auth_resolver,
-                verbose,
-                verbose_log,
-                package,
-                logger,
-                **_ado_transport_options(dep_ref, protocol_pref, allow_protocol_fallback),
+                dep_ref, auth_resolver, verbose, verbose_log, package, logger, transport
             )
 
         # For Azure DevOps or GitHub Enterprise (non-github.com hosts),
