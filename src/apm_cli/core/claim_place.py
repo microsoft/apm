@@ -13,20 +13,15 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 
-def claim_place(
-    file_path: Path, value: str, root: Path | None, roots: dict[Path, object]
-) -> object:
+def claim_place(value: str, root: Path, roots: dict[Path, object]) -> object:
     """Where a claim lands: (physical identity of its locator root, root-relative path).
 
-    *root* is the deployment root for a project-relative claim; a
-    target-relative claim's root is the target folder its *value* is relative
-    to. Each root is stat'ed once per verification (*roots* caches it).
+    *root* is the configured root the lock locator names: the deployment root
+    for a project-relative claim, the target's managed root for a
+    target-relative one; never a root inferred from the resolved file. Each
+    root is stat'ed once per verification (*roots* caches it).
     """
     parts = tuple(part for part in value.replace("\\", "/").split("/") if part)
-    if root is None:
-        if not parts or tuple(file_path.parts[-len(parts) :]) != parts:
-            return ("path", file_path.as_posix())
-        root = file_path.parents[len(parts) - 1]
     if root not in roots:
         try:
             found = root.stat()
@@ -59,7 +54,7 @@ def respelling_map(
         for name, spelling in spellings:
             if value.startswith(spelling + "/"):
                 relative = value[len(spelling) + 1 :]
-                place = claim_place(project_root / value, relative, project_root / spelling, roots)
+                place = claim_place(relative, project_root / spelling, roots)
                 found.add((name, place))
         return found
 

@@ -1002,6 +1002,7 @@ def verify_deployed_file_hashes(
             )
             if target is None:
                 continue
+            locator_root = target.managed_deploy_root
             try:
                 resolved = DeploymentLedgerCodec.resolve_locator(
                     locator,
@@ -1011,22 +1012,27 @@ def verify_deployed_file_hashes(
             except (OSError, RuntimeError, ValueError):
                 unresolved_hash_paths.append(locator.value)
                 continue
-            if isinstance(resolved, str):
+            if isinstance(resolved, str) or locator_root is None:
                 unresolved_hash_paths.append(locator.value)
                 continue
             file_path = resolved
+        root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else locator_root
         try:
             stat_result = file_path.stat()
-        except OSError:
+            # The locked file itself, as the locator spells it, before any resolve.
+            leaf_link = (root / locator.value).is_symlink()
+        except (FileNotFoundError, NotADirectoryError):
             continue  # _check_deployed_files_present owns this signal
+        except OSError:
+            unresolved_hash_paths.append(locator.value)  # unreadable: never a silent pass
+            continue
         # A locked file replaced by a symlink is never followed: it fails the
         # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
         # shared skills root) is followed: the physical bytes are judged (#7480).
-        if file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
+        if leaf_link or file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
-        root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else None
-        place = claim_place(file_path, locator.value, root, roots)
+        place = claim_place(locator.value, root, roots)
         inode = (stat_result.st_dev, stat_result.st_ino) if stat_result.st_ino else file_path
         claimed.append(
             (record.active_owner or "", locator.value, expected_hash, file_path, inode, place)
