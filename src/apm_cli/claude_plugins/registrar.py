@@ -487,6 +487,7 @@ def reconcile_native_plugins(
         for harness, change in changes.items()
         if change.changed
     }
+    reload_harnesses = _enabled_for_reload(harnesses, settings_paths, marketplace)
     _report(
         logger,
         harnesses,
@@ -496,6 +497,7 @@ def reconcile_native_plugins(
         rewritten,
         _display_root(root, user_scope),
         restored,
+        reload_harnesses=reload_harnesses,
     )
     _hint_project_root(logger, changes.get(CLAUDE), marketplace, user_scope)
     return {name: frozenset(on) for name, on in harnesses.items()}
@@ -1036,8 +1038,44 @@ def _display_path(path: Path, base: Path, user_scope: bool) -> str:
     return f"~/{relative}" if user_scope else relative
 
 
+def _enabled_for_reload(
+    harnesses: Mapping[str, Collection[str]],
+    settings_paths: Mapping[str, Path],
+    marketplace: str,
+) -> frozenset[str]:
+    """Harnesses with at least one deployed plugin enabled (``true``) after write (#7204)."""
+    wanted = frozenset().union(*harnesses.values()) if harnesses else frozenset()
+    active: set[str] = set()
+    for harness in HARNESSES:
+        if harness not in wanted or harness not in settings_paths:
+            continue
+        try:
+            document = read_settings(settings_paths[harness])
+        except NativeSettingsError:
+            continue
+        enabled = document.get(ENABLED_KEY)
+        if not isinstance(enabled, dict):
+            continue
+        if any(
+            enabled.get(f"{name}@{marketplace}") is True
+            for name, targets in harnesses.items()
+            if harness in targets
+        ):
+            active.add(harness)
+    return frozenset(active)
+
+
 def _report(
-    logger, harnesses, retiring, kept, changed, settings_changed, root: str, restored=()
+    logger,
+    harnesses,
+    retiring,
+    kept,
+    changed,
+    settings_changed,
+    root: str,
+    restored=(),
+    *,
+    reload_harnesses: Collection[str] | None = None,
 ) -> None:
     if not logger:
         return
@@ -1055,7 +1093,11 @@ def _report(
         )
     if harnesses and (changed or settings_changed):
         # A settings write can also disable a plugin on an excluded harness.
-        enabled = frozenset().union(*harnesses.values())
+        enabled = (
+            frozenset().union(*harnesses.values())
+            if reload_harnesses is None
+            else frozenset(reload_harnesses)
+        )
         files = " and ".join(
             f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
             for h in HARNESSES

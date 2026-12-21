@@ -209,6 +209,85 @@ def test_reload_hint_matches_native_declarations(
         assert "Claude Code" in summary and "GitHub Copilot" in summary, _evidence(result)
 
 
+@pytest.mark.promise("P-LAW-outcome.status_matches_state")
+@pytest.mark.parametrize(
+    ("targets", "disable_claude", "disable_copilot"),
+    [
+        (["claude", "copilot"], True, False),
+        (["claude"], True, False),
+        (["copilot"], False, True),
+        (["claude", "copilot"], False, False),
+    ],
+    ids=["claude-disabled-dual", "claude-only-disabled", "copilot-only-disabled", "both-enabled"],
+)
+def test_reload_hint_skips_harnesses_with_all_plugins_disabled(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    targets: list[str],
+    disable_claude: bool,
+    disable_copilot: bool,
+) -> None:
+    """#7204: a plugin set to false in a harness's settings gets no reload hint there."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    project = isolated.work_root / "consumer"
+    kit = project / "vendor" / "kit"
+    manifest = kit / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"name": "kit", "version": "1.0.0"}), encoding="ascii")
+    skill = kit / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: alpha\ndescription: alpha\n---\n# alpha\n", encoding="ascii")
+    (project / "apm.yml").write_text(
+        json.dumps(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": targets,
+                "dependencies": {"apm": ["./vendor/kit"]},
+            }
+        ),
+        encoding="ascii",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    first = runner.run(("install",), cwd=project, env=isolated.subprocess_env())
+    assert first.returncode == 0, _evidence(first)
+
+    settings_by_flag = (
+        (project / ".claude" / "settings.json", disable_claude),
+        (project / ".github" / "copilot" / "settings.json", disable_copilot),
+    )
+    for path, disabled in settings_by_flag:
+        if disabled:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for key in list(data.get("enabledPlugins", {})):
+                data["enabledPlugins"][key] = False
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    before_bytes = {path: path.read_bytes() for path, _ in settings_by_flag if path.exists()}
+    # Update a benign plugin file so reconcile reports changed == 1 and emits _report().
+    skill.write_text("---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n", encoding="ascii")
+
+    result = runner.run(("install",), cwd=project, env=isolated.subprocess_env())
+    assert result.returncode == 0, _evidence(result)
+    for path, expected in before_bytes.items():
+        assert path.read_bytes() == expected, _evidence(result)
+
+    summary = next(
+        line for line in result.stdout.splitlines() if "1 native plugin(s) deployed" in line
+    )
+    if targets in (["claude"], ["copilot"]):
+        assert "Start a new session" not in summary, _evidence(result)
+        assert "/reload-plugins" not in summary, _evidence(result)
+    elif disable_claude:
+        assert "/reload-plugins" not in summary, _evidence(result)
+        assert "Start a new session in GitHub Copilot." in summary, _evidence(result)
+    else:
+        assert (
+            "Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
+            in summary
+        ), _evidence(result)
+
+
 # A block-mode policy, so every install below runs with policy enforcement on.
 _POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
 _COPILOT_HINT = " Start a new session in GitHub Copilot."
