@@ -32,3 +32,8 @@ Ruling: VER 2026-12-20 21:31Z, applying the Regent rule that the start floor is 
 - run_mod.sh: per-worktree non-editable venv (uv sync --frozen --extra dev --no-editable), installed==source sha check, pytest -n 1, marked basetemp.
 - gm7393.py: guard mutation -> real linter CLI on a marked scratch export.
 - Shared clone /opt/vercells/repo: never run the CI lint chain in it (shallow fetch); use a throwaway clone.
+
+## S142 (QL, 2026-12-21): realistic upstream by default
+
+- In every transport/egress world the DEFAULT upstream is a realistic answer (401/404 from a local HTTP server, as a private or missing repo returns). A refusing proxy (502 / closed port) is only a NAMED variant.
+- A2 note: the CONF/link harnesses use a closed-port proxy only to keep the worlds offline. They make no transport claims. Any transport/auth/fallback claim needs the realistic-upstream default first.
