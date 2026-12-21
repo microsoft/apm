@@ -1835,6 +1835,7 @@ def test_ado_download_sign_in_redirect_is_classified_not_followed() -> None:
     dep = MagicMock(
         host="dev.azure.com",
         port=None,
+        https_port=None,
         ado_organization="org",
         ado_project="proj",
         ado_repo="repo",

@@ -58,6 +58,9 @@ from scripts.architecture_linter.checks.transport_gitlab_token_mask import (
 from scripts.architecture_linter.checks.transport_held_directory_release import (
     RULES as _HELD_DIRECTORY_RULES,
 )
+from scripts.architecture_linter.checks.transport_host_lookup_port import (
+    RULES as _HOST_LOOKUP_PORT_RULES,
+)
 from scripts.architecture_linter.checks.transport_ls_remote_tags import (
     COLLECTORS as _LS_REMOTE_TAG_COLLECTORS,
 )
@@ -100,6 +103,9 @@ from scripts.architecture_linter.checks.transport_sparse_and_updates import (
 from scripts.architecture_linter.checks.transport_sparse_and_updates import (
     RULES as _SPARSE_RULES,
 )
+from scripts.architecture_linter.checks.transport_url_authority import (
+    RULES as _URL_AUTHORITY_RULES,
+)
 from scripts.architecture_linter.checks.transport_userinfo_redaction import (
     RULES as _USERINFO_REDACTION_RULES,
 )
@@ -129,6 +135,8 @@ RULES = (
     + _RESOLVED_VALUE_SINK_RULES
     + _ARCHIVE_LIMIT_RULES
     + _GITHUB_API_BASE_RULES
+    + _HOST_LOOKUP_PORT_RULES
+    + _URL_AUTHORITY_RULES
     + _GITHUB_CREDENTIAL_CLASS_RULES
     + _GITHUB_HOST_ENV_RULES
     + _PROXY_HTTP_TOKEN_RULES

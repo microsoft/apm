@@ -154,7 +154,10 @@ def _discovery_unproven(root: Path, identity: Any) -> bool:
             or shape is None
             or shape != _ENTRY_TIME[2]
         )
-    refs = candidate_refs(org, host, discovery._policy_repo_candidates(host))
+    from apm_cli.policy._remote import remote_policy_origin
+
+    origin = remote_policy_origin(root, host, _port)  # the origin discovery fetches (#7236)
+    refs = candidate_refs(org, origin, discovery._policy_repo_candidates(host))
     pin = read_project_policy_hash_pin(root)
     expected = pin.normalized if pin is not None else None
     from apm_cli.policy.parser import UnsupportedPolicySchemaError

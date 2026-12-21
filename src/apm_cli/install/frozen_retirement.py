@@ -313,7 +313,9 @@ def frozen_missing_files_error(
             reasons.append(f"  - {path}: retired because {sources[owner]}")
         else:
             reasons.append(f"  - {path} is recorded in apm.lock.yaml but missing")
-    command = "apm install --global" if is_user_scope(request.scope) else "apm install"
+    from apm_cli.core.remediation import scoped_command
+
+    command = scoped_command("apm install", user_scope=is_user_scope(request.scope))
     return FrozenInstallError(
         "--frozen: files recorded in apm.lock.yaml are missing from disk.",
         reasons=reasons,
