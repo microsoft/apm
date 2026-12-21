@@ -65,18 +65,45 @@ _ELAPSED = re.compile(r"\d+\.\d+s\b")
 # (target, the harness folder in HOME it deploys skills to)
 _HARNESSES = (("copilot", ".agents"), ("claude", ".claude"))
 
+_BOOKKEEPING = (
+    r"'home:(?:dotfiles/apm|\.apm)/(?:apm_modules/\.apm-install-unfinished"
+    r"|install-snapshots(?:/retained-[^/']+(?:/[^']*)?)?|deployment-receipts/[0-9a-f]{64}\.json)'"
+)
 # A refused -g --frozen under a linked ~/.apm leaves its receipt rewritten and a
 # retained snapshot behind; the deployed file itself is restored.
 _LINKED_HOME_ROLLBACK = KnownFailure(
     tracking="#7473",
     reason="a refused frozen install under a linked APM home folder keeps install bookkeeping",
-    match=r"Law C",
+    # Only the receipt, the unfinished marker and the retained snapshot: any other
+    # write by the refusal fails the cell.
+    match=(
+        r"\ALaw C: refused install \(exit 1\) wrote \[(?:"
+        + _BOOKKEEPING
+        + r", )*"
+        + _BOOKKEEPING
+        + r"\]"
+    ),
 )
 # Audit's replay renders the linked skill's link text differently from install.
 _AUDIT_REPLAY = KnownFailure(
     tracking="#7481",
     reason="audit --ci replay reports a linked root's converged skill as modified",
-    match=r"audit --ci after convergence",
+    # Exactly the drift check, on exactly the linked skill; any other failing check
+    # or drifted file fails the cell.
+    match=(
+        r"(?s)\A(?!.*\[x\]\s+\|\s+(?!drift\s)[a-z-]+\s+\|)audit --ci after convergence: .*"
+        r"\[x\]\s+\|\s+drift\s+\|\s+drift detected: 1 file\(s\): \S*skills/t-link/SKILL\.md\s"
+    ),
+)
+# The shared-folder shape of #7481: both deployed skills of the shared folder.
+_AUDIT_REPLAY_SHARED = KnownFailure(
+    tracking="#7481",
+    reason="audit --ci replay reports a shared folder's converged skills as modified",
+    match=(
+        r"(?s)\A(?!.*\[x\]\s+\|\s+(?!drift\s)[a-z-]+\s+\|)audit --ci after convergence: .*"
+        r"\[x\]\s+\|\s+drift\s+\|\s+drift detected: 2 file\(s\): "
+        r"\.agents/skills/t-link/SKILL\.md, \.agents/skills/t-other/SKILL\.md\s"
+    ),
 )
 
 
@@ -324,7 +351,9 @@ def test_a_frozen_install_verifies_matching_bytes_under_linked_roots(
     assert skill.read_bytes() == locked
 
 
-@pytest.mark.parametrize("leg", ["frozen", pytest.param("audit", marks=_AUDIT_REPLAY.mark())])
+@pytest.mark.parametrize(
+    "leg", ["frozen", pytest.param("audit", marks=_AUDIT_REPLAY_SHARED.mark())]
+)
 def test_a_shared_skill_folder_two_harnesses_read_verifies(
     lifecycle_world: World, leg: str
 ) -> None:
@@ -464,3 +493,33 @@ def test_a_frozen_install_never_claims_verified_beside_a_kept_edit(
     assert audit.returncode == 1, audited
     assert _INTEGRITY_FAILED.search(audited), audited
     assert _DRIFT_FAILED.search(audited), audited
+
+
+def test_a_locked_file_swapped_for_a_link_to_matching_bytes_is_refused(
+    lifecycle_world: World,
+) -> None:
+    """Black-box pin (refused on 50278161 too, by the integrator's own link guard; the
+    verifier's red-first cell is the unit test_hash_refuses_a_locked_file_replaced_by_a_link_to_matching_bytes):
+    with CLAUDE_CONFIG_DIR outside HOME, a deployed skill replaced by a link to a copy
+    of its own bytes is refused, never verified, and nothing is written."""
+    world = lifecycle_world
+    world.env.pop("APM_HOME", None)
+    claude = world.root / "claude-config"
+    claude.mkdir()
+    world.env["CLAUDE_CONFIG_DIR"] = str(claude)
+    _declare(world, "user", "claude")
+    _install(world, "user")
+    skill = claude / "skills" / "t-other" / "SKILL.md"
+    copy = claude / "skills" / "t-other" / "copy.md"
+    copy.write_bytes(skill.read_bytes())
+    skill.unlink()
+    os.symlink(copy, skill)
+    before = _tree(world.root)
+
+    refused = driver.run(world, ["install", "--frozen"], scope="user")
+    output = _text(refused)
+    assert refused.returncode == 1, output
+    assert _VERIFIED not in output, output
+    assert "skills/t-other/SKILL.md" in output, output
+    assert skill.is_symlink(), output
+    assert _tree(world.root) == before, output

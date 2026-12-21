@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import textwrap
 from pathlib import Path
@@ -1500,6 +1501,109 @@ class TestContentIntegrity:
             drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
         flagged = [drift.path for drift in drifted] + unresolved
         assert flagged == [second], (drifted, unresolved)
+
+    @staticmethod
+    def _target_rows(rows):
+        """A lockfile of target-relative rows: (target, value, locked bytes)."""
+        import hashlib
+
+        from apm_cli.deps.lockfile import LockFile
+
+        text = "".join(
+            f"- kind: target-relative\n  target: {name}\n  value: {value}\n"
+            "  scope: user\n  owners: [a]\n  active_owner: a\n"
+            f"  content_hash: sha256:{hashlib.sha256(data).hexdigest()}\n"
+            for name, value, data in rows
+        )
+        return LockFile.from_yaml("lockfile_version: '4'\ndeployments:\n" + text)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
+    def test_hash_refuses_a_locked_file_replaced_by_a_link_to_matching_bytes(self, tmp_path):
+        # #7480 S2: the locator's own final component is judged before any resolve; a
+        # link there fails even when it reaches bytes that match the lock.
+        import os
+        from dataclasses import replace
+
+        from apm_cli.integration.targets import KNOWN_TARGETS
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.path_security import following_user_links
+
+        root = tmp_path / "claude"
+        (root / "skills" / "x").mkdir(parents=True)
+        (root / "skills" / "y").mkdir(parents=True)
+        (root / "skills" / "y" / "SKILL.md").write_bytes(b"Same\n")
+        os.symlink(root / "skills" / "y" / "SKILL.md", root / "skills" / "x" / "SKILL.md")
+        lock = self._target_rows([("claude", "skills/x/SKILL.md", b"Same\n")])
+        targets = [replace(KNOWN_TARGETS["claude"], resolved_deploy_root=root)]
+        with following_user_links([tmp_path]):
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock, targets)
+        assert drifted == []
+        assert unresolved == ["skills/x/SKILL.md"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
+    def test_hash_judges_two_roots_sharing_a_file_through_a_folder_link_apart(self, tmp_path):
+        # #7480 S3: claims group by their configured root, never by the root of the
+        # resolved file; another root reaching the same file keeps its own hash.
+        import os
+        from dataclasses import replace
+
+        from apm_cli.integration.targets import KNOWN_TARGETS
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.path_security import following_user_links
+
+        first, second = tmp_path / "first", tmp_path / "second"
+        (first / "skills" / "x").mkdir(parents=True)
+        (first / "skills" / "x" / "SKILL.md").write_bytes(b"Claude render\n")
+        second.mkdir()
+        os.symlink(first / "skills", second / "skills")
+        lock = self._target_rows(
+            [
+                ("claude", "skills/x/SKILL.md", b"Claude render\n"),
+                ("copilot", "skills/x/SKILL.md", b"Copilot render\n"),
+            ]
+        )
+        targets = [
+            replace(KNOWN_TARGETS["claude"], resolved_deploy_root=first),
+            replace(KNOWN_TARGETS["copilot"], resolved_deploy_root=second),
+        ]
+        with following_user_links([tmp_path]):
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock, targets)
+        assert [drift.path for drift in drifted] == ["skills/x/SKILL.md"], drifted
+        assert unresolved == []
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+        reason="POSIX permissions; root reads everything",
+    )
+    def test_hash_reports_an_unreadable_claim_unresolved(self, tmp_path):
+        # #7480 S1: only a missing file is left to deployed-files-present; any other
+        # stat failure fails closed as unresolved.
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+
+        _make_deployed_file(tmp_path, ".github/prompts/locked.md", "Locked\n")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .github/prompts/locked.md
+                    deployed_file_hashes:
+                      .github/prompts/locked.md: 'sha256:deadbeef'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        folder = tmp_path / ".github" / "prompts"
+        folder.chmod(0o000)
+        try:
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        finally:
+            folder.chmod(0o755)
+        assert drifted == []
+        assert unresolved == [".github/prompts/locked.md"]
 
     def test_hash_covers_self_entry_local_files(self, tmp_path):
         # Local content lives in lock.local_deployed_files / hashes; the

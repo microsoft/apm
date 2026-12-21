@@ -957,20 +957,15 @@ def resolve_claim_scope(
     return deploy_root, user_scope, claim_targets
 
 
-def _claim_place(
-    file_path: Path, value: str, root: Path | None, roots: dict[Path, object]
-) -> object:
+def _claim_place(value: str, root: Path, roots: dict[Path, object]) -> object:
     """Where a claim lands: (physical identity of its locator root, root-relative path).
 
-    *root* is the deployment root for a project-relative claim; a
-    target-relative claim's root is the target folder its *value* is relative
-    to. Each root is stat'ed once per verification (*roots* caches it).
+    *root* is the configured root the lock locator names: the deployment root
+    for a project-relative claim, the target's managed root for a
+    target-relative one; never a root inferred from the resolved file. Each
+    root is stat'ed once per verification (*roots* caches it).
     """
     parts = tuple(part for part in value.replace("\\", "/").split("/") if part)
-    if root is None:
-        if not parts or tuple(file_path.parts[-len(parts) :]) != parts:
-            return ("path", file_path.as_posix())
-        root = file_path.parents[len(parts) - 1]
     if root not in roots:
         from apm_cli.utils.path_security import physical_identity
 
@@ -1022,6 +1017,7 @@ def verify_deployed_file_hashes(
             )
             if target is None:
                 continue
+            locator_root = target.managed_deploy_root
             try:
                 resolved = DeploymentLedgerCodec.resolve_locator(
                     locator,
@@ -1031,22 +1027,27 @@ def verify_deployed_file_hashes(
             except (OSError, RuntimeError, ValueError):
                 unresolved_hash_paths.append(locator.value)
                 continue
-            if isinstance(resolved, str):
+            if isinstance(resolved, str) or locator_root is None:
                 unresolved_hash_paths.append(locator.value)
                 continue
             file_path = resolved
+        root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else locator_root
         try:
             stat_result = file_path.stat()
-        except OSError:
+            # The locked file itself, as the locator spells it, before any resolve.
+            leaf_link = (root / locator.value).is_symlink()
+        except (FileNotFoundError, NotADirectoryError):
             continue  # _check_deployed_files_present owns this signal
+        except OSError:
+            unresolved_hash_paths.append(locator.value)  # unreadable: never a silent pass
+            continue
         # A locked file replaced by a symlink is never followed: it fails the
         # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
         # shared skills root) is followed: the physical bytes are judged (#7480).
-        if file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
+        if leaf_link or file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
-        root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else None
-        place = _claim_place(file_path, locator.value, root, roots)
+        place = _claim_place(locator.value, root, roots)
         inode = (stat_result.st_dev, stat_result.st_ino) if stat_result.st_ino else file_path
         claimed.append(
             (record.active_owner or "", locator.value, expected_hash, file_path, inode, place)
