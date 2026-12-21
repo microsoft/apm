@@ -940,7 +940,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             if materialization_session is not None:
                 after_lockfile_commit(
                     lambda: materialization_session.bind_committed_claims(
-                        LockFile.read(get_lockfile_path(ctx.apm_dir)), ctx.targets
+                        LockFile.read(get_lockfile_path(ctx.apm_dir))
                     )
                 )
 

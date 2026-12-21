@@ -39,7 +39,6 @@ def respelling_map(
     user_scope: bool,
 ) -> dict[str, str]:
     """Each *old* value mapped to the *current* value naming the same place (#7537)."""
-    from apm_cli.core.claim_place import claim_place
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     roots: dict[Path, object] = {}
@@ -47,26 +46,45 @@ def respelling_map(
     for target in targets:
         known = KNOWN_TARGETS.get(target.name)
         names = {target.root_dir, known.effective_root(user_scope) if known else target.root_dir}
-        spellings += [(target.name, name.rstrip("/")) for name in sorted(names) if name]
+        spellings += [(target.name, name.rstrip("/")) for name in sorted(n for n in names if n)]
 
-    def places(value: str) -> set[tuple]:
-        found = set()
-        for name, spelling in spellings:
-            if value.startswith(spelling + "/"):
-                relative = value[len(spelling) + 1 :]
-                place = claim_place(relative, project_root / spelling, roots)
-                found.add((name, place))
-        return found
+    def spelled(value: str) -> list[tuple[str, str, str]]:
+        """(target, root spelling, root-relative path) for each root *value* is under; no I/O."""
+        return [
+            (name, spelling, value[len(spelling) + 1 :])
+            for name, spelling in spellings
+            if value.startswith(spelling + "/")
+        ]
 
     old = [value for value in old if value]
     if not old:
         return {}
-    live = {place: value for value in current for place in places(value)}
+    # Only an old and a current value with the same target and root-relative path
+    # under different root spellings can name one place; nothing else is stat'ed.
+    by_relative: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for value in current:
+        for name, spelling, relative in spelled(value):
+            by_relative.setdefault((name, relative), []).append((spelling, value))
     mapping = {}
     for value in old:
-        match = next(
-            (live[place] for place in sorted(places(value), key=str) if place in live), None
-        )
-        if match is not None:
-            mapping[value] = match
+        for name, spelling, relative in spelled(value):
+            others = [
+                (other_spelling, other)
+                for other_spelling, other in by_relative.get((name, relative), ())
+                if other_spelling != spelling
+            ]
+            if not others:
+                continue
+            here = claim_place(relative, project_root / spelling, roots)
+            match = next(
+                (
+                    other
+                    for other_spelling, other in others
+                    if claim_place(relative, project_root / other_spelling, roots) == here
+                ),
+                None,
+            )
+            if match is not None:
+                mapping[value] = match
+                break
     return mapping

@@ -707,14 +707,14 @@ class DeploymentMaterializationSession:
             self._persist(self._records, self._destinations)
             self._dirty = False
 
-    def bind_committed_claims(self, lockfile: LockFile | None, targets=()) -> None:
+    def bind_committed_claims(self, lockfile: LockFile | None) -> None:
         """Bind this batch's surviving writes to canonical post-install claims.
 
         Root-local bytes can intentionally be represented by dependency claims.
         Keep that projection separate from the actual writer; never infer a
         writer or a baseline from the committed lock.
         """
-        self.rekey_respelled_claims(lockfile, targets)  # #7537
+        self.rekey_respelled_claims(lockfile)  # #7537
         if not (self._written or self._migrated):
             return
         # Migrated receipts rebind like writes; written_entries() was read before the commit.
