@@ -298,9 +298,6 @@ class InstallContext:
     # content_hash (drift / recovery, not a supply-chain attack).
     expected_hash_change_deps: set[str] = field(default_factory=set)
     installed_count: int = 0  # integrate
-    # Packages a selected target receives, files changed or not (#2796, #7512).
-    deploy_eligible_count: int = 0  # integrate
-    target_excluded_keys: set[str] = field(default_factory=set)  # integrate
     unpinned_count: int = 0  # integrate
     installed_packages: list[Any] = field(default_factory=list)  # integrate
     total_prompts_integrated: int = 0  # integrate
