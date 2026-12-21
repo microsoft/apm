@@ -587,6 +587,99 @@ def test_explicit_credential_remedy_succeeds_for_private_raw_policy_source(
     assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
 
 
+def test_printed_explicit_credential_remedy_loads_after_the_refusal(
+    lifecycle_world: World,
+) -> None:
+    """Run the printed remedy as written: same URL, explicit credential added (#5793)."""
+    world = lifecycle_world
+    _split_host(world)
+    _netrc_for_source(world)
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    path = "/policies/private.yml"
+    world.services.script(SOURCE_HOST, path, 401, {"Content-Type": "text/plain"}, b"private")
+    world.services.script(
+        SOURCE_HOST,
+        path,
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    _select(world, f"https://{SOURCE_HOST}{path}")
+
+    refused = _install_exec(world)
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "explicit credential in this URL" in output, output
+
+    _select(world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}{path}")
+    loaded = _install_exec(world)
+
+    assert loaded.returncode == 0, _output(loaded)
+    fetched = [
+        request for request in world.services.proxy.requests_to(SOURCE_HOST) if request.path == path
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+    assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
+
+
+def _publish_forge_policy(world: World, slug: str) -> None:
+    tree = world.root / "forge-policy-src"
+    tree.mkdir(parents=True, exist_ok=True)
+    (tree / "apm-policy.yml").write_bytes(yaml.safe_dump(_ALLOW).encode())
+    bare = world.root / "forge-policy.git"
+    git = ("git", "-c", "user.name=lifecycle", "-c", "user.email=lifecycle@example.invalid")
+    for args in (
+        ("-C", str(tree), "init", "-q", "--initial-branch=main"),
+        ("-C", str(tree), "add", "-A"),
+        ("-C", str(tree), "commit", "-qm", "policy"),
+        ("clone", "-q", "--bare", str(tree), str(bare)),
+    ):
+        subprocess.run((*git, *args), env=world.env, check=True, capture_output=True)
+    world.services.serve(slug, bare)
+
+
+def test_printed_forge_remedy_loads_after_clearing_the_selection(
+    lifecycle_world: World,
+) -> None:
+    """Run the printed forge remedy: clear the selection, then audit with the forge source."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    _select(world, _serve(world, "private.yml", b"", status=401))
+
+    refused = _install_exec(world)
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "forge source (owner/repo)" in output, output
+
+    del world.env["APM_POLICY_SOURCE"]
+    _publish_forge_policy(world, "testorg/forge-policy")
+    loaded = _run(world, ["audit", "--ci", "--policy", "testorg/forge-policy"])
+
+    assert loaded.returncode == 0, _output(loaded)
+    contents = [
+        entry
+        for entry in world.services.egress_log()
+        if entry["host"] == API_HOST and entry["path"].endswith("/contents/apm-policy.yml")
+    ]
+    assert contents, world.services.egress_log()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+
+
 @pytest.mark.parametrize(
     "host,port",
     [(routes.MIRROR_HOSTS[1], None), (SOURCE_HOST, 8443)],
