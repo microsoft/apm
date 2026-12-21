@@ -1377,6 +1377,75 @@ class TestContentIntegrity:
         assert not result.passed
         assert "unsafe or unresolved deployed path" in result.message
 
+    def test_hash_judges_a_file_below_a_linked_folder(self, tmp_path):
+        # #7480: a dotfiles-linked folder is followed; the physical bytes are judged.
+        import os
+
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        real = tmp_path / "dotfiles/prompts/linked.md"
+        _make_deployed_file(tmp_path, "dotfiles/prompts/linked.md", "Original\n")
+        recorded = compute_file_hash(real)
+        (tmp_path / ".github").mkdir()
+        os.symlink(real.parent, tmp_path / ".github/prompts")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .github/prompts/linked.md
+                    deployed_file_hashes:
+                      .github/prompts/linked.md: '{recorded}'
+            """),
+        )
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        assert _check_content_integrity(tmp_path, lock).passed
+        real.write_text("Edited\n", encoding="utf-8")
+        result = _check_content_integrity(tmp_path, lock)
+        assert not result.passed
+        assert any("hash-drift" in d and "linked.md" in d for d in result.details), result.details
+
+    def test_hash_passes_one_shared_file_two_claims_reach(self, tmp_path):
+        # #2655: two targets claim one physical file through a linked skills folder;
+        # its bytes match one claim's locked render, so neither claim drifts.
+        import os
+
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        real = tmp_path / ".github/skills/s/SKILL.md"
+        _make_deployed_file(tmp_path, ".github/skills/s/SKILL.md", "Shared\n")
+        (tmp_path / ".claude").mkdir()
+        os.symlink(tmp_path / ".github/skills", tmp_path / ".claude/skills")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .claude/skills/s/SKILL.md
+                      - .github/skills/s/SKILL.md
+                    deployed_file_hashes:
+                      .claude/skills/s/SKILL.md: 'sha256:{"0" * 64}'
+                      .github/skills/s/SKILL.md: '{compute_file_hash(real)}'
+            """),
+        )
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        result = _check_content_integrity(tmp_path, lock)
+        assert result.passed, result.details
+        real.write_text("Edited\n", encoding="utf-8")
+        result = _check_content_integrity(tmp_path, lock)
+        assert not result.passed
+        assert sum("hash-drift" in d for d in result.details) == 2, result.details
+
     def test_hash_covers_self_entry_local_files(self, tmp_path):
         # Local content lives in lock.local_deployed_files / hashes; the
         # LockFile loader synthesizes a self-entry into lock.dependencies,

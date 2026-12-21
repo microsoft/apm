@@ -1,0 +1,28 @@
+{
+  "issue": 7480,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "With a dotfiles-linked ~/.agents (or ~/.claude) and APM's folder or its apm_modules reached through a link, 'apm install -g --frozen' exited 0 and printed 'Deployed files verified against apm.lock.yaml' while a deployed skill's bytes differed from the lock: the shared verifier (policy/ci_checks.verify_deployed_file_hashes, used by apm audit content-integrity and both frozen checks) skipped every claim with a linked parent folder, so an edited skill passed the pre-deploy check and a re-rendered one (its link text follows the apm_modules spelling) passed the post-deploy check, and the receipt was re-written. The verifier now hashes the physical bytes behind every claim (a locked file that is itself a link still fails, #3994); claims that reach one physical file through a shared linked folder (#2655) pass when its bytes match any of their locked hashes, hashed once per file.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "audit.lock_integrity_detects_tamper",
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[apm-home-link-.agents-move]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[apm-home-link-.agents-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[apm-home-link-.claude-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[modules-link-.agents-move]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[modules-link-.agents-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[modules-link-.claude-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[plain-.agents-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_verifies_matching_bytes_under_linked_roots",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_shared_skill_folder_two_harnesses_read_verifies[frozen]",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_a_file_below_a_linked_folder",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_passes_one_shared_file_two_claims_reach"
+  ],
+  "why_missed": "Frozen and audit content-integrity cells ran with plain harness folders only; the symlinked-parent skip added for shared roots (#2655) was never exercised with a linked harness folder plus a deployed file off the lock, so no cell observed a frozen 'verified' line over off-lock bytes (law: a frozen install never reports a file verified that does not match the lock).",
+  "negative_control": "On main 6f0a7b47 (src/apm_cli/policy/ci_checks.py restored from main) the six linked refusal cells fail: the .agents cells print 'Deployed files verified against apm.lock.yaml' at exit 0 (move) or exit 0 over an edited skill (edit), and the .claude edit cells exit 0 over the edited skill; the unit cell test_hash_judges_a_file_below_a_linked_folder passes the edited bytes. The plain-.agents-edit refusal, the matching-bytes controls and the shared-folder frozen control pass on main and on the fix. Mutation: restore the 'continue' for a claim with a linked parent folder in verify_deployed_file_hashes; the same cells go red again."
+}
