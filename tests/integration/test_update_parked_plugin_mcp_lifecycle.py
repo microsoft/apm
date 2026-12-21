@@ -446,6 +446,8 @@ def test_single_target_installs_configure_the_server_as_on_main(
 
     installed = world.run("install", "-g")
 
+    parked = targets == "[claude]"
+    assert (_PARKED in installed.stdout + installed.stderr) is parked, _evidence(installed)
     assert _servers_by_harness(world.home) == expected, _evidence(installed)
     updated = world.run("update", "-g", "-y")
     assert _servers_by_harness(world.home) == expected, _evidence(updated)
