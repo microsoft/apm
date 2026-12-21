@@ -2517,6 +2517,8 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     lock = (linked / "apm.lock.yaml").read_bytes()
     attributes = linked / ".gitattributes"
     before = attributes.read_bytes() if attributes.exists() else None
+    if worktree in ("repaired", "submodule"):
+        _policy(world, bob, "claude-cursor", ("claude", "cursor"))
     if worktree == "repaired":
         warned = bob.apm("install", "--target", "cursor")
         assert "git worktree repair" in warned.stdout + warned.stderr, _args(bob, warned)
@@ -2536,6 +2538,9 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     assert compiled.returncode == 0, _args(bob, compiled)
     moved = worktree == "moved-without-git"
     assert ("git worktree repair" in compile_said) == moved, _args(bob, compiled)
+    if worktree in ("repaired", "submodule"):
+        said = (result.stdout, result.stderr, compiled.stdout, compiled.stderr)
+        assert all(text.isascii() for text in said), said
     personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
     if worktree != "moved-without-git":
         assert repair == [] and personal.is_file(), (repair, args)

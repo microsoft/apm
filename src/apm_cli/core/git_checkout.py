@@ -30,6 +30,11 @@ class MovedWorktreeError(CheckoutError):
     git (``git worktree repair`` or ``git worktree move`` is git's fix)."""
 
 
+class ForeignGitDirError(MovedWorktreeError):
+    """A ``.git`` file naming a Git directory that is not this checkout's: another
+    repository's, a copied submodule's, or a folder that is no Git directory."""
+
+
 @dataclass(frozen=True)
 class GitCheckout:
     """One working tree: the project, its own Git directory and the folder holding ``.git``."""
@@ -61,9 +66,37 @@ def read_small(path: Path, limit: int = 1 << 16) -> str:
         return handle.read(limit).decode("utf-8", errors="replace")
 
 
+def _names_this_worktree(git_dir: Path, root: Path) -> bool:
+    """Whether *git_dir*'s ``config`` sets ``core.worktree`` to *root*, as ``git submodule
+    add`` writes it; a relative value resolves against *git_dir*, as Git does."""
+    try:
+        text = read_small(git_dir / "config")
+    except OSError:
+        return False
+    section, value = "", None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            section = line[1 : line.find("]")].strip().lower() if "]" in line else ""
+            continue
+        key, sep, rest = line.partition("=")
+        if section == "core" and sep and key.strip().lower() == "worktree":
+            value = rest.strip()
+            if len(value) > 1 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+    if not value:
+        return False
+    try:
+        return norm_path(git_dir / value) == norm_path(root)
+    except (OSError, ValueError):
+        return False
+
+
 def _linked_worktree(candidate: Path, marker: Path) -> Path:
-    """The Git directory a ``.git`` file names: a linked worktree's (one with ``commondir``)
-    proven to point back at *marker*, any other (a submodule's) taken as it is."""
+    """The Git directory a ``.git`` file names: a submodule's (no ``commondir``, its
+    ``core.worktree`` naming *candidate*) taken as it is, any other (a linked
+    worktree's) proven to point back at *marker*; one with neither proof and no
+    ``commondir`` is not this checkout's (:class:`ForeignGitDirError`)."""
     try:
         text = read_small(marker)
     except OSError as exc:
@@ -76,15 +109,20 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
         target = candidate / target
     if _linked_marker(target) or not target.is_dir():
         raise CheckoutError(f"The Git directory {target} of this checkout is a link or missing.")
-    if not os.path.lexists(target / "commondir"):
+    linked = os.path.lexists(target / "commondir")
+    if not linked and _names_this_worktree(target, candidate):
         return Path(os.path.realpath(target))
     try:
         back = Path(read_small(target / "gitdir").strip())
     except OSError:
         back = None
-    if back is None or norm_path(back) != norm_path(marker):
-        raise MovedWorktreeError(f"The Git directory {target} does not belong to this checkout.")
-    return Path(os.path.realpath(target))
+    if back is not None and norm_path(back) == norm_path(marker):
+        return Path(os.path.realpath(target))
+    if not linked:
+        raise ForeignGitDirError(
+            f"the .git file names {target}, which is not this checkout's Git directory"
+        )
+    raise MovedWorktreeError(f"The Git directory {target} does not belong to this checkout.")
 
 
 def find_git_checkout(project: Path) -> GitCheckout | None:
@@ -120,8 +158,9 @@ def _walk_to_checkout(project: Path) -> GitCheckout | None:
 
     A ``.git`` directory is the main worktree's Git directory; a ``.git`` file
     (``gitdir: <path>``) points a linked worktree at its own one, which must
-    point back at it. A ``.git`` that is a link is refused before anything is
-    resolved, so no checkout can reach another checkout's state.
+    point back at it, or a submodule at one whose ``core.worktree`` names it. A
+    ``.git`` that is a link is refused before anything is resolved, so no
+    checkout can reach another checkout's state.
     """
     import stat
 

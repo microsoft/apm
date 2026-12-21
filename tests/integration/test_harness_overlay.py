@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -658,15 +659,8 @@ def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repa
     assert "git worktree repair" not in said, said
 
 
-def test_a_git_submodule_is_a_normal_checkout_with_its_own_personal_record(
-    tmp_path: Path, home: Path
-) -> None:
-    """#7510: a submodule's ``.git`` file names a Git directory under the parent's
-    ``.git/modules/`` that has no ``gitdir`` back-link; it was never moved, so its
-    personal record is read and written as in any other checkout."""
-    from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.install.overlay_state_file import unreadable_state
-
+def _submodule(tmp_path: Path) -> Path:
+    """A real submodule ``parent/sub``: its ``.git`` file names ``parent/.git/modules/sub``."""
     env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "a",
@@ -696,11 +690,72 @@ def test_a_git_submodule_is_a_normal_checkout_with_its_own_personal_record(
     )
     sub = parent / "sub"
     assert (sub / ".git").is_file()
+    return sub
+
+
+def test_a_git_submodule_is_a_normal_checkout_with_its_own_personal_record(
+    tmp_path: Path, home: Path
+) -> None:
+    """#7510: a submodule's ``.git`` file names a Git directory under the parent's
+    ``.git/modules/`` that has no ``gitdir`` back-link; it was never moved, so its
+    personal record is read and written as in any other checkout."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import unreadable_state
+
+    sub = _submodule(tmp_path)
 
     with invocation_scope():
         assert unreadable_state(sub) is None
         overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
         assert set(overlay.load_receipt(sub)) == {".cursor/mine.mdc"}
+    assert (sub.parent / ".git" / "modules" / "sub" / "apm" / "harness-overlay.json").is_file()
+
+
+@pytest.mark.parametrize("target", ["other-repository", "plain-folder", "copied-submodule"])
+def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal(
+    tmp_path: Path, home: Path, target: str
+) -> None:
+    """#7510: a ``.git`` file naming another repository's Git directory, a folder that is
+    no Git directory, or a copy of a submodule still reaching the original's, proves no
+    ``core.worktree`` back to this checkout; it stays refused with the step that fixes
+    that ``.git`` file, and nothing is written anywhere (the original's record included)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import (
+        OverlayStateUnreadable,
+        unreadable_line,
+        unreadable_state,
+    )
+
+    if target == "copied-submodule":
+        sub = _submodule(tmp_path)
+        with invocation_scope():
+            overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
+        project = sub.parent / "copy"
+        shutil.copytree(sub, project)
+        named = project / "../.git/modules/sub"
+    else:
+        if target == "other-repository":
+            named = _repo(tmp_path / "other") / ".git"
+        else:
+            named = tmp_path / "plain"
+            named.mkdir()
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
+    receipt = {".cursor/x.mdc": _written(project, ".cursor/x.mdc")}
+    before = {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    with invocation_scope():
+        error = unreadable_state(project)
+        assert error is not None and error.path == project / ".git", error
+        assert unreadable_line(error) == (
+            f"Ignoring this clone's personal harness record {project / '.git'} (the .git file "
+            f"names {named}, which is not this checkout's Git directory): APM writes no "
+            "personal file until it can read it; correct or remove that .git file, then rerun."
+        )
+        with pytest.raises(OverlayStateUnreadable):
+            overlay.save_receipt(project, receipt)
+    assert {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")} == before
 
 
 def test_the_printed_git_worktree_repair_heals_a_worktree_moved_without_git(
