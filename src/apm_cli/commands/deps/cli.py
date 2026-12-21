@@ -48,6 +48,7 @@ from .._helpers import (
 from ._inventory import (
     format_mcps,
     format_targets,
+    native_plugin_targets,
     package_mcp_count,
     package_targets,
     targets_legend,
@@ -483,6 +484,9 @@ def _resolve_scope_deps(
         if inventory_lockfile is not None
         else None
     )
+    native_targets = (
+        native_plugin_targets(inventory_lockfile) if inventory_lockfile is not None else {}
+    )
     installed_packages = []
     orphaned_packages = []
     for candidate, org_repo_name, has_apm_yml, _has_skill_md in scanned_candidates:
@@ -539,6 +543,7 @@ def _resolve_scope_deps(
                         mcp_count=mcps.count,
                         has_lsp=mcps.has_lsp,
                         has_primitives=mcps.has_other_content or any(primitives.values()),
+                        native_targets=native_targets.get(owner, ()) if owner else (),
                     ),
                     "mcps": mcps,
                     "path": str(candidate),

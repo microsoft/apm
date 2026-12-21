@@ -6,10 +6,11 @@ Reports two facts per installed package without mutating anything:
   records for the package in the listed scope.
 * **MCPs** -- the number of MCP servers the package declares.
 
-Targets come from recorded ledger state only. They are never inferred from the
-configured target list or from directory names. Package contents (MCPs) and
-recorded deployment (targets) are reported separately and say nothing about
-live runtime health.
+Targets come from recorded lock state only: the deployment ledger rows and, for
+a package installed whole as a native plugin, the harnesses its ``native_plugin``
+record says APM enabled it in. They are never inferred from the configured target
+list or from directory names. Package contents (MCPs) and recorded deployment
+(targets) are reported separately and say nothing about live runtime health.
 """
 
 from __future__ import annotations
@@ -115,12 +116,26 @@ def _service_destination(runtime: str | None) -> str | None:
         return None
 
 
+def native_plugin_targets(lockfile: object) -> dict[str, tuple[str, ...]]:
+    """Return ``{dependency_key: targets}`` for packages installed whole as native plugins.
+
+    The targets are the harnesses the lock's ``native_plugin`` record says APM
+    enabled the plugin in (``registrar.native_ownership``, the decision install
+    records). A native plugin carries no ``deployments`` rows: the harness loads
+    the whole plugin, its MCP and LSP servers included.
+    """
+    from ...claude_plugins.registrar import native_ownership
+
+    return {key: tuple(sorted(own.enabled)) for key, own in native_ownership(lockfile).items()}
+
+
 def package_targets(
     records: tuple[DeploymentRecord, ...] | None,
     *,
     mcp_count: int | None = 0,
     has_primitives: bool = False,
     has_lsp: bool = False,
+    native_targets: tuple[str, ...] = (),
 ) -> TargetsResult:
     """Return the recorded deployment targets a package's own rows support.
 
@@ -137,6 +152,9 @@ def package_targets(
             not be read, which keeps MCP deployments from being ruled out).
         has_primitives: Whether the package ships deployable file content.
         has_lsp: Whether the package declares LSP services.
+        native_targets: The harnesses the package is enabled in as a native
+            plugin (``native_plugin_targets``). The plugin carries its own MCP
+            and LSP servers, so those are attributed to these targets.
 
     A record counts for every package in its ``owners``; the index applies that
     and the canonical scope test before this function sees the rows.
@@ -162,13 +180,13 @@ def package_targets(
     from ...core.deployment_ledger import UNATTRIBUTED_TARGET
     from ...integration.targets import KNOWN_TARGETS
 
-    if records is None:
+    if records is None and not native_targets:
         return TargetsResult(TargetEvidence.UNAVAILABLE)
 
-    named: set[str] = set()
+    named: set[str] = {target for target in native_targets if target in KNOWN_TARGETS}
     unattributed = False
-    attributed_services: set[str] = set()
-    for record in records:
+    attributed_services: set[str] = set(_SERVICE_TARGETS) if named else set()
+    for record in records or ():
         locator = record.locator
         if locator.target == UNATTRIBUTED_TARGET:
             unattributed = True

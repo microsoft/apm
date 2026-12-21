@@ -98,6 +98,11 @@ class NativeOwnership:
         """Harnesses APM enabled the plugin in: ``declared``, or for an older row ``harnesses``."""
         return self.harnesses if self.declared is None else self.declared
 
+    @property
+    def enabled(self) -> frozenset[str]:
+        """Harnesses the plugin is installed for: ``activated`` the row still allows."""
+        return self.harnesses & self.activated
+
 
 _HARNESS_LABELS = {CLAUDE: "Claude Code", COPILOT: "GitHub Copilot"}
 
