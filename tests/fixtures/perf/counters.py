@@ -173,6 +173,8 @@ def run_counted(
     log.unlink(missing_ok=True)
     result = subprocess.run(
         argv,
+        # Keep count budgets independent of the runner's group-write policy.
+        umask=0o022 if os.name == "posix" else -1,
         cwd=cwd,
         env=counted_env(
             env,
