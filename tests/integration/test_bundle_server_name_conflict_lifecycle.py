@@ -438,7 +438,7 @@ def test_a_declared_bundle_project_still_refuses_a_linked_claude_root(
     assert _tree(world.project) == before, _evidence(result)
 
 
-@pytest.mark.parametrize("owner", ["approved", "pending"])
+@pytest.mark.parametrize("owner", ["approved", "pending", "bundle"])
 @pytest.mark.parametrize("remedy", ["rename", "uninstall", "force"])
 def test_the_printed_server_name_remedy_converges_and_force_stays_refused(
     lifecycle_world: World,  # noqa: F811
@@ -446,15 +446,19 @@ def test_the_printed_server_name_remedy_converges_and_force_stays_refused(
     owner: str,
 ) -> None:
     """The native clash refusal names the owner (one whose server waits for approval by
-    its lock key) and prints only steps that converge, each run verbatim: rename the server
-    in the bundle, or `apm uninstall` the owner by the selector it prints; --force stays
-    refused and changes nothing (#7186)."""
+    its lock key, or another bundle) and prints only steps that converge, each run
+    verbatim: rename the server in the bundle, or `apm uninstall` the owner by the one
+    selector it prints; --force stays refused and changes nothing (#7186)."""
     world = lifecycle_world
     _native_targets(world)
     if owner == "approved":
         _trust(world, world.packages["p-exec:git"].spec)
-    else:  # installed, its server parked until approved
+    elif owner == "pending":  # installed, its server parked until approved
         _ok(world, "install", world.packages["p-exec:git"].spec)
+    else:  # another bundle, installed natively, holds the name
+        other = _other_bundle(world)
+        _approve_held(world, other)
+        _ok(world, "install", other)
     bundle = world.packages["p-exec:bundle"].spec
     _approve_held(world, bundle)
     before = _tree(world.project)
@@ -470,11 +474,7 @@ def test_the_printed_server_name_remedy_converges_and_force_stays_refused(
         assert _tree(world.project) == before
         return
     if remedy == "uninstall":
-        selectors = re.findall(r"run 'apm uninstall ([^']+)'", said)
-        if owner == "pending":  # its parked record outlives an uninstall: not offered
-            assert selectors == [], said
-            return
-        (selector,) = selectors
+        (selector,) = re.findall(r"run 'apm uninstall ([^']+)'", said)
         _ok(world, "uninstall", selector)
     else:
         work = world.root / "renamed-p-exec"

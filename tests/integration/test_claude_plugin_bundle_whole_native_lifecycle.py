@@ -1393,3 +1393,16 @@ def test_a_bundle_held_at_its_first_install_converges_on_its_exact_content_key(
         audit = scope.apm("audit", "--ci")
         assert audit.returncode == 0, _evidence(audit)
         assert "Run 'apm install'" not in audit.stdout + audit.stderr, _evidence(audit)
+    # One candidate key set (H1c): explain and --pending judge the exact-content grant the
+    # gate admitted the plugin by, naming it; a deny on the declared path still wins.
+    explained = scope.apm("policy", "explain", *scope.flags, str(bundle))
+    said = " ".join((explained.stdout + explained.stderr).split())
+    assert explained.returncode == 0, said
+    assert "verdict: allowed" in said and f"granted by: {command[-1]}" in said, said
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    assert "All packages with executables are approved." in pending.stdout, _evidence(pending)
+    if case == "approved":  # the deny control
+        denied = scope.apm("deny", *scope.flags, str(bundle))
+        assert denied.returncode == 0, _evidence(denied)
+        blocked = scope.apm("policy", "explain", *scope.flags, str(bundle))
+        assert "verdict: blocked" in " ".join(blocked.stdout.split()), _evidence(blocked)

@@ -889,10 +889,15 @@ def mcp_conflict_details(
 ) -> str:
     """What follows the MCP server-name refusal: each name with the package that holds it
     (a pending-approval owner named by its lock key), the bundle that declares it again,
-    and only steps that converge (#7186): renaming the server, or uninstalling an approved
-    owner by the selector ``apm uninstall`` accepts. A bundle or a pending owner keeps the
-    name through an uninstall, so none is offered for it."""
+    and only steps that converge (#7186): renaming the server, or uninstalling the locked
+    package or bundle that owns it by the selector ``apm uninstall`` accepts. A parked
+    server holds its name only while a locked package declares it: an empty result means
+    no live owner is left (an uninstall keeps the omission row, #7186)."""
     owners = {name: _named_owner(held[name], lockfile, parked) for name in sorted(names)}
+    if getattr(parked, "inventory", None) is not None:
+        owners = {name: o for name, o in owners.items() if not o.startswith("parked:")}
+    if not owners:
+        return ""
     details = ", ".join(f"{name} (owned by {_mcp_owner_label(o)})" for name, o in owners.items())
     selectors = sorted(
         {s for owner in owners.values() if (s := _uninstall_selector(lockfile, owner)) is not None}
@@ -918,10 +923,11 @@ def _named_owner(owner: str, lockfile: Any, parked: Any) -> str:
 
 def _uninstall_selector(lockfile: Any, owner: str) -> str | None:
     """The ``apm uninstall`` argument that removes the locked package *owner* names."""
-    # A bundle, or a pending owner (uninstall keeps its parked record), keeps the name.
-    if lockfile is None or owner.startswith(("parked:", "pending:", BUNDLE_MCP_OWNER_PREFIX)):
+    if lockfile is None or owner.startswith("parked:"):  # no locked package declares it
         return None
-    key = owner
+    key = owner.removeprefix("pending:")
+    if key.startswith(BUNDLE_MCP_OWNER_PREFIX):
+        key = key[len(BUNDLE_MCP_OWNER_PREFIX) :]
     for dependency in lockfile.get_all_dependencies():
         names = (dependency.name, Path(dependency.local_path or dependency.repo_url).name)
         if key == dependency.get_unique_key() or key in names:
