@@ -1257,6 +1257,8 @@ class PackageInfo:
     local_bundle_id: str | None = None  # Set only for a local bundle's hook view (#3700)
     local_bundle_approval: str | None = None  # The key that admitted those hooks (#4027)
     local_bundle_source: tuple[str, ...] | None = None  # The install args to repeat (#7320)
+    # Every script claim the lock records for local bundles, edited ones too (#7320).
+    local_bundle_claims: frozenset[str] = frozenset()
     # Verbatim licence copies APM added after materialization (#3556); see
     # apm_cli.deps.carried_license. Empty when nothing was carried.
     carried_licenses: tuple[Any, ...] = ()

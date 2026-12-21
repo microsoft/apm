@@ -1334,7 +1334,7 @@ def install(  # noqa: PLR0913
                     ),
                 )
                 lockfile_writer(LockfileWriter.INSTALL_BUNDLE)(journaled_local_bundle(_install_lb))(
-                    bundle_info=_bundle_info.with_source(packages[0], alias),
+                    bundle_info=_bundle_info.with_source(packages[0], alias, target, root),
                     bundle_arg=packages[0],
                     target=target,
                     global_=global_,

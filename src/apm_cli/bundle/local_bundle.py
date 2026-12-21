@@ -109,8 +109,9 @@ class LocalBundleInfo:
         temp_dir: Extraction directory for tarballs (caller must clean up).
             ``None`` for directory bundles.
         source_args: The install arguments a printed fix repeats (#7320): the
-            absolute form of the path the user installed from, then ``--as
-            <alias>`` when the install named one. ``None`` until set.
+            absolute form of the path the user installed from, then ``--as``,
+            ``--target`` and ``--root`` when the install named them. ``None``
+            until set.
     """
 
     source_dir: Path
@@ -124,11 +125,24 @@ class LocalBundleInfo:
     temp_dir: Path | None = None
     source_args: tuple[str, ...] | None = None
 
-    def with_source(self, arg: str, alias: str | None = None) -> LocalBundleInfo:
+    def with_source(
+        self,
+        arg: str,
+        alias: str | None = None,
+        target: str | list[str] | tuple[str, ...] | None = None,
+        root: str | None = None,
+    ) -> LocalBundleInfo:
         """This bundle, recording the install arguments a printed fix repeats: the
-        absolute path installed from, and ``--as <alias>`` (the slug it lives under)."""
-        args = (os.path.abspath(arg), *(("--as", alias) if alias else ()))
-        return dataclasses.replace(self, source_args=args)
+        absolute path installed from, ``--as <alias>`` (the slug it lives under),
+        ``--target`` (the harnesses it chose) and ``--root`` (where it deployed)."""
+        args = [os.path.abspath(arg)]
+        if alias:
+            args += ["--as", alias]
+        if target:
+            args += ["--target", target if isinstance(target, str) else ",".join(target)]
+        if root:
+            args += ["--root", os.path.abspath(root)]
+        return dataclasses.replace(self, source_args=tuple(args))
 
 
 # ---------------------------------------------------------------------------

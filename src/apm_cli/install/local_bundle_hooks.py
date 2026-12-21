@@ -191,6 +191,9 @@ def integrate_local_bundle_hooks(
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hooks-") as tmp:
         package_info = _bundle_hook_package(bundle_info, verified_files, Path(tmp) / slug, slug)
         package_info.local_bundle_approval = approval_key
+        package_info.local_bundle_claims = frozenset(
+            _prior_bundle_claims(project_root, user_scope=user_scope, edited=True)
+        )
         integrator = HookIntegrator()
         # Only here may a hook file a refused earlier install left be adopted (#7229).
         integrator.relocated_hook_roots = tuple(
@@ -798,13 +801,16 @@ def recheck_scope_bundle_hooks(
     )
 
 
-def _prior_bundle_claims(project_root: Path, *, user_scope: bool = False) -> set[str]:
+def _prior_bundle_claims(
+    project_root: Path, *, user_scope: bool = False, edited: bool = False
+) -> set[str]:
     """Return unedited bundle claims, project-relative, that a reinstall may overwrite.
 
     An edited claim is left out so the hook integrator's collision check keeps
     the edit unless ``--force`` is passed, as the bundle file copy does. At
     user scope the claims live in the user lockfile (``$APM_HOME``), recorded
-    relative to the home deploy root.
+    relative to the home deploy root. *edited* keeps edited claims too: every
+    recorded claim, which duplicate detection reads apart from overwrite (#7320).
     """
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.scope import InstallScope, get_apm_dir
@@ -820,7 +826,7 @@ def _prior_bundle_claims(project_root: Path, *, user_scope: bool = False) -> set
     for value in DeploymentLedgerCodec.local_bundle_values(ledger):
         path = Path(value) if Path(value).is_absolute() else project_root / value
         recorded = lockfile.local_deployed_file_hashes.get(value)
-        if not path.is_file() or recorded != compute_file_hash(path):
+        if not edited and (not path.is_file() or recorded != compute_file_hash(path)):
             continue
         claims.add(_record_path(path, project_root, user_scope=False))
     return claims

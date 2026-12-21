@@ -1556,7 +1556,7 @@ class HookIntegrator(BaseIntegrator):
 
         from apm_cli.integration import hook_merge_keeps as _keeps
 
-        if (kept := _keeps.withhold_beside_unproven_copy(json_config[container], source_marker, owned_markers, package_name, json_path, target, config, project_root, managed_files, user_scope, diagnostics, getattr(package_info, "local_bundle_source", None))) is not None:  # fmt: skip
+        if (kept := _keeps.withhold_beside_unproven_copy(json_config[container], source_marker, owned_markers, package_name, json_path, target, config, project_root, managed_files, user_scope, diagnostics, package_info)) is not None:  # fmt: skip
             return HookIntegrationResult(files_integrated=0, files_updated=0, files_skipped=0, target_paths=kept)  # fmt: skip
         scripts_copied, scripts_adopted = _keeps.run_copies(copies)
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)

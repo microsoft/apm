@@ -503,7 +503,7 @@ def withhold_beside_unproven_copy(
     managed_files,
     user_scope: bool,
     diagnostics,
-    bundle_source: tuple[str, ...] | None = None,
+    package_info=None,
 ) -> list[Path] | None:
     """The scripts a withheld merge keeps, or ``None`` when the merge goes ahead (#7320).
 
@@ -523,7 +523,10 @@ def withhold_beside_unproven_copy(
     if target is None or not isinstance(hooks, dict) or _recorded(json_path, markers):
         return None
     scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
-    owned = sorted(path for path in map(str, managed_files or ()) if path.startswith(scripts))
+    # Duplicate detection reads every recorded claim, an edited script's too, apart
+    # from overwrite eligibility (managed_files leaves an edited claim out).
+    recorded = getattr(package_info, "local_bundle_claims", None) or ()
+    owned = sorted(p for p in {*map(str, managed_files or ()), *recorded} if p.startswith(scripts))
     if not owned:
         return None
     claimed = set(owned) | _rendered_claims(set(owned), target, user_scope)
@@ -533,6 +536,7 @@ def withhold_beside_unproven_copy(
     if not _unadoptable(hooks, marker, pattern):
         return None
     sink = diagnostics if diagnostics is not None else _WarningSink()
+    bundle_source = getattr(package_info, "local_bundle_source", None)
     _name_withheld(sink, name, json_path, target, config, user_scope, bundle_source)
     return [project_root / path for path in owned if (project_root / path).is_file()]
 
@@ -592,14 +596,19 @@ def _name_withheld(
         sidecar, unreadable = {}, True
     state = _ho._record_state(json_path, sidecar, unreadable)
     rerun = "apm install -g" if user_scope else "apm install"
-    for arg in bundle_source or ():  # the bundle's path, then --as <alias> when named
-        rerun += f" {shlex.quote(printable_ascii_text(arg))}"
+    args = tuple(bundle_source or ())  # the bundle's path, then --as/--target/--root
+    rerun += "".join(f" {shlex.quote(arg)}" for arg in args)
+    # A command that cannot be printed byte-for-byte in ASCII is never printed lossily.
+    lossless = all(printable_ascii_text(arg) == arg for arg in args)
     line = kept_note(
         f"the hook entries in {shown}",
         f"{target.root_dir}/apm-hooks.json {state}, so APM cannot prove which hook entries "
         f"APM wrote in {shown}; all kept, and the new hooks of "
         f"{printable_ascii_text(', '.join(names))} were not added beside them",
-        f"Remove the old entries from it yourself, then run '{rerun}' again.",
+        f"Remove the old entries from it yourself, then run '{rerun}' again."
+        if lossless
+        else "Remove the old entries from it yourself, then repeat the apm install "
+        "command you ran.",
     )
     earlier = named.get(shown) if named is not None else None
     old = prior[0] if prior is not None else (earlier[0][0] if earlier and earlier[0] else None)
@@ -724,11 +733,12 @@ def _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, di
         return
     shown = f"{target.root_dir}/{config.config_filename}"
     named = invocation_memo("hook-unrecorded-files")
+    if named is not None and shown in named:
+        return
+    lines = list(_ho._unrecorded_notice(twins, shown, target.root_dir, "has no record of it"))
     if named is not None:
-        if shown in named:
-            return
-        named[shown] = True
-    for line in _ho._unrecorded_notice(twins, shown, target.root_dir, "has no record of it"):
+        named[shown] = (lines, [])  # the memo's (lines, kept) shape, which others read
+    for line in lines:
         diagnostics.warn(line)
 
 
