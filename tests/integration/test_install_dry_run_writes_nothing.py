@@ -19,7 +19,7 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 
 pytestmark = [
-    pytest.mark.e2e,
+    pytest.mark.component,
     pytest.mark.integration,
     pytest.mark.promise("P-OWN-prospective-dry-run-install-plan"),
 ]
