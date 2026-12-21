@@ -65,7 +65,7 @@ def _one_line(result: CommandResult) -> str:
 
 
 def test_an_edit_committed_with_its_lock_hash_is_an_edit_and_the_remedy_restores_it(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from apm_cli.core.remediation import RESTORE_EDITED
 
@@ -86,17 +86,20 @@ def test_an_edit_committed_with_its_lock_hash_is_an_edit_and_the_remedy_restores
     assert audit.returncode == 1
     assert "renders them differently" not in output, output
     assert "adopt the new rendering" not in output, output
-    remedy = RESTORE_EDITED.bind(subject="the edited files").sentence()
+    # The audit runs under CI, so its remedy names the install that converges there (#7394).
+    with monkeypatch.context() as ci:
+        ci.setenv("CI", "true")
+        remedy = RESTORE_EDITED.bind(subject="the edited files").sentence()
     assert remedy in output, output
+    assert "'apm install --no-frozen'" in output, output
 
-    # The remedy, run as printed: move the edited file aside, then 'apm install'.
+    # The remedy, run as printed under CI: move the edited file aside, then
+    # 'apm install --no-frozen'.
     world.aside.mkdir()
     shutil.move(str(deployed), str(world.aside / deployed.name))
-    world.env.pop("CI")
-    restored = world.run(*_INSTALL, expected=0)
+    restored = world.run("install", "--no-frozen", *_INSTALL[1:], expected=0)
 
     assert deployed.read_bytes() == rendered, _one_line(restored)
     assert (world.aside / deployed.name).read_bytes().endswith(b"Also run the deploy script.\n")
-    world.env["CI"] = "true"
     clean = world.run(*_AUDIT, expected=0)
     assert clean.returncode == 0

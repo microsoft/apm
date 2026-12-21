@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from pathlib import Path
+from stat import S_ISREG
 from typing import TYPE_CHECKING, Sequence, cast  # noqa: UP035
 
 from apm_cli.core.scope import manifest_file
@@ -956,6 +957,29 @@ def resolve_claim_scope(
     return deploy_root, user_scope, claim_targets
 
 
+def _claim_place(
+    file_path: Path, value: str, root: Path | None, roots: dict[Path, object]
+) -> object:
+    """Where a claim lands: (physical identity of its locator root, root-relative path).
+
+    *root* is the deployment root for a project-relative claim; a
+    target-relative claim's root is the target folder its *value* is relative
+    to. Each root is stat'ed once per verification (*roots* caches it).
+    """
+    parts = tuple(part for part in value.replace("\\", "/").split("/") if part)
+    if root is None:
+        if not parts or tuple(file_path.parts[-len(parts) :]) != parts:
+            return ("path", file_path.as_posix())
+        root = file_path.parents[len(parts) - 1]
+    if root not in roots:
+        try:
+            found = root.stat()
+            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
+        except OSError:
+            roots[root] = root.as_posix()
+    return (roots[root], "/".join(parts))
+
+
 def verify_deployed_file_hashes(
     deploy_root: Path,
     lock: LockFile,
@@ -976,21 +1000,11 @@ def verify_deployed_file_hashes(
 
     ledger = DeploymentLedgerCodec.from_lockfile(lock)
 
-    def _has_symlink_component(path: Path) -> bool:
-        try:
-            relative = path.relative_to(deploy_root)
-        except ValueError:
-            return path.is_symlink()
-        current = deploy_root
-        for part in relative.parts:
-            current = current / part
-            if current.is_symlink():
-                return True
-        return False
-
     # Per-file hash verification across canonical deployment records.
     hash_mismatches: list[DeployedHashDrift] = []
     unresolved_hash_paths: list[str] = []
+    claimed: list[tuple[str, str, str, Path, object, object]] = []
+    roots: dict[Path, object] = {}
     for record in ledger.records.values():
         expected_hash = record.content_hash
         if expected_hash is None:
@@ -1023,26 +1037,37 @@ def verify_deployed_file_hashes(
                 unresolved_hash_paths.append(locator.value)
                 continue
             file_path = resolved
-        if not file_path.exists():
+        try:
+            stat_result = file_path.stat()
+        except OSError:
             continue  # _check_deployed_files_present owns this signal
         # A locked file replaced by a symlink is never followed: it fails the
-        # check (#3994). Only a symlinked parent directory (a shared root) skips.
-        if (
-            locator.kind == LocatorKind.PROJECT_RELATIVE
-            and not file_path.is_symlink()
-            and _has_symlink_component(file_path)
-        ):
-            continue
-        if file_path.is_symlink() or not file_path.is_file():
+        # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
+        # shared skills root) is followed: the physical bytes are judged (#7480).
+        if file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
-        actual_hash = compute_file_hash(file_path)
-        if actual_hash != expected_hash:
-            hash_mismatches.append(
-                DeployedHashDrift(
-                    record.active_owner or "", locator.value, expected_hash, actual_hash
-                )
-            )
+        root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else None
+        place = _claim_place(file_path, locator.value, root, roots)
+        inode = (stat_result.st_dev, stat_result.st_ino) if stat_result.st_ino else file_path
+        claimed.append(
+            (record.active_owner or "", locator.value, expected_hash, file_path, inode, place)
+        )
+
+    # Each claim is judged against its own locked hash. Claims naming one place
+    # (one root-relative path under one physical locator root: two targets
+    # configured on the same folder) share their locked hashes. Each file is
+    # hashed once.
+    locked_by_place: dict[object, set[str]] = {}
+    for _owner, _value, expected_hash, _path, _inode, place in claimed:
+        locked_by_place.setdefault(place, set()).add(expected_hash)
+    observed: dict[object, str] = {}
+    for owner, value, expected_hash, file_path, inode, place in claimed:
+        if inode not in observed:
+            observed[inode] = compute_file_hash(file_path)
+        actual_hash = observed[inode]
+        if actual_hash not in locked_by_place[place]:
+            hash_mismatches.append(DeployedHashDrift(owner, value, expected_hash, actual_hash))
 
     return hash_mismatches, unresolved_hash_paths
 
