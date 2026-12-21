@@ -69,12 +69,13 @@ def _linked_at(base: Path, path: Path) -> Path | None:
 
 def _link_refusal(link: Path, path: Path) -> NativeLayoutError:
     """The refusal naming the link itself, with the one remedy for what it stands in for
-    (as compile refuses a linked output folder, reference/cli/compile.md). A dangling link
-    holds nothing to keep: removing it lets the install create what it needs."""
-    if os.path.islink(link) and not os.path.exists(link):
+    (as compile refuses a linked output folder, reference/cli/compile.md). A dangling file
+    link holds nothing to keep, and an empty file in its place is no settings document:
+    removing it lets the install create the file."""
+    kind = "file" if link == path else "directory"
+    if kind == "file" and os.path.islink(link) and not os.path.exists(link):
         remedy = "Remove the symlink and rerun the command."
     else:
-        kind = "file" if link == path else "directory"
         remedy = f"Replace the symlink with a regular {kind} and rerun the command."
     return NativeLayoutError(
         f"Refusing to change native plugin state through a symlink: {link}. {remedy}"

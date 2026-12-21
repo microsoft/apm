@@ -157,8 +157,7 @@ def test_a_linked_plugins_folder_is_refused_before_a_plugin_folder_writes_anythi
         assert not target.exists() and not target.parent.exists()
     else:
         assert list(target.iterdir()) == []
-    # A dangling link holds nothing: removing it converges; a resolving one is replaced.
-    remedy = _REMOVE if kind == "dangling" else _REPLACE.format("directory")
+    remedy = _REPLACE.format("directory")
     assert real.count(remedy) == 1, real
 
     # The remedy, run as printed on the named link, then the same command; a repeat is a no-op.
@@ -199,13 +198,16 @@ def test_a_users_settings_file_linked_into_dotfiles_is_written_through_for_a_plu
 
 def _project_source(scope: _Scope, source: str) -> tuple[tuple[str, ...], str]:
     """``(install argv tail, plugin name)`` for a plugin folder declared in apm.yml, a packed
-    bundle named on the command line, or a marketplace entry with a local source."""
+    bundle named on the command line or declared, or a marketplace entry with a local
+    source."""
     manifest = "name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n"
-    if source == "bundle":
+    if source in ("bundle", "declared-bundle"):
         bundle, key = scope.world.pack()
+        if source == "declared-bundle":
+            manifest += f"dependencies:\n  apm:\n    - {bundle}\n"
         scope.manifest.write_text(manifest, "utf-8")
         scope.grant(key)
-        return (str(bundle),), "rh-pack"
+        return (() if source == "declared-bundle" else (str(bundle),)), "rh-pack"
     plugin = _plugin_folder(scope.world)
     if source == "folder":
         scope.manifest.write_text(manifest + f"dependencies:\n  apm:\n    - {plugin}\n", "utf-8")
@@ -234,7 +236,7 @@ def _project_source(scope: _Scope, source: str) -> tuple[tuple[str, ...], str]:
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
-@pytest.mark.parametrize("source", ["folder", "bundle", "marketplace"])
+@pytest.mark.parametrize("source", ["folder", "bundle", "declared-bundle", "marketplace"])
 @pytest.mark.parametrize("kind", ["file", "folder", "dangling-file", "dangling-folder"])
 def test_a_linked_project_settings_file_is_refused_before_a_native_plugin_writes_anything(
     tmp_path: Path, apm_binary_path: Path, kind: str, source: str
@@ -286,9 +288,10 @@ def test_a_linked_project_settings_file_is_refused_before_a_native_plugin_writes
     assert not (scope.root / ".agents").exists()
     if kind.startswith("dangling"):
         assert not target.exists()
-    # A dangling link holds nothing: removing it converges; a resolving one is replaced.
+    # A dangling file link holds nothing and an empty file is no settings document: it is
+    # removed. A folder link (dangling too) is replaced with a regular folder.
     kind_named = "directory" if kind.endswith("folder") else "file"
-    remedy = _REMOVE if kind.startswith("dangling") else _REPLACE.format(kind_named)
+    remedy = _REMOVE if kind == "dangling-file" else _REPLACE.format(kind_named)
     assert real.count(remedy) == 1, real
 
     # The remedy, run as printed on the named link, then the same command; a repeat is a no-op.
@@ -379,7 +382,7 @@ def test_a_remote_marketplace_plugin_with_a_linked_settings_file_changes_nothing
     assert any(key.startswith(f"{_FOLDER_PLUGIN}@") for key in declared["enabledPlugins"])
 
 
-@pytest.mark.parametrize("source", ["folder", "bundle"])
+@pytest.mark.parametrize("source", ["folder", "bundle", "declared-bundle"])
 def test_an_unreadable_project_settings_file_names_the_command_that_converges(
     tmp_path: Path, apm_binary_path: Path, source: str
 ) -> None:
