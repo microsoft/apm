@@ -15,7 +15,9 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
+from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -35,6 +37,7 @@ _POLICY = (
 )
 _RULE = "---\napplyTo: '**/*.py'\ndescription: py rules\n---\n\nUse type hints.\n"
 _LATE_RULE = "---\napplyTo: '**/*.py'\ndescription: late\n---\n\nPrefer pathlib.\n"
+_OWN_RULE = "---\napplyTo: '**/*.py'\ndescription: own\n---\n\nProject rule.\n"
 _MEMORY = "# Shared memory\n\nPrefer small functions.\n"
 # What compile writes from the store per target: the rule placed in src/AGENTS.md
 # (codex, primitive discovery), or the package-root memory imported into CLAUDE.md
@@ -74,6 +77,16 @@ class _World:
         for stream in (result.stdout, result.stderr):
             assert stream.isascii(), _evidence(result)
         return result
+
+    def exclude(self, patterns: list[str]) -> None:
+        """Set the consumer's compilation.exclude, and give it a rule of its own."""
+        manifest = self.project.root / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["compilation"] = {"exclude": patterns}
+        dump_yaml(data, manifest)
+        own = self.project.root / ".apm" / "instructions" / "own.instructions.md"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text(_OWN_RULE, encoding="ascii")
 
     def remove_outputs(self) -> None:
         for rel in ("AGENTS.md", "CLAUDE.md", "src/AGENTS.md", "src/CLAUDE.md"):
@@ -159,6 +172,26 @@ def test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one(
         out = flagged.stdout + flagged.stderr
         assert flagged.returncode == 1, _evidence(flagged)
         assert f"{_OUTPUTS[target]} is out of date" in out, out
+
+
+def test_an_excluded_linked_apm_modules_renders_like_an_excluded_regular_one(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The documented exclude of apm_modules drops dependency output, linked or not."""
+    world = _World(tmp_path, apm_binary_path, "codex")
+    world.exclude(["apm_modules/**"])
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    plain = world.apm("compile")
+    assert plain.returncode == 0, _evidence(plain)
+    regular = world.outputs()
+    assert b"Project rule." in regular and _FROM_STORE["codex"] not in regular, regular
+
+    world.link_modules("outside")
+    world.remove_outputs()
+    linked = world.apm("compile")
+    assert linked.returncode == 0, _evidence(linked)
+    assert world.outputs() == regular
 
 
 def test_a_package_that_leaves_a_linked_apm_modules_is_still_refused(

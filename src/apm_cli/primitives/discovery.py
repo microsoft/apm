@@ -364,6 +364,8 @@ def _store_inventory(
     The compile inventory never follows links, so it holds no file of such a
     store. The store is the one :func:`ensure_modules_root_within` accepted, and
     its walk does not follow links either: a link out of a package stays unread.
+    It honours the compile's own ``exclude:`` patterns, judged on ``apm_modules/...``
+    as for a regular folder.
     A plain ``apm_modules`` is answered from the inventory, with no filesystem call.
     """
     if inventory is None or inventory.contains_directory(inventory.root / "apm_modules"):
@@ -375,7 +377,9 @@ def _store_inventory(
         return inventory
     from ..compilation.inventory import CompileInventory
 
-    return CompileInventory.collect(store)
+    return CompileInventory.collect(
+        store, exclude_patterns=inventory.exclude_patterns, logical_root="apm_modules"
+    )
 
 
 def get_dependency_declaration_order(

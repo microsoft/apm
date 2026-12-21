@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..utils.exclude import should_exclude, validate_exclude_patterns
+from ..utils.exclude import matches_glob, should_exclude, validate_exclude_patterns
 from ..utils.paths import relative_to
 
 _UNIVERSALLY_SKIPPED_DIRS = frozenset(
@@ -42,26 +42,42 @@ class CompileInventory:
     directories: tuple[InventoryDirectory, ...]
     nested_repository_roots: frozenset[Path]
     _directory_positions: dict[Path, int]
+    # The compile's validated ``exclude:`` patterns this snapshot honoured.
+    exclude_patterns: tuple[str, ...] = ()
 
     @classmethod
     def collect(
         cls,
         root: Path,
         *,
-        exclude_patterns: list[str] | None = None,
+        exclude_patterns: list[str] | tuple[str, ...] | None = None,
+        logical_root: str = "",
     ) -> CompileInventory:
-        """Collect one exclusion-aware, symlink-safe project snapshot."""
+        """Collect one exclusion-aware, symlink-safe project snapshot.
+
+        *logical_root* is the project-relative path *root* is reached by when it
+        lies outside the project (a linked ``apm_modules`` store, #7508): every
+        exclusion is then judged on that path, as for a regular folder there.
+        """
         try:
             root = root.resolve()
         except OSError:
             root = root.absolute()
-        safe_patterns = validate_exclude_patterns(exclude_patterns)
+        safe_patterns = validate_exclude_patterns(list(exclude_patterns or ()))
+
+        def excluded(path: Path) -> bool:
+            if not logical_root:
+                return should_exclude(path, root, safe_patterns)
+            rel = relative_to(path, root).as_posix()
+            logical = logical_root if rel == "." else f"{logical_root}/{rel}"
+            return any(matches_glob(logical, pattern) for pattern in safe_patterns)
+
         directories: list[InventoryDirectory] = []
         nested_repository_roots: set[Path] = set()
 
         for directory, child_dirs, file_names in os.walk(root, followlinks=False):
             path = Path(directory)
-            if should_exclude(path, root, safe_patterns):
+            if excluded(path):
                 child_dirs[:] = []
                 continue
             if path != root and (".git" in file_names or ".git" in child_dirs):
@@ -72,8 +88,7 @@ class CompileInventory:
             admitted_children = sorted(
                 name
                 for name in child_dirs
-                if name not in _UNIVERSALLY_SKIPPED_DIRS
-                and not should_exclude(path / name, root, safe_patterns)
+                if name not in _UNIVERSALLY_SKIPPED_DIRS and not excluded(path / name)
             )
             child_dirs[:] = admitted_children
             relative_path = relative_to(path, root)
@@ -92,6 +107,7 @@ class CompileInventory:
             directories=tuple(directories),
             nested_repository_roots=frozenset(nested_repository_roots),
             _directory_positions={entry.path: index for index, entry in enumerate(directories)},
+            exclude_patterns=tuple(safe_patterns or ()),
         )
 
     def contains_directory(self, path: Path) -> bool:
