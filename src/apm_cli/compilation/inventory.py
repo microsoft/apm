@@ -44,6 +44,8 @@ class CompileInventory:
     _directory_positions: dict[Path, int]
     # The compile's validated ``exclude:`` patterns this snapshot honoured.
     exclude_patterns: tuple[str, ...] = ()
+    # Paths are recorded as the project spells them (a linked apm_modules store, #7508).
+    lexical: bool = False
 
     @classmethod
     def collect(
@@ -52,12 +54,16 @@ class CompileInventory:
         *,
         exclude_patterns: list[str] | tuple[str, ...] | None = None,
         logical_root: str = "",
+        logical_base: Path | None = None,
     ) -> CompileInventory:
         """Collect one exclusion-aware, symlink-safe project snapshot.
 
         *logical_root* is the project-relative path *root* is reached by when it
         lies outside the project (a linked ``apm_modules`` store, #7508): every
         exclusion is then judged on that path, as for a regular folder there.
+        *logical_base* is that path, absolute: the snapshot then records every
+        file below it, never at the store's own location, so nothing downstream
+        (link text, source attribution) sees where the store really lives.
         """
         try:
             root = root.resolve()
@@ -94,7 +100,7 @@ class CompileInventory:
             relative_path = relative_to(path, root)
             directories.append(
                 InventoryDirectory(
-                    path=path,
+                    path=path if logical_base is None else logical_base / relative_path,
                     relative_path=relative_path,
                     depth=len(relative_path.parts),
                     child_names=tuple(admitted_children),
@@ -102,13 +108,24 @@ class CompileInventory:
                 )
             )
 
+        if logical_base is not None:
+            nested_repository_roots = {
+                logical_base / relative_to(path, root) for path in nested_repository_roots
+            }
         return cls(
-            root=root,
+            root=root if logical_base is None else logical_base,
             directories=tuple(directories),
             nested_repository_roots=frozenset(nested_repository_roots),
             _directory_positions={entry.path: index for index, entry in enumerate(directories)},
             exclude_patterns=tuple(safe_patterns or ()),
+            lexical=logical_base is not None,
         )
+
+    def spelled(self, path: Path) -> Path:
+        """*path* as this snapshot records it: resolved, or as the project spells it."""
+        if self.lexical:
+            return Path(os.path.abspath(path))
+        return path.resolve()
 
     def contains_directory(self, path: Path) -> bool:
         """Return whether *path* was observed as a directory."""
@@ -117,7 +134,7 @@ class CompileInventory:
     def nested_repository_root_for(self, path: Path) -> Path | None:
         """Return the nested repository containing *path*, if any."""
         try:
-            resolved = path.resolve()
+            resolved = self.spelled(path)
         except OSError:
             resolved = path.absolute()
         try:
@@ -145,7 +162,7 @@ class CompileInventory:
     def files_within(self, directory: Path) -> tuple[Path, ...]:
         """Return every recorded file beneath an inventory directory."""
         try:
-            resolved_directory = directory.resolve()
+            resolved_directory = self.spelled(directory)
             relative_directory = relative_to(resolved_directory, self.root)
         except (OSError, ValueError):
             return ()

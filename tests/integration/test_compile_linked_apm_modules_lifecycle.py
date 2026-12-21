@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,13 @@ _POLICY = (
     "dependencies:\n  deny: ['acme/never-installed']\n"
 )
 _RULE = "---\napplyTo: '**/*.py'\ndescription: py rules\n---\n\nUse type hints.\n"
+# Compile renders a dependency rule's link to its own context file (codex). Claude
+# deploys rules at install, whose link rendering is out of this fix's scope.
+_LINKED_RULE = _RULE.replace(
+    "Use type hints.", "Use type hints. Follow [the style](../context/style.context.md)."
+)
+# Windows keeps refusing a linked apm_modules, as for -g links (path_security).
+_POSIX = pytest.mark.skipif(sys.platform == "win32", reason="Windows refuses the link")
 _LATE_RULE = "---\napplyTo: '**/*.py'\ndescription: late\n---\n\nPrefer pathlib.\n"
 _OWN_RULE = "---\napplyTo: '**/*.py'\ndescription: own\n---\n\nProject rule.\n"
 _MEMORY = "# Shared memory\n\nPrefer small functions.\n"
@@ -63,7 +71,10 @@ class _World:
         self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
         packages = LocalPackageFactory(self.isolated.work_root)
         self.package = packages.create("shared")
-        packages.add_instruction(self.package, "py", _RULE)
+        packages.add_instruction(self.package, "py", _LINKED_RULE if target == "codex" else _RULE)
+        style = self.package.root / ".apm" / "context" / "style.context.md"
+        style.parent.mkdir(parents=True, exist_ok=True)
+        style.write_text("# Style\n", encoding="ascii")
         (self.package.root / "CLAUDE.md").write_text(_MEMORY, encoding="ascii")
         self.project: LocalPackage = packages.create("consumer", targets=(target,))
         packages.add_relative_dependency(self.project, self.package)
@@ -94,7 +105,14 @@ class _World:
         assert not (self.project.root / _OUTPUTS[self.target]).exists()
 
     def outputs(self) -> bytes:
-        return (self.project.root / _OUTPUTS[self.target]).read_bytes()
+        """Every context file compile writes, named: CLAUDE.md beside AGENTS.md too."""
+        parts = [
+            rel.encode() + b"\n" + (self.project.root / rel).read_bytes()
+            for rel in ("AGENTS.md", "CLAUDE.md", "src/AGENTS.md", "src/CLAUDE.md")
+            if (self.project.root / rel).is_file()
+        ]
+        assert (self.project.root / _OUTPUTS[self.target]).is_file(), parts
+        return b"\0".join(parts)
 
     def link_modules(self, where: str) -> Path:
         """Move apm_modules to a store outside (or inside) the project and link it."""
@@ -114,7 +132,7 @@ class _World:
         return LifecycleStateSnapshot.capture(self.project.root, targets=(self.target,)), files
 
 
-@pytest.mark.parametrize("where", ["outside", "inside"])
+@pytest.mark.parametrize("where", [pytest.param("outside", marks=_POSIX), "inside"])
 @pytest.mark.parametrize("target", sorted(_OUTPUTS))
 def test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one(
     tmp_path: Path, apm_binary_path: Path, target: str, where: str
@@ -134,7 +152,16 @@ def test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one(
     # main: "Path '.../apm_modules' resolves to '...' which is outside the allowed base".
     assert linked.returncode == 0, _evidence(linked)
     assert "outside the allowed base directory" not in linked.stdout + linked.stderr
-    assert world.outputs() == regular
+    if where == "outside":
+        # Byte-equal: the dependency's own context link names apm_modules, never the
+        # store's real location.
+        assert world.outputs() == regular
+        assert b"store" not in regular, regular
+        if target == "codex":
+            assert b"](../apm_modules/_local/shared/.apm/context/" in regular, regular
+    else:
+        # An inside link already compiled on main, through its in-project spelling.
+        assert _FROM_STORE[target] in world.outputs(), world.outputs()
     assert (world.project.root / "apm_modules").is_symlink()
 
     if target == "codex":
@@ -167,13 +194,14 @@ def test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one(
     if target == "codex":
         # Negative control: a stale AGENTS.md under the linked store is still flagged.
         stale = world.project.root / _OUTPUTS[target]
-        stale.write_bytes(current.replace(b"Prefer pathlib.", b"Prefer os.path."))
+        stale.write_bytes(stale.read_bytes().replace(b"Prefer pathlib.", b"Prefer os.path."))
         flagged = world.apm("audit", "--ci", "--no-fail-fast")
         out = flagged.stdout + flagged.stderr
         assert flagged.returncode == 1, _evidence(flagged)
         assert f"{_OUTPUTS[target]} is out of date" in out, out
 
 
+@_POSIX
 def test_an_excluded_linked_apm_modules_renders_like_an_excluded_regular_one(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -194,6 +222,7 @@ def test_an_excluded_linked_apm_modules_renders_like_an_excluded_regular_one(
     assert world.outputs() == regular
 
 
+@_POSIX
 def test_a_package_that_leaves_a_linked_apm_modules_is_still_refused(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -244,3 +273,19 @@ def test_a_package_that_leaves_a_linked_apm_modules_is_still_refused(
     assert compiled.returncode == 0, _evidence(compiled)
     rendered = world.outputs()
     assert b"Prefer pathlib." in rendered and b"Use type hints." in rendered, rendered
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows refusal")
+def test_windows_keeps_refusing_an_apm_modules_linked_outside(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Windows keeps main's refusal of an apm_modules linked outside the project."""
+    world = _World(tmp_path, apm_binary_path, "codex")
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    world.link_modules("outside")
+    world.remove_outputs()
+    refused = world.apm("compile")
+    assert refused.returncode == 1, _evidence(refused)
+    assert "which is outside the allowed base directory" in refused.stdout + refused.stderr
+    assert not (world.project.root / _OUTPUTS["codex"]).exists()
