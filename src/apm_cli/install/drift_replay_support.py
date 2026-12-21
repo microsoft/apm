@@ -105,10 +105,12 @@ def _walk_managed(
     it, as install wrote it (#5662 review); every other link is skipped. With
     *follow* (a ``-g`` audit) a directory link ``-g`` writes through
     (``~/.claude/skills`` into dotfiles) is descended too, under its logical path.
+    APM's own package stores are never walked (:func:`package_stores`).
     """
     out: dict[str, Path] = {}
     if not root.exists():
         return out
+    stores = package_stores(root, user_scope=follow)
 
     def managed(path: Path) -> bool:
         if not path.is_symlink():
@@ -117,13 +119,13 @@ def _walk_managed(
 
     for top in governed_roots:
         base = root / top
-        if not base.exists():
+        if not base.exists() or os.path.abspath(base) in stores:
             continue
         if base.is_file():
             if managed(base):
                 out[top] = base
             continue
-        for p in _walk_files(base, follow):
+        for p in _walk_files(base, follow, stores):
             if managed(p):
                 rel = p.relative_to(root).as_posix()
                 out[rel] = p
@@ -134,7 +136,27 @@ def _walk_managed(
     return out
 
 
-def _walk_files(base: Path, follow_user_dirs: bool):
+def package_stores(root: Path, *, user_scope: bool) -> frozenset[str]:
+    """APM's own package stores, which no harness folder's walk reads as content (#7567).
+
+    The store at the walk *root* (a project's, or the audit replay scratch's) and,
+    at ``-g``, ``APM_HOME``'s, both as spelled and resolved. A harness folder can
+    contain a store (``CLAUDE_CONFIG_DIR=$HOME`` makes HOME Claude's folder); the
+    store's packages are APM's inputs, never deployed harness content.
+    """
+    from apm_cli.constants import APM_MODULES_DIR
+
+    stores = [root / APM_MODULES_DIR]
+    if user_scope:
+        from apm_cli.core.scope import InstallScope, get_modules_dir
+
+        stores.append(get_modules_dir(InstallScope.USER))
+    return frozenset(
+        spelled for store in stores for spelled in (os.path.abspath(store), os.path.realpath(store))
+    )
+
+
+def _walk_files(base: Path, follow_user_dirs: bool, skip: frozenset[str] = frozenset()):
     """Every non-directory entry below *base*, spelled under *base* (logical paths).
 
     A directory link is descended only with *follow_user_dirs* and only when
@@ -161,7 +183,8 @@ def _walk_files(base: Path, follow_user_dirs: bool):
                 if entry.is_dir(follow_symlinks=False) or (
                     entry.is_symlink() and follow_user_dirs and _permitted_user_dir(path)
                 ):
-                    stack.append((path, chain))
+                    if os.path.abspath(path) not in skip:  # a package store (#7567)
+                        stack.append((path, chain))
                     continue
             except OSError:
                 continue
