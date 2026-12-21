@@ -275,21 +275,31 @@ def verify_locked_package(
     *,
     framed: bool,
     whole_tree: bool = False,
+    nested: Iterable[str] = (),
 ) -> bool:
     """Verify a cached package against its locked hash and carried licence copies.
 
     *framed* is the lock row's ``content_hash_framed``: the stream its
     lockfile version records. *whole_tree* also fails a tree the hash does not
-    fully cover (links, special files), in the same walk.
+    fully cover (links, special files), in the same walk. *nested* names the
+    directories of nested rows (``nested_packages.locked_nested_dirs``), also
+    excluded: each is verified against its own row.
     """
     records = tuple(records)
-    return carried_copies_intact(package_root, records) and _content_hash.verify_package_hash(
+    if not carried_copies_intact(package_root, records):
+        return False
+    carried, nested = carried_license_paths(records), frozenset(nested)
+    if _content_hash.verify_package_hash(
         package_root,
         expected_hash,
-        exclude=carried_license_paths(records),
+        exclude=carried | nested,
         framed=framed,
         whole_tree=whole_tree,
-    )
+    ):
+        return True
+    from apm_cli.install.nested_packages import matches_pre_nested_hash
+
+    return matches_pre_nested_hash(package_root, expected_hash, carried, nested, framed=framed)
 
 
 def verified_framed_digest(

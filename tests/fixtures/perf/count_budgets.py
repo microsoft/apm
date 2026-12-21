@@ -81,6 +81,9 @@ ENTRYPOINT_JOURNEYS = (
 # choice adds cursor: the repeat install replays the overlay, proving each receipted
 # personal file live (#6616).
 OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
+# A converged project whose git package holds its own subfolder package (#7330): the
+# repeat install proves both lock rows from memory-only nesting, no extra reads.
+NESTED_JOURNEYS = ("install-noop-nested-package",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
@@ -92,6 +95,7 @@ JOURNEYS = (
     + NATIVE_JOURNEYS
     + ENTRYPOINT_JOURNEYS
     + OVERLAY_JOURNEYS
+    + NESTED_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",
