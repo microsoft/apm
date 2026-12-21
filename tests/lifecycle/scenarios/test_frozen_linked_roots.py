@@ -431,3 +431,34 @@ def test_a_project_frozen_install_verifies_matching_bytes_as_before(
         assert _tree(world.project) == before, output
     audit = driver.run(world, ["audit", "--ci"])
     assert audit.returncode == 0, _text(audit)
+
+
+_DRIFT_FAILED = re.compile(r"\[x\]\s+\|\s+drift\b")
+
+
+def test_a_frozen_install_never_claims_verified_beside_a_kept_edit(
+    lifecycle_world: World,
+) -> None:
+    """~/.claude linked into dotfiles before the install, then the deployed skill
+    edited: --frozen refuses before deploying (no "Kept ..." line, no "verified"
+    line) and audit --ci fails content-integrity and drift (I3). Red on main
+    6f0a7b47: rc 0, "Kept ... modified" and "Deployed files verified" together."""
+    world = lifecycle_world
+    skill = _world(world, "claude", ".claude", "plain", link_harness=True, link_apm=False)
+    skill.write_bytes(skill.read_bytes() + b"\nMy own note.\n")
+    before = _tree(world.home)
+
+    refused = driver.run(world, ["install", "--frozen"], scope="user")
+    output = _text(refused)
+    assert refused.returncode == 1, output
+    assert _VERIFIED not in output, output
+    assert "Kept" not in output, output
+    listed = [(world.home / path).resolve() for path in _REASON.findall(output)]
+    assert listed == [skill.resolve()], output
+    assert _tree(world.home) == before, output
+
+    audit = driver.run(world, ["audit", "--ci"], scope="apm-home")
+    audited = _text(audit)
+    assert audit.returncode == 1, audited
+    assert _INTEGRITY_FAILED.search(audited), audited
+    assert _DRIFT_FAILED.search(audited), audited

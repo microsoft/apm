@@ -1450,7 +1450,7 @@ class TestContentIntegrity:
         assert unresolved == []
 
     @pytest.mark.parametrize("scope", ["project", "user"])
-    @pytest.mark.parametrize("shape", ["hard-link", "linked-folder"])
+    @pytest.mark.parametrize("shape", ["hard-link", "linked-folder", "linked-other-folder"])
     def test_hash_judges_each_claim_on_its_own_locked_hash(self, tmp_path, scope, shape):
         # #7480: a claim whose path reaches another claim's file (same inode) is still
         # judged against its own locked hash; it never borrows the other claim's.
@@ -1463,9 +1463,14 @@ class TestContentIntegrity:
         from apm_cli.utils.content_hash import compute_file_hash
         from apm_cli.utils.path_security import following_user_links
 
-        if sys.platform == "win32" and (shape == "linked-folder" or scope == "user"):
+        if sys.platform == "win32" and (shape != "hard-link" or scope == "user"):
             pytest.skip("-g follows user links on POSIX only")
-        first, second = ".agents/skills/x/SKILL.md", ".claude/skills/x/SKILL.md"
+        first = (
+            ".agents/skills/y/SKILL.md"
+            if shape == "linked-other-folder"
+            else ".agents/skills/x/SKILL.md"
+        )
+        second = ".claude/skills/x/SKILL.md"
         _make_deployed_file(tmp_path, first, "First\n")
         _make_deployed_file(tmp_path, second, "Second\n")
         _write_lockfile(
@@ -1489,7 +1494,7 @@ class TestContentIntegrity:
             os.link(tmp_path / first, tmp_path / second)
         else:
             shutil.rmtree(tmp_path / second.rsplit("/", 1)[0])
-            os.symlink(tmp_path / ".agents/skills/x", tmp_path / ".claude/skills/x")
+            os.symlink((tmp_path / first).parent, tmp_path / ".claude/skills/x")
         links = following_user_links([tmp_path]) if scope == "user" else nullcontext()
         with links:
             drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
