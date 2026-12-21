@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -38,7 +39,10 @@ def replay_deployment_frame(
         return get_modules_dir(scope), deployment_frame(scratch_root, live, targets)
     # A project's install renders from apm_modules' real location (a linked
     # apm_modules, #7506); so does its replay. Project bytes stay as install wrote.
-    modules = (project_root / APM_MODULES_DIR).resolve()
+    modules = project_root / APM_MODULES_DIR
+    # A symlink loop keeps the spelled path: the replay names it, as before (I8).
+    with contextlib.suppress(OSError, RuntimeError):
+        modules = modules.resolve()
     return modules, deployment_frame(scratch_root, project_root, targets)
 
 

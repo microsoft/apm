@@ -137,3 +137,33 @@ def test_frozen_and_audit_agree_on_a_linked_apm_modules(
     clean, said, code = _audit(world)
     assert refused.returncode == code == 1 and not clean, (_said(refused), said)
     assert _SKILLS[0] in _said(refused) and _SKILLS[0] in said, said
+
+
+def test_a_looping_apm_modules_still_renders_the_audit_report(lifecycle_world: World) -> None:
+    """The replay's real-location lookup (#7506) never aborts audit: with apm_modules a
+    symlink loop, plain ``apm audit`` exits 0, prints its report and names the loop in
+    one drift warning, as before the change (I8)."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    package = _package(world)
+    (world.project / "apm.yml").write_text(
+        f"name: proj\nversion: 1.0.0\ntargets: [copilot, claude]\n"
+        f"dependencies:\n  apm:\n    - {package}\n",
+        encoding="ascii",
+    )
+    installed = driver.run(world, ("install",))
+    assert installed.returncode == 0, _said(installed)
+    modules = world.project / "apm_modules"
+    shutil.rmtree(modules)
+    modules.symlink_to(modules, target_is_directory=True)
+
+    audited = driver.run(world, ("audit",))
+
+    output = f"{audited.stdout}\n{audited.stderr}"
+    assert audited.returncode == 0, output
+    assert "Error: Symlink loop" not in output, output
+    warned = [line for line in output.splitlines() if "drift check could not run" in line]
+    assert warned == [
+        f"[!] drift check could not run: drift replay failed: Path '{modules}' is a symlink loop"
+    ], output
+    assert modules.is_symlink(), output
