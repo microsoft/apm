@@ -102,7 +102,7 @@ def test_a_user_root_outside_home_audits_clean(lifecycle_world: World, target: s
 
 
 _SHARED_ROOT_ATTRIBUTION = KnownFailure(
-    "#7524",
+    "#7543",
     "audit reads Copilot's per-file hook in a folder Claude shares as a Claude hook",
     r"shared root: only content-integrity fails",
     kind="bug",
@@ -149,7 +149,7 @@ def test_claude_and_copilot_roots_outside_home_agree(lifecycle_world: World, lay
 @_SHARED_ROOT_ATTRIBUTION.mark()
 def test_claude_and_copilot_sharing_a_root_outside_home_agree(lifecycle_world: World) -> None:
     """One folder Claude and Copilot share outside HOME: drift is clean and frozen agrees
-    (#7543). The only failure left is #7524's content-integrity reading of Copilot's
+    (#7543). The only failure left is content-integrity reading Copilot's
     per-file hook as a Claude hook; any other failing check makes this cell red."""
     world = lifecycle_world
     use_policy(world, "allow")
@@ -167,7 +167,7 @@ def test_claude_and_copilot_sharing_a_root_outside_home_agree(lifecycle_world: W
 
     report = json.loads(audited.stdout)
     failing = {check["name"]: check for check in report["checks"] if not check["passed"]}
-    if failing:  # exactly #7524's one line; anything else is red, not a known failure
+    if failing:  # exactly this one line; anything else is red, not a known failure
         assert set(failing) == {"content-integrity"}, failing
         (detail,) = failing["content-integrity"]["details"]
         assert detail.startswith("incomplete-coverage: claude:hooks/p-hooked-pre.json "), detail
@@ -176,8 +176,8 @@ def test_claude_and_copilot_sharing_a_root_outside_home_agree(lifecycle_world: W
 
 
 _SHARED_ROOT_NARROWED = KnownFailure(
-    "#7556",
-    "the first frozen re-keys the receipt until #7556 lands",
+    "#7537",
+    "the first frozen re-keys the receipt until #7537 is fixed (PR #7556)",
     r"shared root narrowed: the first frozen re-keys the receipt",
     kind="bug",
 )
@@ -186,9 +186,9 @@ _SHARED_ROOT_NARROWED = KnownFailure(
 @_SHARED_ROOT_NARROWED.mark()
 def test_narrowing_a_shared_root_outside_home_to_copilot_agrees(lifecycle_world: World) -> None:
     """One folder Claude and Copilot share outside HOME, narrowed to Copilot: frozen and
-    audit --ci agree (#7543, QL 19:32). The one write left (#7556): the receipt still
+    audit --ci agree (#7543, QL 19:32). The one write left (#7537, fixed by #7556): the receipt still
     files Copilot's hook rows under Claude until the first frozen re-keys them; any
-    other write, or a second-run write, makes this cell red. #7556 fixes it."""
+    other write, or a second-run write, makes this cell red."""
     world = lifecycle_world
     use_policy(world, "allow")
     package = _package(world)
