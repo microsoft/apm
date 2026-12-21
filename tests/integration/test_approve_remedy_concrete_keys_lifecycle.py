@@ -53,14 +53,15 @@ def _world(tmp_path: Path, apm_binary_path: Path, executables: dict, policy: str
     return world, consumer
 
 
-def _run_twice(world, consumer: Path, command: str) -> None:
+def _run_twice(world, consumer: Path, command: str, manifest: Path | None = None) -> None:
     """The printed command, run verbatim, pins (rc 0); the rerun changes no byte (I2)."""
+    manifest = manifest or consumer / "apm.yml"
     argv = shlex.split(command)
     assert argv[:2] == ["apm", "approve"], argv
     assert world.apm(consumer, *argv[1:]).returncode == 0
-    pinned = (consumer / "apm.yml").read_bytes()
+    pinned = manifest.read_bytes()
     assert world.apm(consumer, *argv[1:]).returncode == 0
-    assert (consumer / "apm.yml").read_bytes() == pinned
+    assert manifest.read_bytes() == pinned
 
 
 def test_install_names_the_command_that_pins_a_content_blind_grant(
@@ -105,9 +106,111 @@ def test_audit_names_the_command_that_trusts_a_required_executable(
     message = json.dumps(checks["required-executable-untrusted"])
     trust = re.search(r"Trust them to deploy: `(apm approve [^`]+)`", message)
     assert trust and "gitpkg" in trust.group(1), message
-    # Install and audit name one command for the same parked package.
-    assert trust.group(1) in output(installed), output(installed)
+    # Install, install --frozen and audit name one command for the same parked package.
+    frozen = world.apm(consumer, "install", "--frozen", expect=None)
+    for result in (installed, frozen):
+        assert not re.search(r"<\w+>", result.stdout + result.stderr), output(result)
+        named = re.search(r"trust it with `(apm approve [^`]+)`", output(result))
+        assert named and named.group(1) == trust.group(1), output(result)
     _run_twice(world, consumer, trust.group(1))
     allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
     grant = next(value for name, value in allow.items() if "gitpkg" in name)
     assert isinstance(grant.get("hooks"), dict), grant  # pinned to content, not a bare true
+
+
+_TWO = 'executables:\n  require:\n    - "git.example.invalid/acme/gitpkg"\n'
+_TWO += '    - "git.example.invalid/acme/otherpkg"\n'
+
+
+@pytest.mark.parametrize("layer", ["org", "user", "project"])
+def test_audit_names_only_the_keys_approving_can_lift(
+    tmp_path: Path, apm_binary_path: Path, layer: str
+) -> None:
+    """Two required packages, gitpkg denied in one layer. The trust remedy names only
+    what an approve can pin, through the one predicate approve uses: an org deny or the
+    other store's (--user) deny is never named; a deny in the project store is the one
+    naming it clears (approve.md), so it is named. Run verbatim the command exits 0."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    deps = []
+    for name, matcher in (("gitpkg", "Read"), ("otherpkg", "Write")):
+        source = _hooked_package(world.isolated.work_root / f"{name}-src", name, matcher, name)
+        world.publish(name, source)
+        deps.append({"git": remote_url(name)})
+    consumer = world.consumer("remedy-deny-consumer", targets=("claude",), deps=deps)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+    policy = _POLICY + _TWO
+    if layer == "org":
+        policy += '  deny:\n    - "*gitpkg"\n'
+    world.env["APM_POLICY_SOURCE"] = str(write(world.isolated.root / "org.yml", policy))
+    world.apm(consumer, "install", expect=None)
+    if layer != "org":
+        flag = ("--user",) if layer == "user" else ()
+        world.apm(consumer, "deny", *flag, "git.example.invalid/acme/gitpkg")
+
+    audit = world.apm(consumer, "audit", "--ci", "-f", "json", expect=None)
+
+    checks = {c.get("name"): c for c in json.loads(audit.stdout).get("checks", [])}
+    message = json.dumps(checks["required-executable-untrusted"])
+    assert not re.search(r"<\w+>", message), message
+    trust = re.search(r"Trust them to deploy: `(apm approve [^`]+)`", message)
+    assert trust, message
+    named = {a.rsplit("/", 1)[-1] for a in shlex.split(trust.group(1))[2:]}
+    expected = {"gitpkg", "otherpkg"} if layer == "project" else {"otherpkg"}
+    assert named == expected, trust.group(1)
+    _run_twice(world, consumer, trust.group(1))
+
+
+def _user_world(tmp_path: Path, apm_binary_path: Path, executables: dict, policy: str):
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    source = _hooked_package(world.isolated.work_root / "gitpkg-src", "gitpkg", "Read", "gs")
+    world.publish("gitpkg", source)
+    home = world.isolated.config_root
+    home.mkdir(parents=True, exist_ok=True)
+    (world.isolated.home / ".claude").mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "name": "user",
+        "version": "0.1.0",
+        "targets": ["claude"],
+        "dependencies": {"apm": [{"git": remote_url("gitpkg")}]},
+        "executables": executables,
+    }
+    dump_yaml(manifest, home / "apm.yml")
+    world.env["APM_POLICY_SOURCE"] = str(write(world.isolated.root / "org.yml", policy))
+    return world, home
+
+
+def test_user_scope_install_names_the_g_command(tmp_path: Path, apm_binary_path: Path) -> None:
+    """At user scope the pin hint is 'apm approve -g <key>': run verbatim from anywhere
+    it pins the user manifest's grant (rc 0), and the rerun changes no byte."""
+    world, home = _user_world(tmp_path, apm_binary_path, {}, _POLICY)
+    world.apm(home, "install", "-g")
+    data = load_yaml(home / "apm.yml")
+    data["executables"] = {"allow": {"git.example.invalid/acme/gitpkg": {"hooks": True}}}
+    dump_yaml(data, home / "apm.yml")
+
+    installed = world.apm(home, "install", "-g")
+
+    text = output(installed)
+    assert not re.search(r"<\w+>", installed.stdout + installed.stderr), text
+    pin = re.search(r"Pin: (apm approve -g \S+)", text)
+    assert pin and "gitpkg" in pin.group(1), text
+    _run_twice(world, world.isolated.work_root, pin.group(1), home / "apm.yml")
+
+
+def test_user_scope_audit_names_the_g_command(tmp_path: Path, apm_binary_path: Path) -> None:
+    """A user-scope audit (run in $APM_HOME) names 'apm approve -g <key>' for a parked
+    required package: run verbatim it pins the user manifest's grant (rc 0)."""
+    policy = _POLICY + 'executables:\n  require:\n    - "git.example.invalid/acme/gitpkg"\n'
+    world, home = _user_world(tmp_path, apm_binary_path, {}, policy)
+    world.apm(home, "install", "-g", expect=None)
+
+    audit = world.apm(home, "audit", "--ci", "-f", "json", expect=None)
+
+    checks = {c.get("name"): c for c in json.loads(audit.stdout).get("checks", [])}
+    message = json.dumps(checks["required-executable-untrusted"])
+    assert not re.search(r"<\w+>", message), message
+    trust = re.search(r"Trust them to deploy: `(apm approve -g [^`]+)`", message)
+    assert trust and "gitpkg" in trust.group(1), message
+    _run_twice(world, world.isolated.work_root, trust.group(1), home / "apm.yml")

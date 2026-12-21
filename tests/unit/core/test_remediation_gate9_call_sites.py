@@ -105,3 +105,16 @@ def test_update_undeclared_package_and_lock_path_remedies_render() -> None:
     )
     assert LOCKFILE_UNMANAGED_PATHS.clause() == "run 'apm install' to repair it, then retry"
     assert CLAUDE_NATIVE_PLUGIN_DRIFT.clause() == "run 'apm install --global' to restore it"
+
+
+def test_executables_unapproved_names_known_keys_else_the_template() -> None:
+    """#7541: given keys the remedy names them, shell-quoted; with none, the template."""
+    from apm_cli.core.remediation import EXECUTABLES_UNAPPROVED
+    from apm_cli.security.trust import approve_keys_command
+
+    command = approve_keys_command(["acme/a", "acme/b c"], user_scope=False)
+    rendered = EXECUTABLES_UNAPPROVED.with_command(command).sentence()
+    assert "apm approve acme/a 'acme/b c'" in rendered
+    assert approve_keys_command([], user_scope=False) is None
+    assert "apm approve <package>" in EXECUTABLES_UNAPPROVED.sentence()
+    assert approve_keys_command(["acme/a"], user_scope=True) == "apm approve -g acme/a"
