@@ -7,9 +7,15 @@ plainly spelled executable and plain words; any other shape is unproven.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from apm_cli.commands.uninstall.local_bundle import _moves_or_hides, _placed_runner
+from apm_cli.commands.uninstall.local_bundle import (
+    _moves_or_hides,
+    _placed_runner,
+    _unmatched_records,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
 
@@ -67,6 +73,7 @@ _BY_NAME = [
     "make -C hooks",
     "run-parts {root}",
     "make -C .",
+    "timeout 5 env -C {scripts} ./start.sh",
 ]
 
 
@@ -85,3 +92,21 @@ def test_a_command_naming_no_path_into_the_bundle_is_read_as_not_running_it(tmp_
     scripts = tmp_path / "hooks" / "nb-hooked" / "scripts"
     runs = _placed_runner([str(scripts / "start.sh")], tmp_path)
     assert runs(["~/bin/wrap.sh", f"{tmp_path}/hooks/other/run.sh"], tmp_path) is False
+
+
+def test_a_differently_cased_spelling_of_a_placed_file_runs_it(tmp_path) -> None:
+    """A case-insensitive volume runs START.SH as start.sh (#7372)."""
+    scripts = tmp_path / "hooks" / "nb-hooked" / "scripts"
+    runs = _placed_runner([str(scripts / "start.sh")], tmp_path)
+    assert runs([f"{scripts}/START.SH"], tmp_path, by_name=False) is True
+
+
+def test_a_malformed_event_is_skipped_not_walked(tmp_path) -> None:
+    """An event that is not a list (``"SessionEnd": 1``) is skipped (#7372)."""
+    config = tmp_path / "settings.json"
+    hooks = {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}
+    config.write_text(json.dumps({"hooks": {**hooks, "SessionEnd": 1}}), encoding="utf-8")
+    sidecar = tmp_path / "apm-hooks.json"
+    record = {**hooks["SessionStart"][0], "_apm_source": "local-bundle::nb-hooked"}
+    sidecar.write_text(json.dumps({"SessionStart": [record], "SessionEnd": 1}), encoding="utf-8")
+    assert _unmatched_records([config], sidecar, "nb-hooked") == []

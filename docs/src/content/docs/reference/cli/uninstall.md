@@ -356,7 +356,8 @@ When a relocated user root (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`) l
 a package, uninstalling a local bundle is refused before any change and prints the steps
 to take its files out by hand. While any hook there may run a bundle file and APM cannot
 prove whose it is, every file the bundle placed there stays and is named once. A hook
-that reaches a bundle script only through your own wrapper is not detected, so review the
+that reaches a bundle script only through your own wrapper, an encoded PowerShell command
+(`pwsh -EncodedCommand`) or a Python module (`python3 -m`) is not detected, so review the
 printed delete list.
 
 Uninstalling a package that is not installed exits 1, names it, and changes nothing.

@@ -564,7 +564,6 @@ def _root_in_package(
         ("copilot", "moved", False, None),
         ("claude", "inline", True, "secret"),
         ("claude", "symroot", False, "edited"),
-        ("claude", "symroot", False, "mixed"),
         ("claude", "home", False, "edited"),
         ("claude", "symroot", True, "bare"),
         ("claude", "inline", True, "same-command"),
@@ -581,7 +580,6 @@ def _root_in_package(
         "copilot-moved-root",
         "claude-secret-command",
         "claude-edited-script",
-        "claude-user-handler-beside-apm",
         "claude-edited-script-under-a-home-root",
         "claude-package-settings-with-only-apm-hooks",
         "claude-package-handler-with-apm-command-in-another-event",
@@ -610,10 +608,6 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
     if twist == "edited":
         (edited,) = (p for p in real.rglob("start.sh") if _NAME in p.parts)
         edited.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
-    if twist == "mixed":
-        data = json.loads((real / "settings.json").read_text(encoding="utf-8"))
-        data["hooks"]["SessionStart"][0]["hooks"].append(_USER_HANDLER)
-        (real / "settings.json").write_text(json.dumps(data), encoding="utf-8")
     before = _snapshot(home, real)
 
     refused = world.apm("uninstall", "-g", _NAME, expect=1)
@@ -654,13 +648,9 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
     kept = {edited.relative_to(real).as_posix()} if edited else set()
     for config in [config for config, _places in edits] + ([sidecar] if sidecar else []):
         name = Path(config).relative_to(real).as_posix()
-        if name not in pristine and (twist, name) != ("mixed", "settings.json"):  # emptied, kept
+        if name not in pristine:  # emptied, kept
             kept.add(name)
             assert _NAME not in left[name].decode(), left[name]
-    if twist == "mixed":  # never deleted whole: the user's handler stays, in its entry
-        kept.add("settings.json")
-        (entry,) = json.loads(left["settings.json"])["hooks"]["SessionStart"]
-        assert entry["hooks"] == [_USER_HANDLER], entry
     # Skills stay, as after a real uninstall: it removes a local bundle's hooks only.
     kept |= {name for name in left if name.startswith("skills/")}
     assert set(left) == set(pristine) | {"apm.yml"} | kept, sorted(set(left) ^ set(pristine))
@@ -1655,6 +1645,86 @@ def test_a_users_own_hook_file_running_a_placed_script_keeps_it(
     for config, named in _REMOVE.findall(found.group(7)):
         _drop_handlers(Path(config), named)
     assert script.is_file() and (real / "hooks.json").read_bytes() == kept
+
+
+@pytest.mark.parametrize("beside", ["a-users-handler", "the-packages-own-handler"])
+def test_a_handler_beside_a_bundles_record_proves_no_owner(
+    tmp_path: Path, apm_binary_path: Path, beside: str
+) -> None:
+    """#7372, fail closed: an entry holding the bundle's recorded handler beside another
+    proves no owner. A user's handler added to APM's entry and a package's own entry that
+    holds the same handler (the bundle's own entry gone) are the same bytes, so neither is
+    named: one line lists the entry, every placed file stays, and run as printed, the
+    config is byte-equal."""
+    world, home, _root, real = _claude_root(
+        tmp_path, apm_binary_path, (_NAME, {"SessionStart": [{"hooks": [_COMMON]}]})
+    )
+    settings = real / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    (entry,) = data["hooks"]["SessionStart"]
+    other = (
+        _USER_HANDLER
+        if beside == "a-users-handler"
+        else {"type": "command", "command": "echo package-own"}
+    )
+    data["hooks"]["SessionStart"] = [{**entry, "hooks": [*entry["hooks"], other]}]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    before = _snapshot(home, real)
+    kept = settings.read_bytes()
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    unproven = [line for line in said.splitlines() if "cannot prove which local bundle" in line]
+    assert len(unproven) == 1 and f"{settings} SessionStart entry 1" in unproven[0], said
+    found = _ROOT_PLACED.search(" ".join(said.split()))
+    assert found and not found.group(3) and not found.group(6), said
+    assert not _REMOVE.findall(found.group(7)), said
+    assert settings.read_bytes() == kept
+
+
+@pytest.mark.parametrize("keeper", ["a-hook-file-of-its-own", "another-owners-entry"])
+def test_a_kept_hook_that_runs_a_placed_script_keeps_it(
+    tmp_path: Path, apm_binary_path: Path, keeper: str
+) -> None:
+    """#7372: a hook the printed steps keep, in a hook file of its own under hooks/ (as
+    Copilot reads hooks/user.json) or in an entry another owner holds, that runs the
+    bundle's placed script keeps it: one line says so, nothing is named for deletion,
+    and run as printed, the script that hook runs is still there."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    real = tmp_path / "elsewhere/claude-real"
+    real.mkdir(parents=True)
+    (home / "claude-link").symlink_to(real)
+    world.env["CLAUDE_CONFIG_DIR"] = str(home / "claude-link")
+    world.apm("install", "-g", "--target", "claude", str(_hooked_bundle(world, tmp_path)))
+    script = real / "hooks" / _NAME / "scripts" / "start.sh"
+    assert script.is_file()
+    runner = {"type": "command", "command": str(script)}
+    if keeper == "a-hook-file-of-its-own":
+        write(real / "hooks/user.json", json.dumps({"hooks": {"Stop": [{"hooks": [runner]}]}}))
+    else:
+        settings = real / "settings.json"
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        data["hooks"]["Stop"] = [{"hooks": [runner], "_apm_source": "acme/tools"}]
+        settings.write_text(json.dumps(data), encoding="utf-8")
+    write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    unproven = [line for line in said.splitlines() if "cannot prove which local bundle" in line]
+    assert len(unproven) == 1 and str(script) in unproven[0], said
+    found = _ROOT_PLACED.search(" ".join(said.split()))
+    assert found and not found.group(3), said
+    for config, named in _REMOVE.findall(found.group(7)):
+        _drop_handlers(Path(config), named)
+    assert script.is_file()
 
 
 def test_two_edited_entries_never_name_another_bundles_handler(
