@@ -445,6 +445,9 @@ def test_a_port_an_ssh_source_declared_is_sent_anonymously(
         ("[::1]", "https://[::1]:2222/x"),
         ("bucher.example", "https://BUCHER.example.:2222/x"),
         ("b\u00fccher.example", "https://xn--bcher-kva.example:2222/x"),
+        ("::1", "https://[0:0:0:0:0:0:0:1]:2222/x"),
+        ("[0:0:0:0:0:0:0:1]", "https://[::1]:2222/x"),
+        ("2001:DB8::0:1", "https://[2001:db8::1]:2222/x"),
     ],
 )
 def test_a_declared_origin_matches_every_spelling(_fresh_ssh_origins, noted, asked) -> None:

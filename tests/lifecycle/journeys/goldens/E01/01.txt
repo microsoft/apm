@@ -21,6 +21,8 @@ $ apm policy status --policy-source ./apm-policy.yml --check --json
   ],
   "outcome": "found",
   "rule_counts": {
+    "compilation_strategy_enforced": 0,
+    "compilation_target_enforced": 0,
     "compilation_targets_allowed": -1,
     "dependencies_allow": 2,
     "dependencies_deny": 1,
