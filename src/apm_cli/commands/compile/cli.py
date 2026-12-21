@@ -39,6 +39,7 @@ from ...core.target_catalog import (
 from ...core.target_detection import (
     CONFIG_TARGET_SOURCE,
     TargetParamType,
+    merge_repeated_target_option,
     should_compile_agents_md,
 )
 from ...deps.lockfile_write_authority import LockfileWriter, lockfile_writer
@@ -1605,7 +1606,9 @@ def _run_compilation(
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=f"Target platform (comma-separated). {target_help_fragment('compile')} "
     "'antigravity' (alias 'agy') deploys to .agents/ and is explicit-only -- not part of 'all'. "
