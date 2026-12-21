@@ -1,0 +1,19 @@
+{
+  "issue": 7394,
+  "pr": 7401,
+  "fixed_in": "Unreleased",
+  "summary": "Under a truthy CI a plain apm install runs frozen (req-lk-018), yet apm approve printed 'Run 'apm install' to deploy the approved executables' and other plain install remedies, which CI then refused. The remediation owner (core/remediation.py) now renders every catalog install remedy, its before/then steps and scoped_command prose in the form that converges there, with --no-frozen and the scope kept, using install/ci_frozen.ci_selects_frozen; an install that resolves or names its frozen mode, other commands, and every remedy without CI keep their form.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_approve_prints_the_install_that_converges_in_its_environment",
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_every_remedy_of_a_ci_frozen_refusal_converges_as_printed",
+    "tests/unit/core/test_remediation_scope.py::test_under_ci_a_printed_install_names_the_form_that_converges"
+  ],
+  "why_missed": "Printed-hint cells ran with CI unset (tests/conftest.py pops it), so no cell ran a remedy as printed in the environment that freezes installs.",
+  "negative_control": "On main 6f0a7b47 (red-first commit 8196dc85) the four approve cells under CI fail (the follow-up is 'apm install', which CI runs frozen and refuses) and the CI unit table fails; the no-CI controls pass before and after. Mutation: return the command unchanged from _converging_command; the CI cells go red again."
+}
