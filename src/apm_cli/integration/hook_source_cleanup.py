@@ -19,8 +19,8 @@ from apm_cli.integration.hook_ownership import (
     read_cleanup_hook_configs,
     reinject_apm_source_from_sidecar,
     remove_emptied_hook_file,
-    remove_merged_hook_sidecar,
-    write_merged_hook_sidecar,
+    remove_hook_sidecar,
+    write_hook_sidecar,
 )
 
 OwnedHooks = tuple[Counter, frozenset[int]]
@@ -174,9 +174,9 @@ def clean_source_entries(
             stats.setdefault("retired_entries", []).extend(gone)
         if native_modified or sidecar_had_source:
             if sidecar_out:
-                write_merged_hook_sidecar(sidecar_path, sidecar_out)
+                write_hook_sidecar(sidecar_path, sidecar_out)
             elif sidecar_path.exists():
-                remove_merged_hook_sidecar(sidecar_path)
+                remove_hook_sidecar(sidecar_path)
             stats["files_removed"] += 1
     except (ValueError, OSError) as exc:  # a TypeError is a code defect: it must surface
         user_config.note_cleanup_failure(stats, exc)

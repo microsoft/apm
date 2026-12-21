@@ -41,6 +41,7 @@ import json
 from pathlib import Path
 
 from apm_cli.core.remediation import HOOK_CONFIG_UNREADABLE, HOOK_SIDECAR_UNREADABLE
+from apm_cli.integration import write_seam
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.path_security import PathTraversalError
 
@@ -124,6 +125,10 @@ def reconcile_dropped_targets(
             )
             if unrecorded:
                 _note_unrecorded(json_path, sorted(unrecorded), project_root, user_scope)
+                if stats["errors"] == errors_before and _retired_all_own(
+                    before[sidecar_path], own_markers
+                ):
+                    _forget_written(json_path, sidecar_path)
         except PathTraversalError as exc:
             if not retired_hook_target(name):
                 raise
@@ -189,6 +194,40 @@ def _note_unproven(path: Path, project_root: Path, user_scope: bool) -> None:
             "Restore apm.lock.yaml, then run the install again.",
         )
     )
+
+
+def _retired_all_own(sidecar_bytes: bytes | None, own_markers: frozenset[str] | None) -> bool:
+    """Whether this pass retired every entry of this home's in the config (#7497).
+
+    True only when the sidecar held one this home's lockfile records (all of which a
+    clean pass retires) and no local-bundle record, which this pass never retires.
+    """
+    from .hook_ownership import is_local_bundle_hook_source
+
+    if not own_markers or sidecar_bytes is None:
+        return False
+    try:
+        sidecar = json.loads(sidecar_bytes)
+    except ValueError:
+        return False
+    markers = {
+        entry.get("_apm_source")
+        for entries in (sidecar.values() if isinstance(sidecar, dict) else ())
+        for entry in (entries if isinstance(entries, list) else ())
+        if isinstance(entry, dict)
+    }
+    if any(is_local_bundle_hook_source(marker) for marker in markers if marker):
+        return False
+    return bool(markers & own_markers)
+
+
+def _forget_written(json_path: Path, sidecar_path: Path) -> None:
+    """This home holds nothing in the config any more: forget having written it, so the
+    next install leaves the other home's entries there without naming them again."""
+    from .config_file_provenance import forget_config_file
+
+    for path in (json_path, sidecar_path):
+        forget_config_file(path)
 
 
 def _note_unrecorded(path: Path, markers: list[str], project_root: Path, user_scope: bool) -> None:
@@ -278,13 +317,9 @@ def _reconcile_sidecar_only_orphan(sidecar_path: Path, stats: dict[str, int]) ->
             exc,
         )
         return
-    from .hook_ownership import remove_merged_hook_sidecar
-
     try:
-        # Only the merged harness's part: a per-file harness sharing the folder keeps its
-        # bundle records in the same file (#7493).
-        remove_merged_hook_sidecar(sidecar_path)
-        stats["files_removed"] += int(not sidecar_path.exists())
+        write_seam.unlink(sidecar_path)
+        stats["files_removed"] += 1
     except OSError as exc:
         stats["errors"] += 1
         _hi._log.warning("Failed to remove orphaned hook sidecar %s: %s", sidecar_path, exc)

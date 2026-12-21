@@ -99,11 +99,11 @@ from apm_cli.integration.hook_ownership import (
     read_merge_sidecar,
     read_merged_hook_config,
     remove_emptied_hook_file,
-    remove_merged_hook_sidecar,
+    remove_hook_sidecar,
     retire_unshipped_hooks,
     sidecar_records_nothing,
     target_user_scope,
-    write_merged_hook_sidecar,
+    write_hook_sidecar,
 )
 from apm_cli.integration.hook_ownership import (
     extract_apm_source_sidecar as _extract_apm_source_sidecar,
@@ -2067,7 +2067,7 @@ class HookIntegrator(BaseIntegrator):
 
             if container not in data:
                 if sidecar_path is not None and sidecar_path.exists():
-                    remove_merged_hook_sidecar(sidecar_path)
+                    remove_hook_sidecar(sidecar_path)
                 return
 
             had_sidecar = sidecar_path is not None and sidecar_path.exists()
@@ -2091,9 +2091,9 @@ class HookIntegrator(BaseIntegrator):
                     write_seam.atomic_write_text(json_path, user_config.render_user_json(data))
                 stats["files_removed"] += 1
             if kept:
-                write_merged_hook_sidecar(sidecar_path, kept)
+                write_hook_sidecar(sidecar_path, kept)
             elif had_sidecar:
-                remove_merged_hook_sidecar(sidecar_path)
+                remove_hook_sidecar(sidecar_path)
         except (ValueError, OSError, TypeError) as exc:
             if sidecar_path is not None and sidecar_records_nothing(sidecar_path):
                 return  # nothing APM-owned to clean: an unrelated config never blocks

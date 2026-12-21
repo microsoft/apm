@@ -84,8 +84,7 @@
         "contracts-tooling-hook-target-regular-read",
         "hooks-integrations-hook-root-rule",
         "hooks-integrations-neutral-hook-contract",
-        "hooks-integrations-sidecar-rebuild-owner",
-        "hooks-integrations-sidecar-writer-owner"
+        "hooks-integrations-sidecar-rebuild-owner"
       ]
     },
     {

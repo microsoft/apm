@@ -224,6 +224,15 @@ def test_a_home_without_its_lockfile_retires_no_hooks_and_says_so(
     text = hooks.read_text(encoding="utf-8")
     assert "echo a-guard" not in text and "echo b-guard" in text, text
 
+    # A holds nothing in ~/.codex now: it stops naming B's entries, then converges (I2).
+    first = homes.a("install", "-g")
+    assert "Kept APM's hooks" not in first.stdout + first.stderr
+    assert hooks.read_text(encoding="utf-8") == text
+    before = tree_digest(homes.home)
+    second = homes.a("install", "-g")
+    assert "Kept APM's hooks" not in second.stdout + second.stderr
+    assert tree_digest(homes.home) == before
+
 
 def test_a_home_with_a_corrupt_lockfile_refuses_and_touches_nothing(
     tmp_path: Path, apm_binary_path: Path
@@ -261,6 +270,9 @@ def test_entries_this_homes_lockfile_no_longer_records_are_kept_and_named(
         "Remove those entries from that file yourself if no other APM_HOME installs those packages."
     ), said
     assert "echo a-guard" in hooks.read_text(encoding="utf-8")
+    repeated = homes.a("install", "-g")
+    said = repeated.stdout + repeated.stderr
+    assert [line for line in said.splitlines() if "Kept APM's hooks of " in line] == kept, said
 
     hooks.write_text(json.dumps({"hooks": {}}) + "\n", encoding="utf-8")
     again = homes.a("install", "-g")

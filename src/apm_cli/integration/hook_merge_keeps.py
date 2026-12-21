@@ -70,21 +70,18 @@ class MergeKeeps:
         Returns whether the sidecar's bytes changed, so the install line names it
         only then (#6756).
         """
-        from apm_cli.integration.hook_ownership import (
-            remove_merged_hook_sidecar,
-            write_merged_hook_sidecar,
-        )
+        from apm_cli.integration.hook_ownership import remove_hook_sidecar, write_hook_sidecar
 
         self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
         data = sidecar_with_retained(hooks, self.retained)
         before = _sidecar_bytes(sidecar_path)
         if data:  # kept records alone still keep the file (an emptied descriptor)
-            write_merged_hook_sidecar(sidecar_path, data, project_root, user_scope)
+            write_hook_sidecar(sidecar_path, data, project_root, user_scope)
             # A preview writes nothing, so a sidecar that did not exist still does not.
             return _sidecar_bytes(sidecar_path) != before
         if sidecar_path.exists():
-            remove_merged_hook_sidecar(sidecar_path)
-            return _sidecar_bytes(sidecar_path) != before
+            remove_hook_sidecar(sidecar_path)
+            return True
         return False
 
     def _written(self, event: str, entry: dict) -> bool:
