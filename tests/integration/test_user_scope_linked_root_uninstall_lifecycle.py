@@ -1599,6 +1599,61 @@ def test_a_record_no_entry_is_keeps_every_file_the_bundle_placed(
     assert {path: path.read_bytes() for path in kept} == kept
 
 
+_USERS_OWN_RUNNER = [
+    "bash -e -c 'cd ~/hk && ./{name}/scripts/start.sh'",
+    "bash -o pipefail -c 'cd ~/hk && ./{name}/scripts/start.sh'",
+    "bash --norc -c 'cd ~/hk && ./{name}/scripts/start.sh'",
+    "/usr/bin/env bash -e -c 'cd ~/hk && ./{name}/scripts/start.sh'",
+    "env -C {home}/hk ./{name}/scripts/start.sh",
+    "env --chdir={home}/hk ./{name}/scripts/start.sh",
+    "bash -x -c 'cd ~/hk && ./{name}/scripts/start.sh'",
+    "env bash -e -c 'cd ~/hk && ./{name}/scripts/start.sh'",
+]
+
+
+@pytest.mark.parametrize("command", _USERS_OWN_RUNNER)
+def test_a_users_own_hook_file_running_a_placed_script_keeps_it(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """#7372, fail closed: the bundle went to Claude only, on its default ~/.claude that
+    CODEX_HOME links to, so APM never wrote Codex's hooks.json there; the user's own
+    hooks.json runs the bundle's placed script in a way no fixed path is read from. That
+    entry is unproven: the refusal keeps every file the bundle placed and says so, and run
+    as printed, the user's hook still finds its script."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, codex]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    real = home / ".claude"
+    real.mkdir()
+    world.env.pop("CLAUDE_CONFIG_DIR", None)
+    (home / "codex-link").symlink_to(real)
+    world.env["CODEX_HOME"] = str(home / "codex-link")
+    world.apm("install", "-g", "--target", "claude", str(_hooked_bundle(world, tmp_path)))
+    script = real / "hooks" / _NAME / "scripts" / "start.sh"
+    assert script.is_file() and not (real / "hooks.json").exists()
+    (home / "hk").symlink_to(real / "hooks")
+    users = {"type": "command", "command": command.format(home=home, name=_NAME)}
+    write(real / "hooks.json", json.dumps({"hooks": {"SessionStart": [{"hooks": [users]}]}}))
+    write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    before = _snapshot(home, real)
+    kept = (real / "hooks.json").read_bytes()
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    unproven = [line for line in said.splitlines() if "cannot prove which local bundle" in line]
+    assert len(unproven) == 1, said
+    assert f"{real / 'hooks.json'} SessionStart entry 1" in unproven[0], said
+    assert str(script) in unproven[0], said
+    found = _ROOT_PLACED.search(" ".join(said.split()))
+    assert found and not found.group(3) and not found.group(6), said
+    for config, named in _REMOVE.findall(found.group(7)):
+        _drop_handlers(Path(config), named)
+    assert script.is_file() and (real / "hooks.json").read_bytes() == kept
+
+
 def test_two_edited_entries_never_name_another_bundles_handler(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
