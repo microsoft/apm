@@ -462,11 +462,20 @@ def test_ado_strict_ssh_key_failure_names_only_the_ssh_remedy_and_it_converges(
     assert [row["repo_url"] for row in locked] == [f"{_ORG}/{_PROJ}/{_REPO}"], locked
 
 
+_HOST_KEY_HEADLINE = (
+    "SSH connection for dev.azure.com failed: the host key for ssh.dev.azure.com is not "
+    "trusted; verify it and add it to ~/.ssh/known_hosts (for example with 'ssh-keyscan "
+    "ssh.dev.azure.com', checked against the provider's published fingerprints)"
+)
 _SSH_CAUSES = {
-    "host-key": ("Host key verification failed.", "host key verification failed"),
+    "host-key-unknown": ("Host key verification failed.", _HOST_KEY_HEADLINE),
+    "host-key-changed": (
+        "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.",
+        _HOST_KEY_HEADLINE,
+    ),
     "refused": (
         "ssh: connect to host ssh.dev.azure.com port 22: Connection refused",
-        "connection refused",
+        "SSH connection for dev.azure.com failed: connection refused",
     ),
 }
 
@@ -503,8 +512,8 @@ def test_ado_strict_ssh_failure_of_any_cause_names_it_and_no_https_step(
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert named in output, output
-    assert "dev.azure.com" in output, output
-    assert stderr_line in output, output
+    assert stderr_line.splitlines()[-1] in output, output
+    assert "SSH authentication failed" not in output, output
     assert "ssh-add" not in output, output
     for https_step in _HTTPS_CREDENTIAL_STEPS:
         assert https_step not in output, (https_step, output)
@@ -680,16 +689,16 @@ _SERVER_UPLOAD = "git-upload-pack '/acmeorg/proj/_git/tools'"
 
 
 @pytest.mark.parametrize(
-    ("deps", "args"),
+    ("form", "deps", "args"),
     [
-        (None, ("--ssh", f"{_ADO_SERVER}/acmeorg/proj/_git/tools")),
-        ([f"{_ADO_SERVER}/acmeorg/proj/_git/tools"], ("--ssh",)),
-        ([f"ssh://git@{_ADO_SERVER}/acmeorg/proj/tools"], ()),
+        ("validation", None, ("--ssh", f"{_ADO_SERVER}/acmeorg/proj/_git/tools")),
+        ("download", [f"{_ADO_SERVER}/acmeorg/proj/_git/tools"], ("--ssh",)),
+        ("ssh-url", [f"ssh://git@{_ADO_SERVER}/acmeorg/proj/tools"], ()),
     ],
     ids=["validation", "download", "ssh-url"],
 )
 def test_ado_server_strict_ssh_key_failure_names_only_the_ssh_remedy(
-    failure_world: _FailureWorld, deps: list[str] | None, args: tuple[str, ...]
+    failure_world: _FailureWorld, form: str, deps: list[str] | None, args: tuple[str, ...]
 ) -> None:
     """An Azure DevOps Server strict SSH key failure prints the one SSH remedy and no
     PAT, az or credential-manager step, and converges once the key is accepted.
@@ -697,7 +706,7 @@ def test_ado_server_strict_ssh_key_failure_names_only_the_ssh_remedy(
     git@ado.corp.test for /acmeorg/proj/_git/tools and no HTTPS reaches the server;
     only the message changes (#7448)."""
     w = failure_world
-    project = _project(w.isolated, f"server-{len(args)}-{bool(deps)}-{args[-1][:3]}", deps)
+    project = _project(w.isolated, f"server-{form}", deps)
     argv = ("install", *args)
     server = {"ADO_HOST": _ADO_SERVER}
 
@@ -748,6 +757,7 @@ def test_explicit_ssh_url_key_failure_names_only_the_ssh_remedy_unless_fallback(
     stderr = result.stderr
     assert result.returncode == 1, result.stdout + stderr
     assert (
-        "configure SSH keys or a git credential helper. APM delegates authentication to git "
-        "for non-GitHub/ADO hosts. SSH key authentication failed"
+        "Failed to clone repository acme/tools using all available methods. For private "
+        "repositories on gitlab.com, configure SSH keys or a git credential helper. APM "
+        "delegates authentication to git for non-GitHub/ADO hosts. Last error:"
     ) in stderr, stderr

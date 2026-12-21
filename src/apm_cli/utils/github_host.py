@@ -809,9 +809,14 @@ _SSH_KEY_FAILURE_SIGNALS = (
 )
 
 # Other SSH failure causes, named in the failure message instead of the key remedy.
+_HOST_KEY_UNTRUSTED = (
+    "the host key for {host} is not trusted; verify it and add it to "
+    "~/.ssh/known_hosts (for example with 'ssh-keyscan {host}', checked against "
+    "the provider's published fingerprints)"
+)
 _SSH_FAILURE_CAUSES = (
-    ("host key verification failed", "host key verification failed"),
-    ("remote host identification has changed", "host key verification failed"),
+    ("host key verification failed", _HOST_KEY_UNTRUSTED),
+    ("remote host identification has changed", _HOST_KEY_UNTRUSTED),
     ("connection refused", "connection refused"),
     ("timed out", "connection timed out"),
     ("could not resolve hostname", "host name not resolved"),
@@ -826,13 +831,26 @@ def is_ssh_key_failure_signal(text: str | None) -> bool:
     return any(marker in lowered for marker in _SSH_KEY_FAILURE_SIGNALS)
 
 
-def ssh_failure_cause(text: str | None) -> str:
-    """The cause an SSH failure *text* names, for a message that is not the key remedy."""
+def ssh_host_for(host: str | None) -> str:
+    """The SSH host a dependency on *host* connects to (Azure DevOps Services: ssh.dev.azure.com)."""
+    name = (host or "").lower()
+    if name in ("dev.azure.com", "ssh.dev.azure.com") or name.endswith(".visualstudio.com"):
+        return "ssh.dev.azure.com"
+    return host or ""
+
+
+def ssh_failure_cause(text: str | None, ssh_host: str) -> str:
+    """The cause (and step) an SSH failure *text* names when it is not a key failure."""
     lowered = (text or "").lower()
     for marker, cause in _SSH_FAILURE_CAUSES:
         if marker in lowered:
-            return cause
+            return cause.format(host=ssh_host)
     return "the SSH connection failed"
+
+
+def ssh_connection_failure(host: str, text: str | None) -> str:
+    """The one headline of an SSH failure that is not a key failure (#7307 B5)."""
+    return f"SSH connection for {host} failed: {ssh_failure_cause(text, ssh_host_for(host))}"
 
 
 def is_ado_auth_failure_signal(text: str | BaseException | None) -> bool:

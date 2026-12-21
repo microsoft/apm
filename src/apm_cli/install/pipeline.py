@@ -195,7 +195,6 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
     from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog
     from ..core.auth_outcome import AuthAttemptFailed, classify_auth_outcome
     from ..models.dependency.host_virtual import dependency_repository_owner
-    from ..utils.git_env import redact_git_diagnostic
     from ..utils.github_host import (
         is_github_hostname,
         is_ssh_auth_failure_signal,
@@ -341,18 +340,9 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
                     # (#7253); an Azure DevOps Services shorthand through the credential chain.
                     continue
                 _trace(f"Preflight: {host_display} -- SSH auth rejected")
-                from .repository_access import preflight_ssh_key_step
+                from .repository_access import preflight_ssh_failure
 
-                raise AuthenticationError(
-                    f"SSH authentication failed for {host}",
-                    diagnostic_context=(
-                        f"    SSH authentication was rejected by {host_display}.\n"
-                        f"{preflight_ssh_key_step(dep, stderr_text)}\n"
-                        f"    git output: {redact_git_diagnostic(stderr_text.strip())}\n\n"
-                        f"    No files were modified.\n"
-                        f"    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
-                    ),
-                )
+                raise preflight_ssh_failure(dep, host, host_display, stderr_text)
             else:
                 if not classify_auth_outcome(
                     host_info=dep_ctx.host_info,
