@@ -16,8 +16,8 @@ if TYPE_CHECKING:
 
 def compile_policy(
     logger: CommandLogger, root: Path, *, user_scope: bool = False, strict: bool = True
-) -> tuple[Any, str | None] | None:
-    """``(policy, source)`` this compile applies, resolved once per command.
+) -> tuple[Any, str | None, bool] | None:
+    """``(policy, source, unresolved)`` this compile applies, resolved once per command.
 
     Discovery is the trust readers' (:func:`discover_trust_policy`), whose cache
     serves a valid policy without a network request; a *strict* result is kept on
@@ -31,7 +31,12 @@ def compile_policy(
         return resolved
     from ...core.scope import manifest_root
     from ...install.errors import PolicyViolationError
-    from ...policy.outcome_routing import discover_trust_policy, resolve_trust_policy
+    from ...policy.outcome_routing import (
+        classify_discovery_outcome,
+        discover_trust_policy,
+        resolve_trust_policy,
+    )
+    from ...policy.project_config import read_project_fetch_failure_default
 
     project = manifest_root(root, user_scope=user_scope)
     fetch = discover_trust_policy(project)
@@ -46,7 +51,10 @@ def compile_policy(
     except PolicyViolationError as exc:
         logger.error(str(exc))
         return None
-    resolved = (policy, getattr(fetch, "source", None))
+    route = classify_discovery_outcome(
+        fetch, fetch_failure_default=read_project_fetch_failure_default(project)
+    )
+    resolved = (policy, getattr(fetch, "source", None), route.unresolved)
     if strict:
         logger._apm_compile_policy = resolved
     return resolved
@@ -62,10 +70,17 @@ def compile_target_policy_allows(
     run writes. ``enforcement: block`` reports the violation and refuses; ``warn``
     reports it once and allows.
     """
+    reported = isinstance(getattr(logger, "_apm_compile_policy", None), tuple)
     resolved = compile_policy(logger, root, strict=False)
     if resolved is None:
         return False
-    policy, source = resolved
+    policy, source, unresolved = resolved
+    if unresolved and not reported:
+        # I7: an unusable policy is not refused here (as before #7438), never silently.
+        logger.warning(
+            "Org policy could not be resolved; its compilation.target rules were not "
+            "enforced for this compile."
+        )
     from ...install.overlay_withhold import policy_constrains_targets
 
     enforcement = getattr(policy, "enforcement", "block")
