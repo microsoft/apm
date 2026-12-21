@@ -6341,7 +6341,9 @@
       "command": "apm compile --target {names}",
       "placeholders": [
         "{names}"
-      ]
+      ],
+      "step": "J10:27",
+      "outcome": "claude compiles outside git ($HOME/standalone/CLAUDE.md imports @AGENTS.md)"
     },
     {
       "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm install -g --target <harness>",

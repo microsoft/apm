@@ -1945,6 +1945,19 @@ journeys:
     - O6
     - O8a
     - O9
+  - n: 27
+    cmd: outside git, policy enforces claude; apm compile -t codex; follow 'apm compile --target codex,claude'
+    kind: edit
+    exit: 1
+    key_lines:
+    - Run 'apm compile --target codex,claude' to select the enforced harness.
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
 - id: J11
   persona: consumer
   title: Deploy a bundle
