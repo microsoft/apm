@@ -376,7 +376,7 @@ def _read_node(manifest_dir: Path, *, local: bool) -> APMPackage | None:
     reads both (#7511); any other directory without ``apm.yml`` that is not a leaf
     format raises ``FileNotFoundError`` (unverifiable).
     """
-    from apm_cli.models.validation import PackageType, validate_apm_package
+    from apm_cli.models.validation import PackageType, agent_plugin_package
 
     package = _normalized_local_plugin(manifest_dir) if local else None
     if package is None:
@@ -384,10 +384,7 @@ def _read_node(manifest_dir: Path, *, local: bool) -> APMPackage | None:
         if kind is not None and kind.value in _MANIFESTLESS_LEAVES:
             return None
         if kind is PackageType.AGENT_PLUGIN:
-            validation = validate_apm_package(manifest_dir, read_only=True)
-            if validation.package is None:
-                raise ValueError("; ".join(validation.errors) or f"invalid plugin: {manifest_dir}")
-            return validation.package
+            return agent_plugin_package(manifest_dir)
         package = APMPackage.from_apm_yml(manifest_file(manifest_dir), source_path=manifest_dir)
     return package
 

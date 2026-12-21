@@ -245,8 +245,9 @@ def test_a_fetched_sibling_its_own_targets_skip_never_makes_the_install_succeed(
     repositories = LocalGitRepositoryFactory(
         isolated.repository_root, env=isolated.subprocess_env()
     )
-    sibling = LocalPackageFactory(isolated.package_root).create("sib", targets=("codex",))
-    LocalPackageFactory(isolated.package_root).add_skill(sibling, "sib", _skill("sib"))
+    packages = LocalPackageFactory(isolated.package_root)
+    sibling = packages.create("sib", targets=("codex",))
+    packages.add_skill(sibling, "sib", _skill("sib"))
     repository = repositories.create("sib", source_tree=sibling.root)
     repositories.commit(repository, message="Publish sib")
     url = "https://github.com/apm-fixture-org/sib"
