@@ -1123,7 +1123,7 @@ def test_two_links_spelling_one_root_both_name_their_config_and_variable(
     assert set(found.group(8).split(" and ")) == {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}, said
 
 
-def _default_claude_root_codex_links_to(tmp_path: Path, apm_binary_path: Path):
+def _default_claude_root_codex_links_to(tmp_path: Path, apm_binary_path: Path, script=False):
     """Claude on its default ~/.claude (CLAUDE_CONFIG_DIR unset), CODEX_HOME a link to it,
     one bundle installed for both: the shared apm-hooks.json keeps Codex's shape (no
     matcher) while Claude's settings.json entry has matcher "*"."""
@@ -1136,22 +1136,43 @@ def _default_claude_root_codex_links_to(tmp_path: Path, apm_binary_path: Path):
     world.env.pop("CLAUDE_CONFIG_DIR", None)
     (home / "codex-link").symlink_to(real)
     world.env["CODEX_HOME"] = str(home / "codex-link")
-    bundle = _hooks_bundle(world, tmp_path, _NAME, {"SessionStart": [{"hooks": [_COMMON]}]})
+    if script:
+        bundle = _hooked_bundle(world, tmp_path)
+    else:
+        bundle = _hooks_bundle(world, tmp_path, _NAME, {"SessionStart": [{"hooks": [_COMMON]}]})
     world.apm("install", "-g", "--target", "claude,codex", str(bundle))
     return world, home, real
 
 
+def _live_hooks_keep_their_records_and_scripts(real: Path, home: Path) -> None:
+    """After the printed steps: every hook entry still live in the root runs only files
+    that exist, and while any runs the bundle's hook, its apm-hooks.json record stays."""
+    recorded = json.loads((real / "apm-hooks.json").read_text(encoding="utf-8"))
+    ours = [r for r in recorded.get("SessionStart", []) if r["_apm_source"].endswith(_NAME)]
+    for name in ("settings.json", "hooks.json"):
+        hooks = json.loads((real / name).read_text(encoding="utf-8")).get("hooks", {})
+        for entry in hooks.get("SessionStart", []):
+            for command in (h["command"] for h in entry["hooks"]):
+                for word in command.split():
+                    if word.startswith((str(real), str(home))):
+                        assert Path(word).is_file(), (name, word)
+                if "start.sh" in command or command == _COMMON["command"]:
+                    assert ours, (name, command, recorded)  # the bundle's hook keeps its record
+
+
+@pytest.mark.parametrize("script", [False, True], ids=["inline", "script"])
 def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, script: bool
 ) -> None:
     """#7372: Claude uses its default ~/.claude and CODEX_HOME is a link to it. Once that
     folder is a package, the refusal reads Claude's settings.json too: Codex's entry and
     the shared records are named, CODEX_HOME is the variable to point elsewhere, and
     Claude's entry, which no record proves (its matcher is spelled "*"), is kept and said
-    to be unproven (fail closed), byte for byte through the printed steps."""
-    world, home, real = _default_claude_root_codex_links_to(tmp_path, apm_binary_path)
+    to be unproven (fail closed) with the records it may belong to: run as printed, no
+    live hook is left without its record."""
+    world, home, real = _default_claude_root_codex_links_to(tmp_path, apm_binary_path, script)
     settings = real / "settings.json"
-    assert "echo common" in settings.read_text(encoding="utf-8")
+    assert ("start.sh" if script else "echo common") in settings.read_text(encoding="utf-8")
     write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
     before = _snapshot(home, real)
     kept = settings.read_bytes()
@@ -1166,28 +1187,41 @@ def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
     assert found, said
     edits = _REMOVE.findall(found.group(7))
     assert [Path(config) for config, _p in edits] == [real / "hooks.json"], said
-    assert found.group(6) == str(real / "apm-hooks.json") and found.group(8) == "CODEX_HOME", said
+    # The records the kept entry may belong to stay too: never named for removal.
+    sidecar = real / "apm-hooks.json"
+    assert not found.group(6) and f"the records in {sidecar} stay" in unproven[0], said
+    assert found.group(8) == "CODEX_HOME", said
+    records = sidecar.read_bytes()
+    if found.group(3):
+        for path in found.group(3).split(", "):
+            Path(path).unlink()
     for config, named in edits:
         _drop_handlers(Path(config), named)
-    _drop_recorded(Path(found.group(6)), _NAME)
-    assert "echo common" not in (real / "hooks.json").read_text(encoding="utf-8")
-    assert settings.read_bytes() == kept
+    ran = "start.sh" if script else _COMMON["command"]
+    assert ran not in (real / "hooks.json").read_text(encoding="utf-8")
+    # Run as printed, every live hook entry still has its ownership record and its script.
+    assert settings.read_bytes() == kept and sidecar.read_bytes() == records
+    _live_hooks_keep_their_records_and_scripts(real, home)
 
 
-@pytest.mark.parametrize("bundle_entry", ["gone", "beside"])
+@pytest.mark.parametrize("bundle_entry", ["gone", "beside", "mixed"])
 def test_a_users_star_matcher_entry_is_never_named_for_an_unmatched_record(
     tmp_path: Path, apm_binary_path: Path, bundle_entry: str
 ) -> None:
     """#7372, fail closed: the shared root's record has no matcher. The user's own entry
     in settings.json has matcher "*" and the same handlers, alone (the bundle's entry gone)
-    or beside the bundle's. No record proves it, so it is never named, one line says its
-    owner cannot be proven, and settings.json stays byte for byte through the steps."""
+    or beside the bundle's, or the user merged a handler of theirs into the "*" entry. No
+    record proves it, so it is never named, one line says its owner cannot be proven, the
+    records it may belong to stay, and run as printed, settings.json and apm-hooks.json
+    stay byte for byte: no live handler loses its record."""
     world, home, real = _default_claude_root_codex_links_to(tmp_path, apm_binary_path)
     settings = real / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
     entries = data["hooks"]["SessionStart"]
     assert entries == [{"matcher": "*", "hooks": [_COMMON]}], entries
     users = {"matcher": "*", "hooks": [dict(_COMMON)]}
+    if bundle_entry == "mixed":
+        users["hooks"].append(_USER_HANDLER)
     data["hooks"]["SessionStart"] = [*entries, users] if bundle_entry == "beside" else [users]
     settings.write_text(json.dumps(data), encoding="utf-8")
     write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
@@ -1206,10 +1240,12 @@ def test_a_users_star_matcher_entry_is_never_named_for_an_unmatched_record(
     assert found, said
     edits = _REMOVE.findall(found.group(7))
     assert settings not in [Path(config) for config, _p in edits], said
+    assert not found.group(6), said  # the records the kept entries may belong to stay
+    sidecar = real / "apm-hooks.json"
+    records = sidecar.read_bytes()
     for config, named in edits:
         _drop_handlers(Path(config), named)
-    _drop_recorded(Path(found.group(6)), _NAME)
-    assert settings.read_bytes() == kept
+    assert settings.read_bytes() == kept and sidecar.read_bytes() == records
 
 
 def test_two_edited_entries_never_name_another_bundles_handler(
