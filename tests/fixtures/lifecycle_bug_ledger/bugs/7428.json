@@ -1,5 +1,6 @@
 {
   "issue": 7428,
+  "pr": 7436,
   "fixed_in": "Unreleased",
   "summary": "In a project with no lockfile and no APM content, apm compile --dry-run printed [x] No APM content found to compile and exited 0, while apm compile exited 1: the one compile preflight (commands/compile/cli._validate_project) skipped its exit under --dry-run. It now exits 1 in both modes, so the preview reports the outcome of the command it previews; it still writes nothing.",
   "failure_modes": [
