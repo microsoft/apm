@@ -1415,20 +1415,59 @@ class TestContentIntegrity:
         assert unresolved == []
 
     @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
-    def test_hash_passes_one_shared_file_two_claims_reach(self, tmp_path):
-        # #2655: two targets claim one physical file through a linked skills folder;
-        # its bytes match one claim's locked render, so neither claim drifts.
+    def test_hash_accepts_either_render_two_targets_lock_on_one_folder(self, tmp_path):
+        # #2655: two targets configured on one folder (CLAUDE_CONFIG_DIR ==
+        # COPILOT_HOME) claim one root-relative path; either locked render passes.
+        import hashlib
+        from dataclasses import replace
+
+        from apm_cli.deps.lockfile import LockFile
+        from apm_cli.integration.targets import KNOWN_TARGETS
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.path_security import following_user_links
+
+        shared = tmp_path / "shared"
+        live = shared / "skills/s/SKILL.md"
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"Shared\n")
+        rows = []
+        for name, data in (("claude", b"Shared\n"), ("copilot", b"Other render\n")):
+            rows.append(
+                f"- kind: target-relative\n  target: {name}\n  value: skills/s/SKILL.md\n"
+                "  scope: user\n  owners: [a]\n  active_owner: a\n"
+                f"  content_hash: sha256:{hashlib.sha256(data).hexdigest()}\n"
+            )
+        lock = LockFile.from_yaml("lockfile_version: '4'\ndeployments:\n" + "".join(rows))
+        targets = [
+            replace(KNOWN_TARGETS[name], resolved_deploy_root=shared)
+            for name in ("claude", "copilot")
+        ]
+        with following_user_links([tmp_path]):
+            assert verify_deployed_file_hashes(tmp_path, lock, targets) == ([], [])
+            live.write_bytes(b"Edited\n")
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock, targets)
+        assert len(drifted) == 2, drifted
+        assert unresolved == []
+
+    @pytest.mark.parametrize("scope", ["project", "user"])
+    @pytest.mark.parametrize("shape", ["hard-link", "linked-folder"])
+    def test_hash_judges_each_claim_on_its_own_locked_hash(self, tmp_path, scope, shape):
+        # #7480: a claim whose path reaches another claim's file (same inode) is still
+        # judged against its own locked hash; it never borrows the other claim's.
         import os
+        import shutil
+        from contextlib import nullcontext
 
         from apm_cli.deps.lockfile import LockFile, get_lockfile_path
         from apm_cli.policy.ci_checks import verify_deployed_file_hashes
         from apm_cli.utils.content_hash import compute_file_hash
         from apm_cli.utils.path_security import following_user_links
 
-        real = tmp_path / ".github/skills/s/SKILL.md"
-        _make_deployed_file(tmp_path, ".github/skills/s/SKILL.md", "Shared\n")
-        (tmp_path / ".claude").mkdir()
-        os.symlink(tmp_path / ".github/skills", tmp_path / ".claude/skills")
+        if sys.platform == "win32" and (shape == "linked-folder" or scope == "user"):
+            pytest.skip("-g follows user links on POSIX only")
+        first, second = ".agents/skills/x/SKILL.md", ".claude/skills/x/SKILL.md"
+        _make_deployed_file(tmp_path, first, "First\n")
+        _make_deployed_file(tmp_path, second, "Second\n")
         _write_lockfile(
             tmp_path,
             textwrap.dedent(f"""\
@@ -1437,23 +1476,25 @@ class TestContentIntegrity:
                 dependencies:
                   - repo_url: owner/repo
                     deployed_files:
-                      - .claude/skills/s/SKILL.md
-                      - .github/skills/s/SKILL.md
+                      - {first}
+                      - {second}
                     deployed_file_hashes:
-                      .claude/skills/s/SKILL.md: 'sha256:{"0" * 64}'
-                      .github/skills/s/SKILL.md: '{compute_file_hash(real)}'
+                      {first}: '{compute_file_hash(tmp_path / first)}'
+                      {second}: '{compute_file_hash(tmp_path / second)}'
             """),
         )
         lock = LockFile.read(get_lockfile_path(tmp_path))
-        with following_user_links([tmp_path]):
-            assert verify_deployed_file_hashes(tmp_path, lock) == ([], [])
-            real.write_text("Edited\n", encoding="utf-8")
+        if shape == "hard-link":
+            (tmp_path / second).unlink()
+            os.link(tmp_path / first, tmp_path / second)
+        else:
+            shutil.rmtree(tmp_path / second.rsplit("/", 1)[0])
+            os.symlink(tmp_path / ".agents/skills/x", tmp_path / ".claude/skills/x")
+        links = following_user_links([tmp_path]) if scope == "user" else nullcontext()
+        with links:
             drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
-        assert sorted(drift.path for drift in drifted) == [
-            ".claude/skills/s/SKILL.md",
-            ".github/skills/s/SKILL.md",
-        ], drifted
-        assert unresolved == []
+        flagged = [drift.path for drift in drifted] + unresolved
+        assert flagged == [second], (drifted, unresolved)
 
     def test_hash_covers_self_entry_local_files(self, tmp_path):
         # Local content lives in lock.local_deployed_files / hashes; the
