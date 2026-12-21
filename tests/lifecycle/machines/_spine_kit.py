@@ -943,7 +943,7 @@ class _LifecycleReferenceModel(RuleBasedStateMachine):
         self.fixture.replace_dependencies(({**self.fixture.dependency, "type": "gitlab"},))
         before, state = self._capture(), self._state()
         refused = self._run((*self.fixture.install_args, "--frozen"), "frozen-provider-refusal", 1)
-        assert "host provider" in " ".join(refused.stdout.split()), _result_evidence(refused)
+        assert "host provider" in " ".join(refused.stderr.split()), _result_evidence(refused)
         _assert_same_state(state, self._state())
         assert_snapshot_set_unchanged(before, self._capture())
         self.project.manifest_path.write_bytes(manifest_bytes)

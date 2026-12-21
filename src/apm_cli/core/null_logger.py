@@ -100,6 +100,14 @@ class NullCommandLogger:
     def refusal(self, message: str) -> None:
         _rich_error(message, symbol="error", err=True)
 
+    def error_detail(self, message: str, *, err: bool = True):
+        """Mirror of ``CommandLogger.error_detail``: detail follows its lead."""
+        _rich_echo(message, err=err)
+
+    def error_tip(self, message: str):
+        """Mirror of ``CommandLogger.error_tip``: a tip moves with its error."""
+        _rich_echo(message, color="blue", symbol="info", err=True)
+
     def verbose_detail(self, message: str):
         """Discard verbose details (no CLI context to show them)."""
         pass

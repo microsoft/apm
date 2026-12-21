@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from apm_cli.core.remediation import (
@@ -51,6 +51,27 @@ def _dependency_label(dep_key: str) -> str:
     else:
         return dep_key
     return f"_local/{name}" if name else dep_key
+
+
+def config_display_name(config_path: Path, label: str) -> str:
+    """Name the config file a cleanup changed, not the harness label (#6986).
+
+    A label that already is a path (``.mcp.json``) or names one with a note
+    (Windsurf's user-wide display) stays as it is. Otherwise show the path
+    relative to the working directory when it is inside it, ``~/...`` under
+    the home directory, and the full path anywhere else.
+    """
+    if " " not in label or " (" in label:
+        return label
+    from apm_cli.utils.paths import portable_relpath
+
+    rel = portable_relpath(config_path, Path.cwd())
+    if not rel.startswith("..") and not Path(rel).is_absolute():
+        return rel
+    try:
+        return "~/" + config_path.resolve().relative_to(Path.home().resolve()).as_posix()
+    except ValueError:
+        return str(config_path)
 
 
 def _strip_source_prefix(source: str) -> str:
@@ -216,9 +237,22 @@ class CommandLogger:
         """Render a refusal on stderr, where click reports errors (#3992)."""
         _rich_error(message, symbol="error", err=True)
 
-    def error_detail(self, message: str):
-        """Log supporting error context on stderr, with the error it belongs to."""
-        _rich_echo(message, err=True)
+    def error_detail(self, message: str, *, err: bool = True):
+        """Log a detail line on its lead line's stream (#6986).
+
+        A detail under an error lead goes to stderr (the default). A detail
+        under an info or warning lead stays on stdout with that line, so a
+        header and its list are never split across streams: pass
+        ``err=False`` at those call sites.
+        """
+        _rich_echo(message, err=err)
+
+    def error_tip(self, message: str):
+        """Log a tip that belongs to an error, on stderr with that error.
+
+        Keeps the info styling the tip had on stdout; only the stream moves.
+        """
+        _rich_echo(message, color="blue", symbol="info", err=True)
 
     def exception(self, message: str):
         """Log an unexpected error and own the verbose recovery hint."""
@@ -477,7 +511,7 @@ class InstallLogger(CommandLogger):
                 "that apm.lock.yaml does not track:"
             )
             for path in files:
-                self.error_detail(f"  {path}")
+                self.error_detail(f"  {path}", err=False)
         if entries:
             noun = "entry" if len(entries) == 1 else "entries"
             lead = "also wrote" if files else "wrote"
@@ -486,7 +520,7 @@ class InstallLogger(CommandLogger):
                 "that apm.lock.yaml does not track (not plain files):"
             )
             for entry in entries:
-                self.error_detail(f"  {entry}")
+                self.error_detail(f"  {entry}", err=False)
         command = "apm install -g" if residue.user_scope else "apm install"
         # Never a --force hint: it also deploys despite critical findings (RA-008).
         if files:
@@ -504,7 +538,7 @@ class InstallLogger(CommandLogger):
         if written:
             self.info(f"This install wrote {len(written)} file(s), recorded in apm.lock.yaml:")
             for path in written:
-                self.error_detail(f"  {path}")
+                self.error_detail(f"  {path}", err=False)
         # The lock is rewritten for the files written; the kept files' entries
         # are carried over unchanged (RA-009), so say both.
         if written:

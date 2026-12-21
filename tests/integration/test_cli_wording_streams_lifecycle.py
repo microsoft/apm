@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,11 @@ def _evidence(result: CommandResult) -> str:
     return f"exit={result.returncode}\nstdout={result.stdout}\nstderr={result.stderr}"
 
 
+def _assert_ascii(result: CommandResult) -> None:
+    assert result.stdout.isascii(), _evidence(result)
+    assert result.stderr.isascii(), _evidence(result)
+
+
 def _runner(apm_binary_path: Path) -> ApmLifecycleRunner:
     return ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
 
@@ -67,6 +73,7 @@ def test_usage_refusal_reads_refused_on_stderr(tmp_path: Path, apm_binary_path: 
     )
 
     assert result.returncode == 2, _evidence(result)
+    _assert_ascii(result)
     assert "Install refused after" in result.stderr, _evidence(result)
     assert "Install interrupted" not in result.stdout + result.stderr, _evidence(result)
     assert "Install refused" not in result.stdout, _evidence(result)
@@ -75,38 +82,82 @@ def test_usage_refusal_reads_refused_on_stderr(tmp_path: Path, apm_binary_path: 
     assert not (isolated.config_root / "apm.lock.yaml").exists()
 
 
-def test_mcp_cleanup_names_the_config_file(tmp_path: Path, apm_binary_path: Path) -> None:
-    """Case 2: stale MCP cleanup names ``.cursor/mcp.json``, not the label (#6986)."""
-    _isolated, root, env = _project(tmp_path, "mcp-cleanup")
-    (root / ".cursor").mkdir()
-    dump_yaml({"name": "app", "version": "1.0.0", "targets": ["cursor"]}, root / "apm.yml")
+@pytest.mark.parametrize(
+    ("target", "signal_dir", "config_rel", "display", "old_label", "config_format"),
+    [
+        ("cursor", ".cursor", ".cursor/mcp.json", ".cursor/mcp.json", "Cursor MCP config", "json"),
+        (
+            "codex",
+            ".codex",
+            ".codex/config.toml",
+            ".codex/config.toml",
+            "Codex CLI config",
+            "toml",
+        ),
+        ("claude", ".claude", ".mcp.json", ".mcp.json", "Claude MCP config", "json"),
+        # Hermes config lives under the isolated home, so display is ~/...
+        (
+            "hermes",
+            None,
+            ".hermes/config.yaml",
+            "~/.hermes/config.yaml",
+            "Hermes config.yaml",
+            "yaml",
+        ),
+    ],
+)
+def test_mcp_cleanup_names_the_config_file(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    signal_dir: str | None,
+    config_rel: str,
+    display: str,
+    old_label: str,
+    config_format: str,
+) -> None:
+    """Case 2: stale MCP cleanup names the config file, not the label (#6986)."""
+    isolated, root, env = _project(tmp_path, f"mcp-cleanup-{target}")
+    if signal_dir is not None:
+        (root / signal_dir).mkdir()
+    config_path = (isolated.home if target == "hermes" else root) / config_rel
+    dump_yaml({"name": "app", "version": "1.0.0", "targets": [target]}, root / "apm.yml")
     runner = _runner(apm_binary_path)
     added = runner.run(
         ("install", "--no-policy", "--mcp", "fetch", "--", "echo", "ready"),
         cwd=root,
         env=env,
-        scenario_id="6986-mcp-add",
+        scenario_id=f"6986-mcp-add-{target}",
     )
     assert added.returncode == 0, _evidence(added)
-    assert json.loads((root / ".cursor" / "mcp.json").read_text(encoding="utf-8"))[
-        "mcpServers"
-    ].keys() == {"fetch"}
+    _assert_ascii(added)
+    assert _server_names(config_path, config_format) == {"fetch"}
 
-    dump_yaml({"name": "app", "version": "1.0.0", "targets": ["cursor"]}, root / "apm.yml")
+    dump_yaml({"name": "app", "version": "1.0.0", "targets": [target]}, root / "apm.yml")
     manifest_before = (root / "apm.yml").read_bytes()
     result = runner.run(
-        ("install", "--no-policy"), cwd=root, env=env, scenario_id="6986-mcp-cleanup"
+        ("install", "--no-policy"), cwd=root, env=env, scenario_id=f"6986-mcp-cleanup-{target}"
     )
 
     assert result.returncode == 0, _evidence(result)
-    assert "Removed stale MCP server 'fetch' from .cursor/mcp.json" in result.stdout, _evidence(
-        result
-    )
-    assert "Cursor MCP config" not in result.stdout + result.stderr, _evidence(result)
+    _assert_ascii(result)
+    assert f"Removed stale MCP server 'fetch' from {display}" in result.stdout, _evidence(result)
+    assert old_label not in result.stdout + result.stderr, _evidence(result)
     # Files on disk equal main's: the server is gone, the manifest untouched.
-    config = json.loads((root / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
-    assert config == {"mcpServers": {}}
+    if config_path.exists():
+        assert _server_names(config_path, config_format) == set()
     assert (root / "apm.yml").read_bytes() == manifest_before
+
+
+def _server_names(config_path: Path, config_format: str) -> set[str]:
+    if config_format == "json":
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        return set(config.get("mcpServers") or {})
+    if config_format == "toml":
+        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        return set(config.get("mcp_servers") or {})
+    config = load_yaml(config_path)
+    return set((config or {}).get("mcp_servers") or {})
 
 
 def test_one_harness_deploys_to_it(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -125,6 +176,7 @@ def test_one_harness_deploys_to_it(tmp_path: Path, apm_binary_path: Path) -> Non
     )
 
     assert result.returncode == 0, _evidence(result)
+    _assert_ascii(result)
     assert "the next install deploys to it" in result.stdout, _evidence(result)
     assert "deploys to them" not in result.stdout + result.stderr, _evidence(result)
     # Files on disk equal main's: a personal choice never touches apm.yml.
@@ -163,6 +215,40 @@ def _replace_manifest(world: ReplayWorld, deps: list[str]) -> None:
     )
 
 
+def test_frozen_error_detail_and_tip_on_stderr(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Error lead: its reasons and its tip sit on stderr with it (#6986).
+
+    Editing a deployed file makes ``apm install --frozen`` refuse over a
+    hash mismatch. The reason lines are ``error_detail`` lines and the
+    closing tip belongs to the same error, so both go to stderr and
+    neither appears on stdout. The refusal changes no file.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world.publish("r", _skill_package)
+    (world.project / ".claude").mkdir()
+    (world.project / ".github").mkdir()
+    _replace_manifest(world, ["./vendor/d"])
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "r", "r")
+    _skill_package(vendor / "d", "d", ("test/r",))
+    world.apm("install")
+    deployed = sorted(world.project.glob(".claude/skills/*/SKILL.md"))
+    assert deployed, "install deployed no skill to edit"
+    deployed[0].write_text("Edited by hand.\n", encoding="utf-8")
+    before = ArtifactSnapshot.capture(world.project)
+
+    result = world.apm("install", "--frozen", expect=None)
+
+    assert result.returncode == 1, _evidence(result)
+    _assert_ascii(result)
+    assert "do not match the hashes" in result.stderr, _evidence(result)
+    assert "expected sha256:" in result.stderr, _evidence(result)
+    assert "expected sha256:" not in result.stdout, _evidence(result)
+    assert "Tip: nothing was deployed." in " ".join(result.stderr.split()), _evidence(result)
+    assert "Tip: nothing was deployed." not in " ".join(result.stdout.split()), _evidence(result)
+    assert_unchanged(before, ArtifactSnapshot.capture(world.project))
+
+
 def test_error_remedy_on_stderr_and_remedy_runs(tmp_path: Path, apm_binary_path: Path) -> None:
     """Case 4: prune's remedy sits on stderr with its error, and works (#6986).
 
@@ -186,6 +272,7 @@ def test_error_remedy_on_stderr_and_remedy_runs(tmp_path: Path, apm_binary_path:
     result = world.apm("prune", expect=None)
 
     assert result.returncode == 1, _evidence(result)
+    _assert_ascii(result)
     assert "Cannot prune" in result.stderr, _evidence(result)
     assert _REMEDY in " ".join(result.stderr.split()), _evidence(result)
     assert _REMEDY not in " ".join(result.stdout.split()), _evidence(result)
@@ -196,6 +283,20 @@ def test_error_remedy_on_stderr_and_remedy_runs(tmp_path: Path, apm_binary_path:
     manifest = load_yaml(world.project / "apm.yml")
     manifest.pop("replace")
     dump_yaml(manifest, world.project / "apm.yml")
-    world.apm("install")
-    world.apm("prune")
+    install = world.apm("install", expect=None)
+    assert install.returncode == 0, _evidence(install)
+    _assert_ascii(install)
+    prune = world.apm("prune", expect=None)
+    assert prune.returncode == 0, _evidence(prune)
+    _assert_ascii(prune)
     assert not (world.project / "apm_modules/_local/d").exists()
+
+    # Convergence: one more remedy run is a no-op, files byte identical.
+    converged = ArtifactSnapshot.capture(world.project)
+    again_install = world.apm("install", expect=None)
+    assert again_install.returncode == 0, _evidence(again_install)
+    _assert_ascii(again_install)
+    again_prune = world.apm("prune", expect=None)
+    assert again_prune.returncode == 0, _evidence(again_prune)
+    _assert_ascii(again_prune)
+    assert_unchanged(converged, ArtifactSnapshot.capture(world.project))

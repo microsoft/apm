@@ -86,6 +86,51 @@ class TestCommandLogger:
         logger.error_detail("Try: az login")
         mock_echo.assert_called_once_with("Try: az login", err=True)
 
+    @patch("apm_cli.core.command_logger._rich_echo")
+    def test_error_detail_under_an_info_lead_stays_on_stdout(self, mock_echo):
+        """A detail follows its lead: info lead, stdout detail (#6986)."""
+        logger = CommandLogger("test")
+        logger.error_detail("  .claude/skills/x/SKILL.md", err=False)
+        mock_echo.assert_called_once_with("  .claude/skills/x/SKILL.md", err=False)
+
+    @patch("apm_cli.core.command_logger._rich_echo")
+    def test_error_tip_moves_with_its_error_to_stderr(self, mock_echo):
+        logger = CommandLogger("test")
+        logger.error_tip("Tip: run 'apm install --no-frozen'")
+        mock_echo.assert_called_once_with(
+            "Tip: run 'apm install --no-frozen'", color="blue", symbol="info", err=True
+        )
+
+    @patch("apm_cli.core.command_logger._rich_echo")
+    @patch("apm_cli.core.command_logger._rich_info")
+    def test_kept_overwrites_header_and_list_share_stdout(self, mock_info, mock_echo):
+        """The info header and its file list stay on one stream (#6986)."""
+        InstallLogger().kept_overwrites(1, [".claude/skills/x/SKILL.md"])
+        mock_info.assert_called_once_with(
+            "This install wrote 1 file(s), recorded in apm.lock.yaml:", symbol="info"
+        )
+        mock_echo.assert_called_once_with("  .claude/skills/x/SKILL.md", err=False)
+
+    @patch("apm_cli.core.command_logger._rich_echo")
+    @patch("apm_cli.core.command_logger._rich_info")
+    @patch("apm_cli.core.command_logger._rich_warning")
+    def test_failed_install_residue_warning_and_list_share_stdout(
+        self, mock_warning, mock_info, mock_echo
+    ):
+        """The warning header and its file list stay on one stream (#6986)."""
+        from apm_cli.install.failure_residue import FailedInstallResidue
+
+        residue = FailedInstallResidue(
+            files=(".claude/skills/x/SKILL.md",), entries=(), user_scope=False
+        )
+        InstallLogger().failed_install_residue(residue)
+        mock_warning.assert_called_once_with(
+            "This failed install left 1 native target file on disk "
+            "that apm.lock.yaml does not track:",
+            symbol="warning",
+        )
+        mock_echo.assert_called_once_with("  .claude/skills/x/SKILL.md", err=False)
+
     @patch("apm_cli.core.command_logger._rich_info")
     @patch("apm_cli.core.command_logger._rich_error")
     def test_exception_adds_verbose_hint_when_details_are_hidden(self, mock_error, mock_info):

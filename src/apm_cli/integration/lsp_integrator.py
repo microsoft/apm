@@ -1711,7 +1711,7 @@ class LSPIntegrator:
             # Name what the failed install still wrote, as file-level keeps do (#4626).
             logger.info(f"This install wrote {len(written)} file(s), recorded in apm.lock.yaml:")
             for label in written:
-                getattr(logger, "error_detail", logger.info)(f"  {label}")
+                logger.error_detail(f"  {label}", err=False)
         if blocking and diagnostics is None and not preserved:
             # No collector counts the keep: fail the install here (#4626).
             from apm_cli.install.errors import LSPUserEntryConflictError

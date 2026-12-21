@@ -79,8 +79,13 @@ def _handle_lock_error(e: Exception, verbose: bool) -> None:
     if isinstance(e, AuthenticationError):
         _rich_error(str(e))
         if e.diagnostic_context:
-            _rich_echo(e.diagnostic_context)
-        _rich_info("Tip: run 'apm doctor' to diagnose auth and connectivity.", symbol="info")
+            _rich_echo(e.diagnostic_context, err=True)
+        _rich_echo(
+            "Tip: run 'apm doctor' to diagnose auth and connectivity.",
+            color="blue",
+            symbol="info",
+            err=True,
+        )
     elif isinstance(e, (DirectDependencyError, PolicyViolationError)):
         _rich_error(str(e))
     else:

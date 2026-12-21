@@ -1569,7 +1569,8 @@ def _audit_content_scan(
             for entry in coverage:
                 if entry.file in blocked and not entry.strippable:
                     logger.error_detail(
-                        "Manual review required: " + printable_ascii_text(entry.location)
+                        "Manual review required: " + printable_ascii_text(entry.location),
+                        err=False,
                     )
             logger.error(
                 "Content was not modified: structured/shared or external prompt findings, or incomplete coverage, "

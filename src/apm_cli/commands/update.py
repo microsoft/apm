@@ -1680,17 +1680,24 @@ def _run_dep_update_locked(
         except FrozenInstallError as e:
             _rich_error(str(e))
             for reason in e.reasons:
-                _rich_echo(reason)
-            _rich_info(
+                _rich_echo(reason, err=True)
+            _rich_echo(
                 "Tip: run 'apm outdated' to see what changed, then 'apm update'.",
+                color="blue",
                 symbol="info",
+                err=True,
             )
             sys.exit(1)
         except AuthenticationError as e:
             _rich_error(str(e))
             if e.diagnostic_context:
-                _rich_echo(e.diagnostic_context)
-            _rich_info("Tip: run 'apm doctor' to diagnose auth and connectivity.", symbol="info")
+                _rich_echo(e.diagnostic_context, err=True)
+            _rich_echo(
+                "Tip: run 'apm doctor' to diagnose auth and connectivity.",
+                color="blue",
+                symbol="info",
+                err=True,
+            )
             sys.exit(1)
         except PolicyViolationError as e:
             logger.render_summary()

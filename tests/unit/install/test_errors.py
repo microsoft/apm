@@ -48,7 +48,7 @@ def test_frozen_renderer_honors_tip_overrides(tip, expected_tip):
 
     expected = [call.error("Original failure")]
     if expected_tip:
-        expected.append(call.info(expected_tip))
+        expected.append(call.error_tip(expected_tip))
     assert logger.mock_calls == expected
 
 
@@ -62,7 +62,7 @@ def test_frozen_renderer_retains_reason_order_and_explicit_tip():
         call.error("Original failure"),
         call.error_detail("first"),
         call.error_detail("second"),
-        call.info("Remedy"),
+        call.error_tip("Remedy"),
     ]
 
 

@@ -893,7 +893,7 @@ def test_hc_lock_01(lifecycle_world: World, target, scope) -> None:
     expected, observed = (hashlib.sha256(b).hexdigest() for b in (deployed[rel], edited))
     reason = rf"  - {re.escape(rel)}: expected sha256:{expected}, observed sha256:{observed}"
     assert _has_line(refused.stderr, _FROZEN_HASH_REFUSAL), refused.stderr
-    assert _has_line(refused.stdout, reason), refused.stdout
+    assert _has_line(refused.stderr, reason), refused.stderr
     scene.witness(
         "HC-LOCK-01",
         before,
