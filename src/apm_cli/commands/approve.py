@@ -379,7 +379,7 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
     """
     _reject_quoted_specs(packages, "deny", user_store=user_scope, global_scope=global_scope)
     manifest = _find_manifest(user_scope, global_scope)
-    packages = _canonical_specs(manifest, packages)
+    packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages))
     allow, deny = _load_store(manifest, user_scope)
 
     declarations = _scan_installed_packages(manifest)
@@ -1002,6 +1002,36 @@ def _reject_quoted_specs(
         )
     if quoted:
         sys.exit(1)
+
+
+def _bundle_paths_as_keys(manifest: Path, specs: Sequence[str]) -> tuple[str, ...]:
+    """Each spec naming an installed local bundle's folder, as that bundle's exact-content key.
+
+    A bundle installed by path (``apm install ./dist/x``) is known to the gate only by
+    the key that binds its content. The key is computed by the install's own owner
+    (``local_bundle_approval_key``) and used only when an install recorded it in this
+    scope, so a deny on the installed path binds exactly the deployed content and the
+    next install retires it; any other spec is kept as given.
+    """
+    from ..bundle.local_bundle import detect_local_bundle
+    from ..security.executables import local_bundle_approval_key
+
+    resolved: list[str] = []
+    for spec in specs:
+        folder = Path(spec).expanduser()
+        info = detect_local_bundle(folder.absolute()) if folder.is_dir() else None
+        key = (
+            local_bundle_approval_key(
+                info.package_id,
+                str(info.plugin_json.get("version") or ""),
+                info.source_dir,
+                info.lockfile,
+            )
+            if info is not None
+            else None
+        )
+        resolved.append(key if key and key in _local_bundle_keys(manifest, key) else spec)
+    return tuple(resolved)
 
 
 def _local_bundle_keys(manifest: Path, pkg: str) -> list[str]:
