@@ -1,5 +1,6 @@
 {
   "issue": 7559,
+  "pr": 7570,
   "fixed_in": "Unreleased",
   "summary": "A target-excluded Agent Plugin beside a package that deploys no file but declares a stdio MCP server failed the whole install (the #2796 rule found nothing deployed), so the sibling's server was never configured. The deployment plan (install/deployment_plan.py) now notes a package whose approved MCP or LSP servers a selected target receives (a dependency's MCP server needs --trust-transitive-mcp), and install/outcome.py counts it: the plugin is skipped with its notice and the rest commits. An install whose only dependency is the excluded plugin, or whose other packages deploy nothing, still fails.",
   "failure_modes": [
