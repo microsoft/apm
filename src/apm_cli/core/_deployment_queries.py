@@ -64,26 +64,22 @@ class CallRoots:
 def _rebased_target(
     candidate: Path,
     checked: Sequence[tuple[Any, Path]],
+    resolve_root: Callable[[Path], Path],
 ) -> Any | None:
-    """Retry *checked* (target, root) pairs with resolved HOME rebased to configured HOME.
+    """Retry *checked* (target, root) pairs with resolved HOME spelled as configured HOME.
 
-    Called only after every normal root check missed, so normal (non-symlinked
-    HOME) calls do zero extra HOME lookups or ``realpath`` calls.
+    Called only after every normal root check missed, so a call without a
+    symlinked HOME does no extra work. The rebase is ``logical_home_path``'s
+    rule, and each rebased root is resolved through *resolve_root*, once per
+    ledger call (#7488).
     """
-    from apm_cli.utils.path_security import _home_spellings, user_link_policy_active
+    from apm_cli.utils.path_security import logical_home_path
 
-    if not checked or not user_link_policy_active():
-        return None
-    home, real_home = _home_spellings()
-    if not home or not real_home or home == real_home:
-        return None
-    prefix = real_home + os.sep
     for target, root in checked:
-        text = os.path.abspath(root)
-        if not text.startswith(prefix):
+        logical_root = logical_home_path(root)
+        if logical_root is None:
             continue
-        logical_root = Path(home + text[len(real_home) :])
-        if resolved_relative_within(candidate, locator_path(logical_root)) is not None:
+        if resolved_relative_within(candidate, resolve_root(logical_root)) is not None:
             return target
     return None
 
@@ -115,8 +111,6 @@ def skills_locator(
     targets: Sequence[Any],
     roots: Callable[[Path], Path] | None = None,
     candidate: Path | None = None,
-    *,
-    _allow_rebase: bool = True,
 ) -> Any:
     """Locate *path* under a target's skills root (*candidate*: *path* resolved now)."""
     resolve_root = roots or locator_path
@@ -126,7 +120,7 @@ def skills_locator(
     for target, skills_root in checked:
         if resolved_relative_within(candidate, resolve_root(skills_root)) is not None:
             return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
-    if _allow_rebase and (target := _rebased_target(candidate, checked)) is not None:
+    if (target := _rebased_target(candidate, checked, resolve_root)) is not None:
         return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
     return None
 
@@ -138,19 +132,22 @@ def write_locator(
     roots: Callable[[Path], Path] | None = None,
     candidate: Path | None = None,
 ) -> Any:
-    """Locate a final-rendered write inside a target's roots, resolving *path* once."""
+    """Locate a final-rendered write inside a target's roots, resolving *path* once.
+
+    The skills lookup, its HOME rebase included, completes before any general
+    root is tried: a general root (Claude's at ``CLAUDE_CONFIG_DIR=$HOME``) never
+    claims a skill another target's skills root holds (#7488).
+    """
     resolve_root = roots or locator_path
     if candidate is None:
         candidate = locator_path(path)
-    locator = skills_locator(ledger, path, targets, roots, candidate, _allow_rebase=False)
+    locator = skills_locator(ledger, path, targets, roots, candidate)
     if locator is not None:
         return locator
     checked = _write_checked(ledger, targets)
     for target, root in checked:
         if resolved_relative_within(candidate, resolve_root(root)) is not None:
             return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
-    if (
-        target := _rebased_target(candidate, [*_skills_checked(ledger, targets), *checked])
-    ) is not None:
+    if (target := _rebased_target(candidate, checked, resolve_root)) is not None:
         return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
     return None

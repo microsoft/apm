@@ -1805,3 +1805,50 @@ def test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link(
     if link_dotfiles:
         assert link.is_symlink() and os.readlink(link) == pointer
         assert keep_file.read_bytes() == b"keep-me\n"
+
+
+def test_user_scope_copilot_skill_receipt_keeps_its_target_at_claude_config_dir_home(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7488: with Claude and Copilot, a symlinked HOME, a linked ~/.agents and
+    CLAUDE_CONFIG_DIR=$HOME, Claude's general root never claims the Copilot skill: its
+    receipt stays under Copilot's skills root, so --frozen and audit --ci agree."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    real_home = world.isolated.home
+    package = world.isolated.package_root / "pl"
+    _skill_package(package)
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude", "copilot"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    real_str, sym_str = str(real_home), str(sym_home)
+    for key, value in list(world.env.items()):
+        if isinstance(value, str) and value.startswith(real_str):
+            world.env[key] = sym_str + value[len(real_str) :]
+    world.env.update(HOME=sym_str, USERPROFILE=sym_str, CLAUDE_CONFIG_DIR=sym_str)
+    dotfiles = tmp_path / "dotfiles-agents"
+    dotfiles.mkdir()
+    os.symlink(dotfiles, real_home / ".agents", target_is_directory=True)
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
+    world.apm("config", "set", "policy-source", str(policy), cwd=sym_home)
+
+    installed = world.apm("install", "-g", str(package), cwd=sym_home)
+
+    out = installed.stdout + installed.stderr
+    assert "enforcement=block" in out, out  # policy ON, applied
+    assert out.isascii(), out
+    assert (dotfiles / "skills" / "pl" / "SKILL.md").is_file(), out
+    lock = load_yaml(world.isolated.config_root / "apm.lock.yaml") or {}
+    rows = [
+        (entry.get("target"), entry.get("value"))
+        for entry in lock.get("deployments") or []
+        if isinstance(entry, dict)
+    ]
+    assert ("copilot", ".agents/skills/pl/SKILL.md") in rows, rows
+    _assert_logical_lock_rows(world)
+    frozen = world.apm("install", "-g", "--frozen", cwd=sym_home)
+    assert (frozen.stdout + frozen.stderr).isascii(), frozen.stdout + frozen.stderr
+    audited = world.apm("audit", "--ci", "--no-fail-fast", cwd=sym_home / ".apm")
+    assert (audited.stdout + audited.stderr).isascii(), audited.stdout + audited.stderr
