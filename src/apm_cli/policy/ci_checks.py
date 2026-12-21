@@ -974,7 +974,7 @@ def verify_deployed_file_hashes(
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
     from ..integration.targets import KNOWN_TARGETS
-    from ..utils.content_hash import compute_file_hash
+    from ..utils.content_hash import hash_of_identity
 
     ledger = DeploymentLedgerCodec.from_lockfile(lock)
 
@@ -1045,11 +1045,14 @@ def verify_deployed_file_hashes(
     locked_by_place: dict[object, set[str]] = {}
     for _owner, _value, expected_hash, _path, _inode, place in claimed:
         locked_by_place.setdefault(place, set()).add(expected_hash)
-    observed: dict[object, str] = {}
+    observed: dict[object, str | None] = {}
     for owner, value, expected_hash, file_path, inode, place in claimed:
         if inode not in observed:
-            observed[inode] = compute_file_hash(file_path)
+            observed[inode] = hash_of_identity(file_path, inode)
         actual_hash = observed[inode]
+        if actual_hash is None:  # replaced since it was judged: never another file's hash
+            unresolved_hash_paths.append(value)
+            continue
         if actual_hash not in locked_by_place[place]:
             hash_mismatches.append(DeployedHashDrift(owner, value, expected_hash, actual_hash))
 
