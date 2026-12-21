@@ -1,0 +1,189 @@
+"""APMLifecycle: audit reads an Agent Plugin's recorded skill subset as install does (#7511).
+
+PROMISE: P-INV-I3 -- for an Agent Plugin dependency with ``skills: [two]``,
+``apm install``, ``apm install --frozen`` and ``apm audit --ci`` agree whether
+``targets:`` skips the plugin or deploys it: audit never reports a recorded
+skill as missing when the package holds it, and an error reading the plugin
+is reported as that error, never as missing skills (record 7914122320).
+
+PROMISE: P-INV-I2 -- a repeated install is a byte-for-byte no-op.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
+from apm_cli.utils.yaml_io import load_yaml
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I3", "P-INV-I2"),
+]
+
+_MISSING = "recorded skill subset path(s) not found in package tree"
+_UNREADABLE = "the package's skills could not be read"
+# Policy enforcement on: block mode, denying nothing these cells install.
+_POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
+_SHAPES = {
+    # The plain skill keeps the install non-empty while the plugin is skipped.
+    "skipped-by-targets": (("claude",), True),
+    "copilot": (("copilot",), False),
+    "claude-and-copilot": (("claude", "copilot"), False),
+}
+
+
+def _evidence(result: CommandResult) -> str:
+    return f"exit={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _skill(name: str) -> str:
+    return f"---\nname: {name}\ndescription: Skill {name}.\n---\n# {name}\n"
+
+
+def _world(project: Path, targets: tuple[str, ...], plain: bool, selected: bool = True) -> None:
+    """An Agent Plugin ``kit`` with skills ``one`` and ``two``; the consumer selects ``two``."""
+    kit = project / "vendor" / "kit"
+    _write(
+        kit / "plugin.json",
+        f'{{"$schema": "{PLUGIN_SCHEMA_ID}", "name": "kit", "version": "1.0.0"}}\n',
+    )
+    for name in ("one", "two"):
+        _write(kit / "skills" / name / "SKILL.md", _skill(name))
+    _write(project / "vendor" / "solo" / "SKILL.md", _skill("solo"))
+    kit_entry = (
+        "    - path: ./vendor/kit\n      skills: [two]\n" if selected else "    - ./vendor/kit\n"
+    )
+    _write(
+        project / "apm.yml",
+        f"name: consumer\nversion: 1.0.0\ntargets: [{', '.join(targets)}]\n"
+        "dependencies:\n  apm:\n" + kit_entry + ("    - ./vendor/solo\n" if plain else ""),
+    )
+
+
+def _cli(tmp_path: Path, apm_binary_path: Path, shape: str, selected: bool = True):
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    project = isolated.work_root / "consumer"
+    policy = isolated.work_root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    targets, plain = _SHAPES[shape]
+    _world(project, targets, plain, selected)
+
+    def apm(*args: str) -> CommandResult:
+        if args[0] in ("install", "audit"):
+            args = (*args, "--policy", str(policy))
+        result = runner.run(args, cwd=project, env=env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    return project, targets, apm
+
+
+def _kit_row(project: Path) -> dict:
+    lock = load_yaml(project / "apm.lock.yaml")
+    return next(dep for dep in lock["dependencies"] if dep["name"] == "kit")
+
+
+@pytest.mark.parametrize("shape", list(_SHAPES))
+def test_install_frozen_and_audit_agree_on_a_skills_selected_agent_plugin(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    project, targets, apm = _cli(tmp_path, apm_binary_path, shape)
+
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in installed.stdout + installed.stderr, _evidence(installed)
+    row = _kit_row(project)
+    assert row["skill_subset"] == ["two"]
+    if "copilot" in targets:
+        # The native route loads the whole plugin; its fingerprint is what drift verifies.
+        plugin = project / row["native_plugin"]["root"]
+        assert (plugin / "skills" / "one" / "SKILL.md").is_file()
+        assert (plugin / "skills" / "two" / "SKILL.md").is_file()
+        assert row["native_plugin"]["fingerprint"] == row["content_hash"]
+    else:
+        assert "native_plugin" not in row
+    before = LifecycleStateSnapshot.capture(project, targets=targets)
+
+    audit = apm("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+    assert _MISSING not in audit.stdout + audit.stderr, _evidence(audit)
+    frozen = apm("install", "--frozen")
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert LifecycleStateSnapshot.capture(project, targets=targets) == before
+    repeat = apm("install")
+    assert repeat.returncode == 0, _evidence(repeat)
+    assert LifecycleStateSnapshot.capture(project, targets=targets) == before
+
+
+@pytest.mark.parametrize("shape", ["skipped-by-targets", "copilot"])
+def test_audit_still_reports_a_really_missing_skill_and_its_remedy_converges(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, shape)
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    shutil.rmtree(project / "apm_modules" / "_local" / "kit" / "skills" / "two")
+
+    audit = apm("audit", "--ci")
+    text = audit.stdout + audit.stderr
+    assert audit.returncode == 1, _evidence(audit)
+    assert f"./vendor/kit: {_MISSING}: two" in text, _evidence(audit)
+    assert "regenerate lockfile (apm install)" in text, _evidence(audit)
+    frozen = apm("install", "--frozen")
+    assert frozen.returncode == 1, _evidence(frozen)
+
+    remedy = apm("install")
+    assert remedy.returncode == 0, _evidence(remedy)
+    assert (project / "apm_modules" / "_local" / "kit" / "skills" / "two" / "SKILL.md").is_file()
+    healed = apm("audit", "--ci")
+    assert healed.returncode == 0, _evidence(healed)
+    assert apm("install", "--frozen").returncode == 0
+
+
+def test_an_unreadable_plugin_is_reported_as_that_error_not_as_missing_skills(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    _write(project / "apm_modules" / "_local" / "kit" / "plugin.json", "{bad\n")
+
+    audit = apm("audit", "--ci")
+    text = audit.stdout + audit.stderr
+    assert audit.returncode == 1, _evidence(audit)
+    assert f"./vendor/kit: {_UNREADABLE} -- " in text, _evidence(audit)
+    assert "Invalid JSON" in text, _evidence(audit)
+    assert _MISSING not in text, _evidence(audit)
+
+
+@pytest.mark.parametrize("shape", ["skipped-by-targets", "copilot"])
+def test_a_plugin_without_a_skills_selection_audits_clean(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    """Control: no ``skills:`` selection records no subset, so audit never reads one."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, shape, selected=False)
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert "skill_subset" not in _kit_row(project)
+
+    audit = apm("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+    assert "skill-subset-consistency" in audit.stdout, _evidence(audit)

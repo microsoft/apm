@@ -62,6 +62,7 @@ from apm_cli.models.dependency.subsets import (
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.models.apm_package import DependencyReference
+    from apm_cli.models.validation import PackageType
 
 
 @dataclass(frozen=True)
@@ -370,13 +371,23 @@ def _local_file_not_a_leaf(local_path: str, anchor: Path) -> str | None:
 def _read_node(manifest_dir: Path, *, local: bool) -> APMPackage | None:
     """Read one node's manifest as install does; ``None`` is a declared-nothing leaf.
 
-    A local Claude plugin is normalized; a directory without ``apm.yml`` that
-    is not a leaf format raises ``FileNotFoundError`` (unverifiable).
+    A local Claude plugin is normalized and an Agent Plugin is read through its
+    canonical IR, as install reads both (#7511); any other directory without
+    ``apm.yml`` that is not a leaf format raises ``FileNotFoundError``
+    (unverifiable).
     """
+    from apm_cli.models.validation import PackageType, validate_apm_package
+
     package = _normalized_local_plugin(manifest_dir) if local else None
     if package is None:
-        if _is_manifestless_leaf(manifest_dir):
+        kind = _manifestless_type(manifest_dir)
+        if kind is not None and kind.value in _MANIFESTLESS_LEAVES:
             return None
+        if kind is PackageType.AGENT_PLUGIN:
+            validation = validate_apm_package(manifest_dir, read_only=True)
+            if validation.package is None:
+                raise ValueError("; ".join(validation.errors) or f"invalid plugin: {manifest_dir}")
+            return validation.package
         package = APMPackage.from_apm_yml(manifest_file(manifest_dir), source_path=manifest_dir)
     return package
 
@@ -444,23 +455,23 @@ def local_sources_reach(
     return False
 
 
-def _is_manifestless_leaf(package_dir: Path) -> bool:
-    """Return True for an installed package whose format declares no APM deps.
+_MANIFESTLESS_LEAVES = frozenset({"claude_skill", "skill_bundle", "hook_package"})
 
-    APM dependencies live only in ``apm.yml``. A materialized skill, skill
-    bundle or hook package without one is a leaf; any other directory
-    without ``apm.yml`` (missing, empty, or an unnormalized plugin) stays
-    unverifiable so callers fail closed.
+
+def _manifestless_type(package_dir: Path) -> PackageType | None:
+    """Return the detected type of a package directory without ``apm.yml``.
+
+    APM dependencies live only in ``apm.yml`` or an Agent Plugin's canonical
+    IR. A materialized skill, skill bundle or hook package without one is a
+    leaf (``_MANIFESTLESS_LEAVES``); any other directory without ``apm.yml``
+    (missing, empty, or an unnormalized plugin) stays unverifiable so callers
+    fail closed. ``None`` when the directory is missing or has ``apm.yml``.
     """
-    from apm_cli.models.validation import PackageType, detect_package_type
+    from apm_cli.models.validation import detect_package_type
 
     if not package_dir.is_dir() or manifest_file(package_dir).exists():
-        return False
-    return detect_package_type(package_dir)[0] in {
-        PackageType.CLAUDE_SKILL,
-        PackageType.SKILL_BUNDLE,
-        PackageType.HOOK_PACKAGE,
-    }
+        return None
+    return detect_package_type(package_dir)[0]
 
 
 def _normalized_local_plugin(source_dir: Path) -> APMPackage | None:

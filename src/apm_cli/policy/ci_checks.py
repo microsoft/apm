@@ -48,8 +48,8 @@ from .ci_checks_support import (
     _audit_trust_provider,
     _check_removed_mcp_placeholders,
     _filter_gitignored,
-    _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
+    _recorded_skill_subset_mismatch,
     _without_pre037_renders,
     resolve_claim_targets,
 )
@@ -562,17 +562,14 @@ def _check_skill_subset_consistency(
         if recorded_mismatch:
             mismatches.append(f"{key}: {recorded_mismatch}")
             continue
-        missing = _missing_recorded_skill_subset_paths(
+        subset_mismatch = _recorded_skill_subset_mismatch(
             modules_root,
             locked_dep.to_dependency_ref(),
             locked_dep.package_type,
             lock_skills,
         )
-        if missing:
-            mismatches.append(
-                f"{key}: recorded skill subset path(s) not found in package tree: "
-                f"{', '.join(missing)}"
-            )
+        if subset_mismatch:
+            mismatches.append(f"{key}: {subset_mismatch}")
             continue
         selection = declared.selections.get(key)
         expected_skills = list(selection.skill_subset or ()) if selection else []

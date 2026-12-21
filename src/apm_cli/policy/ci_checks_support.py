@@ -72,38 +72,56 @@ def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
         return rel_paths
 
 
-def _missing_recorded_skill_subset_paths(
+def _recorded_skill_subset_mismatch(
     modules_root: Path,
     dep_ref: DependencyReference,
     package_type: str | None,
     subset: list[str],
-) -> tuple[str, ...]:
-    """Return recorded skill subset paths absent from the materialized package."""
+) -> str | None:
+    """Return why a recorded skill subset does not match the materialized package.
+
+    An Agent Plugin is read through its canonical IR, as install reads it, and
+    never through target admission: whether ``targets:`` deploys it does not
+    change which skills it holds. A plugin that cannot be read is reported as
+    that error, never as missing skills (#7511).
+    """
     if not subset:
-        return ()
+        return None
 
     from types import SimpleNamespace
 
+    from ..agent_plugins.errors import AgentPluginError
     from ..install.outcome import missing_requested_components
     from ..integration.skill_integrator import SkillIntegrator
     from ..models.dependency.subsets import skill_subset_selects_all
-    from ..models.validation import PackageType
+    from ..models.validation import PackageType, validate_apm_package
 
+    install_path = dep_ref.get_install_path(modules_root)
     try:
         resolved_package_type = PackageType(package_type) if package_type else None
         package_info = SimpleNamespace(
-            install_path=dep_ref.get_install_path(modules_root),
-            package_type=resolved_package_type,
+            install_path=install_path, package_type=resolved_package_type, package=None
         )
-        available = SkillIntegrator.available_skill_names(package_info)
+        if resolved_package_type is PackageType.AGENT_PLUGIN:
+            validation = validate_apm_package(install_path, read_only=True)
+            if validation.package is None and validation.errors:
+                raise AgentPluginError("; ".join(validation.errors))
+            package_info.package = validation.package
+        available = SkillIntegrator.available_skill_names(package_info, admission=False)
+    except AgentPluginError as exc:
+        return f"the package's skills could not be read -- {exc}"
     except (OSError, RuntimeError, ValueError):
         available = frozenset()
     if available is None:
         available = frozenset()
     if skill_subset_selects_all(subset):
         # ``skills: ["*"]`` needs only one skill to be present.
-        return () if available else tuple(subset)
-    return missing_requested_components(requested=subset, available=available)
+        missing = () if available else tuple(subset)
+    else:
+        missing = missing_requested_components(requested=subset, available=available)
+    if not missing:
+        return None
+    return f"recorded skill subset path(s) not found in package tree: {', '.join(missing)}"
 
 
 @dataclass(frozen=True)
