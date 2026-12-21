@@ -239,21 +239,17 @@ def test_clone_failure_message_omits_ssh_diagnostic_for_network_failure() -> Non
 
 
 _HTTPS_CREDENTIAL_STEPS = "\n    To fix:\n      1. Sign in again:                     az login"
+_PUBLICKEY = b"git@ssh.dev.azure.com: Permission denied (publickey).\n"
 
 
-@pytest.mark.parametrize(
-    ("dep_host", "is_ado"),
-    [("dev.azure.com", True), ("github.com", False)],
-    ids=["ado", "github"],
-)
-def test_strict_ssh_key_failure_prints_only_the_ssh_remedy(dep_host: str, is_ado: bool) -> None:
-    """A strict SSH plan sends no HTTPS request, so its key failure names the SSH
-    remedy on its own line and no HTTPS credential step (az login, PAT, GCM)."""
+def test_ado_services_strict_ssh_key_failure_prints_only_the_ssh_remedy() -> None:
+    """An Azure DevOps Services strict SSH plan sends no HTTPS request, so its key
+    failure names the SSH remedy on its own line and no HTTPS credential step (#7307 B5)."""
     message = _clone_failure_message(
-        stderr=b"git@ssh.dev.azure.com: Permission denied (publickey).\n",
+        stderr=_PUBLICKEY,
         attempt_scheme="ssh",
-        is_ado=is_ado,
-        dep_host=dep_host,
+        is_ado=True,
+        dep_host="dev.azure.com",
         configured_github_host="",
         https_context=_HTTPS_CREDENTIAL_STEPS,
     )
@@ -264,17 +260,25 @@ def test_strict_ssh_key_failure_prints_only_the_ssh_remedy(dep_host: str, is_ado
     assert "To fix:" not in message
 
 
-def test_ssh_key_failure_with_protocol_fallback_keeps_the_https_credential_steps() -> None:
-    """With protocol fallback the plan also tried HTTPS, so its credential steps stay."""
+@pytest.mark.parametrize(
+    ("dep_host", "is_ado", "strict"),
+    [("github.com", False, True), ("dev.azure.com", True, False)],
+    ids=["github-strict", "ado-fallback"],
+)
+def test_other_ssh_key_failures_keep_mains_message(
+    dep_host: str, is_ado: bool, strict: bool
+) -> None:
+    """Off the Azure DevOps Services strict plan the message keeps main's bytes: the
+    host's credential context, then the SSH remedy after a space."""
     message = _clone_failure_message(
-        stderr=b"Permission denied (publickey).\n",
+        stderr=_PUBLICKEY,
         attempt_scheme="ssh",
-        is_ado=True,
-        dep_host="dev.azure.com",
+        is_ado=is_ado,
+        dep_host=dep_host,
         configured_github_host="",
-        strict=False,
+        strict=strict,
         https_context=_HTTPS_CREDENTIAL_STEPS,
     )
 
-    assert "az login" in message
-    assert "\n    SSH key authentication failed" in message
+    assert _HTTPS_CREDENTIAL_STEPS + " SSH key authentication failed" in message
+    assert "\n    SSH key authentication failed" not in message

@@ -952,14 +952,16 @@ def _is_ssh_key_auth_failure(error_text: str, last_attempt_scheme: str | None) -
 def _ssh_key_auth_diagnostic(
     last_error: Exception | None,
     last_attempt_scheme: str | None,
+    *,
+    own_line: bool = False,
 ) -> str:
     """Build an SSH key diagnostic, or an empty string when unrelated."""
     if last_error is None:
         return ""
     if not _is_ssh_key_auth_failure(_git_failure_text(last_error), last_attempt_scheme):
         return ""
-    return (
-        "\n    SSH key authentication failed while APM ran git non-interactively. "
+    return ("\n    " if own_line else " ") + (
+        "SSH key authentication failed while APM ran git non-interactively. "
         "Verify that the key is available to SSH. For a passphrase-protected key, "
         "unlock it before running APM (for example, with 'ssh-add <key-file>'). "
         "In CI, load a dedicated deploy key non-interactively, or switch the "
@@ -1043,7 +1045,15 @@ def build_clone_failure_message(
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "
-    ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme)
+    from .transport_selection import is_ado_services
+
+    # An Azure DevOps Services strict SSH plan sends no HTTPS request (#7307 B5).
+    ado_strict_ssh = bool(
+        plan.strict
+        and is_ado_services(dep_ref)
+        and _ssh_key_auth_diagnostic(last_error, last_attempt_scheme)
+    )
+    ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme, own_line=ado_strict_ssh)
     effective_scheme = last_attempt_scheme
     for attempt in reversed(plan.attempts):
         if attempt.scheme != last_attempt_scheme:
@@ -1070,9 +1080,9 @@ def build_clone_failure_message(
             attempts=last_error.attempts,
         )
         return error_msg
-    elif plan.strict and ssh_remedy:
-        # A strict SSH plan sends no HTTPS request: HTTPS credential steps
-        # (az login, a PAT, a credential helper) cannot fix its key failure.
+    elif ado_strict_ssh:
+        # HTTPS credential steps (az login, a PAT, a credential helper) cannot fix
+        # the key failure of a plan that sends no HTTPS request.
         pass
     elif is_ado and not has_ado_token:
         host = dep_host or "dev.azure.com"

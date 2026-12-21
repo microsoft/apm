@@ -542,3 +542,38 @@ def test_non_ado_ssh_flag_controls_clone_over_ssh(
     host = spec.split("/", 1)[0]
     assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()
     assert _ado_https_targets() == []
+
+
+@pytest.mark.parametrize(
+    ("spec", "host_advice"),
+    [
+        (
+            "github.com/acme/tools",
+            "Run with --verbose for detailed auth diagnostics. SSH key authentication failed",
+        ),
+        (
+            "gitlab.com/acme/tools",
+            "APM delegates authentication to git for non-GitHub/ADO hosts. "
+            "SSH key authentication failed",
+        ),
+    ],
+    ids=["github", "gitlab"],
+)
+def test_non_ado_strict_ssh_key_failure_keeps_mains_message(
+    failure_world: _FailureWorld, spec: str, host_advice: str
+) -> None:
+    """Control, byte-equal to main 6f0a7b47: off Azure DevOps Services a strict SSH key
+    failure keeps the host's credential advice, with the SSH remedy after it on the
+    same line (#7307 B5 is Services-only)."""
+    w = failure_world
+    project = _project(w.isolated, spec.split(".")[0] + "-strict", [spec])
+
+    result = w.run(("install", "--ssh"), project, w.refusing, f"strict-control-{spec}")
+
+    stderr = result.stderr
+    assert result.returncode == 1, result.stdout + stderr
+    assert "Failed to clone repository acme/tools via SSH." in stderr, stderr
+    assert host_advice in stderr, stderr
+    assert not any(
+        line.lstrip().startswith("SSH key authentication failed") for line in stderr.splitlines()
+    ), stderr
