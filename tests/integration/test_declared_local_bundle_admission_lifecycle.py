@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -40,6 +40,8 @@ _HOOK = (
 _SCRIPT = "#!/bin/sh\necho packed-content\n"
 _REL = "hooks/scripts/hk-hook.sh"
 _REFUSED = "Bundle integrity check failed:"
+_LOCKLESS = "Bundle has no apm.lock.yaml"
+_REQUIRE_HASHES = "security:\n  integrity:\n    require_hashes: true\n"
 
 
 def _evidence(result: CommandResult) -> str:
@@ -49,17 +51,41 @@ def _evidence(result: CommandResult) -> str:
     )
 
 
-def _refusal_block(result: CommandResult) -> list[str]:
+def _reason(result: CommandResult) -> list[str]:
+    """The integrity refusal's lines, whatever prefix the command renders them with
+    (the last one: audit's summary table names it before its details)."""
     lines = (result.stdout + result.stderr).splitlines()
-    start = next(i for i, line in enumerate(lines) if _REFUSED in line)
-    return [line.removeprefix("[x] ") for line in lines[start : start + 3]]
+    start = next((i for i in reversed(range(len(lines))) if _REFUSED in lines[i]), None)
+    if start is None:
+        return []
+    strip = ("[x] ", "- ")
+    reason = []
+    for line in lines[start : start + 3]:
+        text = line.strip()
+        for prefix in strip:
+            text = text.removeprefix(prefix)
+        reason.append(text.strip())
+    return reason
+
+
+def _refusal_block(result: CommandResult, headline: str = _REFUSED) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    start = next((i for i, line in enumerate(lines) if headline in line), None)
+    if start is None:
+        return []
+    block = [lines[start]]
+    for line in lines[start + 1 : start + 4]:
+        if not line.startswith(" ") or line.lstrip().startswith("["):
+            break
+        block.append(line)
+    return [line.removeprefix("[x] ").removeprefix("[!] ") for line in block]
 
 
 class _World:
-    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, *, policy_extra: str = "") -> None:
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
         policy = tmp_path / "org-policy.yml"
-        policy.write_text(_POLICY, encoding="ascii")
+        policy.write_text(_POLICY + policy_extra, encoding="ascii")
         # Policy ON: an explicit org policy source replaces discovery.
         self.env = {**self.isolated.subprocess_env(), "APM_POLICY_SOURCE": str(policy)}
         self.policy = policy
@@ -92,6 +118,28 @@ class _World:
         script = self.bundle / _REL
         script.write_bytes(script.read_bytes().replace(b"packed-", b"Packed-"))
 
+    def drop_pack_manifest(self) -> None:
+        """Keep the bundle's apm.lock.yaml but remove its ``pack`` block."""
+        lock = self.bundle / "apm.lock.yaml"
+        data = load_yaml(lock)
+        assert isinstance(data, dict) and data.pop("pack", None), lock
+        dump_yaml(data, lock)
+
+    def tree(self) -> dict[str, bytes]:
+        """Every file of the project, HOME and APM_HOME (HOME holds APM_HOME)."""
+        return {
+            path.relative_to(self.isolated.root).as_posix(): path.read_bytes()
+            for base in (self.isolated.work_root, self.isolated.home)
+            for path in sorted(base.rglob("*"))
+            if path.is_file() and not path.is_symlink()
+        }
+
+    def explicit(self, *, extra: tuple[str, ...] = ()) -> CommandResult:
+        """``apm install <bundle path>`` from a separate project: the reference route."""
+        root = self.isolated.work_root / "explicit"
+        self.manifest(root, deps=[], gate=False, targets=["claude"])
+        return self.apm(root, "install", str(self.bundle), *extra)
+
     def manifest(self, root: Path, *, deps: list[str], gate: bool, **extra: object) -> None:
         data: dict[str, object] = {"name": "c", "version": "0.1.0", **extra}
         data["dependencies"] = {"apm": deps}
@@ -103,11 +151,6 @@ class _World:
     def deployed_scripts(self, root: Path) -> list[bytes]:
         found = root / ".agents" / "plugins"
         return [p.read_bytes() for p in sorted(found.rglob("hk-hook.sh"))] if found.is_dir() else []
-
-
-@pytest.fixture
-def world(tmp_path: Path, apm_binary_path: Path) -> _World:
-    return _World(tmp_path, apm_binary_path)
 
 
 def _scope(world: _World, scope: str, *, gate: bool) -> tuple[Path, tuple[str, ...], Path]:
@@ -123,22 +166,24 @@ def _scope(world: _World, scope: str, *, gate: bool) -> tuple[Path, tuple[str, .
 @pytest.mark.parametrize("gate", [False, True], ids=["exec-open", "exec-gated"])
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_a_changed_declared_bundle_is_refused_as_an_explicit_install_is(
-    world: _World, scope: str, gate: bool
+    tmp_path: Path, apm_binary_path: Path, scope: str, gate: bool
 ) -> None:
     """A declared bundle whose content no longer matches its packed manifest is refused
-    with the explicit route's message; nothing deploys and an approval does not admit
-    it. The explicit route's own refusal is the reference."""
+    with the explicit route's message; nothing is written and an approval does not
+    admit it. The explicit route's own refusal is the reference."""
+    world = _World(tmp_path, apm_binary_path)
     world.change_bundle()
-    explicit_root = world.isolated.work_root / "explicit"
-    world.manifest(explicit_root, deps=[], gate=False, targets=["claude"])
-    explicit = world.apm(explicit_root, "install", str(world.bundle))
+    explicit = world.explicit()
     assert explicit.returncode == 1, _evidence(explicit)
+    assert _refusal_block(explicit), _evidence(explicit)
     cwd, argv, root = _scope(world, scope, gate=gate)
+    before = world.tree()
 
     declared = world.apm(cwd, *argv)
 
     assert declared.returncode == 1, _evidence(declared)
     assert _refusal_block(declared) == _refusal_block(explicit), _evidence(declared)
+    assert world.tree() == before, _evidence(declared)
     assert world.deployed_scripts(root) == [], _evidence(declared)
     if gate:
         approve = (
@@ -147,15 +192,74 @@ def test_a_changed_declared_bundle_is_refused_as_an_explicit_install_is(
             else ("approve", "-g", str(world.bundle))
         )
         world.apm(cwd, *approve)
+        approved = world.tree()
         again = world.apm(cwd, *argv)
         assert again.returncode == 1, _evidence(again)
         assert _refusal_block(again) == _refusal_block(explicit), _evidence(again)
+        assert world.tree() == approved, _evidence(again)
         assert world.deployed_scripts(root) == [], _evidence(again)
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
-def test_an_unchanged_declared_bundle_installs_as_before(world: _World, scope: str) -> None:
+def test_a_declared_bundle_without_its_pack_manifest_is_refused_as_an_explicit_install_is(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """A bundle whose apm.lock.yaml lost its ``pack`` block is judged as the explicit
+    route judges it: same refusal, nothing written."""
+    world = _World(tmp_path, apm_binary_path)
+    world.change_bundle()
+    world.drop_pack_manifest()
+    explicit = world.explicit()
+    assert explicit.returncode == 1, _evidence(explicit)
+    assert _refusal_block(explicit), _evidence(explicit)
+    cwd, argv, root = _scope(world, scope, gate=False)
+    before = world.tree()
+
+    declared = world.apm(cwd, *argv)
+
+    assert declared.returncode == 1, _evidence(declared)
+    assert _refusal_block(declared) == _refusal_block(explicit), _evidence(declared)
+    assert world.tree() == before, _evidence(declared)
+    assert world.deployed_scripts(root) == [], _evidence(declared)
+
+
+@pytest.mark.parametrize(
+    "require_hashes", [False, True], ids=["hashes-optional", "hashes-required"]
+)
+def test_a_declared_bundle_without_a_lock_gets_the_explicit_outcome(
+    tmp_path: Path, apm_binary_path: Path, require_hashes: bool
+) -> None:
+    """A plugin directory with no apm.lock.yaml: the explicit route warns, or refuses
+    when org policy requires hashes; the declared route does the same."""
+    world = _World(
+        tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES if require_hashes else ""
+    )
+    (world.bundle / "apm.lock.yaml").unlink()
+    explicit = world.explicit()
+    assert explicit.returncode == (1 if require_hashes else 0), _evidence(explicit)
+    assert _refusal_block(explicit, _LOCKLESS), _evidence(explicit)
+    cwd, argv, root = _scope(world, "project", gate=False)
+    before = world.tree()
+
+    declared = world.apm(cwd, *argv)
+
+    assert declared.returncode == explicit.returncode, _evidence(declared)
+    assert _refusal_block(declared, _LOCKLESS) == _refusal_block(explicit, _LOCKLESS), _evidence(
+        declared
+    )
+    if require_hashes:
+        assert world.tree() == before, _evidence(declared)
+        assert world.deployed_scripts(root) == [], _evidence(declared)
+    else:
+        assert world.deployed_scripts(root) == [_SCRIPT.encode("ascii")], _evidence(declared)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_an_unchanged_declared_bundle_installs_as_before(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
     """Control: an unchanged declared bundle deploys its packed content, no refusal."""
+    world = _World(tmp_path, apm_binary_path)
     cwd, argv, root = _scope(world, scope, gate=False)
 
     installed = world.apm(cwd, *argv)
@@ -166,10 +270,12 @@ def test_an_unchanged_declared_bundle_installs_as_before(world: _World, scope: s
 
 
 def test_a_declared_bundle_changed_after_deploy_fails_audit_frozen_and_install(
-    world: _World,
+    tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """Deployed unchanged, then changed in place: audit --ci and install --frozen both
-    fail, a plain install refuses it, and the deployed copy keeps the packed bytes."""
+    fail with install's reason, a plain install refuses it, and the deployed copy keeps
+    the packed bytes."""
+    world = _World(tmp_path, apm_binary_path)
     cwd, argv, root = _scope(world, "project", gate=False)
     installed = world.apm(cwd, *argv)
     assert installed.returncode == 0, _evidence(installed)
@@ -182,5 +288,7 @@ def test_a_declared_bundle_changed_after_deploy_fails_audit_frozen_and_install(
     assert audit.returncode == 1, _evidence(audit)
     assert frozen.returncode == 1, _evidence(frozen)
     assert again.returncode == 1, _evidence(again)
-    assert _REFUSED in again.stdout + again.stderr, _evidence(again)
+    assert _refusal_block(again), _evidence(again)
+    assert _reason(audit) == _reason(again), _evidence(audit)
+    assert _reason(frozen) == _reason(again), _evidence(frozen)
     assert world.deployed_scripts(root) == [_SCRIPT.encode("ascii")], _evidence(again)
