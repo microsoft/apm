@@ -847,6 +847,23 @@ def _github_repository_over_ssh(dep_ref, protocol_pref=None) -> bool:
     )
 
 
+def _github_url_is_rewritten(dep_ref) -> bool:
+    """A github.com repository a configured Git URL rewrite (``insteadOf``) serves (#7548).
+
+    The REST API answers for github.com, not for the mirror Git reaches, so the
+    repository is validated with ``git ls-remote`` through the same vetted rewrite
+    the download uses. An unsafe rewrite raises ``GitUrlRewriteError`` here and the
+    install refuses it; it never falls back to the REST answer.
+    """
+    from apm_cli.deps.transport_selection import GitConfigInsteadOfResolver
+
+    if dep_ref.is_virtual or (dep_ref.host or default_host()) != "github.com":
+        return False
+    url = dep_ref.to_github_url()
+    resolver = GitConfigInsteadOfResolver()
+    return any(resolver.resolve(candidate) is not None for candidate in (url, f"{url}.git"))
+
+
 def _validate_package_exists(
     package,
     verbose=False,
@@ -913,13 +930,14 @@ def _validate_package_exists(
             )
 
         # For Azure DevOps or GitHub Enterprise (non-github.com hosts), and a
-        # github.com repository reached over SSH, use git ls-remote, which
-        # handles authentication properly.
+        # github.com repository reached over SSH or through a Git URL rewrite,
+        # use git ls-remote, which handles authentication properly.
         if (
             virtual_subdir_repo_probe
             or dep_ref.is_azure_devops()
             or (dep_ref.host and dep_ref.host != "github.com")
             or _github_repository_over_ssh(dep_ref, protocol_pref)
+            or _github_url_is_rewritten(dep_ref)
         ):
             return _validate_ado_git_package(
                 dep_ref,
