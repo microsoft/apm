@@ -1134,34 +1134,55 @@ def test_denying_an_approved_bundle_leaves_nothing_of_it_active(
     assert "Parked native plugin" in text and "apm policy explain" in text, text
 
 
-def test_a_target_that_runs_neither_skips_the_server_and_the_hook_once_each(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("gate", ["gate-off", "gate-on"])
+def test_codex_gets_the_bundle_hook_as_1_0_0_did_and_skips_the_plugin_root_server(
+    tmp_path: Path, apm_binary_path: Path, gate: str
 ) -> None:
-    """(7) codex: the hooked bundle's MCP server (pack-mcp) and hook script
-    (scripts/start.sh) both run from ${CLAUDE_PLUGIN_ROOT}, so codex skips each, named
-    exactly once; codex's MCP config and hooks get no entry for them, no literal variable
-    is written anywhere in the project, and the skill is deployed."""
+    """(7) codex, as v1.0.0: an explicit --target codex deploys the hooked bundle's hook
+    (its script path resolved, the script executable) with the gate off, and parks it
+    with the gate on. The MCP server (pack-mcp) runs from ${CLAUDE_PLUGIN_ROOT}, which
+    codex never sets: it is skipped, named once, with no codex MCP entry; no literal
+    variable is written anywhere in the project, and the skill is deployed."""
+    import os
+    import stat as stat_mod
+
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    if gate == "gate-on":
+        scope.manifest.write_text(
+            scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
+        )
     bundle, _key = scope.world.pack()
 
     result = scope.apm("install", "--target", "codex", str(bundle))
 
     assert result.returncode == 0, _evidence(result)
     said = (result.stdout + result.stderr).splitlines()
-    for name in (f"'{_SERVER}'", "scripts/start.sh"):
-        assert len([line for line in said if name in line]) == 1, (name, _evidence(result))
+    assert len([line for line in said if f"'{_SERVER}'" in line]) == 1, _evidence(result)
     codex = scope.root / KNOWN_TARGETS["codex"].root_dir
     for path in (p for p in codex.rglob("*") if p.is_file()) if codex.is_dir() else ():
-        content = path.read_text(encoding="utf-8", errors="replace")
-        assert _SERVER not in content and "start.sh" not in content, path
-    assert not [p for p in scope.root.rglob("start.sh") if "apm_modules" not in p.parts]
+        assert _SERVER not in path.read_text(encoding="utf-8", errors="replace"), path
     for path in scope.root.rglob("*"):
         if path.is_file() and "apm_modules" not in path.parts and ".git" not in path.parts:
             assert _VARIABLE not in path.read_text(encoding="utf-8", errors="replace"), path
     skills = scope.root / KNOWN_TARGETS["codex"].skills_rel_root
     assert (skills / "s" / "SKILL.md").is_file(), _evidence(result)
+    hooks = codex / "hooks.json"
+    text = hooks.read_text(encoding="utf-8") if hooks.is_file() else ""
+    commands = re.findall(r'"command":\s*"([^"]*start\.sh[^"]*)"', text)
+    if gate == "gate-on":  # parked until approved, as v1.0.0 parks it
+        assert commands == [], text
+        assert not [p for p in scope.root.rglob("start.sh") if "apm_modules" not in p.parts]
+        pending = scope.apm("approve", "--pending")
+        assert "rh-pack" in pending.stdout + pending.stderr, _evidence(pending)
+        return
+    assert len(commands) == 1, (text, _evidence(result))
+    script = Path(commands[0].split()[0].strip("'"))
+    script = script if script.is_absolute() else scope.root / script
+    assert script.is_file(), (commands, _evidence(result))
+    assert script.read_bytes() == b"#!/bin/sh\necho hi\n"
+    assert os.name == "nt" or script.stat().st_mode & stat_mod.S_IXUSR, oct(script.stat().st_mode)
 
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")

@@ -133,7 +133,12 @@ REFUSAL_EVIDENCE: Mapping[tuple[str, ...], Ev] = {
         "validate_mcp_conflicts",
         "--update does not apply to --mcp",
     ),
-    ("bundle-install", "UPDATE"): Ev(_INSTALL, "install", '"--update": update'),
+    # The one owner of the flags every bundle route refuses (#7186, refused before the route).
+    ("bundle-install", "UPDATE"): Ev(
+        "src/apm_cli/install/local_bundle_flags.py",
+        "local_bundle_rejected_flags",
+        '"--update": params.get("update")',
+    ),
     # Verified on the real CLI: exit 2 at project and user scope, lock unchanged.
     ("install", "FROZEN", "UPDATE"): Ev(_INSTALL, "install", "--frozen and --update are mutually"),
 }

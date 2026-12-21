@@ -692,9 +692,14 @@ def test_a_kept_plugin_deploys_nothing_loose_so_lock_and_disk_agree(
     assert _native_state(project) == before
     # The kept row still describes every file on disk; only the deferred
     # update (source newer than the lock) is reported, never deployed drift.
+    # One finding, one remedy (#7186 ledger item 28): content-integrity names the
+    # changed local source and drift defers to it.
     code, output = _apm(apm_engine_command, project, "audit", "--ci")
+    assert code == 1, output
     assert "deployed files missing" not in output
-    assert "source differs from apm.lock.yaml" in output
+    assert "[+] | deployed-files-present" in output, output
+    assert "[x] | content-integrity" in output, output
+    assert "drift skipped: a local dependency" in output, output
     assert _apm(apm_engine_command, project, "install", "--no-policy")[0] == 0
     assert loose.read_text().endswith("v2\n")
     assert (project / ".agents/plugins/alpha/skills/hello/SKILL.md").read_text().endswith("v2\n")

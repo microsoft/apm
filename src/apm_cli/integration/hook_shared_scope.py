@@ -943,12 +943,48 @@ def unreadable_shared_lockfiles(
         if target is None:
             continue
         json_path = project_root / target.root_dir / config.config_filename
-        if not json_path.exists():
-            continue
+        if _unsearchable(json_path) or not json_path.exists():
+            continue  # an unsearchable root is refused by its own preflight, naming it
         owner = other_scope_owner(target, json_path, user_scope=user_scope)
         if owner.unreadable is not None:
             named.append((json_path, owner.unreadable))
     return named
+
+
+def _unsearchable(path: Path) -> int | None:
+    """The errno when *path*'s folder cannot be searched (a missing file is fine)."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return exc.errno or 0
+    return None
+
+
+def unsearchable_hook_config_roots(
+    project_root: Path, *, user_scope: bool, targets: Collection[str] | None = None
+) -> list[tuple[Path, int]]:
+    """Each merged hook config root the command cleans that it cannot search: its hook
+    settings (a native plugin's enable entry included) cannot be read or updated, so the
+    command refuses before any change, naming the root, never a raw error (I7)."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    blocked = []
+    for name, config in _MERGE_HOOK_TARGETS.items():
+        if targets is not None and name not in targets:
+            continue
+        profile = KNOWN_TARGETS.get(name)
+        target = (
+            scoped_profile_or_none(profile, user_scope=user_scope) if profile is not None else None
+        )
+        if target is None:
+            continue
+        root = project_root / target.root_dir
+        if (code := _unsearchable(root / config.config_filename)) is not None:
+            blocked.append((root, code))
+    return blocked
 
 
 def refuse_unreadable_shared_lockfile(
@@ -959,6 +995,19 @@ def refuse_unreadable_shared_lockfile(
     *targets* (the target names the command cleans; ``None`` for all) keeps a
     config the command never touches from blocking it (#5622).
     """
+    if blocked := unsearchable_hook_config_roots(
+        project_root, user_scope=user_scope, targets=targets
+    ):
+        root, code = blocked[0]
+        import errno as errno_mod
+
+        why = f"{errno_mod.errorcode.get(code, f'errno {code}')}: {os.strerror(code)}"
+        logger.error(
+            f"Stopped: {root} cannot be searched ({why}), so the hook settings in "
+            "it cannot be updated. Make its target reachable, then retry. "
+            "No APM writes were made."
+        )
+        return True
     named = unreadable_shared_lockfiles(project_root, user_scope=user_scope, targets=targets)
     if named:
         from apm_cli.core.remediation import SHARED_SCOPE_LOCKFILE_UNREADABLE
