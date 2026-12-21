@@ -237,31 +237,34 @@ class APMFileHandler:
 
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
-        with self.rebuilding:  # the observer and a settled re-check never rebuild at once
-            self._recompile_once(changed_file)
-
-    def _recompile_once(self, changed_file: str) -> None:
         read = _save_signature(changed_file)
-        try:
-            if self.dry_run and self.recheck is not None:
-                self.recheck()  # a dry run takes no lock, but reads only a finished install
-            operation = nullcontext() if self.dry_run else lifecycle_operation(self.recheck)
-            with operation:
-                self._recompile_locked(changed_file)
-        except SystemExit:
-            return  # an interrupted install: the gate said so; the next change tries again
-        except Exception as e:
-            # A failed rebuild (apm.yml read mid-save) gives the debounce slot back, so
-            # the save's completing event rebuilds instead of being dropped (#7520).
-            self.last_compile = 0.0
-            if _save_signature(changed_file) != read:
-                return  # superseded: the file changed again, its own event rebuilds
-            if read is not None and read == self.reported_failure:
-                return  # the same save's second event (a truncate raises two)
-            self.reported_failure = read
-            self.logger.error(f"Error during recompilation: {e}")
-            return
+        with self.rebuilding:  # the observer and a settled re-check never rebuild at once
+            try:
+                if self.dry_run and self.recheck is not None:
+                    self.recheck()  # a dry run takes no lock, but reads only a finished install
+                operation = nullcontext() if self.dry_run else lifecycle_operation(self.recheck)
+                with operation:
+                    self._recompile_locked(changed_file)
+            except SystemExit:
+                return  # an interrupted install: the gate said so; the next change tries again
+            except Exception as e:
+                self._report_failure(changed_file, read, e)
+                return
         self.reported_failure = None
+
+    def _report_failure(
+        self, changed_file: str, read: tuple[int, int, int] | None, error: Exception
+    ) -> None:
+        """Report a failed rebuild once per save, never for a read a later write superseded."""
+        # A failed rebuild (apm.yml read mid-save) gives the debounce slot back, so the
+        # save's completing event rebuilds instead of being dropped (#7520).
+        self.last_compile = 0.0
+        if _save_signature(changed_file) != read:
+            return  # superseded: the file changed again, its own event rebuilds
+        if read is not None and read == self.reported_failure:
+            return  # the same save's second event (a truncate raises two)
+        self.reported_failure = read
+        self.logger.error(f"Error during recompilation: {error}")
 
     def _recompile_locked(self, changed_file: str) -> None:
         """Run one watch recompilation while holding the lifecycle lock."""
