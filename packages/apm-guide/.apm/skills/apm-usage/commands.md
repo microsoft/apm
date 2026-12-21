@@ -486,7 +486,7 @@ a target that writes literal values names the unset required ones in a warning.
 
 `apm install` resolves harness targets in strict priority order:
 
-1. `--target` flag (highest; CSV form: `--target claude,cursor`).
+1. `--target` flag (highest; CSV form `--target claude,cursor`, or repeat the flag: `--target claude --target cursor`).
 2. `apm.yml` `targets:` list (the singular `target:` key is deprecated: it still works but warns once per run on stderr, naming the exact `targets:` replacement; `vscode` is a deprecated alias of `copilot` and warns too).
 3. `apm config set target <value>` default (deprecated: use `apm targets add <harness> [--local]`).
 4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro, `.pi/` -> pi).

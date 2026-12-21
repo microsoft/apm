@@ -174,7 +174,11 @@ from ..core.project_name import (
     resolve_bootstrap_project_name as _resolve_bootstrap_project_name,
 )
 from ..core.target_catalog import target_all_exclusion_help, target_help_fragment
-from ..core.target_detection import TargetParamType, install_runtime_option
+from ..core.target_detection import (
+    TargetParamType,
+    install_runtime_option,
+    merge_repeated_target_option,
+)
 from ..install.mcp.args import parse_env_pairs as _parse_mcp_env_pairs
 from ..install.mcp.args import parse_header_pairs as _parse_mcp_header_pairs
 
@@ -479,7 +483,8 @@ def _resolve_package_references(
         else:
             reason = _local_path_failure_reason(dep_ref) or _ambiguous_subpath_hint(dep_ref)
             if not reason:
-                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, scope=scope)
+                _kw = {"scope": scope, "protocol_pref": protocol_pref}
+                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, **_kw)
             _reject(invalid_outcomes, logger, package, reason)
 
     # A package that will not install records no ref pin (#4322).
@@ -881,10 +886,12 @@ def _handle_mcp_install(  # noqa: PLR0913
     "--target",
     "-t",
     "target",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
-    help=f"Target harness(es) to deploy to. Use commas for multiple targets; repeating the flag "
-    f"keeps only the last value (use commas instead). {target_help_fragment('install')} "
+    help=f"Target harness(es) to deploy to. Use commas or repeat the flag for multiple "
+    f"targets. {target_help_fragment('install')} "
     "'intellij' writes JetBrains MCP config once apm.yml exists (file primitives use the "
     "Copilot profile) and is never recorded in apm.yml; record 'copilot' for JetBrains. "
     f"{target_all_exclusion_help()}. Combine explicit-only targets when needed. "

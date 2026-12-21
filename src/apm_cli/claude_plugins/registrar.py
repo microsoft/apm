@@ -543,6 +543,11 @@ def reconcile_native_plugins(
         for harness, change in changes.items()
         if change.changed
     }
+    # A harness loads a plugin after a reload only where its file holds true (#7204).
+    loading = {
+        name: frozenset(h for h in on if h not in changes or name not in changes[h].off)
+        for name, on in harnesses.items()
+    }
     _report(
         logger,
         harnesses,
@@ -552,6 +557,7 @@ def reconcile_native_plugins(
         rewritten,
         _display_root(root, user_scope),
         restored,
+        loading,
     )
     _hint_project_root(logger, changes.get(CLAUDE), marketplace, user_scope)
     return {name: frozenset(on) for name, on in harnesses.items()}
@@ -1108,7 +1114,15 @@ def _display_path(path: Path, base: Path, user_scope: bool) -> str:
 
 
 def _report(
-    logger, harnesses, retiring, kept, changed, settings_changed, root: str, restored=()
+    logger,
+    harnesses,
+    retiring,
+    kept,
+    changed,
+    settings_changed,
+    root: str,
+    restored=(),
+    loading=None,
 ) -> None:
     if not logger:
         return
@@ -1126,7 +1140,7 @@ def _report(
         )
     if harnesses and (changed or settings_changed):
         # A settings write can also disable a plugin on an excluded harness.
-        enabled = frozenset().union(*harnesses.values())
+        enabled = frozenset().union(*(harnesses if loading is None else loading).values())
         files = " and ".join(
             f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
             for h in HARNESSES

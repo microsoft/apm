@@ -319,7 +319,7 @@ def install_local_bundle(  # noqa: PLR0913
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
-                mcp=(bundle_mcp_deps, targets, bundle_policy, global_),
+                mcp=(bundle_mcp_deps, targets, global_),
             )
             return
 

@@ -307,7 +307,9 @@ class GitHubPackageDownloader:
         from .cache_remote import cache_remote
 
         remote = cache_remote(dep_ref, self.auth_resolver, getattr(self, "_protocol_pref", None))
-        return repository_url if remote == dep_ref.to_github_url() else remote
+        if remote != dep_ref.to_github_url():
+            return remote
+        return repository_url
 
     def _cache_git_env(
         self, dep_ref: DependencyReference, remote_url: str | None = None
@@ -320,6 +322,7 @@ class GitHubPackageDownloader:
         ``remote_url`` selects the transport policy; it defaults to HTTPS.
         """
         from .git_auth_env import GitAuthEnvBuilder
+        from .transport_selection import ado_services_ssh
 
         if (
             self.auth_resolver.uses_public_github_anonymous_first(
@@ -344,7 +347,7 @@ class GitHubPackageDownloader:
         if remote_url is None:
             remote_url = self._build_repo_url(
                 dep_ref.repo_url,
-                use_ssh=False,
+                use_ssh=ado_services_ssh(dep_ref, self._protocol_pref),
                 dep_ref=dep_ref,
             )
         if auth_ctx is None:

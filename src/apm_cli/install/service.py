@@ -887,11 +887,8 @@ class InstallService:
         committed = LockFile.read(lockfile_path)
         if committed is None:  # nothing declared, nothing locked (#4050)
             return
-        # DeploymentLedgerCodec owns the deployed-files vocabulary (see
-        # `scripts/lint-architecture-boundaries.sh`); ask it directly rather
-        # than borrowing drift.py's private wrapper around the same call.
-        committed_paths = set(DeploymentLedgerCodec.legacy_deployed_file_claims(committed))
-
+        # DeploymentLedgerCodec owns the deployed-files vocabulary and the
+        # unrecorded-set decision the fast path asks too (#7388).
         changed_selections: dict[str, str] = {}
         unclaimed: set[str] = set()
         for payload in withheld:
@@ -899,8 +896,8 @@ class InstallService:
             if committed.is_semantically_equivalent(candidate):
                 continue
             changed_selections.update(_changed_selections(committed, candidate))
-            claimed = set(DeploymentLedgerCodec.legacy_deployed_file_claims(candidate))
-            unclaimed |= claimed - committed_paths
+            claimed = DeploymentLedgerCodec.legacy_deployed_file_claims(candidate)
+            unclaimed |= DeploymentLedgerCodec.unrecorded_claims(committed, claimed)
         if changed_selections:
             # An older lockfile recorded one parent's selection where the
             # graph now merges every declaring edge (#3735).
