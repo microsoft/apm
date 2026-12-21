@@ -24,6 +24,7 @@ from apm_cli.models.dependency.host_virtual import dependency_repository_owner
 from apm_cli.utils.git_env import redact_git_diagnostic
 from apm_cli.utils.github_host import (
     default_host,
+    is_ssh_auth_failure_signal,
     is_ssh_key_failure_signal,
     ssh_connection_failure,
 )
@@ -173,6 +174,19 @@ def raise_if_managed_auth_failure(
             f"Authentication failed for {host}",
             diagnostic_context=diag,
         )
+
+
+def preflight_reports_ssh_failure(dep_ref, stderr_text: str) -> bool:
+    """Whether an ``--update`` preflight SSH failure is reported there, not deferred.
+
+    Azure DevOps Services reports any SSH auth or host-key failure (#7307 B5).
+    Every other host reports only a refused key; an unknown or changed host key,
+    a refused connection or a timeout is left to the download phase, which names
+    its cause (#7454).
+    """
+    if is_ado_services(dep_ref):
+        return is_ssh_auth_failure_signal(stderr_text)
+    return is_ssh_key_failure_signal(stderr_text)
 
 
 def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: str):
