@@ -1,0 +1,16 @@
+{
+  "issue": 7204,
+  "fixed_in": "Unreleased",
+  "summary": "After apm install deployed a native plugin, the reload hint named every harness APM declared it to, even one whose settings file keeps the user's false under enabledPlugins: the user reloaded and the plugin stayed off. The settings writer (native_plugins/settings.apply_declaration) now records in SettingsChange.off each declared plugin the file keeps false, and the hint composer (claude_plugins/registrar._report) names a harness only for plugins it will load, with no extra settings read; with the plugin off for both harnesses, no reload hint is printed. Settings bytes are unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_route_notice_lifecycle.py::test_reload_hint_names_only_harnesses_that_will_load_the_plugin"
+  ],
+  "why_missed": "The #7166 cell (test_reload_hint_matches_native_declarations) varied only targets and the plugin format, so the declared set always equalled the loaded set; no cell had a user's false in a harness settings file when the summary printed, and the hint was composed from APM's intent, never from the file after the write.",
+  "negative_control": "Mutation: pass None instead of the loading map to _report in reconcile_native_plugins (the hint from APM's intent) -> test_reload_hint_names_only_harnesses_that_will_load_the_plugin[claude-off-dual], [both-off], [claude-only-off] and [copilot-only-off] fail (the summary still names the turned-off harness); [both-on] keeps passing."
+}
