@@ -250,6 +250,11 @@ class APMFileHandler:
         _forget_compile_policy(self.logger)
         if not _dependency_policy_allows(self.logger, [Path(".")]):
             return
+        from .target_policy import compile_target_policy_allows
+
+        # The edit may add a target the org policy refuses: skip this rebuild (#7468).
+        if not compile_target_policy_allows(self.logger, self.cli_target, Path("."), rebuild=True):
+            return
         report_staged_hash_drift(self.logger, Path("."))
         result = AgentsCompiler(".").compile(config, logger=self.logger)
         retained_outputs = _report_retained_watch_outputs(

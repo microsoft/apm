@@ -69,8 +69,12 @@ def compile_personal_instructions(
     exclude: Iterable[str] = (),
     resolve_links: bool = True,
     with_constitution: bool = True,
+    withheld: Iterable[str] = (),
 ) -> list[str]:
     """Write the team's instructions for each personal harness; returns the paths written.
+
+    *withheld* are the personal harnesses org policy refuses (named by the caller's
+    check, #7468): no file is written for them.
 
     *redirected* (``apm compile --root``) writes nothing: the personal file belongs
     to this clone, not to the output folder. *local_only*, *exclude* and
@@ -84,7 +88,10 @@ def compile_personal_instructions(
     if (unreadable := unreadable_state(project_root)) is not None:
         name_unreadable(unreadable, warn)  # nothing personal is written until it reads
         return []
-    personal = _personal_harnesses(project_root, explicit_target)
+    refused = set(withheld)
+    personal = tuple(
+        h for h in _personal_harnesses(project_root, explicit_target) if h not in refused
+    )
     if not personal:
         return []
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -223,6 +230,11 @@ def compile_team_split(project_root: Path, explicit_target):
     if not manifest.exists():
         return None
     return manifest_split(project_root, APMPackage.from_apm_yml(manifest), explicit_target)
+
+
+def personal_harnesses(project_root: Path, explicit_target) -> tuple[str, ...]:
+    """The personal harnesses this compile writes an instruction file for (before policy)."""
+    return _personal_harnesses(project_root, explicit_target)
 
 
 def _personal_harnesses(project_root: Path, explicit_target) -> tuple[str, ...]:

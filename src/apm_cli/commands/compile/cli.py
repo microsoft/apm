@@ -36,7 +36,11 @@ from ...core.target_catalog import (
     target_all_exclusion_help,
     target_help_fragment,
 )
-from ...core.target_detection import TargetParamType, should_compile_agents_md
+from ...core.target_detection import (
+    CONFIG_TARGET_SOURCE,
+    TargetParamType,
+    should_compile_agents_md,
+)
 from ...deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ...install.locking import lifecycle_operation, serialized_lifecycle_unless
 from ...primitives.discovery import clear_discovery_cache, discover_primitives
@@ -380,6 +384,19 @@ def _resolve_effective_target(
         inferred = _inferred_compile_target(_root)
         if inferred is not None:
             return (*inferred, config_target)
+        from .target_policy import saved_target_selection
+
+        saved = saved_target_selection(_root)
+        if saved is not None:
+            # Outside git, install's decision owner picks the saved target (#7468).
+            compile_target = _resolve_compile_target(saved)
+            if isinstance(compile_target, frozenset):
+                return compile_target, CONFIG_TARGET_SOURCE, config_target
+            return (
+                detect_target(project_root=_root, explicit_target=compile_target)[0],
+                CONFIG_TARGET_SOURCE,
+                config_target,
+            )
 
     if isinstance(compile_target, frozenset):
         return compile_target, "explicit --target flag", config_target
@@ -672,6 +689,11 @@ def _fire_pre_compile(logger: CommandLogger, verbose: bool, source_root: Path) -
             "pre-compile", dependencies, scope="project", working_directory=project_root
         ),
     )
+    if runner.scripts_for_event("pre-compile"):
+        from ...models.apm_package import invalidate_apm_yml_cache_entry
+
+        # A script may have edited apm.yml: the recheck and the render read it again (#7468).
+        invalidate_apm_yml_cache_entry(manifest)
 
 
 def _pre_compile_then_validate(
@@ -687,6 +709,10 @@ def _pre_compile_then_validate(
         _fire_pre_compile(logger, verbose, source_root)
         _validate_project(logger, False, source_root, allow_empty=clean)
     _enforce_dependency_policy(logger, [source_root or Path.cwd(), Path.cwd()])
+    from .target_policy import recheck_target_policy
+
+    if not recheck_target_policy(logger, source_root or Path.cwd()):
+        sys.exit(1)  # compilation.target, judged again right before this render (#7468)
 
 
 def _validate_project(
@@ -1122,6 +1148,7 @@ def _compile_personal_instructions(
     no_links: bool = False,
     with_constitution: bool = True,
     prepare=None,
+    logger: CommandLogger | None = None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
 
@@ -1135,6 +1162,10 @@ def _compile_personal_instructions(
     root = (source_root or Path(".")).resolve()
     if not manifest_file(root).exists():
         return
+    from .target_policy import recheck_target_policy, withheld_personal
+
+    if logger is not None and not recheck_target_policy(logger, root):
+        sys.exit(1)  # compilation.target, judged again right before this render (#7468)
     config = CompilationConfig.from_apm_yml(root)
     compile_personal_instructions(
         root,
@@ -1148,7 +1179,39 @@ def _compile_personal_instructions(
         exclude=config.exclude or (),
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
+        withheld=withheld_personal(logger),
     )
+
+
+def _compile_provenance(
+    detection_reason: str, target, config_target, effective_target, root: Path
+) -> tuple[list[str], str]:
+    """The targets and source the ``[i] Targets:`` line names, as the user wrote them."""
+    if detection_reason == "explicit --target flag":
+        _provenance_targets = _coerce_provenance_targets(target)
+        _provenance_source = "--target flag"
+    elif detection_reason == "apm.yml target":
+        _provenance_targets = _coerce_provenance_targets(config_target)
+        _provenance_source = "apm.yml"
+    elif detection_reason == CONFIG_TARGET_SOURCE:
+        from .target_policy import saved_target_selection
+
+        _provenance_targets = _coerce_provenance_targets(saved_target_selection(root))
+        _provenance_source = CONFIG_TARGET_SOURCE
+    elif detection_reason in (INFERRED_TEAM_REASON, UNKNOWN_TEAM_REASON):
+        from ...compilation.root_context_protection import team_target_names
+
+        _provenance_targets = list(team_target_names(root) or ["agents"])
+        _provenance_source = detection_reason
+    else:
+        if isinstance(effective_target, frozenset):
+            _provenance_targets = sorted(effective_target)
+        elif isinstance(effective_target, str):
+            _provenance_targets = [effective_target]
+        else:
+            _provenance_targets = []
+        _provenance_source = f"auto-detect ({detection_reason})"
+    return _provenance_targets, _provenance_source
 
 
 @serialized_lifecycle_unless("dry_run")
@@ -1212,25 +1275,9 @@ def _run_compilation(
     # the user wrote (e.g. "copilot"), so compile must too, otherwise
     # parity drifts (compile would print "agents, vscode" for the
     # same input).
-    if detection_reason == "explicit --target flag":
-        _provenance_targets = _coerce_provenance_targets(target)
-        _provenance_source = "--target flag"
-    elif detection_reason == "apm.yml target":
-        _provenance_targets = _coerce_provenance_targets(config_target)
-        _provenance_source = "apm.yml"
-    elif detection_reason in (INFERRED_TEAM_REASON, UNKNOWN_TEAM_REASON):
-        from ...compilation.root_context_protection import team_target_names
-
-        _provenance_targets = list(team_target_names(_src) or ["agents"])
-        _provenance_source = detection_reason
-    else:
-        if isinstance(effective_target, frozenset):
-            _provenance_targets = sorted(effective_target)
-        elif isinstance(effective_target, str):
-            _provenance_targets = [effective_target]
-        else:
-            _provenance_targets = []
-        _provenance_source = f"auto-detect ({detection_reason})"
+    _provenance_targets, _provenance_source = _compile_provenance(
+        detection_reason, target, config_target, effective_target, _src
+    )
 
     if _provenance_targets:
         _rich_info(
@@ -1926,6 +1973,7 @@ def compile(  # noqa: PLR0913 -- Click handler
                 no_links=no_links,
                 with_constitution=with_constitution,
                 prepare=prepare,
+                logger=logger,
             )
 
     except ImportError as e:

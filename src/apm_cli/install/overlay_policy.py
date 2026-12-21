@@ -186,7 +186,14 @@ def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
     if _empty_inferred(ctx):
         return tuple(name for name in names if _refused(None, [name], policy))
     named = team_selection(ctx)
-    team = None if named is None else [name for name in named if name not in names]
+    return refused_beside(None if named is None else list(named), names, policy)
+
+
+def refused_beside(team: list[str] | None, names, policy) -> tuple[str, ...]:
+    """Of the personal harnesses *names*, those *policy* refuses beside *team*; none when
+    the team set itself is refused (the team check blocks that run). Install's verdict,
+    also read by ``apm compile`` for its personal instruction files (#7468)."""
+    team = None if team is None else [name for name in team if name not in names]
     if not names or _refused(team, (), policy) or not _refused(team, names, policy):
         return ()  # a selection that passes as a whole refuses no member alone (#6915)
     return tuple(name for name in names if _refused(team, [name], policy))
@@ -244,6 +251,11 @@ def _refused(team: list[str] | None, personal, policy) -> bool:
     mine = EffectiveTargetDecision(list(personal), "personal").canonical_targets or ()
     check = _check_compilation_target(judged.canonical_targets, policy.compilation, personal=mine)
     return not check.passed
+
+
+def target_rule(policy) -> str:
+    """The target rule a refused personal harness is named with (allow, else enforce)."""
+    return _rule(policy)
 
 
 def _rule(policy) -> str:
