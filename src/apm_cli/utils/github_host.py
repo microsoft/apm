@@ -253,7 +253,11 @@ def is_azure_devops_hostname(hostname: str | None) -> bool:
     h = _normalize_configured_host(hostname)
     if not h:
         return False
-    if is_azure_devops_services_hostname(h):
+    if h == "dev.azure.com":
+        return True
+    if h == "ssh.dev.azure.com":
+        return True
+    if h.endswith(".visualstudio.com"):
         return True
     ado_single = _get_ado_single_host()
     if ado_single and ado_single == h and _is_valid_ado_server_fqdn(h):
@@ -844,7 +848,10 @@ def is_ssh_repository_not_found(text: str | None) -> bool:
 
 def ssh_host_for(host: str | None) -> str:
     """The SSH host a dependency on *host* connects to (Azure DevOps Services: ssh.dev.azure.com)."""
-    return "ssh.dev.azure.com" if is_azure_devops_services_hostname(host) else (host or "")
+    name = (host or "").lower()
+    if name in ("dev.azure.com", "ssh.dev.azure.com") or name.endswith(".visualstudio.com"):
+        return "ssh.dev.azure.com"
+    return host or ""
 
 
 def ssh_failure_cause(text: str | None, ssh_host: str) -> str:
@@ -917,7 +924,8 @@ def build_ado_ssh_url(
         ssh://git@{host}[:port]/{org}/{project}/_git/{repo}
     """
     quoted_project = urllib.parse.quote(project, safe="")
-    if is_azure_devops_services_hostname(host or "ssh.dev.azure.com"):
+    name = (host or "ssh.dev.azure.com").lower()
+    if name in {"dev.azure.com", "ssh.dev.azure.com"} or name.endswith(".visualstudio.com"):
         return f"git@ssh.dev.azure.com:v3/{org}/{quoted_project}/{repo}"
     from apm_cli.core.host_providers import url_authority
 
