@@ -444,6 +444,7 @@ def test_a_frozen_install_never_claims_verified_beside_a_kept_edit(
     line) and audit --ci fails content-integrity and drift (I3). Red on main
     6f0a7b47: rc 0, "Kept ... modified" and "Deployed files verified" together."""
     world = lifecycle_world
+    world.env.pop("CLAUDE_CONFIG_DIR", None)  # the default ~/.claude, found by name
     skill = _world(world, "claude", ".claude", "plain", link_harness=True, link_apm=False)
     skill.write_bytes(skill.read_bytes() + b"\nMy own note.\n")
     before = _tree(world.home)
