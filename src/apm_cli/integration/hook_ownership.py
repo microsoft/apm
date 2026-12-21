@@ -1212,8 +1212,6 @@ def write_merged_hook_sidecar(
         on_disk = {}
     data = merged_hook_events(events)
     data.update({key: on_disk[key] for key in PER_FILE_RECORD_KEYS if on_disk.get(key)})
-    if data and data == on_disk and project_root is None:
-        return  # a cleanup that changes nothing writes nothing (a frozen run, #7493)
     if data:
         write_hook_sidecar(path, data, project_root, user_scope)
     elif path.exists():
