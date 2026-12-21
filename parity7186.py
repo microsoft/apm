@@ -18,6 +18,10 @@ PKG = "_local/producer-1.0.0"  # the name deps list shows; uninstall/approve tak
 _REMEDY = re.compile(r"(?i)\b(?:run|use|try|then)\s+'(apm [^']+)'")
 
 
+PASS_PRE = []  # QL 16:23 rows: native ok, loose twin == main
+GPOLICY = []  # (binary, outcome, enforcement) per -g world
+
+
 def remedies(out):
     """Remedy-context commands only (run/use/try/then 'apm ...'), in order; descriptive mentions are not hints."""
     return [m.group(1) for m in _REMEDY.finditer(out)]
@@ -62,7 +66,16 @@ def setup(w, b, scope, entry, route):
         args = ("install", "-g")
     else:
         args = ("install", "-g", "--target", "claude", str(bundle)) + (("--skill", "*") if loose else ())
+    # STANDING RULE (QL 15:39): a -g world is policy-ON only via `apm config set policy-source <file>` + `apm policy status -g`
+    pol = w.root / "org-policy.yml"
+    pol.write_text("name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n")
     w.own()
+    w.run(b, "config", "set", "policy-source", str(pol), cwd=home)
+    st = w.run(b, "policy", "status", "-g", cwd=home)
+    row = {l.split("|")[1].strip(): l.split("|")[2].strip() for l in st.out.splitlines() if l.count("|") >= 3 and l.split("|")[1].strip() in ("Outcome", "Source", "Enforcement")}
+    GPOLICY.append((b, row.get("Outcome"), row.get("Enforcement")))
+    if row.get("Outcome") != "found" or row.get("Enforcement") != "block":
+        raise RuntimeError(f"-g world is not policy-ON: {row}")
     return home, home, ("-g",), args, bundle
 
 
@@ -198,11 +211,15 @@ def track(b, scope, entry, route, by="name"):
         rows.append(("approve --all",) + run_cell(w, b, ctx, "approve --all", ("approve", *g, "--all"), True))
         # the name the native route DISPLAYS ("N native plugin(s) activated from .agents/plugins: producer")
         shown = re.findall(r"native plugin\(s\) activated from [^:]+: (\S+)", w.run(b, "deps", "list", *g, cwd=cwd).out)
+        man = root / (".apm/apm.yml" if g else "apm.yml")
+        man_text = man.read_text() if man.exists() else None  # S140 16:06: restore the declared line before the reinstall
         rc_, out_, o_, hint_, first_ = run_cell(w, b, ctx, "uninstall-plugin-name", ("uninstall", *g, NAME), True)
         if shown:  # native-only oracle: a name the tool displays for the plugin must be one uninstall accepts
             o_["displayed-name-uninstallable"] = rc_ == 0
         rows.append((f"uninstall-plugin-name '{NAME}'", rc_, out_, o_, hint_, first_))
-        if rc_ == 0:  # it removed the package: reinstall so the by-package-name cell still has something to remove
+        if rc_ == 0:  # it removed the package: restore the manifest, reinstall, so uninstall-name targets an INSTALLED package
+            if man_text is not None:
+                man.write_text(man_text)
             w.run(b, *iargs, cwd=cwd)
         rows.append(("uninstall-name",) + run_cell(w, b, ctx, "uninstall-name", ("uninstall", *g, PKG), True,
                                                    dry_args=("uninstall", *g, "--dry-run", PKG)))
@@ -255,7 +272,17 @@ def main():
         main_why = reasons(ref, key) or []
         new = [x for x in why if x not in main_why]          # main shows the identical failure -> pre-existing
         pre = [x for x in why if x in main_why]
-        if route == "loose" and scope == "-g":
+        twin_only = [x for x in why if x.startswith(("rc!=loose", "outcome!=loose"))]
+        own = [x for x in why if x not in twin_only]
+        tkey = (cmd, scope, "declared" if entry == "cli" else entry, "loose")
+        TK = ("skills", "hook", "mcp", "listed", "lock-row", "refused")
+        loose_eq_main = (tkey in cand and tkey in ref and cand[tkey][0] == ref[tkey][0]
+                         and all(cand[tkey][1].get(k) == ref[tkey][1].get(k) for k in TK))
+        if route == "native" and twin_only and not own and rc == 0 and loose_eq_main:
+            # QL 16:23: native outcome correct AND the loose twin's result == main -> PASS-PRE (not FAIL), printed separately
+            verdict = "PASS-PRE native ok; loose twin == main (" + "; ".join(twin_only) + ")"
+            PASS_PRE.append(f"{cmd} | {scope} | {entry} | native rc={rc} | loose rc={cand[tkey][0]} == main loose rc={ref[tkey][0]}")
+        elif route == "loose" and scope == "-g":
             verdict = "N/A" + (" (oracles: " + "; ".join(why) + ")" if why else " loose@-g parks by design")
         elif route == "loose" and entry == "cli":
             verdict = "N/A no CLI loose lever (F6: --skill '*' not persisted for a bundle; installs native)" + (" (oracles: " + "; ".join(why) + ")" if why else "")
@@ -272,6 +299,10 @@ def main():
         ors = " ".join(f"{k}={'ok' if v else 'X'}" for k, v in o.items())
         print(f"{cmd}\t{scope}\t{entry}\t{route}\t{rc}\t{outs}\t{ors}\t{hint}\t{verdict[:220]}\t{mrc}\t{first}", flush=True)
     print(f"# cells={len(cand)} FAIL={n_fail} FAIL-PRE={n_pre} wall={time.time() - t0:.0f}s labs={labs}", flush=True)
+    print(f"# PASS-PRE (QL 16:23: native ok AND loose twin == main) rows={len(PASS_PRE)}", flush=True)
+    for x in PASS_PRE:
+        print(f"#   PASS-PRE {x}", flush=True)
+    print(f"# -g policy (QL 15:39 rule): worlds={len(GPOLICY)} all found/block={all(o == 'found' and e == 'block' for _, o, e in GPOLICY)} sample={GPOLICY[:1]}", flush=True)
 
 
 if __name__ == "__main__":

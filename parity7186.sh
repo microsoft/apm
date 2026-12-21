@@ -9,5 +9,5 @@ OUT=$E/parity7186-$S8-vs-$M8-$TS.tsv; export VER_LEDGER=$E/worlds-parity7186-$S8
 /opt/ver/hv/bin/python -c "import sys; sys.path.insert(0, '/opt/ver'); import lib; print('preflight:', lib.SIGINT_CHILD_CHECK)"
 cd /tmp; T0=$(date +%s)
 /opt/ver/hv/bin/python /opt/ver/parity7186.py $S8,$M8 > $OUT
-echo "$(tail -1 $OUT)  ledger: $(grep -c ^created $VER_LEDGER)/$(grep -c ^removed $VER_LEDGER)  wall: $(( $(date +%s) - T0 ))s  tsv: $OUT"
+echo "$(grep "^#" $OUT | tr "\n" " ")  ledger: $(grep -c ^created $VER_LEDGER)/$(grep -c ^removed $VER_LEDGER)  wall: $(( $(date +%s) - T0 ))s  tsv: $OUT"
 awk -F'\t' 'NR>1 && $9 ~ /^FAIL / {print "FAIL | "$1" | "$2" | "$3" | "$4" | rc="$5" main="$10" | "substr($9,6,180)}' $OUT

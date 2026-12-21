@@ -17,6 +17,7 @@ def git(w, *a, cwd=None):
 
 def one(lab, b):
     w = World("pack2-" + lab); out = []
+    _pol = w.root / "org-policy.yml"; _pol.write_text("name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"); w.env["APM_POLICY_SOURCE"] = str(_pol)  # policy ON (VER rule: no policy opt-out)
     try:
         dep = w.root / "src-depkg"
         w.write("apm.yml", "name: depkg\nversion: 1.0.0\ndescription: remote dep\n", dep)
@@ -29,7 +30,7 @@ def one(lab, b):
         prod = w.root / "producer"
         w.write("apm.yml", "name: packdemo\nversion: 1.0.0\ndescription: d\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm:\n    - acme/depkg\n", prod)
         w.write(".apm/skills/s0/SKILL.md", "---\nname: s0\ndescription: s0\n---\nskill zero\n", prod)
-        pi = w.run(b, "install", "--no-policy", cwd=prod)
+        pi = w.run(b, "install", cwd=prod)
         prod_ok = {"producer_install_rc": pi.rc, "producer_has_dep": (prod / "apm_modules").exists() and any("depkg" in str(p) for p in (prod / "apm_modules").rglob("SKILL.md")),
                    "producer_install_tail": [l.strip()[:200] for l in pi.out.replace(str(w.root), "<W>").splitlines() if l.strip().startswith(("[x]", "[*]", "[!]"))][-3:]}
         for fmt, extra in (("default", []), ("apm", ["--format", "apm"]), ("claude-plugin", ["--format", "claude-plugin"])):

@@ -12,12 +12,13 @@ def snap(root):
 
 def one(lab, b, variant):
     w = World("pack-" + lab)
+    _pol = w.root / "org-policy.yml"; _pol.write_text("name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"); w.env["APM_POLICY_SOURCE"] = str(_pol)  # policy ON (VER rule: no policy opt-out)
     try:
         prod = w.root / "producer"
         w.write("apm.yml", "name: packdemo\nversion: 1.0.0\ndescription: d\nlicense: MIT\ntargets: [claude, copilot]\ndependencies:\n  apm: []\n", prod)
         w.write(".apm/skills/s0/SKILL.md", "---\nname: s0\ndescription: s0\n---\nskill zero\n", prod)
         w.write(".apm/instructions/i0.instructions.md", "---\napplyTo: \"**\"\n---\nbe nice\n", prod)
-        w.run(b, "install", "--no-policy", cwd=prod)
+        w.run(b, "install", cwd=prod)
         args = ["pack", "-o", str(w.root / "dist")] + {"dir": [], "archive": ["--archive"], "fmt-apm": ["--format", "apm"],
                 "fmt-agent-plugin": ["--format", "agent-plugin"]}[variant]
         r = w.run(b, *args, cwd=prod)
