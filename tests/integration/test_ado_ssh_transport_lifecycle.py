@@ -1144,3 +1144,22 @@ def test_generic_host_strict_ssh_non_key_failure_keeps_mains_message(
             "a git credential helper. APM delegates authentication to git for "
             "non-GitHub/ADO hosts. Last error:"
         ) in result.stderr, output
+
+
+def test_ado_services_shorthand_port_under_ssh_scans_the_default_ssh_port(
+    failure_world: _FailureWorld,
+) -> None:
+    """``dev.azure.com:8443/...`` under --ssh connects to ssh.dev.azure.com on the
+    default SSH port, so the host-key step scans ssh.dev.azure.com without -p."""
+    w = failure_world
+    env = _failing_env(w, "ado-port-hk", "Host key verification failed.")
+    project = _project(w.isolated, "ado-port-hk")
+    spec = f"dev.azure.com:8443/{_ORG}/{_PROJ}/_git/{_REPO}"
+
+    result = w.run(("install", "--ssh", spec), project, env, "ado-port-hk")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _HOST_KEY_HEADLINE in output, output
+    assert "ssh-keyscan -p" not in output, output
+    assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, output

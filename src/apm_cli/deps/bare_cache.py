@@ -1044,6 +1044,7 @@ def build_clone_failure_message(
         ssh_connection_failure,
         ssh_failure_names_cause,
     )
+    from .host_backends import ssh_attempt_port
 
     # A strict SSH plan sends no HTTPS request (#7307 B5, #7448): a key failure gets
     # the key remedy, any other SSH failure names its cause.
@@ -1060,7 +1061,7 @@ def build_clone_failure_message(
         headline = ssh_connection_failure(
             dep_host or default_host_fn(),
             _git_failure_text(last_error),
-            dep_ref.port if dep_ref is not None else None,
+            ssh_attempt_port(dep_ref),
         )
         ssh_remedy = f"\n    {headline}; no HTTPS request was made."
     effective_scheme = last_attempt_scheme

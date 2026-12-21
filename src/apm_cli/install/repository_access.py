@@ -15,6 +15,7 @@ from apm_cli.core.auth_outcome import (
     reports_repository_not_found,
 )
 from apm_cli.core.remediation import SSH_KEY_REMEDY
+from apm_cli.deps.host_backends import ssh_attempt_port
 from apm_cli.deps.transport_selection import contact_scheme, is_ado_services
 from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
 from apm_cli.install.errors import AuthenticationError
@@ -150,7 +151,7 @@ def raise_if_managed_auth_failure(
         # Any other strict SSH failure names its cause: no HTTPS step applies (#7307 B5).
         if ssh_failure_names_cause(host):
             raise AuthenticationError(
-                ssh_connection_failure(host, stderr_text, dep_ref.port),
+                ssh_connection_failure(host, stderr_text, ssh_attempt_port(dep_ref)),
                 diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
             )
     outcome = classify_auth_outcome(
@@ -188,7 +189,7 @@ def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: st
     key_failure = is_ssh_key_failure_signal(stderr_text, strict=True)
     if not key_failure and ssh_failure_names_cause(host):
         return AuthenticationError(
-            ssh_connection_failure(host, stderr_text, dep_ref.port),
+            ssh_connection_failure(host, stderr_text, ssh_attempt_port(dep_ref)),
             diagnostic_context=f"    No HTTPS request was made.\n\n{git_output}{unchanged}",
         )
     step = (

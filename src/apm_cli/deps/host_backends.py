@@ -512,6 +512,20 @@ def ssh_port_reference(dep_ref, *, prefer_ssh: bool):
     return dep_ref
 
 
+def ssh_attempt_port(dep_ref) -> int | None:
+    """The port a strict SSH clone of *dep_ref* connects to, as the SSH URL builder
+    chooses it: Azure DevOps Services always uses ``ssh.dev.azure.com``'s default
+    port, and ``--ssh`` drops a shorthand's HTTPS port (#7304)."""
+    if dep_ref is None:
+        return None
+    from ..utils.github_host import ssh_host_for
+
+    host = getattr(dep_ref, "host", None) or ""
+    if ssh_host_for(host) != host:
+        return None
+    return ssh_port_reference(dep_ref, prefer_ssh=True).port
+
+
 def noted_ssh_reference(dep_ref):
     """A transport-unknown lock row on a (host, port) an ``ssh://`` source of this run
     declared is that SSH dependency: its plan is SSH alone (#7253 G3-b)."""

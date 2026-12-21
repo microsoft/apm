@@ -325,3 +325,23 @@ def test_fallback_plan_ssh_failure_keeps_mains_path() -> None:
 def test_strict_ssh_repository_not_found_keeps_the_not_found_path() -> None:
     """TF401019 over SSH is a missing repository, not an SSH connection failure."""
     _ssh_failure(_TF401019, strict=True)
+
+
+@pytest.mark.parametrize(
+    ("spec", "port"),
+    [
+        ("dev.azure.com:8443/acmeorg/proj/_git/tools", None),
+        ("github.com:8443/acme/tools", None),
+        ("gitlab.com/acme/tools", None),
+        ("ssh://git@gitlab.com:2222/acme/tools.git", 2222),
+        ("ssh://git@bitbucket.example.com:7999/project/repo.git", 7999),
+    ],
+)
+def test_ssh_attempt_port_is_the_port_the_ssh_url_builder_uses(spec: str, port: int | None) -> None:
+    """The host-key step scans the port the SSH clone connects to (#7448): Azure DevOps
+    Services uses ssh.dev.azure.com's default port and --ssh drops a shorthand's
+    HTTPS port (#7304); a declared ssh:// port is kept."""
+    from apm_cli.deps.host_backends import ssh_attempt_port
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    assert ssh_attempt_port(DependencyReference.parse(spec)) == port

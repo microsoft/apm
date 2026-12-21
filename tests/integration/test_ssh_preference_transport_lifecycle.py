@@ -585,7 +585,8 @@ def test_private_github_repository_with_the_key_refused_names_ssh(
 
     assert refused.result.returncode == 1, refused.output
     assert "doesn't exist" not in refused.output, refused.output
-    assert "git ls-remote over SSH failed" in refused.output, refused.output
+    assert "SSH authentication failed for github.com" in refused.output, refused.output
+    assert "ssh-add <key-file>" in refused.output, refused.output
     for advice in _CREDENTIAL_ADVICE:
         assert advice not in refused.output, (advice, refused.output)
     assert refused.remote_https_execs == 0, refused.git_calls
@@ -649,7 +650,9 @@ def test_ssh_probe_timeout_fails_naming_ssh_without_the_rest_api(private_world: 
     )
 
     assert timed_out.result.returncode == 1, timed_out.output
-    assert "git ls-remote over SSH failed" in timed_out.output, timed_out.output
+    assert "SSH connection for github.com failed: connection timed out" in timed_out.output, (
+        timed_out.output
+    )
     assert not [row for row in timed_out.https if row[0] == "api.github.com"], timed_out.https
     assert timed_out.remote_https_execs == 0, timed_out.git_calls
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
