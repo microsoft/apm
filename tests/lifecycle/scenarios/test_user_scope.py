@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.lifecycle import driver, law_c
+from tests.lifecycle import driver, law_a, law_c
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.scenarios._kit import (
     Scenario,
@@ -1257,9 +1257,18 @@ def test_an_earlier_dotfiles_lock_is_kept_until_its_one_step(lifecycle_world) ->
 _KEPT_STEP = re.compile(r"[Rr]un '(apm install -g --no-frozen)'")
 
 
-@pytest.mark.parametrize("relinked", ("none", "agents-to-a-copy", "agents-and-apm-moved"))
+@pytest.mark.parametrize(
+    "relinked",
+    (
+        "none",
+        "agents-to-a-copy",
+        "agents-and-apm-moved",
+        "agents-and-apm-moved-inside-home",
+        "agents-and-apm-moved-inside-home-then-agents-to-a-copy",
+    ),
+)
 def test_a_relinked_home_agrees_on_an_earlier_lock_and_its_step_converges(
-    lifecycle_world, relinked
+    lifecycle_world, relinked, monkeypatch
 ) -> None:
     """#7410 single owner (A3 shape B, #7523): an older release installs into a plain
     HOME; then ~/.agents is replaced by a link to a byte-identical copy, or ~/.agents and
@@ -1267,8 +1276,14 @@ def test_a_relinked_home_agrees_on_an_earlier_lock_and_its_step_converges(
     on the file (one owner proves the earlier link spelling): --frozen keeps it with one
     line, audit passes, and the printed step, run as written, renders today's links even
     though the move left no trustworthy baseline. Then --frozen, audit and a rerun change
-    nothing. A home nobody moved behaves as before: no line, no stale file."""
+    nothing. A home nobody moved behaves as before: no line, no stale file. With the
+    dotfiles inside HOME (A3's K0/T2a) every write lands under ~/dots through the links,
+    and nothing else under HOME changes."""
     world = lifecycle_world
+    if "inside-home" in relinked:
+        # Law A reads HOME by spelled path and cannot see that ~/dots/apm is ~/.apm; the
+        # outside-the-links check below stands in for it.
+        monkeypatch.setenv(law_a.ENV, "0")
     use_policy(world, "allow")
     _user_policy_on(world)
     spec = _publish_linked(world)
@@ -1281,10 +1296,17 @@ def test_a_relinked_home_agrees_on_an_earlier_lock_and_its_step_converges(
         shutil.copytree(world.home / ".agents", copy, symlinks=True)
         shutil.rmtree(world.home / ".agents")
         (world.home / ".agents").symlink_to(copy, target_is_directory=True)
-    elif relinked == "agents-and-apm-moved":
+    elif relinked.startswith("agents-and-apm-moved"):
+        dots = world.home / "dots" if "inside-home" in relinked else world.root / "dotfiles"
         for name in (".agents", ".apm"):
-            _link_away(world.home / name, world.root / "dotfiles" / name.lstrip("."))
+            _link_away(world.home / name, dots / name.lstrip("."))
+        if relinked.endswith("then-agents-to-a-copy"):
+            copy = world.home / "dots-b" / "agents"
+            shutil.copytree((world.home / ".agents").resolve(), copy, symlinks=True)
+            (world.home / ".agents").unlink()
+            (world.home / ".agents").symlink_to(copy, target_is_directory=True)
     written = _user_state(world)
+    outside = _outside_the_links(world)
 
     frozen = driver.run(world, ("install", "--frozen"), scope="user")
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
@@ -1311,6 +1333,19 @@ def test_a_relinked_home_agrees_on_an_earlier_lock_and_its_step_converges(
     assert rerun.returncode == 0, _said(rerun)
     assert _user_state(world) == after, _said(rerun)
     _assert_links_reach(world, [world.home])
+    if "inside-home" in relinked:
+        assert _outside_the_links(world) == outside
+
+
+def _outside_the_links(world) -> dict[str, bytes]:
+    """Every file under HOME except the dotfiles the links reach, by path."""
+    return {
+        path.relative_to(world.home).as_posix(): path.read_bytes()
+        for path in world.home.rglob("*")
+        if path.is_file()
+        and not path.is_symlink()
+        and path.relative_to(world.home).parts[0] not in {"dots", "dots-b", ".apm", ".cache"}
+    }
 
 
 @_REFUSAL_UNDER_A_LINKED_APM_HOME_WRITES.mark()

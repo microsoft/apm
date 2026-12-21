@@ -2591,9 +2591,9 @@
         "pr": "#7449"
       },
       "fs.lstat_calls": {
-        "budget": 23526,
-        "measured": 23522,
-        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627; jitter + 1: guards the retired_renders _locked_key memo, whose revert adds +450 lstat (QL 17:58)",
+        "budget": 23538,
+        "measured": 23534,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); CI Lifecycle Smoke Shard 4 job 156995959042 at e3423cb0 (on main 3b47f627; Cloud F measured 23522); jitter + 1: guards the retired_renders _locked_key memo, whose revert adds +450 lstat (QL 17:58)",
         "pr": "#7449"
       },
       "fs.open_reads": {
@@ -2605,7 +2605,7 @@
       "fs.realpath_calls": {
         "budget": 2772,
         "measured": 2771,
-        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627; exact (+1): guards the retired_renders _locked_key memo, whose revert adds +50 realpath and +450 lstat (QL 17:58)",
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627; exact (+1): guards the retired_renders _locked_key memo, whose revert adds +50 realpath and +450 lstat (QL 17:58); CI Lifecycle Smoke Shard 4 job 156995959042 at e3423cb0 passed it exactly",
         "pr": "#7449"
       },
       "fs.scandir_calls": {
