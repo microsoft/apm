@@ -261,3 +261,42 @@ def test_a_v1_record_never_yields_an_executable_bit(apm_binary_path: Path, tmp_p
         assert not stat.S_IMODE((project / executable).stat().st_mode) & 0o111, oct(
             stat.S_IMODE((project / executable).stat().st_mode)
         )
+
+
+def test_two_skill_selections_sharing_one_store_both_replay(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    """Two checkouts install the package with the script, one with every skill and one
+    with a `skills:` selection leaving the script's skill out; both share one deploy store.
+    Each converges: its next unchanged install is the no-op replay, never a full run on
+    every install because the other selection recorded the script executable."""
+    with _installed(tmp_path, apm_binary_path, "0022") as (world, project, _, _, executable):
+        # The deploy-record replay decides (CI=1: the verified-state verdict serves no hit).
+        env = {**world.env, "CI": "1"}
+        skill = executable.split("/")[2]
+        package = skill.rsplit("-skill-", 1)[0]
+        subset = tmp_path / "subset"
+        subset.mkdir()
+        manifest = (project / "apm.yml").read_text(encoding="utf-8")
+        line = f"  - perf-org/{package}#v1.0.0\n"
+        assert line in manifest, manifest
+        selected = f"{package}-skill-1"
+        (subset / "apm.yml").write_text(
+            manifest.replace(
+                line, f"  - git: perf-org/{package}\n    ref: v1.0.0\n    skills: [{selected}]\n"
+            ),
+            encoding="utf-8",
+        )
+
+        first = _install(apm_binary_path, subset, env, "0022")
+        second = _install(apm_binary_path, subset, env, "0022")
+
+        assert first.startswith("full run"), first
+        assert not (subset / executable).exists(), "the selection deployed the script's skill"
+        assert second == "no-op (desired state already deployed)", second
+        # Alternate: each checkout re-records after the other, then converges again.
+        for checkout in (project, subset):
+            again = _install(apm_binary_path, checkout, env, "0022")
+            settled = _install(apm_binary_path, checkout, env, "0022")
+            assert settled == "no-op (desired state already deployed)", (checkout, again, settled)
+        assert stat.S_IMODE((project / executable).stat().st_mode) == 0o755

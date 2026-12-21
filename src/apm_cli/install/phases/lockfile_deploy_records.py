@@ -112,10 +112,11 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
                 if body is None or _kept_a_file(ctx, root, files)
                 else None
             )
-            if earlier is not None and set(earlier.get("modes") or ()) - set(modes):
-                # A kept mode change: an earlier full run copied a file executable from its
-                # source, and it is plain now. Keep that record, never one restoring the
-                # file plain (the source's mode is the one a full run gives it).
+            if earlier is not None and (set(earlier.get("modes") or ()) & set(files)) - set(modes):
+                # A kept mode change: an earlier full run copied a file this run deploys
+                # executable from its source, and it is plain now. Keep that record, never one
+                # restoring the file plain (the source's mode is the one a full run gives it).
+                # A file this run does not deploy (another skills: selection) never counts.
                 continue
             if body is None and earlier is not None and earlier.get("files") == files:
                 # A converged re-run prints no render body; keep the one the
