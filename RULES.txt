@@ -32,3 +32,8 @@ Main control from 2026-12-21: 6f0a7b476a9a04305b549735497e41c4612ef66f (T5a land
 Shallow-clone rule (VER, 2026-12-21 ~10:5xZ, from Cloud F): the CI lint chain (git fetch --depth=1 origin <base>) runs only
 in a throwaway clone (git clone --no-local /opt/ver/repo <owner-marked scratch under /opt/ver>), never in /opt/ver/repo.
 If /opt/ver/repo ever reports is-shallow-repository=true: git fetch --unshallow, then tell VER. wake.sh checks it.
+
+S142 (21 Dec, Cloud E): CREDENTIAL-ABSENCE checks must run the MITM with realistic answers, not only the default 502 refusal.
+  A 502 ends the fetch before APM's authenticated retry; GitHub's contents API retries with "Authorization: token <cred>" only
+  after an anonymous 401/404. Use sshworld._Proxy.status_code = 404 and 401 (see ssh7460i.py). The #7460 "without credentials"
+  first answer (run-20261221T121336Z) was wrong for this reason and was corrected with QL/L1/VER.

@@ -24,6 +24,8 @@ def free_port():
 class _Proxy(http.server.BaseHTTPRequestHandler):
     rec = []
     rec_t = []
+    req_headers = []
+    status_code = 502  # MITM answer; tests may set 404/401 to mimic a private repo
     lock = threading.Lock()
 
     def _log(self, m):
@@ -49,17 +51,19 @@ class _Proxy(http.server.BaseHTTPRequestHandler):
         f = tls.makefile("rb")
         try:
             line = f.readline().decode("latin-1").strip()
-            hdrs = {}
+            hdrs = {}; raw_h = []
             while True:
                 h = f.readline().decode("latin-1")
                 if h in ("\r\n", "\n", ""): break
-                k, _, v = h.partition(":"); hdrs[k.strip().lower()] = v.strip()
+                k, _, v = h.partition(":"); hdrs[k.strip().lower()] = v.strip(); raw_h.append((k.strip(), v.strip()))
+            with self.lock:
+                _Proxy.req_headers.append({"host": host, "line": line, "headers": raw_h, "status": _Proxy.status_code})
             n = int(hdrs.get("content-length", "0") or 0)
             if n: f.read(n)
             parts = line.split(" ")
             with self.lock:
                 _Proxy.rec_t.append(time.time()) or self.rec.append(f"REQ {parts[0] if parts else '?'} https://{host}{parts[1] if len(parts) > 1 else ''}" + (f" [auth={hdrs['authorization'].split()[0]}]" if hdrs.get("authorization") else ""))
-            tls.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            tls.sendall(f"HTTP/1.1 {_Proxy.status_code} {dict([(502, 'Bad Gateway'), (404, 'Not Found'), (401, 'Unauthorized'), (403, 'Forbidden')]).get(_Proxy.status_code, 'X')}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
         except Exception as e:
             with self.lock:
                 _Proxy.rec_t.append(time.time()) or self.rec.append(f"TLS-ERR {self.path} {type(e).__name__}")
@@ -232,7 +236,7 @@ class World:
         """Run apm under strace; return a record of the command and every request it made."""
         for f in ("client.jsonl", "server.jsonl"):
             (self.sshd_dir / f).unlink(missing_ok=True)
-        _Proxy.rec.clear(); _Proxy.rec_t.clear()
+        _Proxy.rec.clear(); _Proxy.rec_t.clear(); _Proxy.req_headers.clear()
         st = self.root / "cells" / cell / "strace.log"
         st.parent.mkdir(parents=True, exist_ok=True)
         sl0 = (self.sshd_dir / "sshd.log").stat().st_size if (self.sshd_dir / "sshd.log").exists() else 0
@@ -260,7 +264,7 @@ class World:
                 "ssh_server_t": [(r["t"], r["cmd"]) for r in rd("server.jsonl")],
                 "ssh_server": [r["cmd"] for r in rd("server.jsonl")],
                 "sshd_auth": re.findall(r"(Accepted publickey[^\n]*|Connection closed by authenticating[^\n]*|Failed publickey[^\n]*)", sshd_log),
-                "https": list(_Proxy.rec), "https_t": list(_Proxy.rec_t), "connects": conns, "git_remote_https": rem_https}
+                "https": list(_Proxy.rec), "https_t": list(_Proxy.rec_t), "req_headers": list(_Proxy.req_headers), "connects": conns, "git_remote_https": rem_https}
 
     def norm(self, s, binary):
         s = s.replace(str(self.root), "<W>").replace(binary, "<apm>")
