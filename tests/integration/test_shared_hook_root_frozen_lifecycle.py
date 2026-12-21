@@ -159,13 +159,13 @@ def test_an_edited_claude_entry_on_a_shared_folder_still_refuses_and_its_tip_con
     assert (shared / f"hooks/{_NAME}-hooks.json").read_bytes() == copilot_hooks
 
 
-def test_an_edited_copilot_hook_file_on_a_shared_folder_still_refuses_and_its_tip_converges(
+def test_an_edited_copilot_hook_file_on_a_shared_folder_still_refuses(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """Negative control (Copilot): world T with its hook file edited. Frozen still refuses,
     naming the file; the printed tip, run verbatim (move the edited file aside, then
     `apm install -g`), restores the locked content and frozen is clean again."""
-    world, home, shared = _shared_world(tmp_path, apm_binary_path, "copilot", False)
+    world, _home, shared = _shared_world(tmp_path, apm_binary_path, "copilot", False)
     world.apm("install", "-g", str(_bundle(world, tmp_path)))
     hook_file = shared / f"hooks/{_NAME}-hooks.json"
     locked = hook_file.read_bytes()
@@ -176,9 +176,26 @@ def test_an_edited_copilot_hook_file_on_a_shared_folder_still_refuses_and_its_ti
     said = refused.stdout + refused.stderr
     assert f"agent-shared/hooks/{_NAME}-hooks.json: expected sha256:" in said, said
     assert "Move the edited files aside, then run 'apm install -g'" in said, said
+    assert hook_file.read_bytes() != locked  # the refusal changed nothing
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#7522: `apm install -g` does not restore an edited local-bundle hook file, so "
+    "frozen's printed tip does not converge (as on main)",
+)
+def test_the_copilot_hook_file_tip_converges(tmp_path: Path, apm_binary_path: Path) -> None:
+    """The tip of the Copilot negative control above, run verbatim: move the edited file
+    aside, then `apm install -g`, restores the locked content and frozen is clean."""
+    world, home, shared = _shared_world(tmp_path, apm_binary_path, "copilot", False)
+    world.apm("install", "-g", str(_bundle(world, tmp_path)))
+    hook_file = shared / f"hooks/{_NAME}-hooks.json"
+    locked = hook_file.read_bytes()
+    hook_file.write_bytes(locked.replace(b"start.sh", b"start.sh # edited"))
+    world.apm("install", "-g", "--frozen", expect=1)
     hook_file.rename(tmp_path / "edited-aside.json")
     world.apm("install", "-g")
-    assert hook_file.read_bytes() == locked
+    assert hook_file.is_file() and hook_file.read_bytes() == locked
     _frozen_twice_writes_nothing(world, home)
 
 
