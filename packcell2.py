@@ -51,6 +51,19 @@ def one(lab, b):
                 res.update({"verbatim_rc": r1.rc, "deployed": sorted(k for k in s1 if k.startswith((".claude/", ".agents/"))), "skills_deployed": sorted({k.split("/skills/")[1].split("/")[0] for k in s1 if "/skills/" in k and k.endswith("SKILL.md")}), "rerun_rc": r2.rc,
                             "rerun_byte_noop": s1 == s2, "rerun_changed": sorted(k for k in set(s1) | set(s2) if s1.get(k) != s2.get(k)),
                             "verbatim_tail": [l.strip()[:220] for l in r1.out.replace(str(w.root), "<W>").splitlines() if l.strip().startswith(("[x]", "[!]", "[*]", "[+]"))][-4:]})
+            unp = [x for x in share if x.startswith("apm unpack ")]
+            if unp:  # HINT RULE: the printed share line is a hint too -> run it verbatim in a fresh `apm init --yes` consumer
+                res["unpack_line"] = unp[0]; res["unpack_wording"] = [l.strip() for l in lines if "apm unpack" in l]
+                cons = w.root / f"consumer-unpack-{fmt}"; cons.mkdir()
+                ini = w.run(b, "init", "--yes", "--name", "consumer", "--target", "claude", cwd=cons)
+                man = (cons / "apm.yml").read_text() if (cons / "apm.yml").exists() else ""
+                argv = shlex.split(unp[0].replace("<W>", str(w.root)))
+                s0 = snap(cons); u1 = w.run(b, *argv[1:], cwd=cons); s1 = snap(cons); u2 = w.run(b, *argv[1:], cwd=cons); s2 = snap(cons)
+                res.update({"unpack_init_rc": ini.rc, "unpack_consumer_has_dependencies_key": bool(re.search(r"^dependencies\s*:", man, re.M)),
+                            "unpack_verbatim_rc": u1.rc, "unpack_landed": sorted(k for k in s1 if s0.get(k) != s1.get(k)),
+                            "unpack_rerun_rc": u2.rc, "unpack_rerun_byte_noop": s1 == s2, "unpack_rerun_changed": sorted(k for k in set(s1) | set(s2) if s1.get(k) != s2.get(k)),
+                            "unpack_out": [l.strip()[:220] for l in u1.out.replace(str(w.root), "<W>").splitlines() if l.strip()][-6:],
+                            "unpack_rerun_out": [l.strip()[:220] for l in u2.out.replace(str(w.root), "<W>").splitlines() if l.strip()][-3:]})
             out.append(res)
         return out
     finally:
@@ -64,4 +77,7 @@ for r in allr:
     print(f"=== {r['label']} [{r['format']}] {'PASS' if ok else 'FAIL'}: producer install rc={r['producer_install_rc']} dep-resolved={r['producer_has_dep']} | pack rc={r['pack_rc']} yaml={r['yaml_block_lines']} install-lines={r['install_lines']} share={r['share_lines']}"
           + (f" | init rc={r.get('init_rc')} deps-key={r.get('consumer_manifest_has_dependencies_key')} verbatim rc={r.get('verbatim_rc')} deployed={len(r.get('deployed', []))} rerun noop={r.get('rerun_byte_noop')} {r.get('rerun_changed')}" if n == 1 else "") + f" ascii={not r['non_ascii']}")
     if not ok or r["format"] == "apm": print("    pack out: " + r["pack_out"][:600]);
+    if r.get("unpack_line"):
+        print(f"    UNPACK HINT `{r['unpack_line']}` verbatim: init rc={r['unpack_init_rc']} deps-key={r['unpack_consumer_has_dependencies_key']} rc={r['unpack_verbatim_rc']} landed={r['unpack_landed']} rerun rc={r['unpack_rerun_rc']} noop={r['unpack_rerun_byte_noop']} {r['unpack_rerun_changed']}")
+        print("      out: " + " / ".join(r["unpack_out"])); print("      rerun out: " + " / ".join(r["unpack_rerun_out"]))
     if r.get("verbatim_rc") not in (None, 0): print("    verbatim tail: " + " / ".join(r["verbatim_tail"]))
