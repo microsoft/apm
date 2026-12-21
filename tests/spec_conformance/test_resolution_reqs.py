@@ -233,6 +233,34 @@ def test_an_unverified_locked_replay_fails_closed_and_keeps_the_lockfile(
 
 
 @pytest.mark.req("req-rs-002")
+def test_save_exact_selects_highest_matching_stable_git_tag():
+    from unittest.mock import Mock
+
+    from apm_cli.install.helpers.ref_reuse import maybe_resolve_git_semver
+    from apm_cli.marketplace.ref_resolver import RemoteRef as GitRemoteRef
+
+    cache = Mock()
+    cache.get.return_value.list_remote_refs.return_value = [
+        GitRemoteRef(name=f"refs/tags/{tag}", sha=digit * 40)
+        for tag, digit in [
+            ("v1.5.12", "a"),
+            ("v1.6.0", "b"),
+            ("v1.7.0-beta.1", "c"),
+            ("v2.0.0", "d"),
+        ]
+    ]
+    release = maybe_resolve_git_semver(
+        dep_ref=DependencyReference.parse("acme/widget#^1.5.12"),
+        existing_lockfile=None,
+        update_refs=True,
+        save_exact=True,
+        ref_resolver_cache=cache,
+    )
+    assert release.resolved_tag == "v1.6.0"
+    assert release.resolved_sha == "b" * 40
+
+
+@pytest.mark.req("req-rs-002")
 def test_resolver_emits_lockfile_after_successful_resolution():
     assert_spec_contains(
         "MUST emit",

@@ -108,20 +108,8 @@ class TestMaybeResolveGitSemver:
             is None
         )
 
-    def test_exact_release_for_same_identity_different_constraint_falls_through(self):
-        dep = _make_dep_ref(reference="^1.2.0")
-        selected = MagicMock(resolved_tag="v2.0.0")
-        with patch("apm_cli.install.helpers.ref_reuse.replay_locked_git_semver") as replay:
-            resolution = _maybe_resolve_git_semver(
-                dep_ref=dep,
-                existing_lockfile=None,
-                update_refs=False,
-                exact_releases={dep.get_identity(): selected},
-            )
-        replay.assert_called_once_with(dep, None)
-        assert resolution is replay.return_value
-
-    def test_lockfile_replay_on_unchanged_constraint(self):
+    @pytest.mark.parametrize("other_tag", [None, "v2.0.0"])
+    def test_lockfile_replay_on_unchanged_constraint(self, other_tag):
         """When lockfile already records the same constraint, replay without network."""
         dep = _make_dep_ref(reference="^1.2.0")
         lockfile = LockFile()
@@ -141,7 +129,12 @@ class TestMaybeResolveGitSemver:
         # call would blow up the test loudly.
         with patch("apm_cli.marketplace.ref_resolver.RefResolver") as rr_mock:
             resolution = _maybe_resolve_git_semver(
-                dep_ref=dep, existing_lockfile=lockfile, update_refs=False
+                dep_ref=dep,
+                existing_lockfile=lockfile,
+                update_refs=False,
+                exact_releases={dep.get_identity(): MagicMock(resolved_tag=other_tag)}
+                if other_tag
+                else None,
             )
             assert rr_mock.called is False
 
@@ -620,13 +613,17 @@ def test_save_exact_discards_prior_range_metadata():
     dep.range_sha = "a" * 40
     dep.range_tag = "v1.0.0"
     dep.skill_subset = ["find-skills"]
-    with patch("apm_cli.install.helpers.ref_reuse.get_shared_ref_resolver") as resolver:
-        resolver.return_value.list_remote_refs.return_value = [
-            RemoteRef(name="refs/tags/v2.1.0", sha="b" * 40)
-        ]
-        release = _maybe_resolve_git_semver(
-            dep_ref=dep, existing_lockfile=None, update_refs=True, save_exact=True
-        )
+    cache = MagicMock()
+    cache.get.return_value.list_remote_refs.return_value = [
+        RemoteRef(name="refs/tags/v2.1.0", sha="b" * 40)
+    ]
+    release = _maybe_resolve_git_semver(
+        dep_ref=dep,
+        existing_lockfile=None,
+        update_refs=True,
+        save_exact=True,
+        ref_resolver_cache=cache,
+    )
     assert release.constraint == "^2.0.0"
     assert release.resolved_tag == "v2.1.0"
     assert release.resolved_sha == "b" * 40

@@ -314,7 +314,8 @@ def test_save_exact_skill(tmp_path, apm_binary_path, prefix, user):
         result = install(selector)
         assert result.returncode != 0, result.stdout
     assert [p.read_bytes() for p in paths] == before
-    _ok(install("^1.5.12"))
+    repeat = _ok(install("^1.5.12"))
+    assert f"#^1.5.12 -> {prefix}1.6.0" in repeat, repeat
     check("1.6.0")
     if not prefix:
         factory.tag(repo, "v1.6.0", commits["2.0.0"])

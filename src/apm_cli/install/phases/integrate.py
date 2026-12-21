@@ -27,7 +27,6 @@ from apm_cli.install.local_plugin_replay import gate_plans, record_replay, split
 from apm_cli.install.outcome import integration_changed_files
 from apm_cli.install.phases._skip_logic import _compute_skip_download
 from apm_cli.install.phases.heal import run_heal_chain
-from apm_cli.install.save_exact import verify_releases
 from apm_cli.install.services import _targets_explicitly_requested, integrate_local_content
 from apm_cli.install.sources import make_dependency_source
 from apm_cli.install.template import (
@@ -829,6 +828,7 @@ def run(ctx: InstallContext) -> None:
     # headers: print them before the refusal surfaces (#3994).
     try:
         from apm_cli.install.phases.policy_gate import enforce_content_types
+        from apm_cli.install.save_exact import verify_releases
 
         verify_releases(ctx)
         enforce_content_types(ctx, materialized)

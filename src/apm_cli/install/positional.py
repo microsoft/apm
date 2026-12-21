@@ -13,22 +13,12 @@ from .package_resolution import (
 )
 from .reference_support import _reject
 
-save_exact_option = click.option(
-    "--save-exact",
-    is_flag=True,
-    help="Save the stable release tag selected by each explicit Git range in apm.yml. Keeps exact tags and never widens the range. Supports -g.",
-)
 
-
-def exact_release_request(save_exact, packages, update, refresh, frozen, mcp_name, only):
+def exact_release_request(save_exact, packages, incompatible_mode):
     """Reject incompatible modes before bootstrap or local bundle dispatch."""
     if save_exact and (
         not packages
-        or update
-        or refresh
-        or frozen
-        or mcp_name
-        or only == "mcp"
+        or incompatible_mode
         or any(
             "/" not in p or "#" not in p or DependencyReference.is_local_path(p) for p in packages
         )
@@ -52,7 +42,6 @@ def prepare_requested_entry(
     protocol_pref,
     logger,
     scope,
-    dependency_reference_cls,
 ):
     """Resolve source and ref before serializing the merged skill selection."""
     canonical = dep_ref.to_canonical()
@@ -61,7 +50,7 @@ def prepare_requested_entry(
         dep_ref,
         current_deps,
         identity,
-        dependency_reference_cls=dependency_reference_cls,
+        dependency_reference_cls=DependencyReference,
         logger=logger,
     )
     if exact_releases is not None:
@@ -84,7 +73,7 @@ def prepare_requested_entry(
         skill_subset_from_cli,
         current_deps,
         requested_entries,
-        dependency_reference_cls=dependency_reference_cls,
+        dependency_reference_cls=DependencyReference,
         logger=logger,
     )
     if exact_releases is not None and (default_registry or dep_ref.alias):

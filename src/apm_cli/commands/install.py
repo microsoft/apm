@@ -122,12 +122,6 @@ from apm_cli.install.phases.local_content import (
 # working via "apm_cli.commands.install._hash_deployed".
 from apm_cli.install.phases.lockfile import compute_deployed_hashes as _hash_deployed  # noqa: F401
 from apm_cli.install.pipeline_entry import install_pipeline_options, pipeline_preview
-from apm_cli.install.positional import (
-    admit_requested_entry,
-    exact_release_request,
-    prepare_requested_entry,
-    save_exact_option,
-)
 from apm_cli.install.reference_support import _reject, _scoped_lockfile
 from apm_cli.install.repository_access import probe_failure_reason
 
@@ -260,6 +254,7 @@ def _resolve_package_references(  # noqa: PLR0913
 
     Returns the validation outcomes, manifest entries, and change state.
     """
+    from ..install.positional import admit_requested_entry, prepare_requested_entry
     from ..install.registry_wiring import should_skip_github_probe_for_dep, validate_registry_ref
 
     valid_outcomes = []  # (canonical, already_present) tuples
@@ -376,7 +371,6 @@ def _resolve_package_references(  # noqa: PLR0913
                 protocol_pref,
                 logger,
                 scope,
-                DependencyReference,
             )
         except ValueError as e:
             reason = str(e)
@@ -829,7 +823,11 @@ def _handle_mcp_install(  # noqa: PLR0913
     short_help="Install APM, MCP, and LSP dependencies",
 )
 @click.argument("packages", nargs=-1)
-@save_exact_option
+@click.option(
+    "--save-exact",
+    is_flag=True,
+    help="Save the stable release tag selected by each explicit Git range in apm.yml. Keeps exact tags and never widens the range. Supports -g.",
+)
 @install_runtime_option
 @click.option("--exclude", help="Exclude one runtime from the resolved MCP/LSP target set")
 @click.option(
@@ -1170,11 +1168,13 @@ def install(  # noqa: PLR0913
                         off in CI), always (force on -- never set in CI),
                         never (disable; also implied for non-TTY stdout).
     """
+    from ..install.positional import exact_release_request
+
     # C1 #856: defaults BEFORE try so the finally clause never sees an
     # UnboundLocalError if InstallLogger(...) raises during construction.
     _apm_verbose_prev = os.environ.get("APM_VERBOSE")
     exact_releases = exact_release_request(
-        save_exact, packages, update, refresh, frozen, mcp_name, only
+        save_exact, packages, update or refresh or frozen or mcp_name or only == "mcp"
     )
     # F5 (#1116): elapsed wall time covers EVERY exit path. Captured
     # before logger construction so `finally` can render a timing line

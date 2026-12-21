@@ -158,8 +158,7 @@
         "PLR0915"
       ],
       "_resolve_package_references": [
-        "PLR0913",
-        "PLR0915"
+        "PLR0913"
       ],
       "_validate_and_add_packages_to_apm_yml": [
         "PLR0913"
