@@ -50,7 +50,8 @@ def update_gitignore_for_apm_modules(logger=None):
     # Read current .gitignore content
     current_content = []
     current_text = ""
-    if gitignore_path.exists():
+    existed = gitignore_path.exists()  # one stat, reused for the prior state below
+    if existed:
         try:
             with open(gitignore_path, encoding="utf-8", newline="") as f:
                 current_text = f.read()
@@ -74,7 +75,7 @@ def update_gitignore_for_apm_modules(logger=None):
         nl = _newline(current_text)
         separator = nl if current_content and current_content[-1].strip() else ""
         addition = f"{separator}{nl}# APM dependencies{nl}{apm_modules_pattern}{nl}"
-        _remember_prior(gitignore_path, current_text if gitignore_path.exists() else None)
+        _remember_prior(gitignore_path, current_text if existed else None)
         write_seam.write_text(gitignore_path, current_text + addition, newline="")
 
         if logger:

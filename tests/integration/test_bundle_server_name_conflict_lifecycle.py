@@ -15,6 +15,7 @@ bundle with no other owner installs as on main.
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 from pathlib import Path
 
@@ -155,7 +156,7 @@ def test_a_bundle_whose_server_name_is_owned_elsewhere_changes_nothing(
     assert _tree(world.project) == before
 
 
-def _other_bundle(world: World) -> str:
+def _other_bundle(world: World, folder: str = "bundles-p-other") -> str:
     """p-exec repacked as ``p-other``: another package declaring the same MCP server name."""
     source = world.root / "authored-p-other"
     shutil.copytree(world.root / "packages" / "p-exec", source)
@@ -163,7 +164,7 @@ def _other_bundle(world: World) -> str:
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     data["name"] = "p-other"
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
-    return _pack_bundle(source, world.root / "bundles-p-other", world.env).as_posix()
+    return _pack_bundle(source, world.root / folder, world.env).as_posix()
 
 
 @pytest.mark.parametrize(
@@ -438,7 +439,7 @@ def test_a_declared_bundle_project_still_refuses_a_linked_claude_root(
     assert _tree(world.project) == before, _evidence(result)
 
 
-@pytest.mark.parametrize("owner", ["approved", "pending", "bundle"])
+@pytest.mark.parametrize("owner", ["approved", "pending", "bundle", "bundle-spaced"])
 @pytest.mark.parametrize("remedy", ["rename", "uninstall", "force"])
 def test_the_printed_server_name_remedy_converges_and_force_stays_refused(
     lifecycle_world: World,  # noqa: F811
@@ -448,7 +449,8 @@ def test_the_printed_server_name_remedy_converges_and_force_stays_refused(
     """The native clash refusal names the owner (one whose server waits for approval by
     its lock key, or another bundle) and prints only steps that converge, each run
     verbatim: rename the server in the bundle, or `apm uninstall` the owner by the one
-    selector it prints; --force stays refused and changes nothing (#7186)."""
+    selector it prints (shell-quoted: a path with a space runs as one argument); --force
+    stays refused and changes nothing (#7186)."""
     world = lifecycle_world
     _native_targets(world)
     if owner == "approved":
@@ -456,7 +458,9 @@ def test_the_printed_server_name_remedy_converges_and_force_stays_refused(
     elif owner == "pending":  # installed, its server parked until approved
         _ok(world, "install", world.packages["p-exec:git"].spec)
     else:  # another bundle, installed natively, holds the name
-        other = _other_bundle(world)
+        other = _other_bundle(
+            world, "my bundles" if owner == "bundle-spaced" else "bundles-p-other"
+        )
         _approve_held(world, other)
         _ok(world, "install", other)
     bundle = world.packages["p-exec:bundle"].spec
@@ -474,8 +478,10 @@ def test_the_printed_server_name_remedy_converges_and_force_stays_refused(
         assert _tree(world.project) == before
         return
     if remedy == "uninstall":
-        (selector,) = re.findall(r"run 'apm uninstall ([^']+)'", said)
-        _ok(world, "uninstall", selector)
+        (printed,) = [m[1] for m in re.findall(r"""run (['"])(apm uninstall .+?)\1 to""", said)]
+        words = shlex.split(printed)
+        assert len(words) == 3, printed  # one selector argument, spaces and all
+        _ok(world, *words[1:])
     else:
         work = world.root / "renamed-p-exec"
         shutil.copytree(world.root / "packages" / "p-exec", work)

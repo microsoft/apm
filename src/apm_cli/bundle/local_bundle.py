@@ -367,13 +367,39 @@ def _extract_zip_bundle(path: Path) -> LocalBundleInfo | None:
         raise
 
 
+BUNDLE_ARCHIVES = (".zip", ".tar.gz", ".tgz")
+
+
+def names_bundle_archive(path: Path) -> bool:
+    """Whether *path* is named as a bundle archive (its name only: no stat)."""
+    return Path(path).name.lower().endswith(BUNDLE_ARCHIVES)
+
+
 def looks_like_local_bundle(path: Path) -> bool:
     """Cheap shape check for a local bundle path, without extracting archives: one stat
     for a folder (its root ``plugin.json``), one more only for an archive-named path."""
     path = Path(path)
     if (path / "plugin.json").is_file():
         return True
-    return path.name.lower().endswith((".zip", ".tar.gz", ".tgz")) and path.is_file()
+    return names_bundle_archive(path) and path.is_file()
+
+
+def declared_bundle_shape(path: Path) -> bool:
+    """Whether a declared local dependency *path* is shaped as a packed bundle, asked once
+    per command (the server-name preflight and the key probe read the same declared
+    paths; a declared source does not change mid-command)."""
+    import os
+
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("install.bundle_trust_keys.declared_bundle_shape")
+    key = os.path.normpath(os.path.abspath(os.fspath(path)))
+    if memo is not None and key in memo:
+        return memo[key]
+    shaped = looks_like_local_bundle(Path(path))
+    if memo is not None:
+        memo[key] = shaped
+    return shaped
 
 
 def detect_local_bundle(path: Path) -> LocalBundleInfo | None:
@@ -453,7 +479,8 @@ def _normalize_hash(value: str) -> str:
 
 
 def verify_bundle_integrity(bundle_dir: Path, lockfile: dict[str, Any]) -> list[str]:
-    """Walk *bundle_dir* and verify each file against ``pack.bundle_files``.
+    """Walk *bundle_dir* and verify each file against ``pack.bundle_files``, once per
+    command for the same folder and manifest (admission and the approval key ask alike).
 
     Returns a list of human-readable error strings -- empty means the bundle
     is intact.  Symlinks anywhere under *bundle_dir* are always rejected,
@@ -462,6 +489,22 @@ def verify_bundle_integrity(bundle_dir: Path, lockfile: dict[str, Any]) -> list[
     from ``pack.bundle_files`` (other than ``apm.lock.yaml`` and
     ``plugin.json``) are also flagged: the manifest is the source of truth.
     """
+    import os
+
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("bundle.local_bundle.verify_bundle_integrity")
+    pack = lockfile.get("pack") if isinstance(lockfile, dict) else None
+    key = (os.path.realpath(bundle_dir), repr((pack or {}).get("bundle_files")))
+    if memo is not None and key in memo:
+        return list(memo[key])
+    errors = _verify_bundle_integrity(bundle_dir, lockfile)
+    if memo is not None:
+        memo[key] = tuple(errors)
+    return errors
+
+
+def _verify_bundle_integrity(bundle_dir: Path, lockfile: dict[str, Any]) -> list[str]:
     errors: list[str] = []
 
     # 1) Reject any symlink under the bundle root, regardless of manifest.

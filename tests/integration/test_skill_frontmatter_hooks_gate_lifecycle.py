@@ -367,3 +367,54 @@ def test_an_internal_hooked_skill_named_in_the_selection_can_be_approved(
     world.apm("approve", str(collection))
     approved = world.apm("install")
     assert deployed.is_file(), approved
+
+
+def _locked_native_row(lock_text: str) -> dict:
+    """The lock row of the native plugin ``plug`` (one row) in the lock *lock_text*."""
+    import yaml
+
+    lock = yaml.safe_load(lock_text) or {}
+    rows = [
+        d for d in lock.get("dependencies") or [] if str(d.get("local_path", "")).endswith("plug")
+    ]
+    assert len(rows) == 1, lock.get("dependencies")
+    return rows[0]
+
+
+@pytest.mark.parametrize("first", ["gate-off", "gate-on"])
+def test_a_native_plugin_hooked_only_by_a_skill_is_judged_once_the_gate_is_on(
+    tmp_path: Path, apm_binary_path: Path, first: str
+) -> None:
+    """A Claude plugin whose only executable is a skill's frontmatter hook, installed
+    natively with the gate off, is judged again when the gate turns on: it ends pending
+    approval with nothing admitted, exactly as when the gate was on from the start
+    (the control, == main). Its lock row records no decision and no SKILL.md, so it
+    never vouches for one (#7186 review)."""
+    world = _World(tmp_path, apm_binary_path, "project", gate=None if first == "gate-off" else {})
+    plugin = world.package.parent / "plug"
+    for name, text in (("hooked", _HOOKED), ("plain", _PLAIN)):
+        (plugin / "skills" / name).mkdir(parents=True)
+        (plugin / "skills" / name / "SKILL.md").write_text(text, encoding="ascii")
+    (plugin / ".claude-plugin").mkdir()
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "plug"}\n', encoding="ascii")
+    world.manifest["dependencies"] = {"apm": [str(plugin)]}
+    dump_yaml(world.manifest, world.manifest_path)
+    first_install = world.apm("install")
+    lock_path = world.manifest_path.parent / "apm.lock.yaml"
+    if first == "gate-off":
+        locked = _locked_native_row(lock_path.read_text(encoding="utf-8"))
+        assert locked.get("exec_status") is None, first_install
+
+    world.manifest["executables"] = {}
+    dump_yaml(world.manifest, world.manifest_path)
+    if first == "gate-off":  # the lock vouches for nothing: audit and --frozen refuse alike
+        stale = world.apm("audit", "--ci", expect=1)
+        assert "records an executables decision the gate no longer makes" in stale, stale
+        frozen = world.apm("install", "--frozen", expect=1)
+        assert "now gated_pending_approval" in frozen, frozen
+    gated = world.apm("install")
+    row = _locked_native_row(lock_path.read_text(encoding="utf-8"))
+    assert row.get("exec_status") == "gated_pending_approval", (row, gated)
+    assert not row.get("exec_allowed_types"), (row, gated)  # nothing admitted
+    pending = world.apm("approve", "--pending")
+    assert "plug" in pending, pending

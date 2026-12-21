@@ -247,6 +247,29 @@ def test_a_parked_plugin_retires_nothing_of_the_loose_install(
     assert not [ln for ln in _lines(parked) if "loose install" in ln], _evidence(parked)
 
 
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_foreign_same_named_plugin_keeps_the_loose_install_when_ours_registers(
+    tmp_path: Path, scope_name: str
+) -> None:
+    """Fail closed (#7186 review): with a same-named plugin enabled from another
+    marketplace, which the harness may load instead, the loose install 1.0.0 left stays
+    byte-equal even when this bundle's own plugin registers beside it."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
+    bundle, _key = scope.world.pack()
+    assert _release(scope, bundle).returncode == 0
+    skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    assert skill.is_file()
+    _enable(scope.settings, f"{_PLUGIN}@another-market")
+    before = _bytes(skill.parent)
+
+    upgraded = _candidate(scope, bundle)
+
+    assert upgraded.returncode == 0, _evidence(upgraded)
+    assert skill.is_file() and _bytes(skill.parent) == before, _evidence(upgraded)
+    assert not [ln for ln in _lines(upgraded) if "Retired" in ln], _evidence(upgraded)
+
+
 # The user-scope frontmatter-hook case converges through #7273's skill-folder claim.
 @pytest.mark.parametrize(
     ("scope_name", "shape"),

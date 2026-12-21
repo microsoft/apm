@@ -422,7 +422,7 @@ def locked_native_retired(
         if root is None:
             continue
         try:
-            package_info = _build_package_info(dep, root)
+            package_info = _build_package_info(dep, root, Path(modules_dir).parent)
             pkg_key = resolve_package_key(package_info, key)
             verdict = admit_native_plugin(
                 trust_ctx(),
@@ -1104,7 +1104,10 @@ def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, plugin:
     statuses = getattr(ctx, "package_exec_status", None)
     if trust is None or statuses is None:
         return  # a whole decision makes its own row: the split gate may have none (#6825)
-    status, allowed = current_exec_decision(lambda: trust, package_info, package_name, whole=True)
+    root = getattr(ctx, "project_root", None)
+    status, allowed = current_exec_decision(
+        lambda: trust, package_info, package_name, whole=True, manifest_root=root
+    )
     if status is None:
         return
     if plugin.parked:

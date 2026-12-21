@@ -14,13 +14,14 @@ import hashlib
 import shutil
 from pathlib import Path
 
-_ARCHIVES = (".zip", ".tar.gz", ".tgz")
+from ..bundle.local_bundle import names_bundle_archive
+
 _EXTRACTED: dict[tuple[Path, str], Path] = {}
 
 
 def is_local_archive(path: Path) -> bool:
     """Whether *path* names a bundle archive rather than a single-file primitive."""
-    return path.name.lower().endswith(_ARCHIVES)
+    return names_bundle_archive(path)
 
 
 def local_source_root(path: Path) -> Path:

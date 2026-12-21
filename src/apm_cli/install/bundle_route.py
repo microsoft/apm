@@ -14,6 +14,7 @@ from typing import Any
 
 from ..agent_plugins.errors import AgentPluginError
 from ..bundle.local_bundle import clean_up_on_exit
+from .overlay_services import run_target_names
 
 
 def route_bundle(
@@ -255,7 +256,7 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     base = getattr(apm_package, "package_path", None)
     if base is None:
         return
-    from .bundle_trust_keys import declared_bundle_shape
+    from ..bundle.local_bundle import declared_bundle_shape
 
     declared = [
         _declared_path(base, dependency.local_path)
@@ -266,7 +267,7 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     if not declared:
         return
     global_ = is_user_scope(scope)
-    names, claude = _run_target_names(scope, apm_package, cli_target)
+    names, claude = run_target_names(scope, apm_package, cli_target)
     reached = names | claude
     if reached:  # the named route's home preflight on every target, in the preview too
         _refuse_unusable_harness_homes(reached, global_)
@@ -319,9 +320,7 @@ def refuse_resolved_native_links(
     ]
     if not unnamed:
         return
-    loads = _loads_native(
-        _run_target_names(scope, apm_package, cli_target)[0], is_user_scope(scope)
-    )
+    loads = _loads_native(run_target_names(scope, apm_package, cli_target)[0], is_user_scope(scope))
     if not loads or not _has_native_plugin_folder(unnamed):
         return
     try:
@@ -361,66 +360,6 @@ def _loads_native(names: frozenset[str], user_scope: bool) -> frozenset[str]:
     from ..native_plugins.scopes import plugin_harnesses
 
     return plugin_harnesses(agent_plugin=False, user_scope=user_scope) & names
-
-
-def _run_target_names(
-    scope: Any, apm_package: Any, cli_target: Any
-) -> tuple[frozenset[str], frozenset[str]]:
-    """``(deploy target names, the Claude reach)``: the reach is :func:`_reaches_claude`'s."""
-    deployed: set[str] = set()
-    reached = _reaches_claude(scope, apm_package, cli_target, deployed)
-    return frozenset(deployed), reached
-
-
-def _reaches_claude(
-    scope: Any, apm_package: Any, cli_target: Any, deployed: set | None = None
-) -> frozenset[str]:
-    """The run's deploy target names (with Claude) when it deploys to Claude or its MCP
-    services write Claude's servers, else empty: the deploy targets, and the MCP write set
-    its one owner resolves (team_service_decision, which may fall back to the team set for a
-    personal --target). *deployed* receives the deploy target names either way."""
-    from types import SimpleNamespace
-
-    from ..core.scope import get_deploy_root, is_user_scope
-    from ..core.target_detection import resolve_package_target_decision
-    from ..integration.targets import resolve_targets
-    from ..native_plugins.scopes import CLAUDE
-    from ..utils.path_security import PathTraversalError
-    from .overlay_services import team_service_decision
-
-    root, global_ = get_deploy_root(scope), is_user_scope(scope)
-    try:
-        decision = resolve_package_target_decision(  # the manifest the caller loaded
-            root,
-            package=apm_package,
-            explicit_target=cli_target or None,
-            user_scope=global_,
-            auto_detect=False,
-            create_config=False,
-        )
-        deploys = resolve_targets(root, global_, decision.value, create_config=False)
-        writes = team_service_decision(SimpleNamespace(project_root=root), decision, apm_package)
-    except PathTraversalError:
-        raise  # an unusable harness home (a relative CODEX_HOME): the install's own refusal
-    except Exception:
-        return frozenset()  # the pipeline names an unreadable manifest
-    names = {getattr(target, "name", None) for target in deploys}
-    if deployed is not None:
-        deployed.update(names - {None})
-    if CLAUDE in names or CLAUDE in _decision_names(writes):
-        return frozenset({*names, CLAUDE} - {None})
-    return frozenset()
-
-
-def _decision_names(decision: Any) -> set[str]:
-    """The harness names a target decision resolves to (none for an empty decision)."""
-    if decision is None:
-        return set()
-    canonical = getattr(decision, "canonical_targets", None)
-    if canonical:
-        return set(canonical)
-    value = decision.value
-    return set() if value is None else ({value} if isinstance(value, str) else set(value))
 
 
 def _declared_path(base: Any, local_path: str) -> Path:

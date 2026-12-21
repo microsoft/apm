@@ -7,6 +7,7 @@ projection and the symmetric comparison with the stored lockfile baseline.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -906,7 +907,9 @@ def mcp_conflict_details(
     from apm_cli.core.scope import invocation_user_scope
 
     flag = "-g " if invocation_user_scope() else ""
-    removal = "".join(f", or {uninstall.bind(selector=f'{flag}{s}').clause()}" for s in selectors)
+    removal = "".join(
+        f", or {uninstall.bind(selector=f'{flag}{shlex.quote(s)}').clause()}" for s in selectors
+    )
     return (
         f"{details}, declared again by {_mcp_owner_label(declaring)}. Rename the server in "
         f"the bundle{removal}; --force does not transfer ownership."

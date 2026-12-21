@@ -204,13 +204,35 @@ def reject_manifest_before_write(
         reject_nested_root_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
         raise NoEnabledTargetRequested
-    if any(  # no local dependency, no bundle: the route's module is never loaded
-        getattr(dependency, "is_local", False) and dependency.local_path
-        for dependency in apm_package.get_apm_dependencies()
-    ):
+    if _declared_route_preflight_needed(scope or InstallScope.PROJECT, apm_package, cli_target):
         from apm_cli.install.bundle_route import refuse_declared_bundle_servers
 
         refuse_declared_bundle_servers(scope or InstallScope.PROJECT, apm_package, cli_target)
+
+
+def _declared_route_preflight_needed(scope: Any, apm_package: Any, cli_target: Any) -> bool:
+    """Whether a declared local dependency may take a native route: one is shaped as a
+    packed bundle (the one shape probe per declared path), or a deploy target loads a
+    Claude plugin natively (the native-folder preflight's own cost, QL ruling A). Else
+    the route's module is never loaded and a plain local package installs as on main."""
+    base = getattr(apm_package, "package_path", None)
+    local = [
+        Path(dependency.local_path).expanduser()
+        for dependency in apm_package.get_apm_dependencies()
+        if getattr(dependency, "is_local", False) and dependency.local_path
+    ]
+    if base is None or not local:
+        return False
+    from apm_cli.bundle.local_bundle import declared_bundle_shape
+
+    if any(declared_bundle_shape(p if p.is_absolute() else Path(base) / p) for p in local):
+        return True
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.overlay_services import run_target_names
+    from apm_cli.native_plugins.scopes import plugin_harnesses
+
+    names = run_target_names(scope, apm_package, cli_target)[0]
+    return bool(names & plugin_harnesses(agent_plugin=False, user_scope=is_user_scope(scope)))
 
 
 def _declared_local_refs(data: Any) -> list[Any]:

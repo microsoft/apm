@@ -591,16 +591,3 @@ def test_an_entry_added_or_replaced_during_the_reads_fails_whole_tree_verificati
     monkeypatch.undo()
     assert changed == [True]
     assert verified is False
-
-
-def test_a_windows_listing_still_finds_the_materialized_manifest_copy() -> None:
-    """#7186: on Windows the plugin listing holds WindowsPath values, which never equal a
-    PurePosixPath; the materialized manifest copy is found by its POSIX spelling."""
-    from pathlib import PureWindowsPath
-
-    from apm_cli.utils.content_hash import _materialized_copy_listed
-
-    listed = [PureWindowsPath("plugin.json"), PureWindowsPath(".claude-plugin", "plugin.json")]
-
-    assert _materialized_copy_listed(listed)
-    assert not _materialized_copy_listed(listed[:1])

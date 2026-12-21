@@ -68,7 +68,6 @@ def native_plugin_verdict(
 
     if package_name == FIRST_PARTY_PACKAGE:
         return None
-    from apm_cli.install.bundle_trust_keys import package_trust_keys
     from apm_cli.security.trust import admit_native_plugin
 
     # A gate-off map still asks the owner (transitive MCP needs trust); replay
@@ -151,10 +150,9 @@ def _declared_exec_types(
     install = Path(package_info.install_path)
     native = whole or native_install(package_info)
     if native:
-        # As below: a skill frontmatter hook is asked for only when it can matter now.
-        asks = skill_hooks is None or (
-            (lock is None or lock_row_may_hold_hooked_skill(lock)) and _gate_on_now(skill_hooks)
-        )
+        # A skill frontmatter hook is asked for whenever the gate is on now: a native row
+        # records no per-file SKILL.md, and one locked with the gate off no exec status.
+        asks = skill_hooks is None or _gate_on_now(skill_hooks)
         exec_types = native_plugin_exec_types(install, skill_hooks=asks)
     else:
         exec_types = scan_package_executables(
@@ -303,3 +301,44 @@ def resolve_bin_skip(
     from apm_cli.security.executables import compose_trust_bin
 
     return compose_trust_bin(bin_approved, trust_bin, non_interactive=non_interactive)
+
+
+def package_trust_keys(
+    package_info: Any, package_name: str, project_root: Path | None
+) -> tuple[str, ...]:
+    """Every key an approval of *package_info* may sit under, most specific first.
+
+    The dependency's own key and its version-blind form; for a declared local
+    ``apm pack`` bundle also the exact-content key the local-bundle route records
+    and ``apm approve --pending`` prints, so one approval holds whichever route
+    installs the same bytes. Each type still needs its own grant.
+    """
+    from apm_cli.install.exec_gate import resolve_package_key
+
+    pkg_key = resolve_package_key(package_info, package_name)
+    keys = (pkg_key, pkg_key.split("#", 1)[0], *_local_bundle_keys(package_info, project_root))
+    return tuple(dict.fromkeys(keys))
+
+
+def _local_bundle_keys(package_info: Any, project_root: Path | None) -> tuple[str, ...]:
+    """The exact-content key of a declared local packed bundle, else ``()``."""
+    from apm_cli.claude_plugins.admission import is_local_source
+
+    reference = getattr(package_info, "dependency_ref", None)
+    if reference is None or not is_local_source(package_info):
+        return ()
+    if project_root is None:  # a replay: the manifest root the lock was read from
+        project_root = getattr(package_info, "replay_manifest_root", None)
+    local = reference.local_path
+    if project_root is None and local and Path(local).is_absolute():
+        project_root = Path(local).anchor  # an absolute declared path needs no root
+    if not local or project_root is None:
+        return ()
+    from apm_cli.bundle.local_bundle import declared_bundle_shape
+
+    # A path not shaped as a packed bundle (one memoized stat) never loads the reader.
+    if not declared_bundle_shape(Path(project_root) / local):
+        return ()
+    from apm_cli.install.bundle_trust_keys import declared_bundle_content_keys
+
+    return declared_bundle_content_keys(local, project_root)

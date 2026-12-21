@@ -85,6 +85,7 @@ def local_content_reasons(
     from collections import deque
     from dataclasses import replace
 
+    from apm_cli.bundle.local_bundle import names_bundle_archive
     from apm_cli.deps.apm_resolver import APMDependencyResolver
     from apm_cli.deps.local_identity import locked_spelling, transitive_local_identity
     from apm_cli.deps.local_identity import root_local_dirs as collect_root_local_dirs
@@ -93,7 +94,6 @@ def local_content_reasons(
         build_local_parent_index,
         resolve_local_dep_dir,
     )
-    from apm_cli.install.local_archive_source import local_source_root
     from apm_cli.install.phases.local_content import compute_local_package_hash
     from apm_cli.install.plan import lockfile_satisfies_manifest
     from apm_cli.install.service import InstallService
@@ -125,15 +125,17 @@ def local_content_reasons(
             continue
         dependency = lockfile.get_dependency(key)
         try:
-            source = local_source_root(
-                resolve_local_dep_dir(
-                    dependency,
-                    lockfile,
-                    consumer_root,
-                    parent_index=parent_index,
-                    resolved_cache=resolved_cache,
-                )
+            source = resolve_local_dep_dir(
+                dependency,
+                lockfile,
+                consumer_root,
+                parent_index=parent_index,
+                resolved_cache=resolved_cache,
             )
+            if names_bundle_archive(source):  # only a bundle archive loads its reader
+                from apm_cli.install.local_archive_source import local_source_root
+
+                source = local_source_root(source)
             selected_source = source
             if source.is_file():
                 # Admission must see the selected leaf, not a resolved symlink.

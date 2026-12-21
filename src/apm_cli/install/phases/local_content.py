@@ -172,11 +172,14 @@ def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
     before the existing package hash, rather than hashing transformed output.
     *framed* is the lock row's stream (``content_hash_framed``).
     """
+    from apm_cli.bundle.local_bundle import names_bundle_archive
     from apm_cli.config import get_apm_temp_dir
-    from apm_cli.install.local_archive_source import local_source_root
     from apm_cli.utils.content_hash import compute_package_hash
 
-    source = local_source_root(source)
+    if names_bundle_archive(source):  # a bundle archive hashes as its extracted root
+        from apm_cli.install.local_archive_source import local_source_root
+
+        source = local_source_root(source)
     with tempfile.TemporaryDirectory(prefix="apm-local-snapshot-", dir=get_apm_temp_dir()) as stage:
         snapshot = Path(stage) / "package"
         if source.is_dir():

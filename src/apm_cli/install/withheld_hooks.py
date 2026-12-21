@@ -150,7 +150,7 @@ def locked_withheld_hook_files(
             if not install_path.is_dir():
                 continue
             _require_readable_hook_dirs(install_path)
-            package_info = _build_package_info(dep, install_path)
+            package_info = _build_package_info(dep, install_path, modules_dir.parent)
             status, allowed = locked_exec_decision(trust_ctx, package_info, dep, active)
         except (ExecPolicyUnavailable, OSError, ValueError) as exc:
             subset = effective_dependency_selection(dep_ref).target_subset

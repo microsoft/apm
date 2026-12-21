@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -403,6 +405,90 @@ def _git_checkout(source: Path) -> None:
             capture_output=True,
             env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(source.parent)},
         )
+
+
+def test_an_exact_content_approval_of_a_relative_bundle_holds_in_frozen_and_audit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I3 (#7186 review): a bundle declared by a relative path (``./dist/...``) and
+    approved by its exact-content key registers, and install --frozen and audit --ci
+    agree it is approved: every check resolves the path from the manifest root."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle = _lsp_bundle(scope.world)
+    shutil.copytree(bundle, scope.root / "dist" / bundle.name)
+    declared = f"./dist/{bundle.name}"
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
+    )
+    held = scope.apm("install", "--no-policy", "--target", "claude", declared)
+    assert held.returncode == 0, _evidence(held)
+    (key,) = set(re.findall(r"apm approve '([^']+)'", held.stdout))
+    assert scope.apm("approve", key).returncode == 0
+    result = scope.apm("install", "--no-policy", "--target", "claude", declared)
+    assert result.returncode == 0, _evidence(result)
+    assert len(_on(scope.settings, "rh-lsp")) == 1, _evidence(result)
+
+    before = _regular_files(scope.root)
+    frozen = scope.apm("install", "--frozen")
+    audit = scope.apm("audit", "--ci")
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert audit.returncode == 0, _evidence(audit)
+    assert _regular_files(scope.root) == before
+
+    # Its executable edited after the approval: the old exact-content key no longer
+    # admits it, and install --frozen and audit --ci both refuse, writing nothing.
+    servers = scope.root / "dist" / bundle.name / ".lsp.json"
+    text = servers.read_text(encoding="utf-8")
+    assert "ok-server.js" in text, text
+    servers.write_text(text.replace("ok-server.js", "edited-server.js"), encoding="utf-8")
+    before = _regular_files(scope.root)
+    frozen = scope.apm("install", "--frozen")
+    audit = scope.apm("audit", "--ci")
+    assert frozen.returncode != 0, _evidence(frozen)
+    assert audit.returncode != 0, _evidence(audit)
+    assert _regular_files(scope.root) == before
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "untouched"])
+def test_an_approval_never_admits_a_hook_script_changed_after_it(
+    tmp_path: Path, apm_binary_path: Path, edited: bool
+) -> None:
+    """Consent holds for the approved bytes only (#7186): a declared ./dist bundle
+    approved by its exact-content key whose hook script then changes by one byte is
+    refused by install --frozen, and the printed remedy run verbatim deploys nothing of
+    the change: it waits for a fresh approval. Control: untouched bytes stay admitted."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    shutil.copytree(bundle, scope.root / "dist" / bundle.name)
+    declared = f"./dist/{bundle.name}"
+    scope.manifest.write_text(
+        scope.manifest.read_text(encoding="utf-8") + "executables: {}\n", encoding="utf-8"
+    )
+    held = scope.apm("install", "--no-policy", "--target", "claude", declared)
+    assert held.returncode == 0, _evidence(held)
+    (key,) = set(re.findall(r"apm approve '([^']+)'", held.stdout))
+    approved = scope.apm("approve", key)
+    assert approved.returncode == 0, _evidence(approved)
+    first = scope.apm("install", "--no-policy", "--target", "claude", declared)
+    assert first.returncode == 0, _evidence(first)
+    deployed = scope.root / ".agents" / "plugins" / "rh-pack" / "scripts" / "start.sh"
+    assert deployed.read_bytes() == b"#!/bin/sh\necho hi\n", _evidence(first)
+
+    if not edited:
+        frozen = scope.apm("install", "--frozen")
+        assert frozen.returncode == 0, _evidence(frozen)
+        assert deployed.read_bytes() == b"#!/bin/sh\necho hi\n", _evidence(frozen)
+        return
+    script = scope.root / "dist" / bundle.name / "scripts" / "start.sh"
+    script.write_bytes(script.read_bytes().replace(b"hi", b"ho"))
+    frozen = scope.apm("install", "--frozen")
+    assert frozen.returncode != 0, _evidence(frozen)
+    (remedy,) = set(re.findall(r"run '(apm install[^']*)'", frozen.stdout + frozen.stderr))
+    rerun = scope.apm(*shlex.split(remedy)[1:])
+
+    assert b"ho" not in (deployed.read_bytes() if deployed.is_file() else b""), _evidence(rerun)
+    pending = scope.apm("approve", "--pending")
+    assert "rh-pack" in pending.stdout + pending.stderr, _evidence(pending)
 
 
 @pytest.mark.parametrize("source_kind", ["clean-git-checkout", "source-date-epoch"])

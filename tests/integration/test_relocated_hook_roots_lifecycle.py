@@ -733,13 +733,20 @@ def test_an_unreadable_user_file_at_a_hook_script_path_is_planned_as_the_install
 
 
 def _plain_package(world) -> Path:
-    """A local APM package with one skill and no hook: nothing the hook containment decides."""
+    """A local APM package with a skill, an agent and a prompt and no hook: nothing the
+    hook containment decides. Skills go to the shared skills root on some harnesses, so
+    the agent and the prompt are what reach each harness's own home."""
     package = world.work / "rh-plugin"
     write(package / "apm.yml", "name: rh-plugin\nversion: 1.0.0\n")
     write(
         package / ".apm" / "skills" / "rh-skill" / "SKILL.md",
         "---\nname: rh-skill\ndescription: d\n---\nReply.\n",
     )
+    write(
+        package / ".apm" / "agents" / "rh-agent.agent.md",
+        "---\nname: rh-agent\ndescription: d\n---\nHelp.\n",
+    )
+    write(package / ".apm" / "prompts" / "rh-prompt.prompt.md", "---\ndescription: d\n---\nGo.\n")
     return package
 
 
@@ -760,20 +767,36 @@ def test_a_home_its_variable_moves_outside_home_takes_a_plain_package_as_main_do
     `apm install -g --target <harness> <package>` into that home when it lies outside
     HOME, as main does. The configured home is its own containment base; only a home a
     hook deploys to is judged by the hook containment owner, which accepts a plain folder
-    outside HOME. Nothing lands in the default home under HOME."""
+    outside HOME. The oracle is derived: a twin world with the home at its default place
+    under HOME (unchanged from main) deploys the same files into it and the same shared
+    files (``~/.agents`` and the like), and nothing lands in the default home."""
     from tests.integration._claude_plugin_bundle_kit import _World as _KitWorld
 
+    default_dir = USER_ROOT_VARIABLES[harness].default_dir
+    twin = _KitWorld(tmp_path / "twin", apm_binary_path)
+    twin.env.pop(USER_ROOT_VARIABLES[harness].env_var, None)
     world = _KitWorld(tmp_path / "w", apm_binary_path)
-    package = _plain_package(world)
     root = _relocated_home(world, harness)
 
-    result = world.apm(world.work, "install", "-g", "--target", harness, str(package))
+    twinned = twin.apm(twin.work, "install", "-g", "--target", harness, str(_plain_package(twin)))
+    result = world.apm(world.work, "install", "-g", "--target", harness, str(_plain_package(world)))
 
     said = _said(result)
+    assert twinned.returncode == 0, _said(twinned)
     assert result.returncode == 0, said
     assert "outside the allowed base directory" not in said, said
-    assert [p for p in root.rglob("*") if p.is_file()], said  # deployed into that home
-    assert not (world.home / USER_ROOT_VARIABLES[harness].default_dir).exists(), said
+    expected = _file_names(twin.home / default_dir)
+    assert expected, _said(twinned)
+    assert _file_names(root) == expected, said
+    assert not (world.home / default_dir).exists(), said
+    shared = _file_names(twin.home, skip=(".apm", default_dir))
+    assert _file_names(world.home, skip=(".apm",)) == shared, said
+
+
+def _file_names(root: Path, skip: tuple[str, ...] = ()) -> set[str]:
+    """The files under *root*, by their POSIX path relative to it, minus *skip* subtrees."""
+    names = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+    return {n for n in names if not any(n == s or n.startswith(f"{s}/") for s in skip)}
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")

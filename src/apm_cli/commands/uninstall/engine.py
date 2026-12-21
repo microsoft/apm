@@ -1729,8 +1729,7 @@ def _restage_changed_local_survivors(
     hook whose local definition changed since approval is never re-judged.
     Returns the restaged lock keys; their lock rows record the new content hash.
     """
-    from ...bundle.local_bundle import looks_like_local_bundle
-    from ...install.local_archive_source import local_source_root
+    from ...bundle.local_bundle import looks_like_local_bundle, names_bundle_archive
     from ...install.phases.local_content import (
         _copy_local_package,
         compute_local_package_hash,
@@ -1750,7 +1749,11 @@ def _restage_changed_local_survivors(
                 # folder is still re-judged here (#4446).
                 continue
             # A declared bundle archive is read at its extracted root, as install reads it.
-            source = local_source_root(declared)
+            source = declared
+            if names_bundle_archive(declared):  # only an archive loads its reader
+                from ...install.local_archive_source import local_source_root
+
+                source = local_source_root(declared)
             install_path = dep_ref.get_install_path(modules_dir)
             current = compute_local_package_hash(source, framed=dep.content_hash_framed)
         except (OSError, ValueError, TypeError, PathTraversalError):

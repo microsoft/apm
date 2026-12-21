@@ -989,7 +989,13 @@ def normalize_plugin_directory(plugin_path: Path, plugin_json_path: Path | None 
 
     # The generated manifest keeps ${CLAUDE_PLUGIN_ROOT}; each target render
     # expands it (deps/plugin_root_render.py), so recorded state is portable.
-    return synthesize_apm_yml_from_plugin(plugin_path, manifest)
+    # Detection tries the root plugin.json first: a manifest found anywhere else means
+    # there is none, so the plugin is no packed bundle (no stat to know it).
+    root_manifest = os.path.normpath(os.path.abspath(plugin_path / "plugin.json"))
+    may_be_packed = plugin_json_path is None or root_manifest == os.path.normpath(
+        os.path.abspath(plugin_json_path)
+    )
+    return synthesize_apm_yml_from_plugin(plugin_path, manifest, may_be_packed=may_be_packed)
 
 
 def _missing_component_message(
@@ -1057,6 +1063,7 @@ def synthesize_apm_yml_from_plugin(
     map_artifacts: bool = True,
     merge_existing: bool = True,
     warn_on_invalid_servers: bool = True,
+    may_be_packed: bool = True,
 ) -> Path:
     """Synthesize apm.yml from plugin metadata.
 
@@ -1078,6 +1085,8 @@ def synthesize_apm_yml_from_plugin(
         map_artifacts: Whether to copy plugin artifacts into ``.apm``.
         merge_existing: Whether to preserve an existing package manifest.
         warn_on_invalid_servers: Whether skipped server entries emit warnings.
+        may_be_packed: False when the plugin has no root ``plugin.json``, which every
+            ``apm pack`` bundle carries: its lock is then never probed.
 
     Returns:
         Path: Path to the generated apm.yml.
@@ -1091,7 +1100,8 @@ def synthesize_apm_yml_from_plugin(
         apm_dir = plugin_path / ".apm"
         apm_dir.mkdir(exist_ok=True)
         _map_plugin_artifacts(plugin_path, apm_dir, manifest)
-        _map_packed_bundle_instructions(plugin_path, apm_dir)
+        if may_be_packed:
+            _map_packed_bundle_instructions(plugin_path, apm_dir)
 
     # Extract MCP servers from plugin and convert to dependency format
     mcp_servers = _extract_mcp_servers(

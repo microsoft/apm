@@ -720,8 +720,14 @@ def _report_parked_hooks(
     if at_write and trust is not None:
         from .exec_gate import current_exec_decision
 
+        root = getattr(ctx, "project_root", None)
         status, allowed = current_exec_decision(
-            lambda: trust, package_info, package_name, whole=whole, withheld=withheld
+            lambda: trust,
+            package_info,
+            package_name,
+            whole=whole,
+            withheld=withheld,
+            manifest_root=root,
         )
         if status is not None:
             ctx.package_exec_status[package_name] = status

@@ -18,6 +18,7 @@ the result is an empty list (no silent ``[copilot]`` fallback).
 
 from __future__ import annotations
 
+import os
 import posixpath
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -1815,6 +1816,25 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
     deploy_path = profile.deploy_path(project_root)
     if profile.resolved_deploy_root is not None:
         return deploy_path
+    from ..core.invocation_memo import invocation_memo
+
+    # Once per root and profile shape per command: a second target resolution in the
+    # same command (the declared-bundle preflight) reuses the verdict, never skips it.
+    memo = invocation_memo("integration.targets.validated_project_roots")
+    layout = tuple(sorted((n, m.deploy_root, m.subdir) for n, m in profile.primitives.items()))
+    key = (os.path.normpath(os.path.abspath(project_root)), profile.root_dir, layout)
+    if memo is not None and key in memo:
+        return memo[key]
+    contained = _contained_project_target_root(project_root, profile, deploy_path)
+    if memo is not None:
+        memo[key] = contained
+    return contained
+
+
+def _contained_project_target_root(
+    project_root: Path, profile: TargetProfile, deploy_path: Path
+) -> Path:
+    """The uncached check behind :func:`_validate_project_target_root`."""
     if has_symlink_component(project_root, deploy_path):
         raise SymlinkedDeployError(
             linked_component_rel(project_root, Path(profile.root_dir)), project_root

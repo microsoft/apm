@@ -55,8 +55,9 @@ def retire_superseded(
     """Retire the loose install of *bundle_info* in *root* only when this command proved
     its native plugin registered (fail closed): this command's registration committed it
     under a marketplace, that exact ``name@marketplace`` is enabled, and this bundle's own
-    lock row records the same binding. A same-named plugin from another marketplace, or a
-    parked, refused, failed or rolled-back registration, retires nothing."""
+    lock row records the same binding. A same-named plugin enabled from another
+    marketplace (even beside this one), or a parked, refused, failed or rolled-back
+    registration, retires nothing."""
     from apm_cli.core.scope import InstallScope, get_apm_dir
 
     plugin = str((getattr(bundle_info, "plugin_json", None) or {}).get("name") or "")
@@ -116,7 +117,14 @@ def _registered(settings: Path, name: str, marketplace: str) -> bool:
         enabled = read_settings(settings).get(ENABLED_KEY)
     except NativeSettingsError:
         return False
-    return isinstance(enabled, dict) and enabled.get(f"{name}@{marketplace}") is True
+    if not isinstance(enabled, dict) or enabled.get(f"{name}@{marketplace}") is not True:
+        return False
+    # A same-named plugin enabled from another marketplace may be what the harness loads.
+    return not any(
+        key.startswith(f"{name}@") and key != f"{name}@{marketplace}" and value
+        for key, value in enabled.items()
+        if isinstance(key, str)
+    )
 
 
 def _locked_binding(lock_dir: Path, name: str, marketplace: str) -> bool:
