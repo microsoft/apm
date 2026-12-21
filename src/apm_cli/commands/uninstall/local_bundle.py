@@ -826,31 +826,37 @@ def _apm_wrote(config: Path) -> bool:
     return config.is_file() and config_file_origin(config) is not None
 
 
-def _moves_or_hides(commands: list[str]) -> bool:
-    """Whether a hook command changes directory or hides what it runs (``cd``, ``pushd``,
-    a subshell or command substitution, an expansion other than ``$HOME`` or ``~``, a
-    shell's ``-c``, ``eval``, ``source`` or ``.``, unparsable quoting): no fixed path is
-    read from it, so it may run any placed file (#7372). The shell is never emulated."""
-    import re
-    import shlex
+_WRAPPERS = frozenset(
+    {"sh", "bash", "dash", "ksh", "zsh", "env", "exec", "nice", "nohup", "command", "time"}
+    | {"eval", "source", ".", "sudo", "xargs", "busybox", "cd", "pushd", "popd"}
+)
 
-    shells = {"sh", "bash", "dash", "ksh", "zsh"}
+
+def _moves_or_hides(commands: list[str]) -> bool:
+    """Whether a hook command may run a file APM cannot read from it (#7372): fail closed,
+    an allow-list. A command is read only when it is one executable, spelled as an
+    absolute, ``~/``, ``$HOME/``, ``${HOME}/`` or config-relative (``./``, ``hooks/``) path
+    or a bare command name, that is no shell, wrapper or loader, followed by plain words
+    (no quote, expansion, glob or shell metacharacter). Any other shape may run anything.
+    The shell is never emulated."""
+    import re
+
     for command in commands:
-        if "$(" in command or "`" in command:
+        if "\n" in command or "\r" in command:
             return True
-        if re.search(r"\$(?!HOME\b|\{HOME\})", command):
+        words = command.split()
+        if not words:
             return True
-        if re.search(r"(?:^|[\s;&|(])(?:cd|pushd|popd)(?:\s|$|;)", command):
+        first = re.sub(r"^(?:\$HOME|\$\{HOME\})/", "~/", words[0])
+        if re.search(r"""[;&|`<>()\\'"*?\[\]{}$]""", " ".join([first, *words[1:]])):
             return True
-        try:
-            words = shlex.split(command)
-        except ValueError:
+        if first.rsplit("/", 1)[-1] in _WRAPPERS:
             return True
-        for before, word in zip(["", *words], words, strict=False):
-            if word in {"eval", "source", "."}:
-                return True
-            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word) and Path(before).name in shells:
-                return True
+        if "/" not in first:
+            if not re.fullmatch(r"[A-Za-z0-9_+-]+", first):
+                return True  # a file name or an assignment, not a command name
+        elif not first.startswith(("/", "~/", "./", "hooks/")):
+            return True
     return False
 
 
