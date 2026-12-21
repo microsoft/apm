@@ -9,6 +9,7 @@ Following KISS principle - simple, pragmatic implementation.
 """
 
 import builtins
+import functools
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -30,6 +31,50 @@ dict = builtins.dict
 _REFUSED = object()
 # The longest file or folder name, in bytes, that filesystems accept (NAME_MAX).
 _NAME_MAX = 255
+
+
+class DeploymentFrame(tuple):
+    """``(replay root, live deploy root)``, plus each external replay root's live root.
+
+    Audit replay renders an external harness root (``CLAUDE_CONFIG_DIR``, a
+    dotfiles-linked ``~/.claude``) under its own scratch folder; link text must
+    still be computed where install deployed it (#7481). Unpacks as the pair.
+    """
+
+    externals: tuple[tuple[Path, Path], ...]
+
+    def __new__(cls, replay: Path, live: Path, externals=()) -> "DeploymentFrame":
+        frame = super().__new__(cls, (replay, live))
+        frame.externals = tuple(sorted(externals, key=lambda pair: -len(pair[0].parts)))
+        return frame
+
+    def to_live(self, path: Path, *, resolve: bool = False) -> Path | None:
+        """Where *path*, written under a replay root, lives after install, or ``None``."""
+        for replay, live in (*self.externals, (self[0], self[1])):
+            base = replay.resolve() if resolve else replay
+            if path.is_relative_to(base):
+                return (live.resolve() if resolve else live) / path.relative_to(base)
+        return None
+
+    def __truediv__(self, rel: str) -> Path:
+        """Where *rel* under the replay root lives after install: a user-scope hook
+        command names the live script path install -g wrote (#7543)."""
+        return self.to_live(self[0] / rel) or self[1] / rel
+
+    def to_replay(self, live_path: Path) -> Path | None:
+        """Where an external target's live *live_path* was replayed, or ``None``."""
+        found = [
+            (live, replay) for replay, live in self.externals if live_path.is_relative_to(live)
+        ]
+        if not found:
+            return None
+        live, replay = max(found, key=lambda pair: len(pair[0].parts))
+        return replay / live_path.relative_to(live)
+
+
+def _to_live(frame: tuple[Path, Path], path: Path, *, resolve: bool = False) -> Path | None:
+    """The live location of *path* under a plain pair or a :class:`DeploymentFrame`."""
+    return DeploymentFrame(*frame, getattr(frame, "externals", ())).to_live(path, resolve=resolve)
 
 
 @dataclass
@@ -136,6 +181,9 @@ class UnifiedLinkResolver:
         self.deployment_frame: tuple[Path, Path] | None = None
         self.deployed_link_targets: Mapping[Path, Path] | None = None
         self.skill_mirror_source: Callable[[Path], Path | None] | None = None
+        # The install's scope, set by the integrator (init_link_resolver) from the
+        # integration entry's authoritative scope; picks the link rule (#7410).
+        self.user_scope = False
 
     def register_contexts(self, primitives) -> None:
         """Build registry of all available context files.
@@ -483,7 +531,9 @@ class UnifiedLinkResolver:
             if deployed is not None
             else self._live_context_source(actual_file, ctx)
         )
-        relative = portable_link_relpath(source, self._live_target_location(ctx))
+        relative = canonical_link_relpath(
+            source, self._live_target_location(ctx), user_scope=self.user_scope
+        )
         # None across incompatible drives: the link stays as written.
         return None if relative is None else f"{relative}{suffix}"
 
@@ -506,11 +556,11 @@ class UnifiedLinkResolver:
                 return ctx.deployment_package_root.resolve() / package_relative
             except (OSError, ValueError):
                 pass
-        replay_root, live_root = ctx.deployment_frame
         try:
-            return live_root.resolve() / actual_file.resolve().relative_to(replay_root.resolve())
-        except (OSError, ValueError):
+            live = _to_live(ctx.deployment_frame, actual_file.resolve(), resolve=True)
+        except OSError:
             return actual_file
+        return live or actual_file
 
     @staticmethod
     def _live_target_location(ctx: LinkResolutionContext) -> Path:
@@ -522,18 +572,14 @@ class UnifiedLinkResolver:
         """
         target_location = ctx.target_location
         if ctx.deployment_frame is not None:
-            replay_root, live_root = ctx.deployment_frame
-            if target_location.is_relative_to(replay_root):
-                target_location = live_root / target_location.relative_to(replay_root)
+            return _to_live(ctx.deployment_frame, target_location) or target_location
         return target_location
 
     @staticmethod
     def _live_deployed_path(deployed: Path, ctx: LinkResolutionContext) -> Path:
         """Map a deployed file planned under a replay root to its live location."""
         if ctx.deployment_frame is not None:
-            replay_root, live_root = ctx.deployment_frame
-            if deployed.is_relative_to(replay_root):
-                return live_root / deployed.relative_to(replay_root)
+            return _to_live(ctx.deployment_frame, deployed) or deployed
         return deployed
 
     def _resolve_compile_link(self, link_path: str, source_file: Path) -> Path | None:
@@ -848,14 +894,81 @@ class UnifiedLinkResolver:
                 return None
 
         try:
-            relative_path = portable_link_relpath(
+            relative_path = canonical_link_relpath(
                 candidate_in_deployment,
                 self._live_target_location(ctx),
+                user_scope=self.user_scope,
             )
         except (OSError, ValueError):
             return None
 
         return f"{relative_path}{suffix}" if relative_path is not None else None
+
+
+def canonical_link_relpath(source: Path, target: Path, *, user_scope: bool) -> str | None:
+    """Link text from *target* to *source*, the one rule install and audit's replay use (#7410).
+
+    *user_scope* is the install's scope, never inferred from the paths. At user scope
+    the link runs from the target's real location to the real source, except that a
+    source under APM_HOME keeps APM_HOME's own name below its real parent: a linked
+    HOME, ancestor or harness root (macOS /var too) writes one link that reaches the
+    file, and a dotfiles-linked ``~/.apm`` keeps the logical ``.apm/...`` text. At
+    project scope the text is the one it was before (project bytes are unchanged).
+    Where neither path crosses a link the text is unchanged.
+    """
+    if not user_scope:
+        return portable_link_relpath(source, target)
+    try:
+        return portable_link_relpath(_user_scope_source(Path(source)), real_path(Path(target)))
+    except (OSError, RuntimeError):
+        return portable_link_relpath(source, target)
+
+
+def real_path(path: Path) -> Path:
+    """``path.resolve()``, each path once per integration (:func:`link_paths_cache`): a new
+    path costs one ``lstat`` of its own name above its parent's cached real path, so a
+    run's cost follows its distinct folders, not its links. Link text only, never a
+    write decision: the write path re-checks every component at use (#7410)."""
+    from apm_cli.core.scope import link_paths_cache
+
+    cache = link_paths_cache()
+    if cache is None or os.name == "nt" or not path.is_absolute() or ".." in path.parts:
+        return path.resolve()  # Windows: resolve() also expands junctions and short names
+    key = str(path)
+    real = cache.get(key)
+    if real is None:
+        parent = path.parent
+        if parent == path:
+            real = path.resolve()
+        else:
+            here = real_path(parent) / path.name
+            real = here.resolve() if here.is_symlink() else here
+        cache[key] = real
+    return real
+
+
+def _user_scope_source(source: Path) -> Path:
+    """*source* as the user-scope rule spells it: real, APM_HOME by its own name."""
+    from apm_cli.core.scope import get_apm_home
+
+    real = real_path(source)
+    physical, logical = _apm_home_spellings(str(get_apm_home()))
+    if real == physical or real.is_relative_to(physical):
+        return logical / real.relative_to(physical)
+    return real
+
+
+@functools.lru_cache(maxsize=8)
+def _apm_home_spellings(apm_home: str) -> tuple[Path, Path]:
+    """``(real APM_HOME, APM_HOME by its own name below its real parent)``, once per run.
+
+    An APM_HOME that is HOME itself keeps no name: its name would be a linked HOME's.
+    """
+    home = Path(apm_home)
+    real = home.resolve()
+    if real == Path.home().resolve():
+        return real, real
+    return real, home.parent.resolve() / home.name
 
 
 def instruction_link_inliner(

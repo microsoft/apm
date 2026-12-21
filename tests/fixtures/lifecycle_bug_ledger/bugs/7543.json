@@ -1,0 +1,24 @@
+{
+  "issue": 7543,
+  "pr": 7577,
+  "fixed_in": "Unreleased",
+  "summary": "With a user-root variable (CLAUDE_CONFIG_DIR, COPILOT_HOME, CODEX_HOME) pointing outside HOME, apm audit --ci failed right after a clean apm install -g while install -g --frozen passed. The audit replay rendered user-scope hook commands under HOME/.apm-audit-targets/<target> instead of the live script path install wrote; with Claude and Copilot sharing one outside folder each target counted the other's files as orphaned; and an external root compared in place spelled its merged hook config ./hooks.json, so Codex's hooks.json was unrecorded. The replay now passes its DeploymentFrame as the hook command root (frame / rel is the live path), policy/ci_checks._not_a_siblings_render drops orphans a sibling target sharing the real folder rendered, and manifest_reconcile.merge_hook_config_projection_specs normalizes its keys. The shared-folder content-integrity attribution is #7524.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[claude]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[codex]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[copilot]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[hermes]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[opencode]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[pi]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_claude_and_copilot_roots_outside_home_agree[separate]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_claude_and_copilot_roots_outside_home_agree[inside]"
+  ],
+  "why_missed": "The user-root cells ran audit --ci only with harness roots inside HOME (the world sets CLAUDE_CONFIG_DIR to ~/.claude); no cell moved a user-root variable outside HOME and asked --frozen and audit --ci the same question (I3).",
+  "negative_control": "On main 3b47f627 [codex], [copilot] and [separate] fail with audit --ci rc 1 after frozen rc 0, and the shared cell fails for a different reason than its #7524 signature (drift findings too); [claude], [hermes], [opencode], [pi] and the inside-HOME control pass on main and on the fix."
+}
