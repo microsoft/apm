@@ -227,6 +227,25 @@ def _audit_trust_provider(
     return provide
 
 
+def held_trust_context(manifest: Any, lock: Any, policy_provider: Any) -> Any:
+    """The trust context built from the manifest, lockfile and routed policy this
+    audit already holds (#7186 perf), or ``None`` to resolve it from disk.
+
+    ``None`` without a provider (``--no-policy``), without the parsed executables
+    blocks, or when the provider cannot route the policy: the disk resolution then
+    reports that outcome as before.
+    """
+    if policy_provider is None or getattr(manifest, "executables_data", None) is None:
+        return None
+    from ..install.exec_gate import ExecPolicyUnavailable, trust_context_for_manifest
+
+    try:
+        policy = policy_provider()
+    except ExecPolicyUnavailable:
+        return None
+    return trust_context_for_manifest(manifest, lock, policy)
+
+
 def _check_removed_mcp_placeholders(apm_yml_path: Path, *, user_scope: bool) -> Any:
     """``removed-mcp-placeholders``: fails on each ``<VAR>`` MCP server apm.yml authors,
     with install's own refusal lines (one rule, ``install/removed_placeholders.py``);

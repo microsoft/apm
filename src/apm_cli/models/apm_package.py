@@ -571,6 +571,9 @@ class APMPackage:
     # Keys are package handles with pinned version; values map exec type
     # to boolean (e.g. ``{"owner/repo#v1.0": {"hooks": true}}``).
     allow_executables: dict[str, dict[str, bool]] | None = None
+    # The ``executables``/``allowExecutables`` blocks as authored (``{}`` when neither),
+    # so a trust reader holding this manifest never reads apm.yml again (#7186 perf).
+    executables_data: dict[str, Any] | None = None
     agent_plugin: "AgentPlugin | None" = None
     codex_plugin: "CodexCompatibilityPlugin | None" = None
     # Vendor extension keys (``x-*``) from apm.yml, in declaration order.
@@ -899,6 +902,9 @@ class APMPackage:
         from ..security.executables import parse_allow_executables
 
         allow_executables = parse_allow_executables(data)
+        executables_data = {
+            key: data[key] for key in ("executables", "allowExecutables") if key in data
+        }
 
         # Parse package content type
         pkg_type = None
@@ -1001,6 +1007,7 @@ class APMPackage:
             default_host=manifest_default_host,
             manifest_contract=manifest_contract.value,
             allow_executables=allow_executables,
+            executables_data=executables_data,
             extensions=extensions,
             replace_rules=replace_rules,
             marketplaces=marketplaces,

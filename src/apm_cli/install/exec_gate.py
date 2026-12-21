@@ -583,6 +583,20 @@ def exec_policy_from_discovery(discover: Callable[[], Any]) -> Any:
     return getattr(fetch, "policy", None)
 
 
+def trust_context_for_manifest(manifest: Any, lock: Any, policy: Any) -> Any:
+    """The executables trust context from the parsed *manifest* and *lock* a command
+    already holds, under an already-routed org *policy*: reads neither file again.
+
+    The same inputs :func:`exec_trust_context_for_project` reads from disk (the
+    manifest's executables blocks, the lockfile for store-key canonicalization).
+    """
+    from apm_cli.security.executables import build_exec_trust_context
+
+    return build_exec_trust_context(
+        policy=policy, project_data=dict(manifest.executables_data), lockfile=lock
+    )
+
+
 def trust_context_for_policy(
     manifest_path: Path, policy: Any, fallback_allow_executables: Any = None
 ) -> Any:

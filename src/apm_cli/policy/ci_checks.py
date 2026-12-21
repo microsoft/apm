@@ -51,6 +51,7 @@ from .ci_checks_support import (
     _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
     _without_pre037_renders,
+    held_trust_context,
     resolve_claim_targets,
 )
 
@@ -1662,6 +1663,7 @@ def _check_hook_approval_pins(
     prepared_replay: PreparedCiAuditReplay | None,
     targets: Sequence[TargetProfile] = (),
     policy_fetch: Callable[[], Any] | None = None,
+    policy_provider: Callable[[], Any] | None = None,
 ) -> CheckResult:
     """Fail when a locked hook file's pinned approval no longer admits it (#4188).
 
@@ -1690,10 +1692,13 @@ def _check_hook_approval_pins(
     def trust_ctx() -> Any:
         # Resolved once, and only when a locked package declares executables.
         if not resolved:
-            allow = resolve_project_exec_allow_map(
-                deployment_root, manifest, user_scope=user_scope, no_policy=no_policy
-            )
-            resolved.append(getattr(allow, "trust_context", None))
+            held = None if no_policy else held_trust_context(manifest, lock, policy_provider)
+            if held is None:
+                allow = resolve_project_exec_allow_map(
+                    deployment_root, manifest, user_scope=user_scope, no_policy=no_policy
+                )
+                held = getattr(allow, "trust_context", None)
+            resolved.append(held)
         return resolved[0]
 
     try:
@@ -2036,6 +2041,7 @@ def run_baseline_checks(
                 prepared_replay=prepared_replay,
                 targets=resolved_targets,
                 policy_fetch=policy_fetch,
+                policy_provider=policy_provider,
             )
         )
         or _run(
