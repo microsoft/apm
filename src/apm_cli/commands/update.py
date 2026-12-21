@@ -607,7 +607,7 @@ def _run_mcp_lsp_integration(
     # lock update already holds: a plugin install parked contributes no MCP server
     # here either (#7419). No lock is read again.
     from apm_cli.install.plan_admission import command_targets
-    from apm_cli.native_plugins.scopes import locked_native_keys
+    from apm_cli.native_plugins.scopes import declared_selections, locked_native_keys
 
     routed_native_keys, resolved_keys, explicit_target = native_route
     native_keys = routed_native_keys | (
@@ -617,7 +617,7 @@ def _run_mcp_lsp_integration(
             command_targets(
                 apm_package, project_root, user_scope=user_scope, explicit=explicit_target
             ),
-            {ref.get_unique_key(): ref for ref in apm_package.get_apm_dependencies()},
+            declared_selections(apm_package.get_apm_dependencies()),
         )
         - resolved_keys
     )
@@ -1789,7 +1789,8 @@ def _run_dep_update_locked(
                 trust_transitive_mcp=trust_transitive_mcp,
                 native_route=(
                     frozenset(getattr(result, "claude_native_keys", None) or ()),
-                    frozenset(getattr(result, "active_package_keys", None) or ()),
+                    # The keys whose sources this run processed, not the whole graph.
+                    frozenset(getattr(result, "package_types", None) or ()),
                     target_decision.value if target_decision is not None else target,
                 ),
             )
