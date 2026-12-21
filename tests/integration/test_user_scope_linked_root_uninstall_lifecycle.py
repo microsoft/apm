@@ -52,6 +52,7 @@ def _hooked_bundle(
     command: str = "echo hi",
     script_dir: str = "scripts",
     script_name: str = "start.sh",
+    extra: str | None = None,
 ) -> Path:
     """A packed claude-plugin bundle with one SessionStart hook running scripts/start.sh
     (or, hooks-only, an inline command)."""
@@ -89,6 +90,8 @@ def _hooked_bundle(
         ),
     )
     write(source / run, "#!/bin/sh\necho hi\n").chmod(0o755)
+    if extra:  # a script beside it that no hook runs
+        write(source / script_dir / extra, "#!/bin/sh\necho spare\n").chmod(0o755)
     write(
         source / "apm.yml",
         f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
@@ -774,3 +777,40 @@ def test_a_script_two_installed_bundles_both_run_is_kept_and_named(
     assert last.returncode == 0 and "Kept hook script" not in said, said
     assert not shared.exists(), "the last bundle running it left it"
     assert shared not in _recorded(home)
+
+
+def test_a_script_no_installed_bundle_runs_is_kept_and_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7373 v2: Claude bundle 'scripts' ships bin/run.sh (its hook) and bin/start.sh (no
+    hook runs it); both read under Copilot bundle 'bin''s folder too. hooks/scripts/bin/
+    start.sh is run by neither bundle's entries, so no folder name decides: uninstalling
+    'scripts' keeps it byte for byte and names it in one warning, and removes run.sh."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    root = tmp_path / "elsewhere/shared-root"
+    root.mkdir(parents=True)
+    world.env["CLAUDE_CONFIG_DIR"] = world.env["COPILOT_HOME"] = str(root)
+    claude = _hooked_bundle(
+        world, tmp_path, name="scripts", script_dir="bin", script_name="run.sh", extra="start.sh"
+    )
+    world.apm("install", "-g", "--target", "claude", str(claude))
+    world.apm(
+        "install", "-g", "--target", "copilot", str(_hooked_bundle(world, tmp_path, name="bin"))
+    )
+    spare, ran = root / "hooks/scripts/bin/start.sh", root / "hooks/scripts/bin/run.sh"
+    assert spare.is_file() and ran.is_file(), sorted(root.rglob("*"))
+    assert spare in _recorded(home)
+    spare_bytes = spare.read_bytes()
+
+    result = world.apm("uninstall", "-g", "scripts", expect=None)
+
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    warned = [line for line in said.splitlines() if f"Kept hook script {spare}" in line]
+    assert len(warned) == 1 and warned[0].startswith("[!]"), said
+    assert spare.read_bytes() == spare_bytes, "a script no bundle provably owns was changed"
+    assert spare in _recorded(home), "its lockfile row was dropped while the file stays"
+    assert not ran.exists() and ran not in _recorded(home)
