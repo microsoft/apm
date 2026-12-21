@@ -26,8 +26,8 @@ from ..core.target_catalog import AUTO_DETECT_ORDER, is_vendor_target_id
 from ..core.target_detection import (
     EXPLICIT_ONLY_TARGETS,
     TargetParamType,
-    merge_repeated_target_option,
     detect_signals,
+    merge_repeated_target_option,
 )
 from ..install.locking import serialized_lifecycle_unless
 from ..models.manifest_io import InvalidManifestError
@@ -133,7 +133,7 @@ def _option_targets_or_exit(target_flag, logger):
 @click.option(
     "--target",
     "target_flag",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
     multiple=True,
     callback=merge_repeated_target_option,
     default=None,

@@ -907,7 +907,7 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
     multiple=True,
     callback=merge_repeated_target_option,
     default=None,

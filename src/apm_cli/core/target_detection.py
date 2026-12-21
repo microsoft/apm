@@ -675,6 +675,12 @@ class TargetParamType(click.ParamType):
 
     name = "target"
 
+    def __init__(self, *, preserve_tokens: bool = False) -> None:
+        # Repeated-flag options merge occurrences in a callback, so each
+        # occurrence must keep its original tokens: expanding ``all``
+        # here would lose the information combined validation needs.
+        self.preserve_tokens = preserve_tokens
+
     def convert(
         self,
         value: str | list[str] | None,
@@ -713,6 +719,11 @@ class TargetParamType(click.ParamType):
                 param,
                 ctx,
             )
+        if self.preserve_tokens:
+            if isinstance(value, str):
+                return [v.strip().lower() for v in value.split(",") if v.strip()]
+            if isinstance(value, list):
+                return list(value)
         return parsed
 
 
@@ -723,10 +734,11 @@ def merge_repeated_target_option(
 ) -> str | list[str] | None:
     """Click callback merging repeated ``--target`` flags (#7405).
 
-    Each occurrence is already converted by :class:`TargetParamType`
-    (a ``str`` or a comma-split ``list``); flatten them in order and
-    re-parse so dedupe, single-token collapse, and the ``all``-mixing
-    refusal match the comma form exactly. No flag stays ``None``.
+    Each occurrence is converted by :class:`TargetParamType` with
+    ``preserve_tokens=True``, so ``all`` is not expanded early; flatten
+    the original tokens in order and parse once, so dedupe,
+    single-token collapse, and the ``all``-mixing refusal match the
+    comma form exactly. No flag stays ``None``.
     """
     if not value:
         return None

@@ -885,7 +885,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     "--target",
     "-t",
     "target",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
     multiple=True,
     callback=merge_repeated_target_option,
     default=None,

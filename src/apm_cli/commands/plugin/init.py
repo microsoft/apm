@@ -27,7 +27,7 @@ from ..init import _perform_init, _refuse_ide_target_first
 @click.option(
     "--target",
     "target_flag",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
     multiple=True,
     callback=merge_repeated_target_option,
     default=None,

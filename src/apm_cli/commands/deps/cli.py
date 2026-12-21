@@ -1222,7 +1222,7 @@ def clean(dry_run: bool, yes: bool):
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
     multiple=True,
     callback=merge_repeated_target_option,
     default=None,
