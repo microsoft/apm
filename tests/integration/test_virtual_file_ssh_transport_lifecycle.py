@@ -49,6 +49,11 @@ _POLICY = (
 )
 _HTTPS_FILE_API = "HTTPS file API"
 _PRINTED_COMMAND = re.compile(r"'(apm install [^']+)'")
+# Seeded credentials: their values must never reach command output.
+_SECRETS = {
+    "GITHUB_APM_PAT": "ghp_" + "LifecycleVirtualFileSecret".ljust(36, "0"),
+    "ADO_APM_PAT": "LifecycleVirtualFileAdoSecret".ljust(52, "0"),
+}
 
 
 class _RecordingProxyHandler(http.server.BaseHTTPRequestHandler):
@@ -126,6 +131,7 @@ class _World:
             APM_NO_CACHE="1",
             APM_PROGRESS="never",
             APM_DISABLE_UPDATE_CHECK="1",
+            **_SECRETS,
         )
         self.env = env
         self.runner = ApmLifecycleRunner((str(apm_binary_path),))
@@ -177,6 +183,13 @@ def _connects_to(host: str) -> bool:
             "git@github.com",
         ),
         (
+            "github.com/acme/tools/prompts/review.prompt.md",
+            "github.com",
+            "env",
+            "github.com/acme/tools",
+            "git@github.com",
+        ),
+        (
             "dev.azure.com/acmeorg/proj/_git/tools/prompts/review.prompt.md",
             "dev.azure.com",
             "flag",
@@ -191,7 +204,7 @@ def _connects_to(host: str) -> bool:
             None,
         ),
     ],
-    ids=["github-ssh-flag", "ado-ssh-flag", "ado-env"],
+    ids=["github-ssh-flag", "github-env", "ado-ssh-flag", "ado-env"],
 )
 def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     world: _World,
@@ -222,6 +235,7 @@ def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     assert f"'apm install --ssh {repository}'" in refused.stderr, output
     assert "not accessible or doesn't exist" not in refused.stderr, output
     assert output.isascii(), output
+    assert not [name for name, value in _SECRETS.items() if value in output], output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
     if ssh_target is None:
@@ -233,6 +247,7 @@ def test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route(
     hinted = world.run(tuple(shlex.split(printed[0]))[1:], project, env, f"vfile-route-{host}")
     output = hinted.stdout + hinted.stderr
     assert hinted.returncode == 0, output
+    assert not [name for name, value in _SECRETS.items() if value in output], output
     assert world.ssh_targets() == {ssh_target}, output
     assert not _connects_to(host), _RecordingProxyHandler.recorded
     locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
@@ -255,3 +270,24 @@ def test_virtual_file_without_ssh_preference_keeps_its_refusal(world: _World) ->
     assert _HTTPS_FILE_API not in output, output
     assert "--ssh" not in refused.stderr, output
     assert world.ssh_targets() == set(), output
+
+
+def test_full_package_with_ssh_flag_installs_over_ssh_as_on_main(world: _World) -> None:
+    """Control, as on main: the repository declared as a package with --ssh installs
+    over SSH, sends nothing to github.com over HTTPS and prints no file-API note."""
+    project = world.project("package")
+
+    result = world.run(
+        ("install", "--ssh", "--policy", str(world.policy), "github.com/acme/tools"),
+        project,
+        world.env,
+        "package-ssh",
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert world.ssh_targets() == {"git@github.com"}, output
+    assert not _connects_to("github.com"), _RecordingProxyHandler.recorded
+    assert _HTTPS_FILE_API not in output, output
+    assert not [name for name, value in _SECRETS.items() if value in output], output
+    assert (project / ".github" / "prompts" / "review.prompt.md").is_file(), output

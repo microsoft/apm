@@ -4525,6 +4525,15 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/repository_access.py::https_file_api_reason | apm install {...}--ssh {origin}/{dep_ref.repo_url}",
+      "command": "apm install {...}--ssh {origin}/{dep_ref.repo_url}",
+      "placeholders": [
+        "{...}",
+        "{dep_ref.repo_url}",
+        "{origin}"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/repository_access.py::inaccessible_package_reason | apm install {scope}--verbose {...}",
       "command": "apm install {scope}--verbose {...}",
       "placeholders": [

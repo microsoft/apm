@@ -141,10 +141,12 @@ credentials, downgrade to `http://` or change host are refused. Use
 need `--allow-insecure`.
 
 One exception: a single-file dependency on GitHub or Azure DevOps (such as
-`owner/repo/prompts/review.prompt.md`) is downloaded through the host's HTTPS
-file API, even with `--ssh`, `APM_GIT_PROTOCOL=ssh` or `prefer-ssh`, while the
-rest of the install uses SSH. To fetch it over SSH, declare its repository as a
-package instead: `apm install --ssh <host>/<owner>/<repo>`.
+`owner/repo/prompts/review.prompt.md`) is split across transports even with
+`--ssh`, `APM_GIT_PROTOCOL=ssh` or `prefer-ssh`: APM resolves its commit over
+SSH, then downloads the file through the host's HTTPS file API. A GitHub
+dependency named on the command line under an SSH preference also queries the
+GitHub API over HTTPS for repository metadata. To fetch a single file over SSH,
+declare its repository as a package instead: `apm install --ssh <host>/<owner>/<repo>`.
 
 ## Transitive dependencies and the lockfile
 
