@@ -97,8 +97,12 @@ def _write_ado_ssh_shim(
     origin: Path,
     git: str,
     fail: bool = False,
+    failure: str | None = None,
 ) -> None:
-    """Write an ``ssh`` shim logging host/cmd and serving or failing ADO SSH."""
+    """Write an ``ssh`` shim logging host/cmd and serving or failing ADO SSH.
+
+    *fail* refuses the key; *failure* fails with that stderr line instead (exit 255).
+    """
     helper.write_text(
         "import json, shlex, subprocess, sys\n"
         "from pathlib import Path\n"
@@ -112,6 +116,9 @@ def _write_ado_ssh_shim(
         f"if {fail!r}:\n"
         "    sys.stderr.write(f'{target}: Permission denied (publickey).\\n')\n"
         "    sys.exit(128)\n"
+        f"if {failure!r} is not None:\n"
+        f"    sys.stderr.write({failure!r} + '\\n')\n"
+        "    sys.exit(255)\n"
         "tokens = shlex.split(remote_cmd)\n"
         "assert tokens[0] == 'git-upload-pack', args\n"
         f"rc = subprocess.run([{git!r}, 'upload-pack', {str(origin)!r}]).returncode\n"
@@ -169,6 +176,8 @@ def _hermetic(isolated: IsolatedApmEnvironment, environment: dict[str, str]) -> 
     environment["PATH"] = f"{shim}{os.pathsep}{environment['PATH']}"
     policy = isolated.root / "org-policy.yml"
     policy.write_text(_POLICY, encoding="ascii")
+    # Policy enforcement is on for every command, hints run verbatim included.
+    environment["APM_POLICY_SOURCE"] = str(policy)
     return policy
 
 
@@ -446,10 +455,61 @@ def test_ado_strict_ssh_key_failure_names_only_the_ssh_remedy_and_it_converges(
 
     output = converged.stdout + converged.stderr
     assert converged.returncode == 0, output
+    assert "enforcement=block" in output, output
     assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, output
     assert _ado_https_targets() == [], _proxy_targets()
     locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
     assert [row["repo_url"] for row in locked] == [f"{_ORG}/{_PROJ}/{_REPO}"], locked
+
+
+_SSH_CAUSES = {
+    "host-key": ("Host key verification failed.", "host key verification failed"),
+    "refused": (
+        "ssh: connect to host ssh.dev.azure.com port 22: Connection refused",
+        "connection refused",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("declared", "extra_args"),
+    [("argument", (_ADO_SPEC,)), ("manifest", ()), ("update", ("--update",))],
+    ids=["validation", "download", "update-preflight"],
+)
+@pytest.mark.parametrize("cause", sorted(_SSH_CAUSES))
+def test_ado_strict_ssh_failure_of_any_cause_names_it_and_no_https_step(
+    failure_world: _FailureWorld,
+    cause: str,
+    declared: str,
+    extra_args: tuple[str, ...],
+) -> None:
+    """A strict SSH failure that is not a key failure (host key, connection refused)
+    names its cause, the host and git's error, with no az/PAT/credential-manager
+    step and no 'ssh-add' key remedy; nothing changes on disk (#7307 B5)."""
+    w = failure_world
+    stderr_line, named = _SSH_CAUSES[cause]
+    shim = w.isolated.root / f"ssh_{cause}.py"
+    git = shutil.which("git")
+    assert git is not None
+    _write_ado_ssh_shim(shim, log=w.ssh_log, origin=w.isolated.root, git=git, failure=stderr_line)
+    env = {**w.refusing, "GIT_SSH_COMMAND": _ssh_command(shim)}
+    project = _project(
+        w.isolated, f"{cause}-{declared}", None if declared == "argument" else [_ADO_SPEC]
+    )
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = w.run(("install", "--ssh", *extra_args), project, env, f"{cause}-{declared}")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert named in output, output
+    assert "dev.azure.com" in output, output
+    assert stderr_line in output, output
+    assert "ssh-add" not in output, output
+    for https_step in _HTTPS_CREDENTIAL_STEPS:
+        assert https_step not in output, (https_step, output)
+    assert _ado_https_targets() == [], _proxy_targets()
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
 
 def test_ado_ssh_failure_with_protocol_fallback_retries_https(

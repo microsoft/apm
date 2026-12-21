@@ -931,22 +931,11 @@ def _git_failure_text(error: Exception) -> str:
 
 def _is_ssh_key_auth_failure(error_text: str, last_attempt_scheme: str | None) -> bool:
     """Return True for passphrase or public-key errors from an SSH attempt."""
+    from ..utils.github_host import is_ssh_key_failure_signal
+
     if (last_attempt_scheme or "").lower() != "ssh":
         return False
-
-    text = error_text.lower()
-    markers = (
-        "enter passphrase for key",
-        "incorrect passphrase supplied",
-        "bad passphrase",
-        "read_passphrase",
-        "permission denied (publickey)",
-        # OpenSSH BatchMode=yes output when all keys are skipped (e.g. an
-        # encrypted key with no ssh-agent loaded).
-        "no supported authentication methods remain",
-        "no more authentication methods to try",
-    )
-    return any(marker in text for marker in markers)
+    return is_ssh_key_failure_signal(error_text)
 
 
 def _ssh_key_auth_diagnostic(
@@ -1043,9 +1032,20 @@ def build_clone_failure_message(
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "
-    # A strict SSH plan sends no HTTPS request (#7307 B5, #7448).
-    strict_ssh = bool(plan.strict and _ssh_key_auth_diagnostic(last_error, last_attempt_scheme))
+    from ..utils.github_host import ssh_failure_cause
+
+    # A strict SSH plan sends no HTTPS request (#7307 B5, #7448): a key failure gets
+    # the key remedy, any other SSH failure names its cause.
+    strict_ssh = bool(
+        plan.strict and (last_attempt_scheme or "").lower() == "ssh" and last_error is not None
+    )
     ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme, own_line=strict_ssh)
+    if strict_ssh and not ssh_remedy:
+        cause = ssh_failure_cause(_git_failure_text(last_error))
+        ssh_remedy = (
+            f"\n    SSH connection for {dep_host or default_host_fn()} failed: {cause}; "
+            "no HTTPS request was made."
+        )
     effective_scheme = last_attempt_scheme
     for attempt in reversed(plan.attempts):
         if attempt.scheme != last_attempt_scheme:

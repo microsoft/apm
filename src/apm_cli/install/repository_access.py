@@ -18,7 +18,11 @@ from apm_cli.install.errors import AuthenticationError
 from apm_cli.install.validation import _uses_clone_root_probe
 from apm_cli.models.dependency.host_virtual import dependency_repository_owner
 from apm_cli.utils.git_env import redact_git_diagnostic
-from apm_cli.utils.github_host import default_host, is_ssh_auth_failure_signal
+from apm_cli.utils.github_host import (
+    default_host,
+    is_ssh_key_failure_signal,
+    ssh_failure_cause,
+)
 
 
 def inaccessible_package_reason(
@@ -118,25 +122,22 @@ def raise_if_managed_auth_failure(
     host = dep_ref.host or "dev.azure.com"
     stderr_text = result.stderr or ""
     if getattr(failed_attempt, "scheme", None) == "ssh":
-        outcome = classify_auth_outcome(
-            host_info=auth_resolver.classify_host(
-                host,
-                port=dep_ref.port,
-                host_type=dep_ref.host_type,
-            ),
-            error=stderr_text,
-            credential_presented=False,
-        )
-        if outcome.is_auth_failure or is_ssh_auth_failure_signal(stderr_text):
+        if reports_repository_not_found(stderr_text):
+            return
+        git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
+        if is_ssh_key_failure_signal(stderr_text):
             raise AuthenticationError(
                 f"SSH authentication failed for {host}",
                 diagnostic_context=(
                     f"    SSH authentication was rejected by {host}.\n"
-                    f"    {SSH_KEY_REMEDY}\n"
-                    f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
+                    f"    {SSH_KEY_REMEDY}\n{git_output}"
                 ),
             )
-        return
+        # Any other strict SSH failure names its cause: no HTTPS step applies (#7307 B5).
+        raise AuthenticationError(
+            f"SSH connection for {host} failed: {ssh_failure_cause(stderr_text)}",
+            diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
+        )
     outcome = classify_auth_outcome(
         host_info=auth_resolver.classify_host(
             host,
@@ -161,8 +162,11 @@ def raise_if_managed_auth_failure(
         )
 
 
-def preflight_ssh_key_step(dep_ref) -> str:
-    """The key step an update preflight prints for an SSH auth failure: the one
-    converging remedy on every host (#7307 B5, #7448)."""
+def preflight_ssh_key_step(dep_ref, stderr_text: str = "") -> str:
+    """The step an update preflight prints for an SSH auth failure on every host:
+    the one converging key remedy, or the named cause when the failure is not a
+    key failure (#7307 B5, #7448)."""
     del dep_ref
-    return f"    {SSH_KEY_REMEDY}\n"
+    if is_ssh_key_failure_signal(stderr_text):
+        return f"    {SSH_KEY_REMEDY}\n"
+    return f"    SSH failed: {ssh_failure_cause(stderr_text)}; no HTTPS request was made.\n"
