@@ -166,10 +166,22 @@ def test_each_kept_reason_is_named_with_a_next_step(
     )
 
 
-def test_a_user_scope_refusal_tip_names_the_global_install_it_runs() -> None:
-    """Run verbatim at user scope, the printed command must reach the user lock (#7273)."""
-    tip = refusal_tip({}, user_scope=True)
+def test_a_user_scope_refusal_tip_names_the_global_install_it_runs(tmp_path: Path) -> None:
+    """Run verbatim at user scope, the printed command must reach the user lock (#7273):
+    a user-scope refusal withdraws what it wrote, then names the -g install."""
+    new = _write(tmp_path, ".claude/skills/new/SKILL.md")
 
+    outcome = _withdraw(
+        tmp_path,
+        _lock(".claude/skills/new/SKILL.md"),
+        {".claude/skills/new/SKILL.md"},
+        user_scope=True,
+        journal=WriteJournal(receipts={}, directories=frozenset()),
+        receipts_after=_receipt(new),
+    )
+    tip = refusal_tip(outcome.kept, removed=bool(outcome.removed), user_scope=True)
+
+    assert not new.exists()
     assert "Run 'apm install -g --no-frozen' to record what this install deployed" in tip, tip
 
 
