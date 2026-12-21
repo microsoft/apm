@@ -488,9 +488,10 @@ def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any
 
 def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logger: Any) -> None:
     """Name each script a selected bundle leaves because no one bundle owns it (#7373)."""
-    from ...install.local_bundle_hook_configs import script_bases, shared_script_rows
+    from ...core.remediation import kept_note
+    from ...install.local_bundle_hook_configs import shared_script_rows
     from ...install.local_bundle_hook_entries import bundle_script_runner
-    from ...install.local_bundle_hook_trust import _relative_value, local_bundle_paths
+    from ...install.local_bundle_hook_trust import _relative_value, local_bundle_paths, script_bases
 
     root, targets = bundle_scope.root, bundle_scope.targets
     lock_paths = local_bundle_paths(bundle_scope.lock_dir)
@@ -498,8 +499,12 @@ def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logge
     for slug in slugs:
         for value in shared_script_rows(root, lock_paths, bases, set(known), runs, slug):
             logger.warning(
-                f"Kept hook script {root / _relative_value(value, root)}: another installed "
-                f"local bundle's hooks may run it, so removing '{slug}' leaves it."
+                kept_note(
+                    f"hook script {root / _relative_value(value, root)}",
+                    f"another installed local bundle's hooks may run it, so removing '{slug}' "
+                    "leaves it",
+                    "Delete it by hand once no installed bundle's hooks run it.",
+                )
             )
 
 

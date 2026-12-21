@@ -577,7 +577,7 @@ class BundleHookRetirement:
 
 def _bundle_script_rows(lock_paths, targets: Any, slug: str, project_root: Path, known) -> set[str]:
     """Return the lock rows of hook scripts the hook integrator copied for *slug*."""
-    from apm_cli.install.local_bundle_hook_configs import script_bases, script_row_owner
+    from apm_cli.install.local_bundle_hook_configs import script_row_owner
     from apm_cli.install.local_bundle_hook_entries import bundle_script_runner as runner
 
     bases, key, known = script_bases(targets), os.path.normcase(slug), {*known, slug}
@@ -587,6 +587,17 @@ def _bundle_script_rows(lock_paths, targets: Any, slug: str, project_root: Path,
         for value in lock_paths
         if os.path.normcase(script_row_owner(project_root, value, bases, known, runs) or "") == key
     }
+
+
+def script_bases(targets: Any) -> tuple[str, ...]:
+    """Each hook target's script folder parent as the integrator lays it out (one per layout)."""
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    return tuple(
+        Path(hook_scripts_parent(target.name, target.root_dir)).as_posix() + "/"
+        for target in targets or ()
+        if callable(getattr(target, "supports", None)) and target.supports("hooks")
+    )
 
 
 def bundle_hook_leftovers(
@@ -601,7 +612,7 @@ def bundle_hook_leftovers(
     found: dict[str, set[str]] = {}
     for slug, _key in _sidecar_identities(project_root, targets):
         found.setdefault(slug, set())
-    from apm_cli.install.local_bundle_hook_configs import script_bases, script_row_owner
+    from apm_cli.install.local_bundle_hook_configs import script_row_owner
     from apm_cli.install.local_bundle_hook_entries import bundle_script_runner as runner
 
     bases, known, runs = script_bases(targets), {*found}, runner(project_root, targets, lock_paths)

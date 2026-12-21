@@ -264,21 +264,6 @@ def shared_script_rows(project_root: Path, lock_paths, bases, known, runs, slug:
     return rows
 
 
-def script_bases(targets) -> tuple[str, ...]:
-    """Each hook target's script directory parent, as the hook integrator lays it out.
-
-    Only the layout a target actually uses is matched, so a slug named
-    ``scripts`` never covers another bundle's Copilot scripts.
-    """
-    from apm_cli.integration.hook_command_paths import hook_scripts_parent
-
-    return tuple(
-        Path(hook_scripts_parent(target.name, target.root_dir)).as_posix() + "/"
-        for target in targets or ()
-        if callable(getattr(target, "supports", None)) and target.supports("hooks")
-    )
-
-
 def _slug_after(text: str, base: str, sep: str) -> str | None:
     slug, found, _rest = text[len(base) :].partition(sep)
     return slug if slug and found else None
