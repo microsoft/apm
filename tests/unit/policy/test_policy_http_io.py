@@ -68,7 +68,13 @@ def _assert_explicit_credential_sent(sent, result) -> None:
     assert expected not in result.source
 
 
-def _assert_named_refusal(message: str, status: int) -> None:
+def _assert_named_refusal(
+    message: str,
+    status: int,
+    *,
+    policy_flag: str = "--policy",
+    selected_source: str | None = None,
+) -> None:
     assert f"HTTP {status}" in message
     parsed_urls = [
         urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", message)
@@ -79,12 +85,19 @@ def _assert_named_refusal(message: str, status: int) -> None:
     ), message
     assert "private raw policy URL with no explicit credential" in message
     assert "explicit credential in this URL" in message
-    assert "unset APM_POLICY_SOURCE" in message
-    assert (
-        "run 'apm config unset policy-source' to remove the user-scope policy-source setting"
-        in message
-    )
-    assert "forge source (owner/repo)" in message
+    assert f"forge source (owner/repo) with the {policy_flag} option" in message
+    if selected_source == "APM_POLICY_SOURCE":
+        assert "unset APM_POLICY_SOURCE and pass a forge source" in message
+        assert "apm config unset policy-source" not in message
+    elif selected_source is not None:
+        assert (
+            "run 'apm config unset policy-source' to remove the user-scope policy-source setting"
+            in message
+        )
+        assert "unset APM_POLICY_SOURCE" not in message
+    else:
+        assert "unset APM_POLICY_SOURCE" not in message
+        assert "apm config unset policy-source" not in message
 
 
 def _assert_generic_refusal(message: str) -> None:
@@ -298,6 +311,26 @@ def test_private_raw_policy_url_without_explicit_credential_gets_named_error(
 
     message = result.error or result.fetch_error or ""
     _assert_named_refusal(message, status)
+
+
+def test_named_refusal_names_the_running_command_flag_and_selection() -> None:
+    """One builder names the running command flag and the actual selection (#7402 review)."""
+    from apm_cli.policy.discovery_support import raw_policy_url_credential_refusal
+
+    url = "https://policy.example.com/apm-policy.yml"
+    status_form = raw_policy_url_credential_refusal(401, url, url, policy_flag="--policy-source")
+    assert status_form is not None
+    _assert_named_refusal(status_form, 401, policy_flag="--policy-source")
+
+    env_form = raw_policy_url_credential_refusal(403, url, url, selected_source="APM_POLICY_SOURCE")
+    assert env_form is not None
+    _assert_named_refusal(env_form, 403, selected_source="APM_POLICY_SOURCE")
+
+    user_form = raw_policy_url_credential_refusal(
+        401, url, url, selected_source="config policy-source"
+    )
+    assert user_form is not None
+    _assert_named_refusal(user_form, 401, selected_source="config policy-source")
 
 
 def test_rejected_explicit_url_credential_keeps_generic_error(tmp_path) -> None:
