@@ -412,6 +412,43 @@ def plain_file_mode() -> int:
     return 0o666 & ~process_umask()
 
 
+def replayable_file_modes() -> frozenset[int]:
+    """The modes APM gives a non-executable deployed file in this process (#7351).
+
+    A file copied from the git cache keeps the ``0o644`` the cache wrote it with;
+    a file APM renders is a new file, ``0o666``; the umask applies to both. Under
+    umask 0022 they agree; under 0002 one package deploys both. A deploy record
+    binds only files with one of these modes; see :func:`replay_restores_files`.
+    """
+    mask = process_umask()
+    return frozenset({0o644 & ~mask, 0o666 & ~mask})
+
+
+def posix_file_modes() -> bool:
+    """Whether this platform keeps a file's POSIX permission bits (not Windows).
+
+    Windows keeps only a read-only flag, so every mode a replay writes there is
+    the mode the full run gives the file.
+    """
+    return os.name != "nt"
+
+
+def replay_restores_files(*, posix: bool | None = None) -> bool:
+    """Whether a replay may restore a missing deployed file from the store (#7351).
+
+    A restore writes :func:`plain_file_mode`, which is the mode the full run gives
+    every non-executable file only while :func:`replayable_file_modes` holds one
+    mode (umask 0022). Under umask 0002 a copied file deploys ``0o644`` and a
+    rendered one ``0o664``, and a record does not say which a missing file was, so
+    such a record serves only the no-op path: the full run restores the file.
+    Without POSIX modes (*posix*, default :func:`posix_file_modes`) a restore
+    always matches the full run.
+    """
+    if posix is None:
+        posix = posix_file_modes()
+    return not posix or len(replayable_file_modes()) == 1
+
+
 def package_record_key(
     repo_url: str,
     resolved_commit: str,

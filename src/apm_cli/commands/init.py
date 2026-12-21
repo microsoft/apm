@@ -27,6 +27,7 @@ from ..core.target_detection import (
     EXPLICIT_ONLY_TARGETS,
     TargetParamType,
     detect_signals,
+    merge_repeated_target_option,
 )
 from ..install.locking import serialized_lifecycle_unless
 from ..models.manifest_io import InvalidManifestError
@@ -132,7 +133,9 @@ def _option_targets_or_exit(target_flag, logger):
 @click.option(
     "--target",
     "target_flag",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help="Comma-separated target list (skip prompt, write directly)",
 )

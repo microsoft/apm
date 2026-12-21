@@ -113,8 +113,40 @@ def emit_passed_check_warnings(logger, checks, *, source: str | None) -> None:
             emit_check_violations(logger, check, severity="warn", source=source)
 
 
+_DRY_RUN_VERDICTS_MEMO = "dry-run-policy-verdicts"
+_REFUSED = "\0refused"  # never a rendered line: every line is printable text
+
+
+def dry_run_refused() -> bool:
+    """Whether this dry run rendered a block-mode verdict, so the real run is refused.
+
+    A refused install writes nothing, so a preview that names a write reads this
+    instead of judging policy again (#7353).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo(_DRY_RUN_VERDICTS_MEMO)
+    return bool(shown and shown.get(_REFUSED))
+
+
 def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
-    """Render failed checks as a capped ``--dry-run`` preview per severity."""
+    """Render failed checks as a capped ``--dry-run`` preview per severity.
+
+    A preview judges the same server at more than one gate (the policy gate and
+    the merged-MCP check before deploy); each verdict line prints once per
+    command (#7353).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo(_DRY_RUN_VERDICTS_MEMO)
+
+    def warn_once(line: str) -> None:
+        if shown is not None:
+            if line in shown:
+                return
+            shown[line] = True
+        logger.warning(line)
+
     block_lines: list[tuple[str, str]] = []
     warn_lines: list[tuple[str, str]] = []
     for check in audit_result.failed_checks:
@@ -126,20 +158,22 @@ def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
                 block_lines.append(line)
             else:
                 warn_lines.append(line)
+    if block_lines and shown is not None:
+        shown[_REFUSED] = True
 
     for dep_ref, detail in block_lines[:_DRY_RUN_PREVIEW_LIMIT]:
-        logger.warning(f"Would be blocked by policy: {dep_ref} -- {detail}")
+        warn_once(f"Would be blocked by policy: {dep_ref} -- {detail}")
     overflow = len(block_lines) - _DRY_RUN_PREVIEW_LIMIT
     if overflow > 0:
-        logger.warning(
+        warn_once(
             f"... and {overflow} more would be blocked by policy. Run `apm audit` for full report."
         )
 
     for dep_ref, detail in warn_lines[:_DRY_RUN_PREVIEW_LIMIT]:
-        logger.warning(f"Policy warning: {dep_ref} -- {detail}")
+        warn_once(f"Policy warning: {dep_ref} -- {detail}")
     overflow = len(warn_lines) - _DRY_RUN_PREVIEW_LIMIT
     if overflow > 0:
-        logger.warning(f"... and {overflow} more policy warnings. Run `apm audit` for full report.")
+        warn_once(f"... and {overflow} more policy warnings. Run `apm audit` for full report.")
 
 
 def run_policy_preflight(
