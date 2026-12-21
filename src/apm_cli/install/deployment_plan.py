@@ -577,19 +577,17 @@ def prepare_package_deployment(  # noqa: PLR0913
 def _record_service_deployment(
     ctx: Any, package_name: str, package_info: Any, *, mcp: bool, lsp: bool
 ) -> None:
-    """Note a package whose MCP or LSP servers a selected target receives (#7559).
+    """Note a package that declares approved MCP or LSP servers (#7559).
 
-    Reached only with a non-empty target selection: a package that deploys no file
-    but declares an approved server (a dependency's MCP server needs
-    --trust-transitive-mcp) still takes part in the install, so a target-excluded
-    Agent Plugin beside it does not fail the run.
+    Reached only with a non-empty target selection. The note only holds the #2796
+    verdict for the services stage: the package counts once that stage reports it
+    configured a server entry on a selected target (install/outcome.py).
     """
-    keys = getattr(ctx, "service_deploying_keys", None)
+    keys = getattr(ctx, "service_candidate_keys", None)
     package = getattr(package_info, "package", None)
     if keys is None or package is None or getattr(package, "agent_plugin", None) is not None:
         return
-    servers = mcp and getattr(ctx, "trust_transitive_mcp", False) and package.get_mcp_dependencies()
-    if servers or (lsp and package.get_lsp_dependencies()):
+    if (mcp and package.get_mcp_dependencies()) or (lsp and package.get_lsp_dependencies()):
         keys.add(package_name)
 
 

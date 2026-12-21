@@ -40,6 +40,8 @@ def run(ctx: InstallContext) -> None:
         ctx.tui.__exit__()
     try:
         reconcile(result)
+        # The #2796 verdict now counts the servers the stage configured (#7559).
+        ctx.service_deploying_owners = getattr(reconcile, "deploying_owners", None)
     except Exception as error:
         ctx.service_failure = error
         _restore_after_failed_write(ctx, error)

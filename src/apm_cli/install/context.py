@@ -127,8 +127,11 @@ class InstallContext:
     # named packages' servers (service_integration.named_install, #5555).
     named_install: bool = False
     service_failure: Exception | None = None
-    # Packages whose MCP or LSP servers a selected target receives (#7559).
-    service_deploying_keys: set[str] = field(default_factory=set)
+    # Packages that declare MCP or LSP servers for a selected target (#7559): they
+    # hold the #2796 verdict until the services stage reports what it configured.
+    service_candidate_keys: set[str] = field(default_factory=set)
+    # Declaring packages whose servers the services stage left on a target (#7559).
+    service_deploying_owners: frozenset[str] | None = None
 
     dry_run: bool = False
     lockfile_only: bool = False
