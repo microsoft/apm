@@ -1538,6 +1538,30 @@ def ensure_path_within(path: Path, base_dir: Path) -> Path:
     return ensure_path_within_resolved(path, _strip_extended_prefix(resolved_base))
 
 
+def ensure_modules_root_within(modules_root: Path, base_dir: Path) -> Path:
+    """:func:`ensure_path_within` for *base_dir*'s own ``apm_modules`` (#7508).
+
+    Install reads and writes a linked ``apm_modules`` (a shared store) through
+    the link, so compile accepts it too when :func:`user_owned_link` holds: the
+    user owns the link, every hop and its target directory. Judged only after
+    the containment check misses, so a plain ``apm_modules`` pays nothing.
+    Every package below it is still checked against the resolved store, so a
+    link inside a package that leaves it stays refused.
+    """
+    try:
+        return ensure_path_within(modules_root, base_dir)
+    except PathTraversalError:
+        text = os.path.abspath(modules_root)
+        if not (
+            text == os.path.join(os.path.abspath(base_dir), "apm_modules")
+            and os.path.islink(text)
+            and os.path.isdir(text)
+            and user_owned_link(Path(text))
+        ):
+            raise
+    return resolve_for_containment(modules_root)
+
+
 def resolve_for_containment(path: Path) -> Path:
     """Resolve *path* once (symlinks followed) for a containment check made now."""
     return _strip_extended_prefix(resolve_path(path))

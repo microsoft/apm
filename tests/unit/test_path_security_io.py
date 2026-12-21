@@ -9,6 +9,7 @@ import pytest
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.utils.path_security import (
     PathTraversalError,
+    ensure_modules_root_within,
     ensure_path_within,
     has_symlink_component,
     resolve_for_containment,
@@ -17,6 +18,48 @@ from apm_cli.utils.path_security import (
 )
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-url-path-containment-decoding")]
+
+# ---------------------------------------------------------------------------
+# ensure_modules_root_within (#7508)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink ownership")
+class TestEnsureModulesRootWithin:
+    """Only the project's own top-level apm_modules link the user owns is accepted."""
+
+    @pytest.fixture
+    def store(self, tmp_path):
+        store = tmp_path / "store" / "apm_modules"
+        (store / "_local" / "pkg").mkdir(parents=True)
+        return store
+
+    def test_a_user_owned_top_level_link_resolves_to_its_store(self, tmp_path, store):
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "apm_modules").symlink_to(store, target_is_directory=True)
+        assert ensure_modules_root_within(project / "apm_modules", project) == store.resolve()
+
+    def test_a_link_owned_by_another_user_is_refused(self, tmp_path, store, monkeypatch):
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "apm_modules").symlink_to(store, target_is_directory=True)
+        monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(store))
+        with pytest.raises(PathTraversalError, match="outside the allowed base"):
+            ensure_modules_root_within(project / "apm_modules", project)
+
+    def test_a_link_below_the_top_level_entry_is_refused(self, tmp_path, store):
+        project = tmp_path / "project"
+        (project / "nested").mkdir(parents=True)
+        (project / "nested" / "apm_modules").symlink_to(store, target_is_directory=True)
+        with pytest.raises(PathTraversalError, match="outside the allowed base"):
+            ensure_modules_root_within(project / "nested" / "apm_modules", project)
+        package = project / "apm_modules" / "_local"
+        package.mkdir(parents=True)
+        (package / "pkg").symlink_to(store / "_local" / "pkg", target_is_directory=True)
+        with pytest.raises(PathTraversalError, match="outside the allowed base"):
+            ensure_modules_root_within(package / "pkg", project / "apm_modules")
+
 
 # ---------------------------------------------------------------------------
 # ensure_path_within

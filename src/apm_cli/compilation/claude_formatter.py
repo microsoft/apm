@@ -15,7 +15,11 @@ from apm_cli.core.scope import manifest_file
 from ..deps.lockfile import resolve_lockfile_path_for_read
 from ..primitives.discovery import get_dependency_declaration_order
 from ..primitives.models import Chatmode, Instruction, PrimitiveCollection
-from ..utils.path_security import ensure_path_within, validate_path_segments
+from ..utils.path_security import (
+    ensure_modules_root_within,
+    ensure_path_within,
+    validate_path_segments,
+)
 from ..utils.paths import portable_link_relpath, resolve_base_and_source_dirs
 from ..version import get_version
 from .claude_agents_md import AGENTS_MD_IMPORT
@@ -181,7 +185,7 @@ class ClaudeFormatter:
         if not modules_root.exists() and not modules_root.is_symlink():
             installed_root = self.base_dir
             modules_root = installed_root / "apm_modules"
-        ensure_path_within(modules_root, installed_root)
+        ensure_modules_root_within(modules_root, installed_root)
         if not modules_root.is_dir():
             return []
 

@@ -974,6 +974,7 @@ transport-platform-link-copy-release
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote
+transport-platform-modules-root-containment
 transport-platform-network-host-parsing
 transport-platform-origin-bounded-redirect
 transport-platform-private-not-found-owner

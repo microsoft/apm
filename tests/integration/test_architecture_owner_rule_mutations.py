@@ -6063,6 +6063,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Marketplace version resolution drops the canonical package-remote handoff.",
     ),
     MutationCase(
+        guard_id="transport-platform-modules-root-containment",
+        rule_id="transport-platform-modules-root-containment",
+        path="src/apm_cli/compilation/claude_formatter.py",
+        old="        ensure_modules_root_within(modules_root, installed_root)\n",
+        new="        ensure_path_within(modules_root, installed_root)\n",
+        intent="CLAUDE.md compile refuses a user-owned apm_modules link install accepts (#7508).",
+    ),
+    MutationCase(
         guard_id="transport-platform-network-host-parsing",
         rule_id="transport-platform-network-host-parsing",
         path="src/apm_cli/install/mcp/warnings.py",

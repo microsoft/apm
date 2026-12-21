@@ -14,7 +14,7 @@ from apm_cli.core.scope import manifest_file
 from ..constants import DEFAULT_SKIP_DIRS
 from ..utils import perf_stats
 from ..utils.exclude import should_exclude, validate_exclude_patterns
-from ..utils.path_security import ensure_path_within
+from ..utils.path_security import ensure_modules_root_within, ensure_path_within
 from ..utils.paths import portable_relpath, relative_to
 from .models import PrimitiveCollection
 from .parser import parse_primitive_file, parse_skill_file
@@ -379,7 +379,7 @@ def get_dependency_declaration_order(
     project_root = Path(base_dir)
     installed_root = installation_root if installation_root is not None else project_root
     modules_root = installed_root / "apm_modules"
-    ensure_path_within(modules_root, installed_root)
+    ensure_modules_root_within(modules_root, installed_root)
     apm_yml_path = manifest_file(project_root)
     ensure_path_within(apm_yml_path, project_root)
     dependency_names: list[str] = []

@@ -70,6 +70,9 @@ from scripts.architecture_linter.checks.transport_ls_remote_tags import (
 from scripts.architecture_linter.checks.transport_marketplace_catalog_credentials import (
     RULES as _CATALOG_CREDENTIAL_RULES,
 )
+from scripts.architecture_linter.checks.transport_modules_root_containment import (
+    RULES as _MODULES_ROOT_RULES,
+)
 from scripts.architecture_linter.checks.transport_network_and_runtime import (
     COLLECTORS as _NETWORK_COLLECTORS,
 )
@@ -118,6 +121,7 @@ RULES = (
     + _CACHE_RULES
     + _CLEANUP_RULES
     + _RMTREE_LINK_RULES
+    + _MODULES_ROOT_RULES
     + _HELD_DIRECTORY_RULES
     + _DEPLOY_STORE_RULES
     + _CACHED_REPO_GIT_RULES
