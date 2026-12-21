@@ -994,7 +994,7 @@ def verify_deployed_file_hashes(
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
     from ..integration.targets import KNOWN_TARGETS
-    from ..utils.content_hash import hash_of_identity
+    from ..utils.content_hash import hash_of_identity, names_identity
 
     ledger = DeploymentLedgerCodec.from_lockfile(lock)
 
@@ -1069,6 +1069,9 @@ def verify_deployed_file_hashes(
     for owner, value, expected_hash, file_path, inode, place in claimed:
         if inode not in observed:
             observed[inode] = hash_of_identity(file_path, inode)
+        elif not names_identity(file_path, inode):
+            unresolved_hash_paths.append(value)  # an alias replaced after its file was read
+            continue
         actual_hash = observed[inode]
         if actual_hash is None:  # replaced since it was judged: never another file's hash
             unresolved_hash_paths.append(value)
