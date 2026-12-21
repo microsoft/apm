@@ -312,7 +312,7 @@ def record_after_write(
 
     *follow* and *target* report a symlink's destination too, as
     :func:`record_before_write` does. The path joins this command's finished
-    writes (:func:`finished_writes`), the authorship a receipt is judged by.
+    writes (``_finished_writes``), the authorship a receipt is judged by.
     """
     from apm_cli.utils.path_security import forget_named
 
@@ -332,7 +332,7 @@ def record_after_write(
 _finished: set[str] = set()
 
 
-def finished_writes() -> frozenset[str]:
+def _finished_writes() -> frozenset[str]:
     """The absolute paths this command finished writing through the seam."""
     return frozenset(_finished)
 

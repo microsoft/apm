@@ -85,9 +85,9 @@ def _on_disk(session: Any) -> tuple[dict, dict, dict, dict]:
 
 def _authored_writes():
     """Whether this command wrote a path, by the write seam's own record (no timestamps)."""
-    from apm_cli.integration.write_seam import finished_writes
+    from apm_cli.integration.write_seam import _finished_writes
 
-    written = finished_writes()
+    written = _finished_writes()
     resolved: set[str] | None = None
 
     def wrote(physical: str | None) -> bool:
