@@ -6518,14 +6518,15 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-executable-item-admission",
         rule_id="install-deployment-executable-item-admission",
-        path="src/apm_cli/install/exec_gate.py",
+        # The one native admission owner (exec_gate's native branch delegates to it).
+        path="src/apm_cli/install/plan_admission.py",
         old=(
             '        one_off=bool(getattr(ctx, "trust_transitive_mcp", False)),\n'
-            "    )\n    if ctx is not None:"
+            "    )\n\n\ndef hook_file_admission("
         ),
         new=(
             '        one_off=bool(getattr(ctx, "trust_transitive_mcp", False)),\n'
-            '        extra_types=("mcp",),\n    )\n    if ctx is not None:'
+            '        extra_types=("mcp",),\n    )\n\n\ndef hook_file_admission('
         ),
         intent="Install adds native plugin types the approve views cannot see (#4042).",
     ),
