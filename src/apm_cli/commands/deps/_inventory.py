@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -39,6 +39,7 @@ NOTE_LEGACY = "legacy"
 NOTE_LSP_SCOPE = "unattributed LSP"
 NOTE_MCP_SCOPE = "unattributed MCP"
 NOTE_MCP_UNREADABLE = "unreadable MCP"
+NOTE_UNRECORDED = "unrecorded"
 
 # Legend wording per cause, in the order causes are listed.
 _CAUSE_TEXT = {
@@ -47,6 +48,14 @@ _CAUSE_TEXT = {
     NOTE_MCP_SCOPE: "MCP servers recorded for the whole scope",
     NOTE_MCP_UNREADABLE: "MCP definitions couldn't be read",
 }
+# Why an ``unknown`` row's targets cannot be resolved, one cause per note.
+_UNKNOWN_TEXT = {
+    NOTE_UNRECORDED: "apm.lock.yaml records no deployment for it",
+    NOTE_MCP_SCOPE: "no deployment record names its MCP servers",
+    NOTE_LSP_SCOPE: "no deployment record names its LSP servers",
+    NOTE_MCP_UNREADABLE: "its MCP definitions couldn't be read",
+}
+_AMBIGUOUS_TEXT = "ambiguous: only legacy records, which name no target, are recorded"
 
 # Inspection failures: the package or its manifest cannot be read or is invalid.
 # ``ValueError`` covers ``UnicodeDecodeError``, ``AgentPluginError`` and
@@ -89,7 +98,7 @@ class TargetsResult:
     evidence: TargetEvidence
     targets: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
-    """Why a ``PARTIAL`` result is partial (the ``NOTE_*`` constants)."""
+    """Why a ``PARTIAL`` or ``UNAVAILABLE`` result is not fully known (``NOTE_*``)."""
 
 
 @dataclass(frozen=True)
@@ -129,6 +138,42 @@ def native_plugin_targets(lockfile: object) -> dict[str, tuple[str, ...]]:
     return {key: tuple(sorted(own.enabled)) for key, own in native_ownership(lockfile).items()}
 
 
+def scope_mcp_targets(
+    lockfile: Any, owner_index: dict[str, tuple[DeploymentRecord, ...]] | None
+) -> dict[str, tuple[tuple[str, ...], int]]:
+    """Return ``{dependency_key: (targets, servers)}`` for scope-level MCP rows.
+
+    MCP servers are recorded for the whole scope (owner ``.``), one row per
+    server and runtime. ``mcp_config_provenance`` records the package that
+    declared each server; the row is credited to that package when exactly one
+    locked dependency carries that name, otherwise it stays unattributed.
+    """
+    if owner_index is None:
+        return {}
+    written: dict[str, set[str]] = {}
+    for record in owner_index.get(".", ()):
+        destination = (
+            _service_destination(record.locator.runtime) if record.locator.target == "mcp" else None
+        )
+        if destination is not None:
+            written.setdefault(record.locator.value, set()).add(destination)
+    keys_by_name: dict[str, list[str]] = {}
+    for key, dependency in lockfile.dependencies.items():
+        if key != "." and dependency.name:
+            keys_by_name.setdefault(dependency.name, []).append(key)
+    credited: dict[str, tuple[set[str], set[str]]] = {}
+    for server, declarers in (lockfile.mcp_config_provenance or {}).items():
+        if server not in written:
+            continue
+        for declarer in [declarers] if isinstance(declarers, str) else declarers:
+            keys = keys_by_name.get(declarer, [])
+            if len(keys) == 1:
+                targets, servers = credited.setdefault(keys[0], (set(), set()))
+                targets.update(written[server])
+                servers.add(server)
+    return {key: (tuple(sorted(t)), len(s)) for key, (t, s) in credited.items()}
+
+
 def package_targets(
     records: tuple[DeploymentRecord, ...] | None,
     *,
@@ -136,6 +181,7 @@ def package_targets(
     has_primitives: bool = False,
     has_lsp: bool = False,
     native_targets: tuple[str, ...] = (),
+    scope_mcp: tuple[tuple[str, ...], int] = ((), 0),
 ) -> TargetsResult:
     """Return the recorded deployment targets a package's own rows support.
 
@@ -155,6 +201,9 @@ def package_targets(
         native_targets: The harnesses the package is enabled in as a native
             plugin (``native_plugin_targets``). The plugin carries its own MCP
             and LSP servers, so those are attributed to these targets.
+        scope_mcp: The targets the package's scope-level MCP rows were written
+            for and how many of its servers they cover (``scope_mcp_targets``).
+            When they cover every declared server, its MCP part is attributed.
 
     A record counts for every package in its ``owners``; the index applies that
     and the canonical scope test before this function sees the rows.
@@ -166,9 +215,9 @@ def package_targets(
     row recorded under ``legacy`` stays unattributed.
 
     MCP deployments are recorded per scope and runtime under the root owner,
-    so they identify a package's targets only when a row names the package as
-    an owner. A package that declares MCP servers without such a row has an
-    unattributed MCP part: ``unknown`` when nothing else is attributable,
+    so they identify a package's targets when a row names the package as an
+    owner, or when ``mcp_config_provenance`` names it (``scope_mcp``). A package
+    that declares MCP servers without either has an unattributed MCP part: ``unknown`` when nothing else is attributable,
     otherwise partial. An unreadable MCP count is treated the same way: it is
     reported as its own cause. ``-`` (known, empty) is returned only when the
     package has nothing to deploy and nothing recorded.
@@ -181,11 +230,15 @@ def package_targets(
     from ...integration.targets import KNOWN_TARGETS
 
     if records is None and not native_targets:
-        return TargetsResult(TargetEvidence.UNAVAILABLE)
+        return TargetsResult(TargetEvidence.UNAVAILABLE, notes=(NOTE_UNRECORDED,))
 
     named: set[str] = {target for target in native_targets if target in KNOWN_TARGETS}
     unattributed = False
     attributed_services: set[str] = set(_SERVICE_TARGETS) if named else set()
+    scope_mcp_names, scope_mcp_servers = scope_mcp
+    named.update(target for target in scope_mcp_names if target in KNOWN_TARGETS)
+    if mcp_count and scope_mcp_servers >= mcp_count:
+        attributed_services.add("mcp")
     for record in records or ():
         locator = record.locator
         if locator.target == UNATTRIBUTED_TARGET:
@@ -217,7 +270,7 @@ def package_targets(
         return TargetsResult(TargetEvidence.PARTIAL, targets, notes)
     if not targets and (notes or has_primitives):
         # Something is (or may be) deployable but nothing is attributable.
-        return TargetsResult(TargetEvidence.UNAVAILABLE)
+        return TargetsResult(TargetEvidence.UNAVAILABLE, notes=notes or (NOTE_UNRECORDED,))
     return TargetsResult(TargetEvidence.KNOWN, targets)
 
 
@@ -360,27 +413,27 @@ def format_mcps(result: McpResult | None) -> str:
     return "?" if result is None or result.count is None else str(result.count)
 
 
-def targets_legend(results: Iterable[TargetsResult | None]) -> str | None:
-    """Return a one-line key for the Targets cells in this listing, or ``None``.
+def targets_legend(rows: Iterable[tuple[str, TargetsResult | None]]) -> tuple[str, ...]:
+    """Return the key lines for the Targets cells in this listing, empty when none.
 
-    Only what is present is explained: the causes behind ``*`` cells, and
-    ``unknown`` / ``ambiguous`` when such a cell exists. Returns ``None`` when
-    every cell is fully attributed (or ``-``).
+    *rows* are ``(package name, targets)`` pairs. One line names the causes
+    behind every ``*`` cell; each ``unknown`` or ``ambiguous`` row then gets its
+    own line saying why its targets cannot be resolved.
     """
+    rows = list(rows)
     causes: set[str] = set()
-    unattributable = False
-    for result in results:
-        if result is None or result.evidence in (
-            TargetEvidence.UNAVAILABLE,
-            TargetEvidence.AMBIGUOUS,
-        ):
-            unattributable = True
-        elif result.evidence is TargetEvidence.PARTIAL:
+    for _name, result in rows:
+        if result is not None and result.evidence is TargetEvidence.PARTIAL:
             causes.update(result.notes)
-    parts = []
+    lines = []
     if causes:
         listed = ", ".join(text for note, text in _CAUSE_TEXT.items() if note in causes)
-        parts.append(f"* some deployments can't be attributed to a target: {listed}")
-    if unattributable:
-        parts.append("unknown/ambiguous: none can be attributed")
-    return f"Targets: {'; '.join(parts)}." if parts else None
+        lines.append(f"Targets: * some deployments can't be attributed to a target: {listed}.")
+    for name, result in rows:
+        if result is not None and result.evidence is TargetEvidence.AMBIGUOUS:
+            lines.append(f"Targets for {name} are {_AMBIGUOUS_TEXT}.")
+        elif result is None or result.evidence is TargetEvidence.UNAVAILABLE:
+            notes = result.notes if result is not None and result.notes else (NOTE_UNRECORDED,)
+            why = ", ".join(text for note, text in _UNKNOWN_TEXT.items() if note in notes)
+            lines.append(f"Targets for {name} are unknown: {why}.")
+    return tuple(lines)
