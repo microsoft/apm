@@ -300,7 +300,8 @@ def test_a_skipped_plugin_beside_a_dependency_its_own_targets_skip_still_fails(
 ) -> None:
     """#2796 with a sibling: the other dependency's own ``targets:`` keeps it from every
     selected target, so nothing deploys and install fails as when the plugin is alone;
-    ``install --frozen`` fails too (#7512 counts only packages a target receives)."""
+    ``install --frozen`` on a lockfile that matches, narrowed by ``--target`` to the
+    same all-skipped batch, fails at the same rule with the skip named (#7512)."""
     other = "codex" if target == "claude" else "claude"
     project, apm = _runner(tmp_path, apm_binary_path, target, ("kit", "plain"), other)
     before = LifecycleStateSnapshot.capture(project, targets=(target,))
@@ -313,6 +314,109 @@ def test_a_skipped_plugin_beside_a_dependency_its_own_targets_skip_still_fails(
     assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
     assert "Installation failed" in text, _evidence(installed)
     assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
-    frozen = apm("install", "--frozen")
+    # A lockfile that matches: both targets selected, so the restricted sibling deploys.
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii").replace(
+            f"targets:\n  - {target}\n", f"targets:\n  - {target}\n  - {other}\n"
+        ),
+        encoding="ascii",
+    )
+    (project / KNOWN_TARGETS[other].root_dir).mkdir(parents=True, exist_ok=True)
+    seeded = apm("install")
+    assert seeded.returncode == 0, _evidence(seeded)
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    frozen = apm("install", "--frozen", "--target", target)
+
+    said = frozen.stdout + frozen.stderr
     assert frozen.returncode == 1, _evidence(frozen)
+    assert len(_lines(frozen, _SKIP)) == 1, _evidence(frozen)
+    assert "Installation failed" in said, _evidence(frozen)
+    assert "apm.lock.yaml not found" not in said and "no lockfile" not in said.lower()
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_content_free_aggregator_of_a_skipped_plugin_still_fails(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#2796 through an aggregator: a local package with no content of its own whose only
+    dependency is the target-excluded Agent Plugin deploys nothing, so install fails and
+    writes nothing (#7512)."""
+    project, apm = _runner(tmp_path, apm_binary_path, target, ())
+    aggregator = project / "vendor" / "agg"
+    _write(
+        aggregator / "apm.yml",
+        "name: agg\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../ap-kit\n",
+    )
+    (project / "apm.yml").write_text(
+        f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\n"
+        "dependencies:\n  apm:\n    - ./vendor/agg\n",
+        encoding="ascii",
+    )
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+
+    installed = apm("install")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
     assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+    assert not (project / "apm.lock.yaml").exists()
+    assert not (project / "apm_modules").exists()
+
+
+def _home_tree(home: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(home).as_posix(): path.read_bytes()
+        for path in sorted(home.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def test_a_skipped_plugin_beside_a_parked_codex_plugin_still_fails_at_user_scope(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g: the Agent Plugin no selected target hosts, beside a Codex native plugin the
+    executables gate parks, deploys nothing; install fails and ``install --frozen``
+    agrees, with nothing written (#7512). Policy comes from ``apm config set``, since
+    ``--policy`` and APM_POLICY_SOURCE do not govern -g."""
+    from tests.integration.test_codex_native_plugin_lifecycle import _source as codex_source
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.config_root.parent
+    (home / ".codex").mkdir(exist_ok=True)
+    seed = isolated.work_root / "seed"
+    _world(seed, "codex", deps=())
+    native = seed / "vendor" / "cx"
+    codex_source(native, "parked")
+    kit = seed / "vendor" / "ap-kit"
+    (isolated.config_root / "apm.yml").write_text(
+        "name: user\nversion: 0.1.0\ntargets: [codex]\n"
+        f"dependencies:\n  apm:\n    - {kit}\n    - {native}\n"
+        # The gate is on: only an unrelated package is approved, so the plugin parks.
+        "executables:\n  allow:\n    other/approved:\n      hooks: true\n",
+        encoding="ascii",
+    )
+    policy = _policy_file(isolated.work_root)
+    configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=home, env=env)
+    assert configured.returncode == 0, _evidence(configured)
+    before = _home_tree(home)
+
+    installed = runner.run(("install", "-g"), cwd=home, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert text.isascii(), _evidence(installed)
+    assert _home_tree(home) == before
+    frozen = runner.run(("install", "-g", "--frozen"), cwd=home, env=env)
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert _home_tree(home) == before

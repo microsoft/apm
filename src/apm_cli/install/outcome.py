@@ -237,7 +237,7 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
-            deploy_eligible_count=int(getattr(ctx, "deploy_eligible_count", 0)),
+            deploy_eligible_count=deploying_package_count(ctx),
             disposition=(
                 InstallDisposition.FAILED
                 if remote_local_path_refused(ctx)
@@ -263,22 +263,18 @@ def remote_local_path_refused(ctx: InstallContext) -> bool:
     return True
 
 
-def deploy_eligible(ctx: Any, dep_key: str, deltas: dict, replays: dict, plans: dict) -> int:
-    """1 when a selected target receives *dep_key*, its files changed or not (#7512).
+def deploying_package_count(ctx: Any) -> int:
+    """Packages this run leaves deployed to a selected target (#2796, #7512).
 
-    Read from the package's own target selection (the deployment plan services
-    deploys from, or a verified replay's targets), never from files written, so an
-    unchanged or frozen package counts and one its ``targets:`` skips does not.
+    A package counts when it owns a deployed file, written now or already current
+    (a frozen install, a replay), or when its native deployment was admitted. A
+    target-excluded or parked plugin, a package its own ``targets:`` skips and a
+    package with no deployable content own none, so they do not count.
     """
-    if dep_key in ctx.target_excluded_keys:
-        return 0
-    if deltas.get("installed", 0):
-        return 1
-    replay = replays.get(dep_key)
-    if replay is not None:
-        return int(bool(replay.targets))
-    plan = plans.get(dep_key)
-    return int(plan is not None and bool(plan.target_selection.targets))
+    files = getattr(ctx, "package_deployed_files", None) or {}
+    native = len(getattr(ctx, "claude_native_plugins", None) or {})
+    native += len(getattr(ctx, "codex_native_plugins", None) or {})
+    return sum(1 for paths in files.values() if paths) + native
 
 
 def _only_target_excluded_plugins(result: InstallResult) -> bool:

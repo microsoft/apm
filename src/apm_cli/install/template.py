@@ -690,9 +690,6 @@ def _record_agent_plugin_target_skip(
     dep_key = materialization.dep_key
     deltas["installed"] = 0
     ctx.package_deployed_files[dep_key] = []
-    excluded = getattr(ctx, "target_excluded_keys", None)
-    if excluded is not None:
-        excluded.add(dep_key)
     package_key = agent_plugin_skip_package_key(dep_ref, dep_key)
     ctx.diagnostics.agent_plugin_target_excluded(
         _agent_plugin_target_skip_message(source, materialization, error),
