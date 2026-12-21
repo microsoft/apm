@@ -15,6 +15,7 @@ import pytest
 
 from tests.lifecycle.scenarios._kit import Scenario, assert_changes
 from tests.lifecycle.world import World
+from tests.utils.audit_ci_schema import expected_not_run
 
 pytestmark = [
     pytest.mark.integration,
@@ -59,5 +60,6 @@ def test_audit_ci_json_counts_the_checks_warn_enforcement_downgraded(
         "passed": len(checks),
         "failed": 0,
         "warned": 1 if violated else 0,
+        "not_run": expected_not_run(project / "apm.lock.yaml"),
     }, payload["summary"]
     run.finish()

@@ -88,7 +88,8 @@ def test_audit_never_claims_the_deployed_mcp_configs_match(
     """A project declares one MCP server for Claude and installs it; then the deployed
     .mcp.json is left alone, has the entry removed by hand, or has it edited by hand.
     audit --ci prints no "configs match" claim, names the deployed-config comparison as
-    not run (text, JSON and SARIF, never passed: the JSON report is incomplete),
+    not run (text, JSON and a SARIF notification, never passed or alerted: the JSON
+    report is incomplete),
     writes nothing anywhere in the project, and agrees with install --frozen."""
     world = lifecycle_world
     config = _installed(world)
@@ -113,14 +114,16 @@ def test_audit_never_claims_the_deployed_mcp_configs_match(
     assert [gap["subject"] for gap in consistency["not_run"]] == ["deployed MCP config files"]
     assert all(set(gap) == {"subject", "reason"} for gap in consistency["not_run"])
     assert reported.returncode == audited.returncode == sarif.returncode, (said, reported.stdout)
-    notes = [
-        result
-        for result in json.loads(sarif.stdout)["runs"][0]["results"]
-        if result["level"] == "note"
-    ]
-    assert [(r["ruleId"], r["message"]["text"].split(":")[1]) for r in notes] == [
-        ("config-consistency", " not run -- deployed MCP config files")
-    ], notes
+    run = json.loads(sarif.stdout)["runs"][0]
+    notified = run["invocations"][0]["toolExecutionNotifications"]
+    assert [(n["level"], n["descriptor"]["id"]) for n in notified] == [
+        ("note", "config-consistency")
+    ], notified
+    assert notified[0]["message"]["text"].startswith(_NOT_RUN), notified
+    # A part that never runs is no alert: SARIF results hold no not-run entry.
+    assert not any("not run" in r["message"]["text"] for r in run["results"]), run["results"]
+    if change == "clean":
+        assert run["results"] == [], run["results"]
     if change == "clean":
         assert audited.returncode == 0, said
 

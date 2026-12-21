@@ -23,6 +23,7 @@ from tests.utils.artifact_snapshot import (
     assert_paths_present,
     assert_unchanged,
 )
+from tests.utils.audit_ci_schema import expected_not_run
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -290,6 +291,7 @@ def _assert_lifecycle_receipt(receipt: _LifecycleReceipt) -> None:
         "passed": len(report["checks"]),
         "failed": 0,
         "warned": 0,
+        "not_run": expected_not_run(project_root / "apm.lock.yaml"),
     }
     checks = {check["name"]: check for check in report["checks"]}
     assert checks["content-integrity"]["passed"] is True

@@ -249,15 +249,18 @@ def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
     }
 
 
-def _not_run_sarif_results(check: CheckResult) -> list[dict]:
-    """One note-level SARIF result per part *check* did not run (#7358)."""
+def _not_run_notifications(checks: list[CheckResult]) -> list[dict]:
+    """One note-level tool execution notification per part a check did not run (#7358).
+
+    Not a ``results`` entry: a part that never runs would raise a standing alert.
+    """
     return [
         {
-            **_advisory_sarif_result(
-                check, f"{check.name}: not run -- {gap.subject}: {gap.reason}"
-            ),
             "level": "note",
+            "message": {"text": f"{check.name}: not run -- {gap.subject}: {gap.reason}"},
+            "descriptor": {"id": check.name},
         }
+        for check in checks
         for gap in check.not_run
     ]
 
@@ -270,7 +273,7 @@ def _sarif_rules(checks: list[CheckResult]) -> list[dict]:
     """
     rules: dict[str, dict] = {}
     for check in checks:
-        if (not check.passed or check.advisory or check.not_run) and check.name not in rules:
+        if (not check.passed or check.advisory) and check.name not in rules:
             rules[check.name] = {"id": check.name, "shortDescription": {"text": check.message}}
     return list(rules.values())
 
@@ -355,7 +358,6 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
-            results.extend(_not_run_sarif_results(check))
             if check.advisory or (check.warned and check.passed and check.sarif_reportable):
                 # The details name what the warning is about (runtime, file, server).
                 details = "; ".join(check.details)
@@ -419,6 +421,11 @@ class CIAuditResult:
                                 entry.status == "incomplete"
                                 for check in self.checks
                                 for entry in check.coverage
+                            ),
+                            **(
+                                {"toolExecutionNotifications": notifications}
+                                if (notifications := _not_run_notifications(self.checks))
+                                else {}
                             ),
                             "properties": {
                                 "primitiveCoverage": [

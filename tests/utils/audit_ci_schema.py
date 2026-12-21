@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -32,3 +33,17 @@ def audit_ci_schema_failures(document: Any) -> set[tuple[str, str]]:
     """The (JSON path, schema keyword) of every validation error, to pin why a document fails."""
     validator = Draft202012Validator(audit_ci_schema())
     return {(error.json_path, str(error.validator)) for error in validator.iter_errors(document)}
+
+
+def expected_not_run(lock: Mapping[str, Any] | Path) -> int:
+    """The ``summary.not_run`` an ``apm audit --ci`` report carries for a world (#7358).
+
+    ``config-consistency`` compares MCP declarations with the lockfile and leaves the
+    deployed MCP config files unread, one not-run part whenever *lock* (a lockfile
+    mapping, or the path of ``apm.lock.yaml``; absent means none) records an MCP server.
+    """
+    if isinstance(lock, Path):
+        import yaml
+
+        lock = (yaml.safe_load(lock.read_text(encoding="utf-8")) or {}) if lock.is_file() else {}
+    return 1 if lock.get("mcp_configs") else 0

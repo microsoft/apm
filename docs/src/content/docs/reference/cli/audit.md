@@ -178,8 +178,8 @@ not change.
 A check never claims what it did not examine: such a part is listed in CI JSON
 under the check's `not_run` (`subject`, `reason`), counted in `summary.not_run`,
 and makes the top-level `complete` false; text prints one
-`<check>: not run -- <subject>: <reason>` line and SARIF one `note`-level result
-under the check's rule ID. `passed` and the exit code keep their meaning. For
+`<check>: not run -- <subject>: <reason>` line and SARIF one `note`-level
+`toolExecutionNotifications` entry on the invocation (never a result, so no alert). `passed` and the exit code keep their meaning. For
 example, `config-consistency` reports the deployed MCP config files as not run.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
