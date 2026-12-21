@@ -490,6 +490,7 @@ def test_a_watch_target_removed_then_restored_rebuilds_again(
             time.sleep(8)
             write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
             time.sleep(6)
+            removed = log.read_text(encoding="ascii")
             write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude, copilot]\n")
             time.sleep(6)
             alive = watch.poll() is None
@@ -498,6 +499,8 @@ def test_a_watch_target_removed_then_restored_rebuilds_again(
             watch.wait(timeout=30)
 
     text = log.read_text(encoding="ascii")
+    restored = text[len(removed) :]
     assert alive, text
-    assert text.count("Recompiled to") == 1, text
+    assert "Recompiled to" not in removed, removed  # the removal is skipped
+    assert "Recompiled to" in restored, text  # the restore rebuilds
     assert (project / "CLAUDE.md").is_file(), text
