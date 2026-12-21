@@ -2258,6 +2258,7 @@ SHARD_FILE_LIST_JOBS = (
 SHARDED_ROOTS = (
     "tests/unit",
     "tests/integration",
+    "tests/lifecycle",
     "tests/test_console.py",
     "tests/red_team",
     "tests/fixtures/policy",
