@@ -573,10 +573,16 @@ def bundle_integrity_outcome(
 
 # The install run's org policy reader, published when resolve starts; none elsewhere.
 _RUN_POLICY: list = []
+# One integrity outcome per local bundle directory per run, whichever route judged it.
+_OUTCOMES: dict[str, tuple[str | None, str | None]] = {}
+_WARNED: set[str] = set()
 
 
 def use_run_policy(read: Callable[[], Any]) -> None:
-    """Publish the run's org policy reader to the manifest route (read once, lazily)."""
+    """Start an install run: publish its org policy reader to the manifest route (read
+    once, lazily) and forget every earlier run's bundle outcome and warning."""
+    _OUTCOMES.clear()
+    _WARNED.clear()
     cache: list = []
 
     def once() -> Any:
@@ -592,11 +598,6 @@ def _run_requires_hashes() -> bool:
 
     policy = _RUN_POLICY[0]() if _RUN_POLICY else None
     return require_hashes_enabled(policy.security.integrity if policy else None)
-
-
-# One integrity outcome per local bundle directory per run, whichever route judged it.
-_OUTCOMES: dict[str, tuple[str | None, str | None]] = {}
-_WARNED: set[str] = set()
 
 
 def _bundle_key(source: Path) -> str:
