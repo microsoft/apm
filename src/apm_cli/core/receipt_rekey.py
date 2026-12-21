@@ -1,6 +1,6 @@
-"""DeploymentMaterializationSession's re-key of re-spelled receipt records (#7537).
+"""The deployment-receipt session's re-key of re-spelled receipt records (#7537).
 
-A mixin of the session (the receipt's single owner): when the install drops a
+Methods of the receipt session (the receipt's single owner, core/deployment_ledger.py): when the install drops a
 claim as the old spelling of a current claim, the receipt record moves to the
 current claim, so the receipt carries one spelling per file, as the lock does.
 """

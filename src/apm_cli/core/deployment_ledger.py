@@ -210,7 +210,7 @@ def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> Depl
     return replace(record, owners=owners, active_owner=active)
 
 
-class DeploymentMaterializationSession(ReceiptRekey):
+class DeploymentMaterializationSession:
     """Installation-local rendered-write evidence, subordinate to current ownership.
 
     Only live install and uninstall survivor boundaries create writing sessions. The checkout holds
@@ -218,6 +218,9 @@ class DeploymentMaterializationSession(ReceiptRekey):
     canonical records. Neither a checked-out lock nor copied source bytes can
     create a prior-local baseline.
     """
+
+    rekey_respelled_claims = ReceiptRekey.rekey_respelled_claims  # #7537
+    rekey_respelled = ReceiptRekey.rekey_respelled
 
     def __init__(self, project_root: Path, scope: InstallScope, lockfile: LockFile | None) -> None:
         self.root = resolve_path(Path(project_root))  # a loop raises on every Python (#6472)
