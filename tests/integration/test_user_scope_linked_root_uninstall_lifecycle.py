@@ -976,7 +976,8 @@ def test_a_claude_only_package_root_never_names_the_packages_own_hooks_json(
         tmp_path, apm_binary_path, (_NAME, {"SessionStart": [{"hooks": [hook]}]})
     )
     own = real / "hooks.json"
-    own.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8")
+    merged = json.loads((real / "settings.json").read_text(encoding="utf-8"))["hooks"]
+    own.write_text(json.dumps({"hooks": merged}), encoding="utf-8")  # the same entries
     before = _snapshot(home, real)
 
     refused = world.apm("uninstall", "-g", _NAME, expect=1)
