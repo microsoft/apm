@@ -109,9 +109,32 @@ def _managed_absolute_target_root(
                 hooks_file = resolved_root / Path(target_profile.hooks_config_display).name
                 if resolved == hooks_file.resolve():
                     return resolved_root
+            if _within_relocated_hook_scripts(resolved, target_profile, deploy_root):
+                return resolved_root
     except (ValueError, OSError):
         return None
     return None
+
+
+def _within_relocated_hook_scripts(resolved: Path, target: Any, deploy_root: Path) -> bool:
+    """Whether *resolved* lies under the hook scripts folder install -g deploys to a
+    relocated user root (``CODEX_HOME`` outside HOME, #7545).
+
+    Install contains a relocated target's hook bundle by
+    :func:`~apm_cli.integration.hook_bundle.hook_containment_root` and copies scripts
+    below :func:`~apm_cli.integration.hook_command_paths.hook_scripts_parent`; a target
+    whose hooks mapping has no subdir (Codex) is otherwise never contained.
+    """
+    from apm_cli.integration.hook_bundle import hook_containment_root
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    if hook_containment_root(target, Path()) != deploy_root:
+        return False
+    scripts = Path(hook_scripts_parent(target.name, str(deploy_root))).resolve()
+    try:
+        return ensure_path_within(resolved, scripts) != scripts
+    except PathTraversalError:
+        return False
 
 
 class _SymlinkRaceError(OSError):
