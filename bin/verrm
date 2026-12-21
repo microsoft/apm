@@ -15,11 +15,11 @@ rp=$(realpath -e -- "$p")
 exp="$(realpath -e -- "$(dirname -- "$p")")/$(basename -- "$p")"
 [ "$rp" = "$exp" ] || die "realpath mismatch $rp vs $exp"
 ok=0
-for root in /tmp ${TMPDIR:+"$TMPDIR"} "$FILES"; do
+for root in /tmp /home/ver/cloudF ${TMPDIR:+"$TMPDIR"} "$FILES"; do
   r=$(realpath -e -- "$root" 2>/dev/null) || continue
   case "$rp" in "$r"/?*) ok=1;; esac
 done
-[ $ok = 1 ] || die "not strictly inside /tmp, TMPDIR or session files"
+[ $ok = 1 ] || die "not strictly inside /tmp, /home/ver/cloudF, TMPDIR or session files"
 [ -f "$rp/.safe_rm_owner" ] && [ ! -L "$rp/.safe_rm_owner" ] || die "no marker"
 [ "$(cat -- "$rp/.safe_rm_owner")" = "$SID" ] || die "marker not ours"
 rm -rf --one-file-system -- "$rp"

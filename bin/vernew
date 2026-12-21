@@ -2,7 +2,7 @@
 # vernew <label>: mktemp dir under /tmp with owner marker, chown to ver
 set -e
 SID=e119669d-bb65-449b-b3e4-77ef3d023561
-d=$(mktemp -d "/tmp/cloudF-${1:-job}.XXXXXX")
+d=$(mktemp -d "${CLOUDF_BASE:-/home/ver/cloudF}/cloudF-${1:-job}.XXXXXX")
 printf '%s\n' "$SID" > "$d/.safe_rm_owner"
-chown -R ver:ver "$d"
+[ "$(id -u)" = 0 ] && chown -R ver:ver "$d"; true
 echo "$d"
