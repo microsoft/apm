@@ -337,6 +337,19 @@ def _discard_staging(staging: Path) -> None:
     shutil.rmtree(staging, ignore_errors=True)
 
 
+def _refuse_unrecorded_files(lock: Any) -> None:
+    """Decline when the lock hashes a deployed file it does not record (#7388).
+
+    The full run's unrecorded-set decision on the files a replay deploys (the
+    package records equal the lock's hashes): it refuses under ``--frozen`` and
+    records them otherwise. In memory, on the lock already read.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec as codec
+
+    if codec.unrecorded_claims(lock, codec.legacy_deployed_file_hash_paths(lock)):
+        raise Decline("deployed file not recorded")
+
+
 def _refuse_orphans(project_root: Path, lock: Any, receipts: dict[str, str]) -> None:
     """APPLY never deletes: any receipted output the lock no longer claims runs the full pipeline."""
     claimed = {
@@ -727,6 +740,7 @@ def try_apply(
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
             raise Decline("local content or LSP")
+        _refuse_unrecorded_files(lock)
         if any(
             dep.marketplace_plugin_name and dep.discovered_via and not dep.virtual_path
             for dep in lock.dependencies.values()
