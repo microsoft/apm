@@ -104,8 +104,15 @@ class CompileInventory:
         Asked lazily and once per snapshot, from the compile's one checkout listing.
         """
         if not self._git_ignored:
-            self._git_ignored.append(git_ignored(self.root))
+            self._git_ignored.append(git_ignored(self.root, self._holds_placement_files))
         return self._git_ignored[0]
+
+    def _holds_placement_files(self, parts: tuple[str, ...]) -> bool:
+        """Whether the untracked folder at *parts* holds a file placement reads (a visible
+        folder with files): only those are asked what git ignores inside them."""
+        if any(part.startswith(".") for part in parts):
+            return False
+        return bool(self.files_within(self.root.joinpath(*parts)))
 
     def contains_directory(self, path: Path) -> bool:
         """Return whether *path* was observed as a directory."""

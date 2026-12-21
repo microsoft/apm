@@ -163,6 +163,7 @@ def test_an_ignored_subtree_under_an_untracked_folder_is_skipped(tmp_path) -> No
     _git(root, "commit", "-q", "-m", "team")
 
     _compile(root)
+    assert (root / "AGENTS.md").exists(), "the HTML rule placed under the ignored subtree"
     untracked = (root / "AGENTS.md").read_bytes()
     _git(root, "add", "newsrc/app.py")
     _git(root, "commit", "-q", "-m", "newsrc")
@@ -171,3 +172,43 @@ def test_an_ignored_subtree_under_an_untracked_folder_is_skipped(tmp_path) -> No
     assert not (root / "newsrc" / "public" / "AGENTS.md").exists()
     assert not (root / "newsrc" / "AGENTS.md").exists()
     assert (root / "AGENTS.md").read_bytes() == untracked
+
+
+@pytest.mark.parametrize(
+    ("folder", "listings"),
+    [("newsrc", 2), (".codex", 1)],
+    ids=["untracked-source-folder", "apm-output-folder"],
+)
+def test_an_untracked_folder_costs_a_second_listing_only_when_it_holds_sources(
+    tmp_path, monkeypatch, folder: str, listings: int
+) -> None:
+    """A committed checkout with one untracked folder: a source folder (newsrc/, with a
+    file an applyTo matches) adds exactly one ``ls-files -o -i``; APM's own hidden
+    output folder (.codex/) adds none (#7478 review, the perf row stays at one)."""
+    root = tmp_path
+    _git(root, "init", "-q")
+    _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
+    _write(
+        root,
+        ".apm/instructions/html.instructions.md",
+        f"---\ndescription: html\napplyTo: '**/*.html'\n---\n\n{_HTML_RULE}\n",
+    )
+    _write(root, ".gitignore", "public/\n")
+    _git(root, "add", ".gitignore", "apm.yml", ".apm")
+    _git(root, "commit", "-q", "-m", "team")
+    _write(root, f"{folder}/page.html", "<html></html>\n")
+    _write(root, f"{folder}/public/index.html", "<html></html>\n")
+    spawns: list[list[str]] = []
+    real_run = subprocess.run
+
+    def counted(argv, *args, **kwargs):
+        spawns.append([str(part) for part in argv])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counted)
+    with invocation_scope():
+        share_checkout_listing()
+        _compile(root)
+
+    assert len([argv for argv in spawns if "ls-files" in argv]) == listings, spawns
+    assert not (root / folder / "public" / "AGENTS.md").exists()

@@ -7,16 +7,17 @@ marks an untracked file git does not ignore (a wholly untracked folder comes bac
 as one ``dir/`` entry); every other tag is a tracked file. A path the project
 holds that git lists neither way is ignored and untracked.
 
-When ``--directory`` collapses an untracked folder (``? dir/``), one more batched
-``git ls-files -o -i`` over those folders names the ignored paths inside them.
+When ``--directory`` collapses an untracked folder (``? dir/``) that holds files
+compile reads, one more batched ``git ls-files -o -i`` (:func:`ignored_under`) names
+the ignored paths inside it; APM's own hidden output folders (``.codex/``) never do.
 
 A command opts in with :func:`share_checkout_listing`; the listing is then kept
 for the invocation, so :func:`apm_cli.install.overlay_state.tracked_paths` answers
 from it instead of spawning its own. Without that opt-in (install) nothing changes.
 ``--watch`` calls :func:`forget_checkout_listing` before each rebuild.
 
-cost: one spawn per compile (two when untracked folders exist); its output is every
-tracked path under the project.
+cost: one spawn per compile (two when an untracked source folder exists); its output
+is every tracked path under the project.
 """
 
 from __future__ import annotations
@@ -40,8 +41,6 @@ class CheckoutListing:
     tracked: frozenset[str]
     other_files: frozenset[str]
     other_dirs: frozenset[str]
-    # Ignored paths inside the collapsed ``other_dirs`` (a folder ends with ``/``).
-    ignored_in_other: frozenset[str] = frozenset()
 
 
 def share_checkout_listing() -> None:
@@ -86,17 +85,14 @@ def _list(root: Path) -> CheckoutListing | None:
             other_dirs.add(path.rstrip("/"))
         else:
             other_files.add(path)
-    ignored: frozenset[str] = frozenset()
-    if other_dirs and "." not in other_dirs:
-        ignored = _ignored_under(root, sorted(other_dirs))
-    return CheckoutListing(
-        frozenset(tracked), frozenset(other_files), frozenset(other_dirs), ignored
-    )
+    return CheckoutListing(frozenset(tracked), frozenset(other_files), frozenset(other_dirs))
 
 
-def _ignored_under(root: Path, folders: list[str]) -> frozenset[str]:
-    """The ignored paths inside untracked folders ``--directory`` collapsed: one batched
-    call, made only when the listing has such folders (#7446 review)."""
+def ignored_under(root: Path, folders: list[str]) -> frozenset[str]:
+    """The ignored paths (a folder ends with ``/``) inside untracked *folders* that
+    ``--directory`` collapsed: one batched call, which the caller makes only for the
+    folders that hold files compile reads (#7446 review). Raises
+    :class:`ListingUnknownError` when git cannot answer."""
     from apm_cli.install.overlay_state import git_run
 
     done = git_run(
