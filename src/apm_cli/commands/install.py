@@ -1300,6 +1300,12 @@ def install(  # noqa: PLR0913
                 raise
             except ValueError as exc:
                 raise click.UsageError(f"Bundle security check failed: {exc}") from exc
+            from ..install.local_bundle_flags import local_bundle_rejected_flags
+            from ..install.local_bundle_flags import refuse_rejected_bundle_flags as _refuse_flags
+
+            if _bundle_info is not None:  # every route refuses them, dry run too (1.0.0)
+                clean_up_on_exit(ctx, _bundle_info)
+                _refuse_flags(packages[0], local_bundle_rejected_flags(ctx.params))
             _bundle_info, _declared = _route.route_bundle(ctx, _bundle_info, _probe, target, logger)
             if _bundle_info is not None:
                 clean_up_on_exit(ctx, _bundle_info)  # every exit, a refusal before the handler too
@@ -1358,24 +1364,7 @@ def install(  # noqa: PLR0913
                         logger=logger,
                         dry_run=dry_run,
                     ),
-                    # Rejected-flag context for consolidated UsageError:
-                    rejected_flags={
-                        "--update": update,
-                        "--only": only,
-                        "--runtime": runtime,
-                        "--exclude": exclude,
-                        "--dev": dev,
-                        "--ssh": use_ssh,
-                        "--https": use_https,
-                        "--allow-protocol-fallback": allow_protocol_fallback,
-                        "--auth-first": auth_first,
-                        "--mcp": mcp_name,
-                        "--registry": registry_url,
-                        "--skill": bool(skill_names),
-                        "--parallel-downloads": parallel_downloads != 4,
-                        "--allow-insecure": allow_insecure,
-                        "--allow-insecure-host": bool(allow_insecure_hosts),
-                    },
+                    rejected_flags=local_bundle_rejected_flags(ctx.params),
                 )
                 # The local-bundle handler renders its own success summary.
                 summary_rendered = True

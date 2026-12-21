@@ -26,8 +26,6 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import click
-
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
@@ -95,17 +93,9 @@ def install_local_bundle(  # noqa: PLR0913
         integrate_local_bundle,
     )
     from ..integration.targets import resolve_targets
+    from .local_bundle_flags import refuse_rejected_bundle_flags
 
-    # One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
-    bad = [name for name, value in rejected_flags.items() if value]
-    if bad:
-        raise click.UsageError(
-            "The following flag(s) are not valid with a local bundle install "
-            f"({bundle_arg}): {', '.join(bad)}.\n"
-            "Local-bundle install is an imperative deploy and does not "
-            "interact with the dependency resolver or registry machinery; "
-            "bundle .mcp.json metadata is handled separately."
-        )
+    refuse_rejected_bundle_flags(bundle_arg, rejected_flags)
 
     # ``verbose`` reaches the InstallLogger at construction; the handler never checks it.
     del verbose

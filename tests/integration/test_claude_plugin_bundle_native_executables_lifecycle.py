@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.install.local_bundle_flags import local_bundle_rejected_flags
 from tests.integration._claude_plugin_bundle_kit import (
     _PLUGIN,
     _SERVER,
@@ -521,3 +522,53 @@ def test_a_natively_installed_bundle_is_uninstalled_by_its_name_or_path(
     again = scope.apm("install", *scope.flags)
     assert again.returncode == 0, _evidence(again)
     assert not plugin.exists(), _evidence(again)
+
+
+_REJECTED_ARGV = {
+    "--update": ("--update",),
+    "--only": ("--only", "apm"),
+    "--runtime": ("--runtime", "copilot"),
+    "--exclude": ("--exclude", "codex"),
+    "--dev": ("--dev",),
+    "--ssh": ("--ssh",),
+    "--https": ("--https",),
+    "--allow-protocol-fallback": ("--allow-protocol-fallback",),
+    "--auth-first": ("--auth-first",),
+    "--mcp": ("--mcp", "extra-server"),
+    "--registry": ("--registry", "https://registry.example.com"),
+    "--skill": ("--skill", "*"),
+    "--parallel-downloads": ("--parallel-downloads", "2"),
+    "--allow-insecure": ("--allow-insecure",),
+    "--allow-insecure-host": ("--allow-insecure-host", "mirror.example.com"),
+}
+
+
+def test_the_rejected_flag_cells_cover_the_owner_flag_set() -> None:
+    assert list(_REJECTED_ARGV) == list(local_bundle_rejected_flags({}))
+
+
+@pytest.mark.parametrize("flag", list(local_bundle_rejected_flags({})))
+def test_a_flag_a_local_bundle_install_rejects_is_refused_on_every_route(
+    tmp_path: Path, apm_binary_path: Path, flag: str
+) -> None:
+    """1.0.0's contract (#7186 F6): `apm install <bundle>` with a resolver-only flag exits
+    2 naming the flag, on the native and the loose route, at project and user scope, and
+    its dry run alike, before anything is written."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle = world.pack()[0]
+    native, user = _Scope(world, "project"), _Scope(world, "user")
+    loose = _Scope(world, "project", name="loose")  # no Claude target: the loose route
+    loose.manifest.write_text("name: c\nversion: 1.0.0\ntargets: [copilot]\n", "utf-8")
+    before = _regular_files(world.work, world.home)
+
+    for scope in (native, loose, user):
+        for extra in ((), ("--dry-run",)):
+            argv = ("install", *scope.flags, *extra, *_REJECTED_ARGV[flag], str(bundle))
+            result = scope.apm(*argv)
+
+            said = " ".join((result.stdout + result.stderr).split())
+            assert result.returncode == 2, f"{argv}: {said}"
+            if flag not in ("--mcp", "--registry"):  # refused by the CLI's own validation
+                line = f"Error: The following flag(s) are not valid with a local bundle install ({bundle}): {flag}."
+                assert said.count(line) == 1, f"{argv}: {said}"
+            assert _regular_files(world.work, world.home) == before, f"{argv}: {said}"
