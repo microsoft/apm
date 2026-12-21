@@ -317,13 +317,10 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     view = prepared.current_view
     if ctx.dry_run and view is not None and ctx.logger is not None:
         from apm_cli.install.errors import policy_transitive_refusals
+        from apm_cli.policy.install_preflight import preview_transitive_refusals
 
-        # The real install stops here (refuse_policy_transitive); preview it.
-        for name in policy_transitive_refusals(view):
-            ctx.logger.warning(
-                f"Would be blocked by policy: {name} -- transitive server not in "
-                "mcp.allow (mcp.trust_transitive: false)"
-            )
+        # The real install stops here (refuse_policy_transitive); preview it as refused.
+        preview_transitive_refusals(ctx.logger, policy_transitive_refusals(view))
     ctx.preview_mcp_dependencies = tuple(prepared.dependencies)
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(

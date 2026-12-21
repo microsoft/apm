@@ -717,6 +717,18 @@ def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> 
     )
 
 
+def refused_preview(logger) -> bool:
+    """Whether this dry run's policy verdict refuses the real run; if so, say so once.
+
+    Checked before the bundle's files are staged, so no would-deploy line precedes
+    the refusal, verbose or not (#7426).
+    """
+    if mcp_writes_admitted():
+        return False
+    logger.dry_run_refused_summary()
+    return True
+
+
 def list_dry_run(
     logger, paths, *, deploys: int, home: Path, rendered, user_reach: bool, mcp=()
 ) -> None:

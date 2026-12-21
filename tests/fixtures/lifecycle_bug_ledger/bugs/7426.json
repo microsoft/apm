@@ -11,8 +11,10 @@
   ],
   "regression_tests": [
     "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_dry_run_names_no_mcp_write_a_block_policy_refuses",
-    "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_warn_policy_dry_run_plans_the_user_wide_write_the_real_run_makes"
+    "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_warn_policy_dry_run_plans_the_user_wide_write_the_real_run_makes",
+    "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_verbose_bundle_dry_run_under_block_shows_only_the_refusal",
+    "tests/integration/test_user_wide_mcp_notice_lifecycle.py::test_a_dry_run_records_a_transitive_server_refusal_the_real_run_makes"
   ],
   "why_missed": "The block-policy dry-run cells (#7353) asserted the MCP plan lines and the user-wide line were gone and that nothing was written, but never compared the final summary line with the real run's outcome, so I3/I8 (dry run == real run) went unchecked on the summary.",
-  "negative_control": "On 263cd768 (#7354, before this fix) all four block legs (bundle and apm.yml, project and -g) fail: the dry run prints no refusal summary (apm.yml route: 'Dry run completed: would ...'; bundle route: 'Would deploy N file(s) from local bundle' and its file list)."
+  "negative_control": "On 263cd768 (#7354, before this fix) all four block legs (bundle and apm.yml, project and -g) fail: the dry run prints no refusal summary (apm.yml route: 'Dry run completed: would ...'; bundle route: 'Would deploy N file(s) from local bundle' and its file list). On 1aa73187 the verbose bundle legs print '[dry-run] would deploy' lines, and a transitive MCP server refused by mcp.trust_transitive: false still summarizes as 'would install' (3 cells red)."
 }
