@@ -644,3 +644,45 @@ def test_ssh_probe_timeout_fails_naming_ssh_without_the_rest_api(private_world: 
     assert not [row for row in timed_out.https if row[0] == "api.github.com"], timed_out.https
     assert timed_out.remote_https_execs == 0, timed_out.git_calls
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def _hanging_https_git(directory: Path) -> Path:
+    """A ``git`` on PATH that hangs on an HTTPS ``ls-remote`` and runs real git otherwise."""
+    real_git = shutil.which("git")
+    assert real_git is not None
+    directory.mkdir()
+    shim = directory / "git"
+    shim.write_text(
+        f"#!{Path(sys.executable).as_posix()}\n"
+        "import os, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "if 'ls-remote' in args and any(a.startswith('https://') for a in args):\n"
+        "    time.sleep(40)\n"
+        "    sys.exit(128)\n"
+        f"os.execv({real_git!r}, [{real_git!r}, *args])\n",
+        encoding="ascii",
+    )
+    shim.chmod(0o755)
+    return directory
+
+
+def test_https_probe_timeout_without_ssh_preference_keeps_its_outcome(world: _World) -> None:
+    """Control, as on main 6f0a7b47: with no SSH preference a generic-host HTTPS probe
+    that times out still takes main's path (the REST parse fallback, which refuses a
+    host-qualified slug): it fails as not accessible, tries no SSH, changes nothing."""
+    spec = "gitea.example.org/acme/tools"
+    project = world.project("https-timeout")
+    shim_dir = _hanging_https_git(world.isolated.root / "git-shim")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    timed_out = world.run(
+        ("install", "--policy", str(world.policy), spec),
+        project,
+        PATH=f"{shim_dir}{os.pathsep}{world.env['PATH']}",
+    )
+
+    assert timed_out.result.returncode == 1, timed_out.output
+    assert f"[x] {spec} -- not accessible or doesn't exist" in timed_out.output, timed_out.output
+    assert timed_out.ssh_targets == (), timed_out.output
+    assert "git ls-remote over SSH failed" not in timed_out.output, timed_out.output
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
