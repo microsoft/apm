@@ -245,22 +245,27 @@ def script_row_owner(
     return named[0] if named else (slugs[0] if slugs else None)
 
 
-def shared_script_rows(project_root: Path, lock_paths, bases, known, runs, slug: str) -> list[str]:
-    """The script rows *slug* may claim that :func:`script_row_owner` gives no one bundle.
+def shared_script_rows(
+    project_root: Path, lock_paths, bases, known, runs, slug: str
+) -> list[tuple[str, bool]]:
+    """The script rows *slug* may claim that :func:`script_row_owner` gives no one bundle,
+    each with whether two or more of the bundles named by it run it (else none does).
 
     An uninstall keeps them and names them: another installed bundle's hooks may run them.
     """
     folded = {os.path.normcase(name) for name in known}
     rows = []
     for value in sorted(lock_paths):
-        named = {
-            os.path.normcase(name)
+        names = [
+            name
             for name in script_row_slugs(project_root, value, bases)
             if os.path.normcase(name) in folded
-        }
+        ]
+        named = {os.path.normcase(name) for name in names}
         if len(named) > 1 and os.path.normcase(slug) in named:
             if script_row_owner(project_root, value, bases, known, runs) is None:
-                rows.append(value)
+                running = runs is not None and sum(bool(runs(n, value)) for n in names) > 1
+                rows.append((value, running))
     return rows
 
 

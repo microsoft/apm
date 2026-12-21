@@ -497,13 +497,16 @@ def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logge
     lock_paths = local_bundle_paths(bundle_scope.lock_dir)
     runs, bases = bundle_script_runner(root, targets, lock_paths), script_bases(targets)
     for slug in slugs:
-        for value in shared_script_rows(root, lock_paths, bases, set(known), runs, slug):
+        for value, running in shared_script_rows(root, lock_paths, bases, set(known), runs, slug):
             logger.warning(
                 kept_note(
                     f"hook script {root / _relative_value(value, root)}",
                     f"another installed local bundle's hooks may run it, so removing '{slug}' "
                     "leaves it",
-                    "Delete it by hand once no installed bundle's hooks run it.",
+                    # Run by two or more: the last uninstall takes it. Run by none: by hand.
+                    "It goes when the last bundle that runs it is uninstalled."
+                    if running
+                    else "Delete it by hand once no installed bundle's hooks run it.",
                 )
             )
 
