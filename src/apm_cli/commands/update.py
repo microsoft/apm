@@ -602,6 +602,17 @@ def _run_mcp_lsp_integration(
     )
     prepared_lsp.require_capable_target()
 
+    # The routing install records: a parked plugin's servers reach no harness (#7419).
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.plan_admission import manifest_targets
+    from apm_cli.native_plugins.scopes import locked_native_keys
+
+    current_lock = LockFile.read(lock_path) if lock_path.exists() else existing_lock
+    native_keys = locked_native_keys(
+        current_lock,
+        apm_modules_path,
+        manifest_targets(apm_package, project_root, user_scope=user_scope),
+    )
     try:
         with journal_mcp_writes(project_root, user_scope=user_scope, logger=logger):
             _mcp_count, _mcp_apm_config = run_mcp_integration(
@@ -625,6 +636,7 @@ def _run_mcp_lsp_integration(
                 scope=scope,
                 executable_context=(effective_allow_executables, effective_allow_resolved),
                 pre_install_lock=existing_lock,
+                claude_native_keys=native_keys,
             )
     except PolicyBlockError:
         logger.refusal("MCP server(s) blocked by org policy. MCP configs were NOT written.")
