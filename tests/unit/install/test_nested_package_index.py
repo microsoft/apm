@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -116,3 +117,67 @@ def test_every_verifier_accepts_both_lock_vintages_and_still_catches_a_change(
 
     (outer / "apm.yml").write_text("name: repo\nversion: 9.9.9\n", encoding="utf-8")
     assert verdict(modules, row, lock) is False
+
+
+def test_the_pre_fix_proof_never_accepts_a_tree_the_strict_walk_rejects(tmp_path: Path) -> None:
+    """A link the hash skips fails the whole-tree proof, old lock or new (T1)."""
+    from apm_cli.deps.carried_license import verify_locked_package
+
+    outer, _current, before_fix = _nested_tree(tmp_path / "apm_modules")
+    (outer / "linked.md").symlink_to(outer / "apm.yml")
+    nested = {"plugins/sub/"}
+    assert verify_locked_package(outer, before_fix, (), framed=True, nested=nested) is True
+    strict = verify_locked_package(
+        outer, before_fix, (), framed=True, whole_tree=True, nested=nested
+    )
+    assert strict is False
+
+
+def test_a_lock_before_the_fix_verifies_three_nested_levels(tmp_path: Path) -> None:
+    """The old outer hash left out the marker of every nested row, at any depth (T4)."""
+    modules = tmp_path / "apm_modules"
+    outer, _current, _ = _nested_tree(modules)
+    (outer / "plugins/sub/deep").mkdir()
+    (outer / "plugins/sub/deep/notes.md").write_text("deep\n", encoding="utf-8")
+    (outer / "plugins/sub/deep/.apm-pin").write_text('{"commit": "abc"}\n', encoding="utf-8")
+    markers = {"plugins/sub/.apm-pin", "plugins/sub/deep/.apm-pin"}
+    before_fix = compute_package_hash(outer, exclude=markers, framed=True)
+    row = _row("acme/repo", content_hash=before_fix)
+    lock = _lock(row, _row("acme/repo/plugins/sub"), _row("acme/repo/plugins/sub/deep"))
+    assert nested_packages.locked_nested_dirs(lock, row) == {"plugins/sub/"}
+    assert nested_packages.matches_locked_hash(outer, row, lock) is True
+    assert nested_packages.verify_locked_row(outer, row, lock) is True
+    (outer / "plugins/sub/deep/notes.md").write_text("changed\n", encoding="utf-8")
+    assert nested_packages.matches_locked_hash(outer, row, lock) is False
+
+
+def test_a_partial_batch_fetches_a_leaf_after_its_nearest_batched_ancestor() -> None:
+    """Root and leaf fetched without the middle package: still one after the other (T2)."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    refs = [
+        DependencyReference.parse(spec)
+        for spec in ("acme/repo", "acme/repo/plugins/mid", "acme/repo/plugins/mid/leaf")
+    ]
+    ctx = SimpleNamespace(deps_to_install=refs)
+    keys = [refs[2].get_unique_key(), refs[0].get_unique_key()]
+    assert nested_packages.download_waves(ctx, keys) == [[1], [0]]
+
+
+def test_the_run_index_is_built_once_per_graph() -> None:
+    """Every recorded package asks it; the graph is walked once, not once per ask (T3)."""
+
+    class Graph(list):
+        walks = 0
+
+        def __iter__(self):
+            Graph.walks += 1
+            return super().__iter__()
+
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    graph = Graph(DependencyReference.parse(f"acme/pkg{n}") for n in range(30))
+    ctx = SimpleNamespace(deps_to_install=graph)
+    for dep in list.__iter__(graph):
+        nested_packages.resolved_nested_dirs(ctx, dep.get_unique_key())
+    assert Graph.walks == 1

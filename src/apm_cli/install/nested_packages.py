@@ -42,20 +42,28 @@ class NestingIndex:
             if hashed:
                 inner.append((key, parts))
         self._dirs: dict[str, set[str]] = {}
+        self._below: dict[str, set[str]] = {}  # every nested row, at any depth
         self._outer: dict[str, str] = {}
         for key, parts in inner:
             for depth in range(len(parts) - 1, 0, -1):
                 outer = located.get(parts[:depth])
                 if outer is not None and outer != key:
-                    self._dirs.setdefault(outer, set()).add("/".join(parts[depth:]) + "/")
-                    self._outer.setdefault(key, outer)
-                    break
+                    folder = "/".join(parts[depth:]) + "/"
+                    self._below.setdefault(outer, set()).add(folder)
+                    if key not in self._outer:
+                        self._dirs.setdefault(outer, set()).add(folder)
+                        self._outer[key] = outer
 
     def nested_dirs(self, key: str) -> frozenset[str]:
         """The ``content_hash`` exclusions for *key*: each nested package's folder,
         package-relative and ending in ``/`` (the form ``content_hash`` reads as a
         directory)."""
         return frozenset(self._dirs.get(key, ()))
+
+    def descendant_dirs(self, key: str) -> frozenset[str]:
+        """The folder of every row nested in *key*'s package, at any depth: the
+        ``.apm-pin`` markers a lock written before 1.0.1 never hashed."""
+        return frozenset(self._below.get(key, ()))
 
     def outer_of(self, key: str) -> str | None:
         """The package whose folder holds *key*'s, if any."""
@@ -108,6 +116,16 @@ def locked_nested_dirs(
     return index.nested_dirs(locked_dep.get_unique_key())
 
 
+def locked_descendant_dirs(
+    lockfile: LockFile | None, locked_dep: LockedDependency | None
+) -> frozenset[str]:
+    """Folders of every row *lockfile* nests in *locked_dep*'s package, at any depth."""
+    index = lock_index(lockfile)
+    if index is None or locked_dep is None:
+        return frozenset()
+    return index.descendant_dirs(locked_dep.get_unique_key())
+
+
 def nested_copy_dir(
     lockfile: LockFile | None, locked_dep: LockedDependency | None, modules_dir: Path | None
 ) -> Path | None:
@@ -122,10 +140,10 @@ def nested_copy_dir(
 
 def run_index(ctx: Any) -> NestingIndex:
     """The :class:`NestingIndex` of this run's resolved graph, built once per graph."""
-    deps = list(getattr(ctx, "deps_to_install", None) or ())
+    deps = getattr(ctx, "deps_to_install", None) or ()
     cached = getattr(ctx, "_nesting_index", None)
     if cached is None or cached[0] != len(deps):
-        cached = (len(deps), graph_index(deps))
+        cached = (len(deps), graph_index(list(deps)))
         ctx._nesting_index = cached
     return cached[1]
 
@@ -154,7 +172,9 @@ def download_waves(ctx: Any, keys: list[str]) -> list[list[int]]:
     def depth_of(key: str) -> int:
         if key not in depth:
             outer = index.outer_of(key)
-            depth[key] = depth_of(outer) + 1 if outer in batch else 0
+            while outer is not None and outer not in batch:
+                outer = index.outer_of(outer)  # past an ancestor not fetched this time
+            depth[key] = depth_of(outer) + 1 if outer is not None else 0
         return depth[key]
 
     waves: list[list[int]] = []
@@ -187,13 +207,16 @@ def matches_pre_nested_hash(
     nested: Iterable[str],
     *,
     framed: bool,
+    whole_tree: bool = False,
 ) -> bool:
     """Whether a lock written before #7330 records these bytes.
 
-    That lock hashed the outer package over its nested folders, minus only
-    their ``.apm-pin`` markers. The rule covers more bytes than the current
-    one, so a match proves the copy. Cost: one more tree hash, only for a row
-    with nested rows whose current-rule hash did not match.
+    That lock hashed the outer package over its nested folders, minus only the
+    ``.apm-pin`` markers of every nested row (*nested*, at any depth). The rule
+    covers more bytes than the current one, so a match proves the copy;
+    *whole_tree* also fails a tree the hash does not fully cover, as the
+    current-rule check does. Cost: one more tree hash, only for a row with
+    nested rows whose current-rule hash did not match.
     """
     nested = tuple(nested)
     if not nested:
@@ -205,7 +228,11 @@ def matches_pre_nested_hash(
     markers = frozenset(f"{folder}{MARKER_FILENAME}" for folder in nested)
     try:
         return verify_package_hash(
-            package_path, expected_hash, exclude=files | markers, framed=framed
+            package_path,
+            expected_hash,
+            exclude=files | markers,
+            framed=framed,
+            whole_tree=whole_tree,
         )
     except (OSError, ValueError):
         return False
@@ -245,7 +272,8 @@ def matches_locked_hash(
         package_path, expected, exclude=exclude, framed=framed
     ):
         return True
-    return matches_pre_nested_hash(package_path, expected, exclude, nested, framed=framed)
+    below = locked_descendant_dirs(lockfile, locked_dep)
+    return matches_pre_nested_hash(package_path, expected, exclude, below, framed=framed)
 
 
 def verify_locked_row(
@@ -276,6 +304,7 @@ def verify_locked_row(
             records,
             framed=getattr(locked_dep, "content_hash_framed", True),
             nested=locked_nested_dirs(lockfile, locked_dep),
+            descendants=locked_descendant_dirs(lockfile, locked_dep),
         )
     except (OSError, ValueError):
         return False

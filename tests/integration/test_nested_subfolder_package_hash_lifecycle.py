@@ -65,6 +65,7 @@ def _publish(
     shipped_pin: bool = False,
     hook: bool = False,
     cased: bool = False,
+    deep: bool = False,
 ) -> str:
     """Publish ``demo-catalog``; with *nested*, it declares its ``plugins/sub`` folder."""
     source = scenario.isolated.package_root / _NAME
@@ -80,6 +81,14 @@ def _publish(
         _write(source / "other/.apm-pin", _SHIPPED_PIN)
     if hook:
         _write(source / ".apm/hooks/pretool.json", json.dumps(_hook("echo nested-catalog")))
+    if deep:  # plugins/sub is an APM package holding its own plugins/sub/deep
+        dump_yaml(
+            {"name": "sub", "version": "1.0.0", "dependencies": {"apm": [{"path": "./deep"}]}},
+            source / "plugins/sub/apm.yml",
+        )
+        deep_plugin = {"name": "deep", "version": "1.0.0", "description": "Deeper plugin"}
+        _write(source / "plugins/sub/deep/.claude-plugin/plugin.json", json.dumps(deep_plugin))
+        _write(source / "plugins/sub/deep/skills/deep-skill/SKILL.md", _skill("deep-skill"))
     if cased:
         _write(source / "Plugins/sub/notes.md", "The repository's own, beside plugins/sub.\n")
     dump_yaml(manifest, source / "apm.yml")
@@ -511,3 +520,43 @@ def test_a_folder_differing_only_in_case_stays_on_the_outer_hash(
         assert healed.returncode == 0 and _named_keys(healed) == {key}, _result_evidence(healed)
         assert changed.read_bytes() == original
         _assert_unchanged(installed, _state(scenario, root))
+
+
+def test_a_three_level_lock_written_before_the_fix_still_verifies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A 1.0.0 lock left out the marker of every nested row, at any depth: an unchanged
+    three-level install verifies under --frozen, audit --ci and apm approve (T4)."""
+    scenario, root, cwd = _world(
+        tmp_path, apm_binary_path, user=False, nested=True, hook=True, deep=True
+    )
+    first = _install(scenario, cwd, user=False, label="install")
+    assert first.returncode == 0, _result_evidence(first)
+    lock_path = root / "apm.lock.yaml"
+    rows = {row.get("virtual_path"): row for row in load_yaml(lock_path)["dependencies"]}
+    assert set(rows) == {None, "plugins/sub", "plugins/sub/deep"}, rows
+    package = root / "apm_modules" / _OWNER / _NAME
+    assert (package / "plugins/sub/deep/.apm-pin").is_file()
+    markers = {"plugins/sub/.apm-pin", "plugins/sub/deep/.apm-pin"}
+    old_outer = compute_package_hash(package, exclude=markers)
+    old_sub = compute_package_hash(package / "plugins/sub", exclude={"deep/.apm-pin"})
+    text = lock_path.read_text(encoding="utf-8")
+    text = text.replace(rows[None]["content_hash"], old_outer)
+    text = text.replace(rows["plugins/sub"]["content_hash"], old_sub)
+    lock_path.write_text(text, encoding="utf-8")
+    legacy_lock = lock_path.read_bytes()
+    # The project's files; ~/.apm receipt bookkeeping is not this rule's subject.
+    before = {k: v for k, v in _state(scenario, root).items() if k.startswith(str(root))}
+
+    frozen = _frozen(scenario, cwd, label="frozen-legacy")
+    assert frozen.returncode == 0, _result_evidence(frozen)
+    assert _named_keys(frozen) == set(), _result_evidence(frozen)
+    assert lock_path.read_bytes() == legacy_lock, "--frozen wrote the lockfile"
+    after = {k: v for k, v in _state(scenario, root).items() if k.startswith(str(root))}
+    _assert_unchanged(before, after)
+    audited, payload = _audit(scenario, root, label="audit-legacy")
+    assert audited.returncode == 0 and payload["passed"] is True, _result_evidence(audited)
+    approved = _apm(scenario, root, "approve", _KEY, label="approve-legacy")
+    assert approved.returncode == 0, _result_evidence(approved)
+    out = approved.stdout + approved.stderr
+    assert "installed files differ from apm.lock.yaml" not in out, out

@@ -698,6 +698,7 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
             framed=framed,
             whole_tree=True,
             nested=nesting.nested_dirs(str(number)),
+            descendants=nesting.descendant_dirs(str(number)),
         ):
             return False
         from apm_cli.install.cache_pin import marker_is_current
