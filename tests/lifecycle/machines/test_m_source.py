@@ -1229,10 +1229,17 @@ class SourceMachine(MachineBase):
                     evidence=Evidence(unchanged=_DURABLE, exit=0),
                 )
 
-    def decide(self, args: tuple[str, ...], choices: Collection[Choice], says: str) -> Step:
+    def decide(
+        self,
+        args: tuple[str, ...],
+        choices: Collection[Choice],
+        says: str,
+        bundle_says: str | None = None,
+    ) -> Step:
         """One ``apm approve`` / ``apm deny`` step: it writes only the project's apm.yml.
 
-        *says* is the line each decided package must print (``{name}`` is its name).
+        *says* is the line each decided package must print (``{name}`` is its name);
+        *bundle_says*, when given, is the line each decided local bundle prints instead.
         """
         cells = self.cells("approve-deny", "real", choices)
         step = self.step(
@@ -1244,7 +1251,12 @@ class SourceMachine(MachineBase):
             allowed={"project": ("apm.yml",), "home": _PROJECT_HOME_ALLOWED},
         )
         self.egress(step)
-        lines = [says.format(name=re.escape(c.package.removesuffix("-bundle"))) for c in choices]
+        lines = [
+            (bundle_says if bundle_says and c.form == "bundle" else says).format(
+                name=re.escape(c.package.removesuffix("-bundle"))
+            )
+            for c in choices
+        ]
         for cell in dict.fromkeys(cells):
             check_obligation(
                 cell,
@@ -1299,8 +1311,11 @@ class SourceMachine(MachineBase):
         packages = [c for c in manifest if acts("approve-deny", c)]
         approved = r"\[\+\] Approved \S*{name} at these exact"
         bundles = [c for c in self._choices() if c.form == "bundle" and decides(c)]
-        step = self.decide(("approve", "--all"), packages, approved)
-        for choice in bundles:  # #7371: --all approves the bundles --pending lists too
+        # #7371: --all approves the bundles --pending lists too; each bundle cell's
+        # receipt is its own Approved line on this step.
+        bundle_line = r"\[\+\] Approved local bundle '{name}'"
+        step = self.decide(("approve", "--all"), [*packages, *bundles], approved, bundle_line)
+        for choice in bundles:
             source = choice.package.removesuffix("-bundle")
             line = f"[+] Approved local bundle '{source}'"
             assert step.result.stdout.count(line) == 1, step.result.stdout
