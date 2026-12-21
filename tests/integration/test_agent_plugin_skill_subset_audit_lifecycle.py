@@ -185,3 +185,102 @@ def test_a_plugin_without_a_skills_selection_audits_clean(
     audit = apm("audit", "--ci")
     assert audit.returncode == 0, _evidence(audit)
     assert "skill-subset-consistency" in audit.stdout, _evidence(audit)
+
+
+def test_a_config_only_apm_yml_beside_the_plugin_is_read_through_its_ir(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot thread reachability.py:386: an Agent Plugin may carry a config-only
+    ``apm.yml`` sidecar (``includes: []``, no name or version); install accepts it, and
+    audit reads the plugin through its canonical IR, never as an unverifiable node."""
+    project, targets, apm = _cli(tmp_path, apm_binary_path, "copilot")
+    _write(project / "vendor" / "kit" / "apm.yml", "includes: []\n")
+
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    before = LifecycleStateSnapshot.capture(project, targets=targets)
+    audit = apm("audit", "--ci")
+    frozen = apm("install", "--frozen")
+
+    text = audit.stdout + audit.stderr
+    assert audit.returncode == 0, _evidence(audit)
+    assert "selection unverified" not in text and _MISSING not in text, _evidence(audit)
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert LifecycleStateSnapshot.capture(project, targets=targets) == before
+
+
+def test_an_unreadable_skills_folder_is_reported_as_that_error_not_as_missing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot thread ci_checks_support.py:114: only a missing folder means "no skills";
+    a PermissionError enumerating the plugin's ``skills/`` is reported as that error."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    skills = project / "apm_modules" / "_local" / "kit" / "skills"
+    skills.chmod(0)
+    try:
+        audit = apm("audit", "--ci")
+    finally:
+        skills.chmod(0o755)
+
+    text = audit.stdout + audit.stderr
+    assert audit.returncode == 1, _evidence(audit)
+    assert f"./vendor/kit: {_UNREADABLE} -- " in text, _evidence(audit)
+    assert "Permission denied" in text, _evidence(audit)
+    assert _MISSING not in text, _evidence(audit)
+
+
+def test_a_sibling_its_own_targets_skip_never_makes_the_install_succeed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot thread outcome.py:276 (#2796): with ``targets: [claude]`` the Agent Plugin
+    is skipped and the only sibling restricts itself to ``[codex]``, so nothing deploys.
+    A freshly copied sibling is not a deployment: install fails and writes nothing, as
+    a repeat or a frozen install would."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    manifest = project / "apm.yml"
+    _write(
+        manifest,
+        manifest.read_text(encoding="utf-8").replace(
+            "    - ./vendor/solo\n", "    - path: ./vendor/solo\n      targets: [codex]\n"
+        ),
+    )
+
+    installed = apm("install")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "No selected target received this package" in text, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
+    assert not (project / ".claude" / "skills").exists(), _evidence(installed)
+
+
+def test_a_parked_codex_bundle_never_makes_a_target_skip_install_succeed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot thread outcome.py:281 (#2796): ``install -g`` with ``targets: [codex]``
+    skips the Agent Plugin, and the Codex native bundle parks awaiting executable
+    approval; neither deploys, so the install fails, and no Codex config is written.
+    Policy is on through ``apm config set policy-source`` (``-g`` takes no ``--policy``)."""
+    from tests.integration.test_approve_parked_native_plugin_lifecycle import _codex_world
+
+    world, bundle = _codex_world(tmp_path, apm_binary_path)
+    kit = world.packages / "kit"
+    _write(kit / "plugin.json", f'{{"$schema": "{PLUGIN_SCHEMA_ID}", "name": "kit"}}\n')
+    _write(kit / "skills" / "one" / "SKILL.md", _skill("one"))
+    policy = world.packages.parent / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    configured = world.apm("config", "set", "policy-source", str(policy))
+    assert configured.returncode == 0, _evidence(configured)
+
+    installed = world.apm("install", "-g", str(kit), str(bundle))
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert "Parked native plugin" in text, _evidence(installed)
+    assert "No selected target received this package" in text, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert not (world.home / ".codex" / "config.toml").exists(), _evidence(installed)

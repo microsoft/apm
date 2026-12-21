@@ -108,10 +108,11 @@ def _recorded_skill_subset_mismatch(
                 raise AgentPluginError("; ".join(validation.errors))
             package_info.package = validation.package
         available = SkillIntegrator.available_skill_names(package_info, admission=False)
-    except AgentPluginError as exc:
-        return f"the package's skills could not be read -- {exc}"
-    except (OSError, RuntimeError, ValueError):
+    except FileNotFoundError:
         available = frozenset()
+    except (OSError, RuntimeError, ValueError) as exc:
+        # A boundary or read error is never an empty skill set (#7511).
+        return f"the package's skills could not be read -- {exc}"
     if available is None:
         available = frozenset()
     if skill_subset_selects_all(subset):
