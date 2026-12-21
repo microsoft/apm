@@ -98,6 +98,8 @@ POLICY_WITH_RULES = {
         "mcp_deny": int,
         "mcp_allow": int,
         "mcp_transports_allowed": int,
+        "compilation_strategy_enforced": int,
+        "compilation_target_enforced": int,
         "compilation_targets_allowed": int,
         "manifest_required_fields": int,
         "unmanaged_files_directories": int,

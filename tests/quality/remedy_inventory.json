@@ -415,6 +415,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/_helpers.py::<module> | apm config",
+      "command": "apm config",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::<module> | apm config set github-auth-first true",
+      "command": "apm config set github-auth-first true",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/commands/_helpers.py::_check_and_notify_updates | apm self-update --check",
       "command": "apm self-update --check",
       "placeholders": [],
@@ -1172,16 +1182,6 @@
     {
       "id": "src/apm_cli/commands/install.py::install | apm compile",
       "command": "apm compile",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm config",
-      "command": "apm config",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm config set github-auth-first true",
-      "command": "apm config set github-auth-first true",
       "placeholders": []
     },
     {
