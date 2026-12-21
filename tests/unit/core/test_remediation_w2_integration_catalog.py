@@ -93,6 +93,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "test_an_apm_folder_without_a_manifest_says_so "
     "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py); the placeholder path is "
     "the manual step",
+    "mcp-server-owner-uninstall": "executed as printed by test_bundle_server_name_conflict_lifecycle "
+    "(the approved, pending and bundle owner's uninstall, then the bundle installs)",
     "skill-conflict-unmanaged": "needs an unmanaged skill that differs from the package copy; "
     "the rename is the manual step",
     "skill-selection-declared-unmatched": "needs a transitive package whose own apm.yml "

@@ -831,6 +831,7 @@ def recorded_declaration_fingerprints(
 
     found: set[str] = set()
     parent_index = build_local_parent_index(lockfile)
+    inventory = (modules_root, project_root)
     with ExitStack() as scratch:
         for key in keys:
             dependency = lockfile.dependencies.get(key)
@@ -854,7 +855,17 @@ def recorded_declaration_fingerprints(
             except (OSError, ValueError, UnicodeError, yaml.YAMLError):
                 continue
             found.update(_declaration_fingerprint(dependency, d) for d in declarations.values())
-    return frozenset(found)
+    return ParkedFingerprints(found, inventory)
+
+
+class ParkedFingerprints(frozenset):
+    """Declaration fingerprints, with the inventory they were read from (modules root,
+    project root), so a refusal can name the package a parked server belongs to."""
+
+    def __new__(cls, items: Iterable[str], inventory: tuple[Path, Path]) -> ParkedFingerprints:
+        made = super().__new__(cls, items)
+        made.inventory = inventory
+        return made
 
 
 def bundle_mcp_owner_token(owner: str) -> str:
@@ -864,23 +875,69 @@ def bundle_mcp_owner_token(owner: str) -> str:
 
 def _mcp_owner_label(owner: str) -> str:
     """The package or bundle an ``mcp_config_provenance`` token names, for the user."""
-    if owner == "parked:":
+    if owner.startswith("pending:"):
+        return f"{owner.removeprefix('pending:')}, whose server is not yet approved"
+    if owner.startswith("parked:"):
         return "a dependency whose server is not yet approved"
     if owner.startswith(BUNDLE_MCP_OWNER_PREFIX):
         return f"the bundle {owner[len(BUNDLE_MCP_OWNER_PREFIX) :]}"
     return owner
 
 
-def mcp_conflict_details(held: dict[str, str], declaring: str) -> str:
-    """What follows the MCP server-name refusal: each name with the package that holds it,
-    the bundle that declares it again, and the way out (#7186)."""
-    details = ", ".join(
-        f"{name} (owned by {_mcp_owner_label(held[name])})" for name in sorted(held)
+def mcp_conflict_details(
+    held: dict[str, str], names: Iterable[str], declaring: str, lockfile: Any, parked: Any = None
+) -> str:
+    """What follows the MCP server-name refusal: each name with the package that holds it
+    (a pending-approval owner named by its lock key), the bundle that declares it again,
+    and only steps that converge (#7186): renaming the server, or uninstalling the locked
+    package or bundle that owns it by the selector ``apm uninstall`` accepts. A parked
+    server holds its name only while a locked package declares it: an empty result means
+    no live owner is left (an uninstall keeps the omission row, #7186)."""
+    owners = {name: _named_owner(held[name], lockfile, parked) for name in sorted(names)}
+    if getattr(parked, "inventory", None) is not None:
+        owners = {name: o for name, o in owners.items() if not o.startswith("parked:")}
+    if not owners:
+        return ""
+    details = ", ".join(f"{name} (owned by {_mcp_owner_label(o)})" for name, o in owners.items())
+    selectors = sorted(
+        {s for owner in owners.values() if (s := _uninstall_selector(lockfile, owner)) is not None}
     )
+    from apm_cli.core.remediation import MCP_SERVER_OWNER_UNINSTALL as uninstall
+    from apm_cli.core.scope import invocation_user_scope
+
+    flag = "-g " if invocation_user_scope() else ""
+    removal = "".join(f", or {uninstall.bind(selector=f'{flag}{s}').clause()}" for s in selectors)
     return (
         f"{details}, declared again by {_mcp_owner_label(declaring)}. Rename the server in "
-        "the bundle or remove the owning package; --force does not transfer ownership."
+        f"the bundle{removal}; --force does not transfer ownership."
     )
+
+
+def _named_owner(owner: str, lockfile: Any, parked: Any) -> str:
+    """A parked owner (``parked:<declaration fingerprint>``) as the lock key declaring it."""
+    inventory = getattr(parked, "inventory", None)
+    if not owner.startswith("parked:") or lockfile is None or inventory is None:
+        return owner
+    fingerprint = owner.removeprefix("parked:")
+    for key in lockfile.dependencies:
+        if fingerprint in recorded_declaration_fingerprints(lockfile, [key], *inventory):
+            return f"pending:{key}"
+    return owner
+
+
+def _uninstall_selector(lockfile: Any, owner: str) -> str | None:
+    """The ``apm uninstall`` argument that removes the locked package *owner* names."""
+    if lockfile is None or owner.startswith("parked:"):  # no locked package declares it
+        return None
+    key = owner.removeprefix("pending:")
+    if key.startswith(BUNDLE_MCP_OWNER_PREFIX):
+        key = key[len(BUNDLE_MCP_OWNER_PREFIX) :]
+    for dependency in lockfile.get_all_dependencies():
+        names = (dependency.name, Path(dependency.local_path or dependency.repo_url).name)
+        if key == dependency.get_unique_key() or key in names:
+            local = dependency.source == "local" and dependency.local_path
+            return local or dependency.repo_url
+    return None
 
 
 def _granted_bundle_servers(

@@ -752,18 +752,20 @@ class InstallService:
         manifest_deps: list[DependencyReference],
     ) -> None:
         """Verify selected local declarations before any lifecycle or deployment."""
+        from apm_cli.core.scope import is_user_scope
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_content_verdict import local_content_reasons
+        from apm_cli.install.local_content_verdict import (
+            local_content_reasons,
+            local_content_remedy,
+        )
 
         reasons = local_content_reasons(request.apm_package, lockfile, manifest_deps)
         if reasons:
+            tip = local_content_remedy(user_scope=is_user_scope(request.scope))
             raise FrozenInstallError(
                 "--frozen: local dependency content does not match apm.lock.yaml.",
                 reasons=reasons,
-                tip=(
-                    "Restore the locked local content, or "
-                    f"{remediation.FROZEN_LOCAL_CONTENT_CHANGED.clause()}."
-                ),
+                tip=f"{tip[0].upper()}{tip[1:]}.",
             )
 
     @staticmethod

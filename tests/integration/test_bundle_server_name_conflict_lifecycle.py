@@ -436,3 +436,55 @@ def test_a_declared_bundle_project_still_refuses_a_linked_claude_root(
     assert text.count(refusal) == 1, text
     assert list(outside.iterdir()) == [], _evidence(result)
     assert _tree(world.project) == before, _evidence(result)
+
+
+@pytest.mark.parametrize("owner", ["approved", "pending", "bundle"])
+@pytest.mark.parametrize("remedy", ["rename", "uninstall", "force"])
+def test_the_printed_server_name_remedy_converges_and_force_stays_refused(
+    lifecycle_world: World,  # noqa: F811
+    remedy: str,
+    owner: str,
+) -> None:
+    """The native clash refusal names the owner (one whose server waits for approval by
+    its lock key, or another bundle) and prints only steps that converge, each run
+    verbatim: rename the server in the bundle, or `apm uninstall` the owner by the one
+    selector it prints; --force stays refused and changes nothing (#7186)."""
+    world = lifecycle_world
+    _native_targets(world)
+    if owner == "approved":
+        _trust(world, world.packages["p-exec:git"].spec)
+    elif owner == "pending":  # installed, its server parked until approved
+        _ok(world, "install", world.packages["p-exec:git"].spec)
+    else:  # another bundle, installed natively, holds the name
+        other = _other_bundle(world)
+        _approve_held(world, other)
+        _ok(world, "install", other)
+    bundle = world.packages["p-exec:bundle"].spec
+    _approve_held(world, bundle)
+    before = _tree(world.project)
+    refused = _apm(world, "install", bundle)
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, _evidence(refused)
+    assert "Rename the server in the bundle" in said, said
+    assert "a dependency whose server is not yet approved" not in said, said  # named
+
+    if remedy == "force":
+        forced = _apm(world, "install", bundle, "--force")
+        assert forced.returncode == 1, _evidence(forced)
+        assert _tree(world.project) == before
+        return
+    if remedy == "uninstall":
+        (selector,) = re.findall(r"run 'apm uninstall ([^']+)'", said)
+        _ok(world, "uninstall", selector)
+    else:
+        work = world.root / "renamed-p-exec"
+        shutil.copytree(world.root / "packages" / "p-exec", work)
+        for path in (p for p in work.rglob("*") if p.is_file()):
+            text = path.read_text(encoding="utf-8")
+            path.write_text(text.replace("p-exec-mcp", "p-exec-own-mcp"), encoding="utf-8")
+        bundle = str(_pack_bundle(work, world.root / "bundles-renamed", dict(world.env)))
+        _approve_held(world, bundle)
+    _ok(world, "install", bundle)
+    settled = _tree(world.project)
+    _ok(world, "install", bundle)
+    assert _tree(world.project) == settled

@@ -2,6 +2,7 @@
 
 import posixpath
 from datetime import UTC, datetime
+from pathlib import Path
 
 from ..core.target_catalog import DEPRECATED_TARGET_ALIASES
 from ..deps.lockfile import LockFile
@@ -313,3 +314,40 @@ def enrich_lockfile_for_pack(
 
     lockfile_yaml = yaml_to_str(data)
     return pack_section + lockfile_yaml
+
+
+def pack_timestamp(project_root: Path, output_dir: Path) -> str | None:
+    """The ``packed_at`` a pack of *project_root* records, or None for the wall clock (#7375).
+
+    ``SOURCE_DATE_EPOCH`` when set and valid; else the HEAD commit time of a git checkout whose
+    tree (outside the pack's own *output_dir*) is clean, so packing the same commit
+    again writes the same bytes; else None: a changed or non-git source keeps the time
+    it was packed.
+    """
+    from ..deps.lockfile import source_date_epoch_timestamp
+    from ..utils.git_env import run_git_text
+
+    if (stamp := source_date_epoch_timestamp()) is not None:
+        return stamp
+
+    root = Path(project_root).absolute()
+    spec = ["."]
+    out = Path(output_dir).absolute()
+    if out.is_relative_to(root) and out != root:
+        spec.append(f":(exclude){out.relative_to(root).as_posix()}")
+    try:
+        status = run_git_text(
+            ["git", "-C", str(root), "status", "--porcelain", "--", *spec],
+            capture_output=True,
+            check=False,
+        )
+        if status.returncode != 0 or status.stdout.strip():
+            return None
+        head = run_git_text(
+            ["git", "-C", str(root), "log", "-1", "--format=%ct", "HEAD"],
+            capture_output=True,
+            check=False,
+        )
+        return datetime.fromtimestamp(int(head.stdout.strip()), tz=UTC).isoformat()
+    except (OSError, ValueError, OverflowError):
+        return None

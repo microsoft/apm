@@ -1494,7 +1494,7 @@ def export_plugin_bundle(
     # lockfile so ``pack.bundle_files`` is always recorded (issue #3846).
     if lockfile is None:
         lockfile = LockFile(apm_version=installed_apm_version())
-    from .lockfile_enrichment import enrich_lockfile_for_pack
+    from .lockfile_enrichment import enrich_lockfile_for_pack, pack_timestamp
 
     bundle_files: dict[str, str] = {}
     for fp in bundle_dir.rglob("*"):
@@ -1517,6 +1517,7 @@ def export_plugin_bundle(
         target or "all",
         bundle_files=bundle_files,
         renderings=_packed_renderings(file_map, project_root, rendered_rules),
+        packed_at=pack_timestamp(project_root, output_dir),
     )
     write_text_lf(bundle_dir / "apm.lock.yaml", enriched_yaml)
 

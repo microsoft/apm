@@ -1178,8 +1178,10 @@ def verify_claude_native_cache(
         except ClaudeNativePluginError:
             observed = "unreadable"
         if observed != record.fingerprint:
-            raise AgentPluginDeploymentBoundaryError(
+            stale = AgentPluginDeploymentBoundaryError(
                 f"Native plugin '{record.name}' {label} differs from apm.lock.yaml "
                 f"({path}): expected {record.fingerprint}, observed {observed}. "
                 + CLAUDE_PLUGIN_SOURCE_STALE.with_command(hint).sentence()
             )
+            stale.stale_source = label == "source"  # the content-integrity check names it
+            raise stale

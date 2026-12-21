@@ -555,14 +555,17 @@ def test_a_codex_home_is_decided_alike_by_the_loose_and_the_native_route(
     agrees with its install: a plain folder outside HOME is accepted; a folder holding HOME
     or a relative path is refused before anything is written (#7186)."""
     outcomes = {}
-    for route, targets in (("loose", "codex"), ("native", "claude,codex"), ("declared", "")):
+    routes = (("loose", "codex"), ("native", "claude,codex"), ("declared", "claude,codex"))
+    for route, targets in (*routes, ("declared-codex", "codex")):
         world, bundle, root, cwd, flags = _native_world(tmp_path / route, apm_binary_path, "user")
-        if route == "declared":  # the bundle in ~/.apm/apm.yml, installed by a bare -g
+        if route.startswith("declared"):  # the bundle in ~/.apm/apm.yml, -g --target <targets>
             write(
                 world.home / ".apm" / "apm.yml",
                 "name: user\nversion: 1.0.0\ntargets: [claude, codex]\n"
                 f"dependencies:\n  apm:\n    - {bundle}\n",
             )
+            flags = (*flags, "--target", targets)
+            targets = ""
         if case == "plain-outside-home":
             profile = world.home.parent / "codex-profile"
             profile.mkdir()
@@ -578,7 +581,7 @@ def test_a_codex_home_is_decided_alike_by_the_loose_and_the_native_route(
         assert _native_state(world) == before, _said(planned)
         installed = world.apm(cwd, *args)
 
-        if route == "declared" and installed.returncode:
+        if route.startswith("declared") and installed.returncode:
             # #7294's preview contract: the dry run names the install's refusal once.
             failed = _failures(installed)[0].removeprefix("[x] ")
             cause = " ".join(failed.removeprefix("Error installing dependencies: ").split())
@@ -591,11 +594,11 @@ def test_a_codex_home_is_decided_alike_by_the_loose_and_the_native_route(
             assert installed.returncode == 0, _said(installed)
             assert any(p.is_file() for p in profile.rglob("*")), _said(installed)
             assert not (world.home / ".codex").exists(), _said(installed)
-            assert native.is_file() is (route != "loose"), _said(installed)
+            assert native.is_file() is (route in ("native", "declared")), _said(installed)
             outcomes[route] = (0, ())
             continue
         assert installed.returncode == 1, _said(installed)
-        if route != "declared":
+        if not route.startswith("declared"):
             assert _failures(planned)[:1] == _failures(installed)[:1] != [], _said(planned)
         assert _native_state(world) == before, _said(installed)
         outcomes[route] = (1, tuple(_failures(installed)[:1]))

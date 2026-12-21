@@ -664,13 +664,21 @@ def _validate_uninstall_packages(
                     continue
                 canonical_for_match = canonical
                 display_label = package
+            elif len(named := _native_bundles_named(package, lockfile)) == 1:
+                # A packed bundle installed natively by its path: its installed name (#7186).
+                canonical_for_match = display_label = named[0]
             else:
                 logger.error(
                     _mcp_server_hint(package, lockfile)
-                    # A bare name: an installed local bundle was selected before this.
-                    or f"{package} is not installed: no apm.yml dependency or local bundle "
-                    "has that name. Use 'owner/repo', 'plugin-name@marketplace', a local "
-                    "path, or a key copied from 'apm deps list'."
+                    or (
+                        f"{package} names {len(named)} installed bundles: uninstall one by "
+                        f"its path ({', '.join(named)})."
+                        if named
+                        # A bare name: an installed local bundle was selected before this.
+                        else f"{package} is not installed: no apm.yml dependency or local "
+                        "bundle has that name. Use 'owner/repo', 'plugin-name@marketplace', "
+                        "a local path, or a key copied from 'apm deps list'."
+                    )
                 )
                 packages_not_found.append(package)
                 continue
@@ -2043,3 +2051,19 @@ def _cleanup_stale_mcp(
                 for runtime, names in sorted(kept.items())
             ]
         )
+
+
+def _native_bundles_named(name: str, lockfile: object) -> list[str]:
+    """Declared paths of the packed bundles installed natively under *name* (uninstall.md:
+    a bundle installed by its path is removed by that path or its installed name)."""
+    if lockfile is None:
+        return []
+    return sorted(
+        dep.local_path
+        for dep in lockfile.get_all_dependencies()  # type: ignore[attr-defined]
+        if dep.source == "local"
+        and dep.depth == 1
+        and dep.local_path
+        and dep.native_plugin is not None
+        and dep.name == name
+    )

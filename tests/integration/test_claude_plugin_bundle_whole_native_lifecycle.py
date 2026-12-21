@@ -264,31 +264,6 @@ def test_uninstalling_a_whole_native_bundle_retires_its_plugin_and_catalog_entry
     assert _PLUGIN not in [entry["name"] for entry in listed]
 
 
-@pytest.mark.parametrize("scope_name", ["project", "user"])
-def test_a_native_bundle_named_by_its_plugin_name_is_not_uninstalled(
-    tmp_path: Path, apm_binary_path: Path, scope_name: str
-) -> None:
-    """A native bundle's key is its path: `apm uninstall <plugin name>` changes nothing."""
-    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
-    bundle, _key = scope.world.pack()
-    _assert_whole_native(scope, scope.install(bundle))
-    before = _tree(scope.root)
-
-    named = driver.run(
-        _DriverWorld.of(scope),
-        ["uninstall", *scope.flags, _PLUGIN],
-        entry_point=(scope.world.binary,),
-    )
-
-    assert named.returncode == 1, _evidence(named)
-    said = " ".join((named.stdout + named.stderr).split())
-    assert "a key copied from 'apm deps list'" in said, _evidence(named)
-    assert "no changes were made" in said, _evidence(named)
-    assert _tree(scope.root) == before, _evidence(named)
-    assert (scope.root / ".agents" / "plugins" / _PLUGIN).is_dir(), _evidence(named)
-    assert _ours(scope.settings), _evidence(named)
-
-
 _FM_HOOKS = (
     "hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n"
     f"        - type: command\n          command: {_VARIABLE}/skills/s/run.sh\n"
@@ -1393,3 +1368,16 @@ def test_a_bundle_held_at_its_first_install_converges_on_its_exact_content_key(
         audit = scope.apm("audit", "--ci")
         assert audit.returncode == 0, _evidence(audit)
         assert "Run 'apm install'" not in audit.stdout + audit.stderr, _evidence(audit)
+    # One candidate key set (H1c): explain and --pending judge the exact-content grant the
+    # gate admitted the plugin by, naming it; a deny on the declared path still wins.
+    explained = scope.apm("policy", "explain", *scope.flags, str(bundle))
+    said = " ".join((explained.stdout + explained.stderr).split())
+    assert explained.returncode == 0, said
+    assert "verdict: allowed" in said and f"granted by: {command[-1]}" in said, said
+    pending = scope.apm("approve", *scope.flags, "--pending")
+    assert "All packages with executables are approved." in pending.stdout, _evidence(pending)
+    if case == "approved":  # the deny control
+        denied = scope.apm("deny", *scope.flags, str(bundle))
+        assert denied.returncode == 0, _evidence(denied)
+        blocked = scope.apm("policy", "explain", *scope.flags, str(bundle))
+        assert "verdict: blocked" in " ".join(blocked.stdout.split()), _evidence(blocked)

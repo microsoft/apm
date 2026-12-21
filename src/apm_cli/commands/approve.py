@@ -499,9 +499,11 @@ def explain_decision(package: str, *, logger: CommandLogger, global_scope: bool 
         return
 
     _rich_echo(f"{decl.package_key}: {decl.summary_line()}")
-    verdicts = _verdicts(ctx, decl)
+    verdicts = _verdicts(ctx, decl, manifest)
     has_block = any(not verdict.allowed for verdict in verdicts.values())
     _rich_echo(f"  verdict: {'blocked' if has_block else 'allowed'}")
+    if (granting := _granting_key(ctx, decl, manifest, verdicts)) is not None:
+        _rich_echo(f"  granted by: {granting}")
     for exec_type, verdict in verdicts.items():
         state = "[+] allowed" if verdict.allowed else "[x] blocked"
         _rich_echo(f"  {exec_type:<7} {state}  (layer: {_verdict_label(verdict)})")
@@ -545,18 +547,36 @@ def _explain_next_step(manifest: Path, decl: ExecutableDeclaration, verdicts) ->
     )
 
 
-def _verdicts(ctx, decl: ExecutableDeclaration):
+def _decl_keys(manifest: Path, decl: ExecutableDeclaration) -> tuple[str, ...]:
+    """The keys the install gate judges *decl* under (install/bundle_trust_keys): its own,
+    its version-blind form and, for a declared local packed bundle, its exact-content key."""
+    content = _bundle_content_keys(manifest, decl.package_key)
+    return tuple(dict.fromkeys((decl.package_key, _identity(decl), *content)))
+
+
+def _verdicts(ctx, decl: ExecutableDeclaration, manifest: Path, keys=None):
     """Per-type verdicts for one installed package, through the trust owner."""
     from ..security.trust import package_type_verdicts
 
     return package_type_verdicts(
         ctx,
-        (decl.package_key, _identity(decl)),
+        keys or _decl_keys(manifest, decl),
         Path(decl.install_path) if decl.install_path else None,
         decl.exec_types,
         transitive=decl.depth > 1,
         native=decl.native_plugin,
     )
+
+
+def _granting_key(ctx, decl: ExecutableDeclaration, manifest: Path, verdicts) -> str | None:
+    """The exact-content key that alone admits *decl*, when no key of its own does."""
+    if not verdicts or not all(verdict.allowed for verdict in verdicts.values()):
+        return None
+    own = (decl.package_key, _identity(decl))
+    for key in _decl_keys(manifest, decl)[len(set(own)) :]:
+        if all(v.allowed for v in _verdicts(ctx, decl, manifest, (key,)).values()):
+            return key
+    return None
 
 
 def _verdict_label(verdict) -> str:
@@ -590,7 +610,7 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
     allowed_count = blocked_count = 0
     for decl in declarations:
         row: list[tuple[str, object]] = []
-        for exec_type, verdict in _verdicts(ctx, decl).items():
+        for exec_type, verdict in _verdicts(ctx, decl, manifest).items():
             row.append((exec_type, (verdict.allowed, _verdict_label(verdict))))
             if verdict.allowed:
                 allowed_count += 1
@@ -728,7 +748,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         for decl in pending:
             pins = _pins_for(decl)
             _rich_echo(f"  {_identity(decl)}: {decl.summary_line()}")
-            states = _item_states(ctx, decl, pins)
+            states = _item_states(ctx, decl, pins, manifest)
             if not effective.gate_enabled:
                 # No layer opts in, so these deploy today; the review is ahead of the opt-in.
                 states = {
@@ -1249,7 +1269,7 @@ def _first_approval_parks(
             continue
         blocked = [
             exec_type
-            for exec_type, verdict in _verdicts(after, decl).items()
+            for exec_type, verdict in _verdicts(after, decl, manifest).items()
             if not verdict.allowed
         ]
         if blocked:
@@ -1376,7 +1396,7 @@ def _same_store_denies(manifest: Path, deny: dict, decl: ExecutableDeclaration) 
     bundle also its exact-content key, which ``apm deny`` writes beside the path)."""
     from ..security.executables import _is_content_bound_key, canonical_exec_identity
 
-    keys = {decl.package_key, _identity(decl), *_bundle_content_keys(manifest, decl.package_key)}
+    keys = set(_decl_keys(manifest, decl))
     # Same spellings the deny ladder matches (URL, host, case, version), so a
     # deny that blocks the package is the deny approve clears.
     identities = {canonical_exec_identity(key) for key in keys if not _is_content_bound_key(key)}
@@ -1610,7 +1630,9 @@ def _still_denied(
         ctx = replace(ctx, **{store: _deny_types(deny)})
     blocked = []
     for decl in declarations:
-        layers = [v.layer for v in _verdicts(ctx, decl).values() if v.state == TRUST_DENIED]
+        layers = [
+            v.layer for v in _verdicts(ctx, decl, manifest).values() if v.state == TRUST_DENIED
+        ]
         if layers:
             blocked.append((decl, layers[0]))
     return blocked
@@ -1627,11 +1649,13 @@ def _lift_deny_hint(layer: str, identity: str, *, user_scope: bool = False) -> s
     return "the org policy denies it; ask its owner to change apm-policy.yml"
 
 
-def _item_states(ctx, decl: ExecutableDeclaration, pins: list) -> dict[tuple[str, str], str]:
+def _item_states(
+    ctx, decl: ExecutableDeclaration, pins: list, manifest: Path
+) -> dict[tuple[str, str], str]:
     """Per-item approval state for display: approved, changed or not approved."""
     from ..security.trust import TrustSubject, admit, admit_native_plugin, pinned_layer, plugin_pin
 
-    keys = (decl.package_key, _identity(decl))
+    keys = _decl_keys(manifest, decl)
     states = {}
     if decl.native_plugin and decl.install_path:
         verdict = admit_native_plugin(ctx, keys, Path(decl.install_path))
@@ -1667,7 +1691,7 @@ def _pending_declarations(manifest: Path, *, logger: CommandLogger) -> list:
     return [
         decl
         for decl in _scan_installed_packages(manifest)
-        if any(not verdict.allowed for verdict in _verdicts(ctx, decl).values())
+        if any(not verdict.allowed for verdict in _verdicts(ctx, decl, manifest).values())
     ]
 
 
