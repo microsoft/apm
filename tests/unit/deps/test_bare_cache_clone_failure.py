@@ -242,14 +242,22 @@ _HTTPS_CREDENTIAL_STEPS = "\n    To fix:\n      1. Sign in again:               
 _PUBLICKEY = b"git@ssh.dev.azure.com: Permission denied (publickey).\n"
 
 
-def test_ado_services_strict_ssh_key_failure_prints_only_the_ssh_remedy() -> None:
-    """An Azure DevOps Services strict SSH plan sends no HTTPS request, so its key
-    failure names the SSH remedy on its own line and no HTTPS credential step (#7307 B5)."""
+@pytest.mark.parametrize(
+    ("dep_host", "is_ado", "is_generic"),
+    [("dev.azure.com", True, False), ("github.com", False, False), ("gitlab.com", False, True)],
+    ids=["ado", "github", "gitlab"],
+)
+def test_strict_ssh_key_failure_prints_only_the_ssh_remedy(
+    dep_host: str, is_ado: bool, is_generic: bool
+) -> None:
+    """A strict SSH plan sends no HTTPS request, so on every host its key failure
+    names the SSH remedy on its own line and no HTTPS credential step (#7448)."""
     message = _clone_failure_message(
         stderr=_PUBLICKEY,
         attempt_scheme="ssh",
-        is_ado=True,
-        dep_host="dev.azure.com",
+        is_ado=is_ado,
+        is_generic=is_generic,
+        dep_host=dep_host,
         configured_github_host="",
         https_context=_HTTPS_CREDENTIAL_STEPS,
     )
@@ -258,25 +266,26 @@ def test_ado_services_strict_ssh_key_failure_prints_only_the_ssh_remedy() -> Non
     assert "ssh-add <key-file>" in message
     assert "az login" not in message
     assert "To fix:" not in message
+    assert "credential helper" not in message
 
 
 @pytest.mark.parametrize(
-    ("dep_host", "is_ado", "strict"),
-    [("github.com", False, True), ("dev.azure.com", True, False)],
-    ids=["github-strict", "ado-fallback"],
+    ("dep_host", "is_ado"),
+    [("dev.azure.com", True), ("github.com", False)],
+    ids=["ado", "github"],
 )
-def test_other_ssh_key_failures_keep_mains_message(
-    dep_host: str, is_ado: bool, strict: bool
+def test_ssh_key_failure_with_protocol_fallback_keeps_mains_message(
+    dep_host: str, is_ado: bool
 ) -> None:
-    """Off the Azure DevOps Services strict plan the message keeps main's bytes: the
-    host's credential context, then the SSH remedy after a space."""
+    """With protocol fallback the plan also tried HTTPS: the message keeps main's
+    bytes, the host's credential context, then the SSH remedy after a space."""
     message = _clone_failure_message(
         stderr=_PUBLICKEY,
         attempt_scheme="ssh",
         is_ado=is_ado,
         dep_host=dep_host,
         configured_github_host="",
-        strict=strict,
+        strict=False,
         https_context=_HTTPS_CREDENTIAL_STEPS,
     )
 

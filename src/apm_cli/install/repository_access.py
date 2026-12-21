@@ -117,7 +117,7 @@ def raise_if_managed_auth_failure(
     """Raise ``AuthenticationError`` with transport-appropriate context on auth failures."""
     host = dep_ref.host or "dev.azure.com"
     stderr_text = result.stderr or ""
-    if getattr(failed_attempt, "scheme", None) == "ssh" and is_ado_services(dep_ref):
+    if getattr(failed_attempt, "scheme", None) == "ssh":
         outcome = classify_auth_outcome(
             host_info=auth_resolver.classify_host(
                 host,
@@ -162,14 +162,7 @@ def raise_if_managed_auth_failure(
 
 
 def preflight_ssh_key_step(dep_ref) -> str:
-    """The key step an update preflight prints for an SSH auth failure.
-
-    Azure DevOps Services gets the one converging remedy (#7307 B5); other hosts
-    keep their current wording.
-    """
-    if is_ado_services(dep_ref):
-        return f"    {SSH_KEY_REMEDY}\n"
-    return (
-        "    Ensure your SSH key is loaded in ssh-agent (ssh-add -l) and that the\n"
-        "    public key is authorised on the server.\n"
-    )
+    """The key step an update preflight prints for an SSH auth failure: the one
+    converging remedy on every host (#7307 B5, #7448)."""
+    del dep_ref
+    return f"    {SSH_KEY_REMEDY}\n"

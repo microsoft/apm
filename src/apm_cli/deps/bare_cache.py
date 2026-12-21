@@ -1043,15 +1043,9 @@ def build_clone_failure_message(
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "
-    from .transport_selection import is_ado_services
-
-    # An Azure DevOps Services strict SSH plan sends no HTTPS request (#7307 B5).
-    ado_strict_ssh = bool(
-        plan.strict
-        and is_ado_services(dep_ref)
-        and _ssh_key_auth_diagnostic(last_error, last_attempt_scheme)
-    )
-    ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme, own_line=ado_strict_ssh)
+    # A strict SSH plan sends no HTTPS request (#7307 B5, #7448).
+    strict_ssh = bool(plan.strict and _ssh_key_auth_diagnostic(last_error, last_attempt_scheme))
+    ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme, own_line=strict_ssh)
     effective_scheme = last_attempt_scheme
     for attempt in reversed(plan.attempts):
         if attempt.scheme != last_attempt_scheme:
@@ -1078,7 +1072,7 @@ def build_clone_failure_message(
             attempts=last_error.attempts,
         )
         return error_msg
-    elif ado_strict_ssh:
+    elif strict_ssh:
         # HTTPS credential steps (az login, a PAT, a credential helper) cannot fix
         # the key failure of a plan that sends no HTTPS request.
         pass

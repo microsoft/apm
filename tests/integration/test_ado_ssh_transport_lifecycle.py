@@ -560,36 +560,56 @@ def test_non_ado_ssh_flag_controls_clone_over_ssh(
     assert _ado_https_targets() == []
 
 
+_HOST_CREDENTIAL_STEPS = {
+    "github.com": ("No token available", "GITHUB_APM_PAT", "gh auth login"),
+    "gitlab.com": ("credential helper", "GITLAB_APM_PAT", "not accessible"),
+}
+
+
 @pytest.mark.parametrize(
-    ("spec", "host_advice"),
-    [
-        (
-            "github.com/acme/tools",
-            "Run with --verbose for detailed auth diagnostics. SSH key authentication failed",
-        ),
-        (
-            "gitlab.com/acme/tools",
-            "APM delegates authentication to git for non-GitHub/ADO hosts. "
-            "SSH key authentication failed",
-        ),
-    ],
-    ids=["github", "gitlab"],
+    ("declared", "extra_args"),
+    [("argument", None), ("manifest", ()), ("update", ("--update",))],
+    ids=["validation", "download", "update-preflight"],
 )
-def test_non_ado_strict_ssh_key_failure_keeps_mains_message(
-    failure_world: _FailureWorld, spec: str, host_advice: str
+@pytest.mark.parametrize("host", ["github.com", "gitlab.com"])
+def test_strict_ssh_key_failure_on_github_and_gitlab_names_only_the_ssh_remedy(
+    failure_world: _FailureWorld,
+    host: str,
+    declared: str,
+    extra_args: tuple[str, ...] | None,
 ) -> None:
-    """Control, byte-equal to main 6f0a7b47: off Azure DevOps Services a strict SSH key
-    failure keeps the host's credential advice, with the SSH remedy after it on the
-    same line (#7307 B5 is Services-only)."""
+    """--ssh with the key refused on GitHub or GitLab: the failure names SSH and
+    prints the one SSH remedy that loads the key ('ssh-add <key-file>') on its own
+    line, with no token or credential-helper step (#7448). Once the key is loaded
+    (the shim then accepts it), the same command installs over SSH."""
     w = failure_world
-    project = _project(w.isolated, spec.split(".")[0] + "-strict", [spec])
+    spec = f"{host}/acme/tools"
+    project = _project(
+        w.isolated, f"{host.split('.')[0]}-{declared}", None if extra_args is None else [spec]
+    )
+    argv = ("install", "--ssh", *(extra_args if extra_args is not None else (spec,)))
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
 
-    result = w.run(("install", "--ssh"), project, w.refusing, f"strict-control-{spec}")
+    refused = w.run(argv, project, w.refusing, f"remedy-{host}-{declared}")
 
-    stderr = result.stderr
-    assert result.returncode == 1, result.stdout + stderr
-    assert "Failed to clone repository acme/tools via SSH." in stderr, stderr
-    assert host_advice in stderr, stderr
-    assert not any(
-        line.lstrip().startswith("SSH key authentication failed") for line in stderr.splitlines()
-    ), stderr
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert (
+        "via SSH." in refused.stderr or f"SSH authentication failed for {host}" in refused.stderr
+    ), output
+    remedy = [line for line in output.splitlines() if "ssh-add <key-file>" in line]
+    assert len(remedy) == 1, output
+    assert remedy[0].lstrip().startswith(("SSH key authentication failed", "Verify that")), output
+    assert "ssh-add -l" not in output, output
+    for https_step in (*_HTTPS_CREDENTIAL_STEPS, *_HOST_CREDENTIAL_STEPS[host]):
+        assert https_step not in output, (https_step, output)
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+    converged = w.run(argv, project, w.serving, f"remedy-converges-{host}-{declared}")
+
+    output = converged.stdout + converged.stderr
+    assert converged.returncode == 0, output
+    assert w.ssh_targets() == {f"git@{host}"}, output
+    if not (host == "gitlab.com" and declared == "update"):
+        # A GitLab shorthand's --update preflight still probes HTTPS: #7454 moves it.
+        assert not any(t.rsplit(":", 1)[0] == host for t in _proxy_targets()), _proxy_targets()

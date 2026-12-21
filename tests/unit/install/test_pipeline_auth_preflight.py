@@ -378,7 +378,8 @@ class TestSshPreflightAuthRejection:
             _preflight_auth_check(ctx, resolver, verbose=False)
 
         assert "SSH authentication failed" in str(exc_info.value)
-        assert "ssh-agent" in exc_info.value.diagnostic_context
+        assert "ssh-add <key-file>" in exc_info.value.diagnostic_context
+        assert "ssh-add -l" not in exc_info.value.diagnostic_context
         assert "No files were modified" in exc_info.value.diagnostic_context
 
     @patch("subprocess.run")
