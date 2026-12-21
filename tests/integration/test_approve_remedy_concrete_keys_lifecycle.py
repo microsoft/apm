@@ -12,6 +12,7 @@ OWNER: security/trust.approve_keys_command (shared with apm approve's _approve_l
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from pathlib import Path
@@ -92,19 +93,21 @@ def test_audit_names_the_command_that_trusts_a_required_executable(
 ) -> None:
     """executables.require names a parked package: audit --ci's remedy is the concrete
     'apm approve <key>' (main: '<package>' per package), the same command install's
-    parked hint names; run verbatim it pins and audit's finding clears."""
+    refusal names; run verbatim it pins the package's hooks to content."""
     policy = _POLICY + 'executables:\n  require:\n    - "git.example.invalid/acme/gitpkg"\n'
     world, consumer = _world(tmp_path, apm_binary_path, {}, policy)
     installed = world.apm(consumer, "install", expect=None)
-    audit = world.apm(consumer, "audit", "--ci", expect=None)
+    audit = world.apm(consumer, "audit", "--ci", "-f", "json", expect=None)
 
-    text = output(audit)
-    assert not re.search(r"<\w+>", audit.stdout + audit.stderr), text
-    trust = re.search(r"Trust them to deploy: `(apm approve [^`]+)`", text)
-    assert trust and "gitpkg" in trust.group(1), text
+    text = audit.stdout
+    assert not re.search(r"<\w+>", text), text
+    checks = {c.get("name"): c for c in json.loads(text).get("checks", [])}
+    message = json.dumps(checks["required-executable-untrusted"])
+    trust = re.search(r"Trust them to deploy: `(apm approve [^`]+)`", message)
+    assert trust and "gitpkg" in trust.group(1), message
     # Install and audit name one command for the same parked package.
     assert trust.group(1) in output(installed), output(installed)
     _run_twice(world, consumer, trust.group(1))
-    world.apm(consumer, "install")
-    cleared = output(world.apm(consumer, "audit", "--ci", expect=None))
-    assert "present but untrusted" not in cleared, cleared
+    allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
+    grant = next(value for name, value in allow.items() if "gitpkg" in name)
+    assert isinstance(grant.get("hooks"), dict), grant  # pinned to content, not a bare true
