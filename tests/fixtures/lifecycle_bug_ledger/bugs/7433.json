@@ -1,0 +1,19 @@
+{
+  "issue": 7433,
+  "pr": 7525,
+  "fixed_in": "Unreleased",
+  "summary": "apm install printed '[*] All servers up to date' for an MCP server it never wrote: a user-scope parked plugin's server on every run, and an admitted native plugin's server that Claude loads from the plugin. The panel's closing line printed 'up to date' whenever nothing was configured, although the writer had dropped every server whose target runtimes load it natively. install/mcp/status_line.py now owns the line (print_mcp_summary moved out of integration/mcp_integrator_install.py) and apm_written_servers counts only servers APM writes or checks; loose servers keep every line.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_mcp_status_line_lifecycle.py::test_install_speaks_only_for_the_mcp_servers_it_writes[parked-plugin-user]",
+    "tests/integration/test_install_mcp_status_line_lifecycle.py::test_install_speaks_only_for_the_mcp_servers_it_writes[admitted-native-project]",
+    "tests/integration/test_install_mcp_status_line_lifecycle.py::test_install_speaks_only_for_the_mcp_servers_it_writes[loose-control-project]"
+  ],
+  "why_missed": "Native-plugin install cells asserted the plugin's deployment and the absence of a loose MCP entry, never the MCP panel's closing line, so a status claimed for a server APM did not write went unobserved (law: diagnostics truthfully describe the durable outcome).",
+  "negative_control": "On main 6f0a7b47 src with this PR's test, [parked-plugin-user] and [admitted-native-project] fail: the panel ends with '[*] All servers up to date' (assert [..., '[*] All servers up to date'] == ['+- MCP Servers (1)']); [loose-control-project] passes on main and on head."
+}
