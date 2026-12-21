@@ -223,10 +223,11 @@ write. A run whose `--target` excludes a native plugin leaves it exactly as
 deployed, keeps its previous lock entry, and says the update waits.
 To choose which harness loads a plugin, set the dependency's `targets:`. A
 `false` you write for a plugin APM declares only to Copilot, or in Claude's
-file, is kept. `targets:` also decides where Claude Code and Copilot load the
-plugin's MCP servers from the plugin itself, but it does not limit the MCP
-config APM writes for other harnesses: every other active target with an MCP
-client gets those servers; see [MCP servers](../../reference/targets-matrix/#mcp-servers).
+file, is kept. `targets:` also decides whether Claude Code and Copilot load the
+plugin's MCP servers, which they read from the plugin itself. It does not limit
+the MCP config APM writes for harnesses that don't load plugins (for example
+Codex): those get the servers whenever they are an active target; see
+[MCP servers](../../reference/targets-matrix/#mcp-servers).
 
 ### Upgrading from the `apm` marketplace
 
