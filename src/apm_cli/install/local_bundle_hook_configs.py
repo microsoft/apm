@@ -225,18 +225,43 @@ def script_row_owner(
 
     Where Claude's ``hooks/`` and Copilot's ``hooks/scripts/`` share a root, a row
     reads as a slug under each base. When two readings name bundles in *known*, the
-    one whose own hook entries run the row (*runs*) owns it (#7373). Otherwise the
+    one whose own hook entries run the row (*runs*) owns it; when both or neither do,
+    no bundle does, so no uninstall removes a script another bundle runs (#7373). Otherwise the
     most specific base names its owner, unless only a less specific reading names a
     bundle in *known*.
     """
     slugs = script_row_slugs(project_root, value, bases)
     folded = {os.path.normcase(slug) for slug in known}
-    named = [slug for slug in slugs if os.path.normcase(slug) in folded]
+    # One bundle may read under both bases (Claude's and Copilot's): it is one reading.
+    named = list(
+        {
+            os.path.normcase(slug): slug for slug in slugs if os.path.normcase(slug) in folded
+        }.values()
+    )
     if runs is not None and len(named) > 1:
         running = [slug for slug in named if runs(slug, value)]
-        if len(running) == 1:
-            return running[0]
+        # Both run it, or neither: no one bundle may remove it (#7373).
+        return running[0] if len(running) == 1 else None
     return named[0] if named else (slugs[0] if slugs else None)
+
+
+def shared_script_rows(project_root: Path, lock_paths, bases, known, runs, slug: str) -> list[str]:
+    """The script rows *slug* may claim that :func:`script_row_owner` gives no one bundle.
+
+    An uninstall keeps them and names them: another installed bundle's hooks may run them.
+    """
+    folded = {os.path.normcase(name) for name in known}
+    rows = []
+    for value in sorted(lock_paths):
+        named = {
+            os.path.normcase(name)
+            for name in script_row_slugs(project_root, value, bases)
+            if os.path.normcase(name) in folded
+        }
+        if len(named) > 1 and os.path.normcase(slug) in named:
+            if script_row_owner(project_root, value, bases, known, runs) is None:
+                rows.append(value)
+    return rows
 
 
 def script_bases(targets) -> tuple[str, ...]:

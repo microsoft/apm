@@ -100,6 +100,8 @@ _DECLARED_PORT_READS: dict[tuple[str, str], int] = {
     ("src/apm_cli/deps/host_backends.py", "https_port_of"): 1,
     ("src/apm_cli/deps/host_backends.py", "ssh_derived_https_port"): 1,
     ("src/apm_cli/deps/host_backends.py", "anonymous_https_transport"): 1,
+    # The SSH clone's port under --ssh: an HTTPS port never names an SSH origin (#7304).
+    ("src/apm_cli/deps/host_backends.py", "ssh_flag_moves_port"): 1,
     # The probe dedupe key; the probe itself follows the dependency's transport.
     ("src/apm_cli/install/pipeline.py", "_preflight_auth_check"): 1,
 }
@@ -247,6 +249,15 @@ _CONSUMER_GUARDS: tuple[tuple[str, str, str, str | None], ...] = (
         "CloneEngine.execute",
         "attempt.anonymous is True",
         "return anonymous_git_env(",
+    ),
+    # The Azure DevOps clone enters the auth chain only for an attempt the plan did not
+    # mark anonymous: no second, narrower predicate (#7269 follow-up).
+    (
+        "src/apm_cli/deps/clone_engine.py",
+        "CloneEngine.execute",
+        "is_ado and attempt.scheme == 'https' and (dep_ref is not None) "
+        "and (attempt.anonymous is not True)",
+        None,
     ),
     (
         "src/apm_cli/deps/git_reference_resolver.py",

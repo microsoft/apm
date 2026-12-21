@@ -180,6 +180,7 @@ from ..install.mcp.args import parse_header_pairs as _parse_mcp_header_pairs
 
 # MCP --mcp helpers (module-level re-exports for test patches); must stay at
 # import time per comments in the original mid-file block.
+from ..install.mcp.command import mcp_retry_args
 from ..install.mcp.command import refuse_mcp_entry_manifest as _refuse_mcp_entry_manifest
 from ..install.mcp.command import run_mcp_install as _run_mcp_install
 from ..install.mcp.command import (
@@ -798,16 +799,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         initial_manifest_config = _bootstrap(mcp_manifest_path, supported_runtimes, target, runtime)
     else:
         initial_manifest_config = None
-    retry_args = []
-    if mcp_version:
-        retry_args.extend(("--mcp-version", mcp_version))
-    retry_target = target or runtime
-    if retry_target is not None:
-        retry_args.extend(
-            ("--target", retry_target if isinstance(retry_target, str) else ",".join(retry_target))
-        )
-    if is_user_scope(scope):
-        retry_args.append("--global")
+    retry_args = mcp_retry_args(mcp_version, target or runtime, scope)
     _run_mcp_install(
         mcp_name=mcp_name,
         transport=transport,
@@ -829,7 +821,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         registry_allow_http=registry_source == "flag",
         registry_source=registry_source,
         initial_manifest_config=initial_manifest_config,
-        retry_args=builtins.tuple(retry_args),
+        retry_args=retry_args,
         no_policy=no_policy,
     )
     # Policy warnings this entry collected render as the pipeline's do (#4957).
@@ -1205,6 +1197,9 @@ def install(  # noqa: PLR0913
     from ..integration.targets import user_scope_link_policy
 
     ctx.with_resource(user_scope_link_policy(global_))
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     try:
         if mcp_name is not None:
             InstallService.reject_frozen_mutation(frozen, "--mcp")

@@ -20,6 +20,10 @@ This page is stable for APM 1.x: changes within 1.x only add, as the [compatibil
 
 This specification defines the manifest format (`apm.yml`) used by the Agent Package Manager (APM). Feedback is welcome via [GitHub Issues](https://github.com/microsoft/apm/issues).
 
+## APM 1.x filenames
+
+APM uses the exact filenames `apm.yml` for the project manifest and `apm-policy.yml` for the organization policy, while the lockfile is named `apm.lock.yaml`. The `.yml` and `.yaml` suffixes are both valid YAML extensions; they do not represent different YAML formats. These names are the fixed filenames defined by the APM 1.x contract and are not interchangeable.
+
 ---
 
 ## Abstract

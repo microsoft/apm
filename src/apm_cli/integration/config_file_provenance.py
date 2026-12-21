@@ -966,6 +966,67 @@ def forget_config_file(path: str | os.PathLike[str]) -> None:
         _log.debug("Could not forget the record of %s", path, exc_info=True)
 
 
+def may_delete_emptied_config(
+    path: str | os.PathLike[str],
+    *,
+    root: str | os.PathLike[str] | None,
+    empty: bool,
+    require_created: bool = False,
+) -> bool:
+    """Whether :func:`delete_emptied_config` would delete *path*; reads, never writes.
+
+    The same decision, so advice to delete a file (a manual step APM prints) holds
+    exactly when APM itself would delete it (#7355).
+    """
+    return (
+        _deletion_record(path, root=root, empty=empty, require_created=require_created) is not None
+    )
+
+
+def _deletion_record(
+    path: str | os.PathLike[str],
+    *,
+    root: str | os.PathLike[str] | None,
+    empty: bool,
+    require_created: bool,
+) -> tuple[Any, str, dict[str, Any] | None] | None:
+    """``(store, key, record)`` when APM may delete *path* after a cleanup, else ``None``."""
+    from apm_cli.utils.path_security import has_symlink_component, user_link_logical_path
+
+    path = Path(path)
+    if not empty or root is None or not _regular(path):
+        return None
+    if has_symlink_component(Path(root), path):
+        return None
+    # Behind a followed -g user link (a dotfiles ~/.cursor) only a file APM's own
+    # record shows it created is removed, as without the link; the link stays (R158).
+    through_user_link = user_link_logical_path(path) is not None
+    try:
+        store = _Store.load()
+        key, row = store.lookup(path)
+    except _UnreadableStore:
+        _log.debug("Unreadable config file records; keeping %s", path, exc_info=True)
+        return None
+    origin = _origin(row)
+    if (row is not None and origin is None) or (row is None and store.identity_recorded(path)):
+        # A record APM cannot read proves nothing either way; one under another path
+        # (a second mount) means the unrecorded fallback never applies (#5189).
+        return None
+    if origin is Origin.PREEXISTING or (
+        (require_created or through_user_link) and origin is not Origin.CREATED
+    ):
+        return None
+    if origin is Origin.CREATED:
+        try:
+            current = _regular_bytes(path)
+        except OSError:
+            return None
+        # (b) the bytes APM last wrote, so a replaced file is never taken; (c) local.
+        if current is None or row.get("hash") != _digest(current) or not store.local():
+            return None
+    return store, key, row
+
+
 def delete_emptied_config(
     path: str | os.PathLike[str],
     *,
@@ -983,39 +1044,12 @@ def delete_emptied_config(
     enough: only a record that APM created the file deletes it.
     """
     from apm_cli.integration.write_seam import unlink
-    from apm_cli.utils.path_security import has_symlink_component, user_link_logical_path
 
+    found = _deletion_record(path, root=root, empty=empty, require_created=require_created)
+    if found is None:
+        return False
+    store, key, row = found
     path = Path(path)
-    if not empty or root is None or not _regular(path):
-        return False
-    if has_symlink_component(Path(root), path):
-        return False
-    # Behind a followed -g user link (a dotfiles ~/.cursor) only a file APM's own
-    # record shows it created is removed, as without the link; the link stays (R158).
-    through_user_link = user_link_logical_path(path) is not None
-    try:
-        store = _Store.load()
-        key, row = store.lookup(path)
-    except _UnreadableStore:
-        _log.debug("Unreadable config file records; keeping %s", path, exc_info=True)
-        return False
-    origin = _origin(row)
-    if (row is not None and origin is None) or (row is None and store.identity_recorded(path)):
-        # A record APM cannot read proves nothing either way; one under another path
-        # (a second mount) means the unrecorded fallback never applies (#5189).
-        return False
-    if origin is Origin.PREEXISTING or (
-        (require_created or through_user_link) and origin is not Origin.CREATED
-    ):
-        return False
-    if origin is Origin.CREATED:
-        try:
-            current = _regular_bytes(path)
-        except OSError:
-            return False
-        # (b) the bytes APM last wrote, so a replaced file is never taken; (c) local.
-        if current is None or row.get("hash") != _digest(current) or not store.local():
-            return False
     unlink(path)
     if row is not None:
         store.files.pop(key, None)

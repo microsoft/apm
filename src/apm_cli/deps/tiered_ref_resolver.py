@@ -379,9 +379,10 @@ class L2BareRevParse:
 
     name = "bare_rev_parse"
 
-    def __init__(self, git_cache: GitCache | None) -> None:
+    def __init__(self, git_cache: GitCache | None, cli_pref: object = None) -> None:
         self._git_cache = git_cache
-        self._cache_remote = CacheRemotes()
+        # Keyed as the downloader that filled the cache keys it (--ssh included, #7304).
+        self._cache_remote = CacheRemotes(cli_pref=cli_pref)
 
     def try_resolve(self, dep_ref: DependencyReference, ref: str) -> str | None:
         if self._git_cache is None or not ref:
@@ -725,7 +726,11 @@ def build_tiered_ref_resolver(
         L1CommitsAPI(host=downloader),
     ]
     if freshness_policy.allows_bare_cache:
-        tiers.append(L2BareRevParse(git_cache=git_cache))
+        tiers.append(
+            L2BareRevParse(
+                git_cache=git_cache, cli_pref=getattr(downloader, "_protocol_pref", None)
+            )
+        )
     else:
         _log.debug(
             "TieredRefResolver: L2BareRevParse excluded by %s policy",

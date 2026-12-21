@@ -436,13 +436,13 @@ def _validate_ado_git_package(
         and not is_gitlab
     )
 
-    ado_downloader = GitHubPackageDownloader(auth_resolver=auth_resolver)
-    if dep_ref.host:
-        ado_downloader.github_host = dep_ref.host
-
     resolved_pref = (
         protocol_pref if isinstance(protocol_pref, ProtocolPreference) else protocol_pref_from_env()
     )
+    ado_downloader = GitHubPackageDownloader(auth_resolver, protocol_pref=resolved_pref)
+    if dep_ref.host:
+        ado_downloader.github_host = dep_ref.host
+
     resolved_fallback = (
         is_fallback_allowed() if allow_protocol_fallback is None else allow_protocol_fallback
     )
