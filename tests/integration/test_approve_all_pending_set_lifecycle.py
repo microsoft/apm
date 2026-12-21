@@ -301,12 +301,18 @@ def test_approve_all_asks_once_before_its_first_approval_turns_the_gate_on(
         deps=[{"git": remote_url("gitpkg")}, {"git": remote_url("driftpkg")}],
     )
     world.apm(consumer, "install")
+    # The bundle parks under a gate the project then drops: it stays pending, ungated.
+    manifest = load_yaml(consumer / "apm.yml")
+    dump_yaml({**manifest, "executables": {}}, consumer / "apm.yml")
     world.apm(consumer, "install", str(bundle))
+    dump_yaml(manifest, consumer / "apm.yml")
     # The installed hook no longer matches apm.lock.yaml: approve cannot pin it.
     for script in (consumer / "apm_modules").rglob("x.sh"):
         if "driftpkg" in script.as_posix():
             script.write_text("#!/bin/sh\necho drifted\n", encoding="utf-8")
     assert "executables" not in load_yaml(consumer / "apm.yml")  # no layer gates yet
+    pending = output(world.apm(consumer, "approve", "--pending"))
+    assert "local bundle 'hookpkg'" in pending, pending
     before = tree_bytes(consumer)
 
     rc, text = _decline_on_pty(world, apm_binary_path, consumer, "approve", "--all")
