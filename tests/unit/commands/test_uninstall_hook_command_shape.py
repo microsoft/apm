@@ -63,6 +63,10 @@ _BY_NAME = [
     "run-parts {scripts}",
     "make -C {bundle}",
     "make --directory={bundle}",
+    "run-parts hooks",
+    "make -C hooks",
+    "run-parts {root}",
+    "make -C .",
 ]
 
 
@@ -71,7 +75,8 @@ def test_a_command_reaching_a_placed_file_by_its_name_runs_it(tmp_path, command:
     """A word naming a placed file's name, or a folder holding it, may run it (#7372)."""
     scripts = tmp_path / "hooks" / "nb-hooked" / "scripts"
     runs = _placed_runner([str(scripts / "start.sh")], tmp_path)
-    assert runs([command.format(scripts=scripts, bundle=scripts.parent)], tmp_path) is True
+    spelled = command.format(scripts=scripts, bundle=scripts.parent, root=tmp_path)
+    assert runs([spelled], tmp_path) is True
     assert runs(["echo user-own"], tmp_path) is False
 
 
