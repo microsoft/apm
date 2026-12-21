@@ -1005,31 +1005,20 @@ def _reject_quoted_specs(
 
 
 def _bundle_paths_as_keys(manifest: Path, specs: Sequence[str]) -> tuple[str, ...]:
-    """Each spec naming an installed local bundle's folder, as that bundle's exact-content key.
+    """Each spec naming an installed local bundle by its path, as that bundle's exact-content key.
 
-    A bundle installed by path (``apm install ./dist/x``) is known to the gate only by
-    the key that binds its content. The key is computed by the install's own owner
-    (``local_bundle_approval_key``) and used only when an install recorded it in this
-    scope, so a deny on the installed path binds exactly the deployed content and the
-    next install retires it; any other spec is kept as given.
+    A bundle installed by path (``apm install ./dist/x``, a folder or an archive) is known
+    to the gate only by the key that binds its content. The key is computed as install
+    and uninstall compute it (``uninstall.local_bundle._bundle_identity``) and used only
+    when an install recorded it in this scope, so a deny on the installed path binds
+    exactly the deployed content and the next install retires it; any other spec is kept.
     """
-    from ..bundle.local_bundle import detect_local_bundle
-    from ..security.executables import local_bundle_approval_key
+    from .uninstall.local_bundle import _bundle_identity, _is_bundle_path
 
     resolved: list[str] = []
     for spec in specs:
-        folder = Path(spec).expanduser()
-        info = detect_local_bundle(folder.absolute()) if folder.is_dir() else None
-        key = (
-            local_bundle_approval_key(
-                info.package_id,
-                str(info.plugin_json.get("version") or ""),
-                info.source_dir,
-                info.lockfile,
-            )
-            if info is not None
-            else None
-        )
+        identity = _bundle_identity(Path(spec)) if _is_bundle_path(spec) else None
+        key = identity[1] if identity is not None else None
         resolved.append(key if key and key in _local_bundle_keys(manifest, key) else spec)
     return tuple(resolved)
 
