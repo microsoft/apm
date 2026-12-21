@@ -196,7 +196,7 @@ def _check_auth_outcome_owner(provider: FactsProvider) -> tuple[Violation, ...]:
             _RULE_ID,
             _AUTH,
             (
-                ("sub", "return run_ado_chain(", 1, "eq"),
+                ("sub", "result = run_ado_chain(", 1, "eq"),
                 ("sub", "def execute_with_bearer_fallback(", 0, "eq"),
             ),
             "AuthResolver.try_with_fallback must be the only ADO chain entry",

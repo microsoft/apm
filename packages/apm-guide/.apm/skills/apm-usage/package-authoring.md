@@ -947,6 +947,8 @@ for the portable format.
 
 When `apm.yml` `targets:` includes `claude`, `copilot`, or `codex`, `apm pack` also generates an ecosystem-specific `plugin.json` automatically (`.codex-plugin/plugin.json` for Codex) -- authors no longer need to maintain this file manually. The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `description`, `author`, `license`). A bundle build never reads back a manifest the same pack writes; the bundle's `plugin.json` comes from `apm.yml` or a root `plugin.json`. See the apm pack reference (reference/cli/pack/#plugin-manifests) for output paths, credential stripping, and per-ecosystem differences, or run `apm pack --help`.
 
+MCP credentials are stripped from `plugin.json` and from the bundle's `.mcp.json`, but a pure reference (`${MY_TOKEN}`, `$MY_TOKEN`, `${env:MY_TOKEN}`, `${{ secrets.MY_TOKEN }}`) is kept, so write MCP secrets as references. A bundle packed by APM 1.0.0 may carry `***REDACTED***` in their place; `apm install` of it warns, naming each server and field. Re-pack it with APM 1.0.1 or later.
+
 When a marketplace `plugin.json` declares `skills`, that declaration is the
 complete deploy list: declare each skill directory or an immediate container.
 An omitted key discovers root `skills/`; an explicit `[]` deploys none. If APM

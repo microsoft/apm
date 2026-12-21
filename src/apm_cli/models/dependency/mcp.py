@@ -171,9 +171,10 @@ def _ascii(value: object) -> str:
     return ascii(str(value))[1:-1]
 
 
-def _removed_placeholder_hits(
+def _authored_values(
     env: object, headers: object, args: object, url: object
-) -> tuple[tuple[str, str], ...]:
+) -> list[tuple[str, object]]:
+    """``(field, value)`` for each authored env, headers, args and url value."""
     values: list[tuple[str, object]] = []
     for section, mapping in (("env", env), ("headers", headers)):
         if isinstance(mapping, dict):
@@ -183,11 +184,51 @@ def _removed_placeholder_hits(
     elif isinstance(args, dict):
         values.extend((f"args.{_ascii(key)}", value) for key, value in args.items())
     values.append(("url", url))
+    return values
+
+
+def _removed_placeholder_hits(
+    env: object, headers: object, args: object, url: object
+) -> tuple[tuple[str, str], ...]:
     return tuple(
         (field_name, variable)
-        for field_name, value in values
+        for field_name, value in _authored_values(env, headers, args, url)
         if isinstance(value, str)
         for variable in _REMOVED_PLACEHOLDER_RE.findall(value)
+    )
+
+
+def warn_pack_redacted(dependencies: Any, logger: Any) -> None:
+    """Warn once when bundle MCP values deploy the sentinel ``apm pack`` wrote (#7314)."""
+    if (message := pack_redacted_warning(dependencies)) is not None:
+        logger.warning(message)
+
+
+def pack_redacted_warning(dependencies: Any) -> str | None:
+    """The one install warning for bundle MCP values ``apm pack`` replaced (#7314).
+
+    APM 1.0.0 packed even a pure ``${VAR}`` reference as the sentinel, and install
+    deploys it as written, so the server would receive the sentinel text. Names
+    each ``server.field`` holding it; None when no value does.
+    """
+    from apm_cli.utils.credential_rendering import PACK_REDACTED
+
+    hits = [
+        f"{_ascii(dependency.name)}.{field_name}"
+        for dependency in dependencies
+        for field_name, value in [
+            ("command", dependency.command),
+            *_authored_values(dependency.env, dependency.headers, dependency.args, dependency.url),
+        ]
+        if isinstance(value, str) and PACK_REDACTED in value
+    ]
+    if not hits:
+        return None
+    return (
+        f"Bundle MCP config deploys {PACK_REDACTED}, the placeholder its packer wrote in "
+        f"place of a value, so the server receives that text: {', '.join(hits)}. Re-pack the bundle with "
+        "APM 1.0.1 or later, which keeps ${VAR} references, or set the real value in "
+        "your MCP configuration."
     )
 
 

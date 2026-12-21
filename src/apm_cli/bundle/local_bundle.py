@@ -195,6 +195,32 @@ def _has_pack_manifest(bundle_dir: Path) -> bool:
     return isinstance(pack, dict) and bool(pack)
 
 
+def packed_mcp_targets(lockfile: dict[str, Any] | None) -> dict[str, dict[str, list[str]]]:
+    """``{server: {"targets": [...]}}`` for each MCP server its author limited (#7332).
+
+    A packed lock's ``mcp_configs`` carries only those limits. Target names
+    this APM does not know are dropped; ``apm pack`` packs only servers that
+    reach Claude, so a packed limit always keeps ``claude``.
+    """
+    from ..integration.targets import KNOWN_TARGETS
+    from ..models.dependency.subsets import canonical_target_name
+
+    if not lockfile or not isinstance(lockfile.get("pack"), dict):
+        return {}
+    configs = lockfile.get("mcp_configs")
+    limits: dict[str, dict[str, list[str]]] = {}
+    for name, config in configs.items() if isinstance(configs, dict) else ():
+        # architecture-authority-exempt: dependency-target-subset
+        raw = config.get("targets") if isinstance(config, dict) else None
+        if not isinstance(raw, list):
+            continue
+        names = {canonical_target_name(t.strip().lower()) for t in raw if isinstance(t, str)}
+        known = sorted(names & set(KNOWN_TARGETS))
+        if known:
+            limits[str(name)] = {"targets": known}
+    return limits
+
+
 def _extract_pack_targets(lockfile: dict[str, Any] | None) -> list[str]:
     """Return list of pack targets from a parsed bundle lockfile."""
     if not lockfile:

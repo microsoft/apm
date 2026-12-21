@@ -201,6 +201,7 @@ def enrich_lockfile_for_pack(
     bundle_files: dict[str, str] | None = None,
     packed_at: str | None = None,
     renderings: dict[str, str] | None = None,
+    mcp_targets: dict[str, list[str]] | None = None,
 ) -> str:
     """Create an enriched copy of the lockfile YAML with a ``pack:`` section.
 
@@ -227,6 +228,10 @@ def enrich_lockfile_for_pack(
             the deploying target gave that packed file, embedded under
             ``pack.renderings`` (#3686). When present it is authoritative: a
             path without an entry has no rendering provenance.
+        mcp_targets: Optional mapping of packed MCP server name -> the
+            ``targets:`` its author limited it to. Recorded as the bundle
+            lock's ``mcp_configs`` (``{server: {"targets": [...]}}``) so a
+            bundle install keeps the limit (#7332).
 
     Returns:
         A YAML string with the ``pack:`` block followed by the original
@@ -265,6 +270,11 @@ def enrich_lockfile_for_pack(
     if isinstance(data, dict):
         for key in _AUTHOR_INSTALL_STATE_KEYS:
             data.pop(key, None)
+        if mcp_targets:
+            # Only the author's apm.yml limits, never the packager's install baseline.
+            data["mcp_configs"] = {
+                name: {"targets": sorted(limit)} for name, limit in sorted(mcp_targets.items())
+            }
         # The bundle lock is a new artifact: its generator is the packer, so a
         # consumer older than this APM is warned (#3962).
         from apm_cli.deps.lockfile import installed_apm_version

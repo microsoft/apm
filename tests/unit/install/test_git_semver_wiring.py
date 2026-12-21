@@ -206,7 +206,10 @@ class TestMaybeResolveGitSemver:
         )
 
     def test_prefer_ssh_selects_rewrite_candidate_for_ssh_transport(self):
-        """Semver ref discovery must use the same SSH candidate as clone."""
+        """Semver ref discovery must use the same SSH candidate as clone: under --ssh a
+        scheme-less dependency's port is an HTTPS port, so the probe takes the host's
+        default SSH port (#7304). A declared ssh:// port is kept, see
+        test_explicit_ssh_preserves_custom_user_and_port."""
         dep = _make_dep_ref(reference="^1.2.0")
         dep.ssh_user = "deploy"
         dep.port = 2222
@@ -235,7 +238,7 @@ class TestMaybeResolveGitSemver:
             )
 
         assert selector.select.call_args.kwargs["candidate_url"] == (
-            "ssh://deploy@github.com:2222/acme/widget.git"
+            "deploy@github.com:acme/widget.git"
         )
         assert ref_resolver_cls.call_args.kwargs["transport_scheme"] == "ssh"
 

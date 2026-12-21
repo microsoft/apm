@@ -15,7 +15,7 @@ import re
 import shlex
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -26,6 +26,7 @@ from ..utils.diagnostics import printable_ascii_text
 from ..utils.git_env import get_git_executable, redact_git_diagnostic
 from ..utils.github_host import (
     is_azure_devops_hostname,
+    is_gitlab_hostname,
     is_visualstudio_legacy_hostname,
     parse_ado_repo_url,
 )
@@ -255,6 +256,149 @@ def remote_identity(project_root: Path) -> tuple[str, str, int | None] | None:
     except AmbiguousGitRemoteError:
         return None
     return _extract_org_host_port_from_git_remote(project_root, remote_url=remote_url)
+
+
+def github_policy_origin(host: str, port: int | None) -> str:
+    """``host`` or ``host:port``: the origin a GitHub-family policy is fetched from (#7236).
+
+    Only a GitHub Enterprise Server host keeps a non-default port; github.com and
+    ``*.ghe.com`` serve their API on another host, where the remote's port means nothing.
+    """
+    from ..core.host_providers import url_authority
+
+    name = host.lower()
+    if port in (None, 443) or name == "github.com" or name.endswith(".ghe.com"):
+        return url_authority(host) if ":" in host else host  # IPv6 stays bracketed
+    return url_authority(host, port)
+
+
+def remote_https_port(remote_url: str | None, port: int | None) -> int | None:
+    """*port* when *remote_url* is an https:// remote, else ``None``.
+
+    Any other scheme's port (an SSH remote's) never names the HTTPS port policy
+    is read on, for every host family (#7253).
+    """
+    if port is None or not remote_url:
+        return None
+    try:
+        scheme = urlparse(remote_url).scheme.lower()
+    except ValueError:
+        return None
+    return port if scheme == "https" else None
+
+
+def github_policy_host(remote_url: str | None, host: str, port: int | None) -> str:
+    """The policy origin for a remote on *host*: its port counts only for an https remote."""
+    return github_policy_origin(host, remote_https_port(remote_url, port))
+
+
+def project_https_port(project_root: Path, host: str) -> int | None:
+    """:func:`remote_https_port` of the project's remote when it is on *host*."""
+    try:
+        remote_url = _git_remote_origin_url(project_root)
+    except (AmbiguousGitRemoteError, GitRemoteUnreadableError):
+        return None
+    identity = _extract_org_host_port_from_git_remote(project_root, remote_url=remote_url)
+    if identity is None or identity[1].lower() != host.lower():
+        return None
+    return remote_https_port(remote_url, identity[2])
+
+
+def remote_policy_origin(project_root: Path, host: str, port: int | None) -> str:
+    """:func:`github_policy_host` for the project's own remote (unreadable: *host*)."""
+    if port is None:
+        return host  # no port to keep: skip the remote read
+    try:
+        remote_url = _git_remote_origin_url(project_root)
+    except (AmbiguousGitRemoteError, GitRemoteUnreadableError):
+        return host
+    return github_policy_host(remote_url, host, port)
+
+
+def github_policy_refs(org: str, origin: str, candidates: Sequence[str]) -> list[str]:
+    """The fetch and cache ref of each GitHub-family org policy candidate on *origin*."""
+    prefix = f"{origin}/" if origin and origin != "github.com" else ""
+    return [f"{prefix}{org}/{repo}" for repo in candidates]
+
+
+def github_policy_repo(repo_ref: str) -> tuple[str, int | None, str, str] | None:
+    """Split ``[host[:port]/]owner/repo`` into ``(host, port, owner, repo)``.
+
+    ``None`` when *repo_ref* has fewer than two segments or a malformed port.
+    """
+    parts = repo_ref.split("/")
+    if len(parts) == 2:
+        return "github.com", None, parts[0], parts[1]
+    if len(parts) < 3:
+        return None
+    try:
+        origin = urlparse(f"//{parts[0]}")
+        port = origin.port
+    except ValueError:
+        return None
+    if not origin.hostname or port == 0:
+        return None
+    return origin.hostname, port, parts[1], "/".join(parts[2:])
+
+
+def _extends_ref_origin(ref: str) -> tuple[str, int | None] | None:
+    """``(host, port)`` an ``extends:`` ref names in its first segment, else ``None``.
+
+    GitHub-family ``host[:port]/owner/repo`` and Azure DevOps
+    ``host[:port]/org/project/repo`` share the authority form.
+    """
+    try:
+        origin = urlparse(f"//{ref.split('/', 1)[0]}")
+        port = origin.port
+    except ValueError:
+        return None
+    if not origin.hostname or port == 0:
+        return None
+    return origin.hostname, port
+
+
+def ado_parent_override(
+    parent_ref: str, resolved: tuple[str, str, str, str], leaf_host: str, leaf_port: int | None
+) -> str | None:
+    """The ``https://`` URL an Azure DevOps ``extends:`` parent is read as, else ``None``.
+
+    A parent naming another origin (another port) of the leaf's host is read exactly
+    as its URL form ``https://host[:port]/org/project/_git/repo`` is (#7236); one on
+    the leaf's origin, and a shorthand parent, are read through the leaf's backend.
+    """
+    from ..core.host_providers import url_authority
+    from .discovery import _extract_extends_host
+
+    org, project, repo, host = resolved
+    if _extract_extends_host(parent_ref) is None or host.lower() != leaf_host.lower():
+        return None
+    origin = _extends_ref_origin(parent_ref)
+    port = None if origin is None or origin[1] in (None, 443) else origin[1]
+    if port == (None if leaf_port in (None, 443) else leaf_port):
+        return None
+    return f"https://{url_authority(host, port)}/{org}/{project}/_git/{repo}"
+
+
+def extends_origin_crossed(leaf_host: str, leaf_port: int | None, ref: str) -> str | None:
+    """The refusal for a GitHub-family ``host[:port]/owner/repo`` extends ref naming the
+    leaf's host on another port (#7236), else ``None``; the host pin judges other hosts.
+    An Azure DevOps parent on another port is read as its URL form
+    (:func:`ado_parent_override`)."""
+    if is_azure_devops_hostname(leaf_host) or is_gitlab_hostname(leaf_host):
+        return None
+    if ref.startswith(("http://", "https://")) or ref.count("/") < 2:
+        return None
+    parsed = _extends_ref_origin(ref)
+    if parsed is None or parsed[0] != leaf_host.lower():
+        return None
+    named = github_policy_origin(parsed[0], parsed[1])
+    leaf = github_policy_origin(leaf_host.lower(), leaf_port)
+    if named == leaf:
+        return None
+    return (
+        f"Policy extends: cross-origin reference rejected (leaf origin: {leaf}, extends "
+        f"origin: {named}); a policy chain stays on one host and port"
+    )
 
 
 def _extract_org_from_git_remote(

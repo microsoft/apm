@@ -1277,8 +1277,15 @@ def _print_user_wide_configs(console: Any, runtimes: list[str], project_root: An
             markup=False,
             highlight=False,
         )
+    from apm_cli.install.mcp.user_wide_notice import user_wide_display
+
     for rt in runtimes:
-        path = ClientFactory.user_wide_config_display(rt)
+        # The file the adapter resolves ($HERMES_HOME honoured), not its display spelling.
+        path = (
+            user_wide_display(rt, project_root)
+            if ClientFactory.user_wide_config_display(rt)
+            else None
+        )
         if path:
             console.print(
                 f"|     +- user-wide: {path} (all {harness_label(rt)} workspaces)",
@@ -2068,8 +2075,7 @@ def run_mcp_install(  # noqa: PLR0913
 
 
 def declares_runtime_mcp(mcp_deps) -> bool:
-    """Whether *mcp_deps* need an MCP runtime: any server an explicit local bundle does
-    not declare. Install and audit read this one rule (QL 04:07)."""
+    """Whether *mcp_deps* need an MCP runtime: a server no explicit local bundle declares."""
     deps = list(mcp_deps)
     return not deps or any(getattr(dep, "local_bundle", False) is not True for dep in deps)
 

@@ -600,6 +600,7 @@ def _fetch_via_api(
             source.host,
             _do_fetch,
             org=source.owner,
+            port=source.port,
             path=f"{source.owner}/{source.repo}",
             unauth_first=False,
         )
@@ -1166,6 +1167,7 @@ def fetch_raw(
     ref: str,
     *,
     auth_resolver: object | None = None,
+    port: int | None = None,
 ) -> bytes | None:
     """Fetch a file as raw bytes from a GitHub-compatible host.
 
@@ -1194,7 +1196,7 @@ def fetch_raw(
 
     from ..core.auth import AuthResolver
 
-    host_info = AuthResolver.classify_host(host)
+    host_info = AuthResolver.classify_host(host, port=port)
     if host_info.kind not in ("github", "ghe_cloud", "ghes"):
         raise MarketplaceError(
             f"cannot verify {owner}/{repo}/{file_path}@{ref}: "
@@ -1222,6 +1224,7 @@ def fetch_raw(
             host,
             _do_fetch,
             org=owner,
+            port=port,
             unauth_first=False,
         )
     except Exception as exc:
@@ -1301,7 +1304,7 @@ def _fetch_file(
 
     host_info = None
     if kind in ("github", "gitlab"):
-        host_info = AuthResolver.classify_host(source.host)
+        host_info = AuthResolver.classify_host(source.host, port=source.port)
     elif kind in ("git", "ado"):
         # For ADO and generic git, classify the host extracted from the URL so
         # each gets a correctly-typed auth context (ADO PAT/bearer routing).

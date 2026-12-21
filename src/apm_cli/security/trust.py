@@ -1116,6 +1116,8 @@ class HookPinMismatch:
     reason: str
 
     def describe(self) -> str:
+        from apm_cli.core.remediation import scoped_command
+
         why = (
             "its definition changed since approval"
             if self.reason == REASON_DEFINITION_CHANGED
@@ -1123,7 +1125,8 @@ class HookPinMismatch:
         )
         return (
             f"{self.package}: hook file '{self.item}' is deployed per apm.lock.yaml but "
-            f"{why}; re-approve with 'apm approve {self.package}' or retire it with 'apm install'"
+            f"{why}; re-approve with '{scoped_command(f'apm approve {self.package}')}' or "
+            f"retire it with '{scoped_command('apm install')}'"
         )
 
 

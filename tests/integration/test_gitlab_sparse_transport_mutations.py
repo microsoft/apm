@@ -78,8 +78,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M4-rewritten-https-authorizes-rest",
         "download_gitlab_file",
-        "effective_url, host_info.api_base\n",
-        "requested_url, host_info.api_base\n",
+        "effective_url, host_info.api_base)\n",
+        "requested_url, host_info.api_base)\n",
         f"{GIT_CONTRACT}::test_effective_local_rewrite_does_not_authorize_rest",
         "P8 effective rewrite must not authorize REST",
     ),

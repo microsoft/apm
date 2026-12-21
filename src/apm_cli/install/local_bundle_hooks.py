@@ -24,6 +24,7 @@ from .local_bundle_paths import is_plugin_hook_path
 from .local_bundle_relocated_preview import (
     relocated_record,
     relocated_stand_ins,
+    seed_hook_file,
     seed_stand_ins,
     stand_in_claims,
 )
@@ -183,7 +184,8 @@ def integrate_local_bundle_hooks(
             approval_key,
             scope,
             force=force,
-            materialized=created_roots(run.deployed, project_root),
+            materialized=created_roots(run.deployed, project_root)
+            | _selected_roots(targets, project_root),
         )
         return result
 
@@ -458,14 +460,29 @@ def _preview_hook_claims(
                 if reached is not None and not _under_roots(record, reached):
                     continue  # unreached under HOME
                 live = project_root / real
-                if (
-                    reached is not None
-                    and HookIntegrator.collision_verdict(live, real, managed_files, force)
-                    == "refuse"
-                ):
+                # The scratch decides at project scope, but an unreadable file was seeded
+                # empty there, so the install's own verdict decides it, as under HOME.
+                verdict = (
+                    HookIntegrator.collision_verdict(live, real, managed_files, force)
+                    if reached is not None or (live.is_file() and not os.access(live, os.R_OK))
+                    else "write"
+                )
+                if verdict == "refuse":
                     # A link is never seeded: the collision owner refuses it here, as in
                     # the install, with the same error and remedy.
                     HookIntegrator.check_collision(live, real, managed_files, force)
+                if force and live.is_file():
+                    # --force replaces the file and backs it up first: one APM may not
+                    # read fails the install there, so the preview reads it alike.
+                    live.resolve().read_bytes()  # sealed-source-exempt: the user's file
+                if verdict == "skip" and live.is_file():
+                    try:
+                        kept = live.read_bytes()  # sealed-source-exempt: the user's deployed file
+                    except OSError:
+                        continue  # unreadable: the install keeps it as a differing user file
+                    rendered = Path(target_path).read_bytes()  # sealed-source-exempt: scratch copy
+                    if kept != rendered:
+                        continue  # a differing unseeded user file: the install keeps it
                 record = real
                 if record not in result.script_hashes:
                     result.scripts.append(record)
@@ -503,6 +520,19 @@ def root_key(path: str) -> str:
     """
     key = PurePath(path).as_posix().rstrip("/")
     return os.path.normcase(key).replace("\\", "/") if os.name == "nt" else key
+
+
+def _selected_roots(targets: Any, project_root: Path) -> frozenset[str]:
+    """The missing target roots the install creates before deploying (#7295).
+
+    Auto-detection selects only targets whose root exists, so a selected target
+    missing its root was selected explicitly, and the install creates it through
+    the registry route's owner (``target_roots_to_create``).
+    """
+    from .phases.targets import target_roots_to_create
+
+    missing = target_roots_to_create(targets, project_root, explicit=True)
+    return frozenset(Path(str(target.root_dir)).as_posix() for target, _root in missing)
 
 
 def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozenset[str]:
@@ -625,6 +655,7 @@ def _seed_preview_destinations(
                 ignore=lambda directory, names: [
                     name for name in names if not _is_seedable(Path(directory) / name)
                 ],
+                copy_function=seed_hook_file,
             )
     for rel in config_files:
         src = project_root / rel

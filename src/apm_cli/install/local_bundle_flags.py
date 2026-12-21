@@ -41,3 +41,16 @@ def refuse_rejected_bundle_flags(bundle_arg: str, rejected_flags: Mapping[str, o
             "interact with the dependency resolver or registry machinery; "
             "bundle .mcp.json metadata is handled separately."
         )
+
+
+def refuse_bundle_flags_before_route(
+    ctx: click.Context, bundle_info: object, bundle_arg: str
+) -> None:
+    """For a recognised bundle, refuse the rejected flags before any route is chosen, so
+    every route and the dry run refuse alike (1.0.0); its extraction is cleaned on exit."""
+    if bundle_info is None:
+        return
+    from ..bundle.local_bundle import clean_up_on_exit
+
+    clean_up_on_exit(ctx, bundle_info)
+    refuse_rejected_bundle_flags(bundle_arg, local_bundle_rejected_flags(ctx.params))

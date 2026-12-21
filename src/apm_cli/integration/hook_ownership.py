@@ -285,7 +285,10 @@ def sidecar_records_nothing(sidecar_path: Path) -> bool:
 
 
 def refused_uninstall_hook_configs(
-    project_root: Path, targets: Any, unparseable: list[str] | None = None
+    project_root: Path,
+    targets: Any,
+    unparseable: list[str] | None = None,
+    unfollowable: list[str] | None = None,
 ) -> list[str]:
     """Merged hook configs uninstall's hook sync would refuse to read (#5593, #5602 review).
 
@@ -294,10 +297,14 @@ def refused_uninstall_hook_configs(
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
     an external root's absolute path otherwise. A config that is not valid JSON
     adds the parse owner's message to *unparseable* instead (#5609); one that is
-    not a regular file is named with the others.
+    not a regular file is named with the others. At user scope a config that is a
+    link resolving nowhere (a loop, a missing target) would read as empty and its
+    entries' record be dropped: its one link refusal goes to *unfollowable* (#7321),
+    else the config is named with the others.
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.user_config_reader import UnparseableUserConfigError
+    from apm_cli.utils.user_link_policy import unresolved_link_refusal
 
     named = []
     for target, json_path, sidecar, root in _merged_hook_configs(project_root, targets):
@@ -310,6 +317,13 @@ def refused_uninstall_hook_configs(
             owners = None
         if owners is not None and not owners:
             continue
+        if user_scope and json_path.is_symlink():
+            if refusal := unresolved_link_refusal(json_path, kind="file"):
+                if unfollowable is not None:
+                    unfollowable.append(refusal)
+                else:
+                    named.append(json_path.as_posix())
+                continue
         box = _MERGE_HOOK_TARGETS[target.name].event_container_key  # 'hooks: []' named (QL)
         try:
             read_config_past_its_sidecar(

@@ -184,13 +184,12 @@ def resolve_reproducible_timestamp(
 
 def source_date_epoch_timestamp() -> str | None:
     """``SOURCE_DATE_EPOCH`` as an ISO UTC time, or None when it is unset or invalid."""
-    source_date_epoch = os.environ.get("SOURCE_DATE_EPOCH")
-    if source_date_epoch:
-        try:
-            return datetime.fromtimestamp(int(source_date_epoch), tz=UTC).isoformat()
-        except (ValueError, OverflowError, OSError):
-            pass
-    return None
+    if not (source_date_epoch := os.environ.get("SOURCE_DATE_EPOCH")):
+        return None
+    try:
+        return datetime.fromtimestamp(int(source_date_epoch), tz=UTC).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 class UnsupportedLockfileVersionError(LockfileFormatError):
@@ -979,6 +978,7 @@ class LockedDependency:
             host=self.host,
             host_type=self.host_type,
             port=self.port,
+            transport_unknown=self.port not in (None, 443) and self.source in (None, "git"),
             reference=ref,
             virtual_path=self.virtual_path,
             is_virtual=self.is_virtual,

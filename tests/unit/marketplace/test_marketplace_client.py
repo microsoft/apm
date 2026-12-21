@@ -520,7 +520,7 @@ class TestAutoDetectPath:
         mock_resolver = MagicMock()
         seen_paths: list[str | None] = []
 
-        def mock_fetch(host, op, org=None, path=None, unauth_first=False):
+        def mock_fetch(host, op, org=None, path=None, unauth_first=False, port=None):
             seen_paths.append(path)
             # First probe: marketplace.json at root -- found
             return {"name": "Test", "plugins": []}
@@ -542,7 +542,7 @@ class TestAutoDetectPath:
         mock_resolver = MagicMock()
         call_count = [0]
 
-        def mock_fetch(host, op, org=None, path=None, unauth_first=False):
+        def mock_fetch(host, op, org=None, path=None, unauth_first=False, port=None):
             call_count[0] += 1
             if call_count[0] == 1:
                 # First probe: root -- not found (404)
@@ -759,7 +759,7 @@ class TestPrivateRepoAuth:
         source = _make_source()
         call_count = [0]
 
-        def mock_try_with_fallback(host, op, org=None, path=None, unauth_first=False):
+        def mock_try_with_fallback(host, op, org=None, path=None, unauth_first=False, port=None):
             call_count[0] += 1
             if call_count[0] < 3:
                 # marketplace.json and .github/plugin/marketplace.json: 404 on private repo

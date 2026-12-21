@@ -454,10 +454,12 @@ def deploy_plugin(
                 "apm_modules changed during install; run the install again."
             )
         if approved_pin is not None and pin_of is not None and pin_of(staging) != approved_pin:
+            from apm_cli.core.remediation import scoped_command
+
             raise NativeLayoutError(
                 f"The copy of native plugin {name} does not match the content approved with "
-                "'apm approve'. Nothing was deployed; review it with 'apm approve --pending' "
-                "and approve it again."
+                f"'{scoped_command('apm approve')}'. Nothing was deployed; review it with "
+                f"'{scoped_command('apm approve --pending')}' and approve it again."
             )
         if materialize_manifest:
             _materialize_manifest(staging)

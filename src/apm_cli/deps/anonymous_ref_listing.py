@@ -28,6 +28,7 @@ import time
 import urllib.parse
 from collections.abc import Mapping
 
+from ..core.host_providers import url_authority
 from .git_remote_ops import _is_peeled_ref
 
 _log = logging.getLogger(__name__)
@@ -191,7 +192,9 @@ def _effective_config(
     fingerprint = tuple(sorted(env.items()))
     if fingerprint not in _config_cache:
         try:
-            child_env = git_network_env(f"https://{_GITHUB_HOST}/apm/probe", dict(env))
+            child_env = git_network_env(
+                f"https://{url_authority(_GITHUB_HOST)}/apm/probe", dict(env)
+            )
             entries = _read_effective_git_config(child_env).entries
             config, prefixes = _classify(entries), _rewrite_prefixes(entries)
         except Exception:
@@ -255,9 +258,8 @@ def _proxy(env: Mapping[str, str]) -> str | None:
         raise _Fallback("proxy port is not a number") from None
     if not host:
         raise _Fallback("proxy has no host")
-    host = f"[{host}]" if ":" in host else host
     # libcurl's default proxy port is 1080; requests would assume the scheme's 80.
-    return f"http://{host}:{port or 1080}"
+    return f"http://{url_authority(host, port or 1080)}"
 
 
 def _verify(env: Mapping[str, str], config: Mapping[str, str]) -> str:
@@ -757,7 +759,7 @@ def _list_refs(
         proxy = _proxy(child_env)
         verify = _verify(child_env, config)
         prefixes = ("refs/tags/", "refs/heads/") if include_heads else ("refs/tags/",)
-        refs_url = f"https://{_GITHUB_HOST}{path}/info/refs?service=git-upload-pack"
+        refs_url = f"https://{url_authority(_GITHUB_HOST)}{path}/info/refs?service=git-upload-pack"
         data = _fetch_within_deadline(refs_url, proxy, verify, credential=credential)
         return parse_advertisement(data, prefixes, head=head)
     except _Fallback as reason:
