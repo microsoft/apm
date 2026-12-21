@@ -174,8 +174,8 @@ def test_claude_and_copilot_sharing_a_root_outside_home_agree(lifecycle_world: W
 
 
 _SHARED_ROOT_NARROWED = KnownFailure(
-    "#7524",
-    "after narrowing a shared root to Copilot, the receipt still files Copilot's hook as Claude's",
+    "#7556",
+    "the first frozen re-keys the receipt until #7556 lands",
     r"shared root narrowed: the first frozen re-keys the receipt",
     kind="bug",
 )
@@ -184,9 +184,9 @@ _SHARED_ROOT_NARROWED = KnownFailure(
 @_SHARED_ROOT_NARROWED.mark()
 def test_narrowing_a_shared_root_outside_home_to_copilot_agrees(lifecycle_world: World) -> None:
     """One folder Claude and Copilot share outside HOME, narrowed to Copilot: frozen and
-    audit --ci agree (#7543, QL 19:32). The one write left is #7524's: the receipt still
+    audit --ci agree (#7543, QL 19:32). The one write left (#7556): the receipt still
     files Copilot's hook rows under Claude until the first frozen re-keys them; any
-    other write, or a second-run write, makes this cell red."""
+    other write, or a second-run write, makes this cell red. #7556 fixes it."""
     world = lifecycle_world
     use_policy(world, "allow")
     package = _package(world)
