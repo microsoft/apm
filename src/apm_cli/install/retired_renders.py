@@ -311,7 +311,7 @@ def keeps_link_spelling(path: Path, rendered: str) -> bool:
         if path.is_symlink() or not path.is_file():
             return False
         deployed = path.read_bytes()  # sealed-source-exempt: the deployed file, not a source
-        if not _proves_link_spelling(rendered, deployed, expected, path):
+        if not trusts_earlier_spelling(rendered, deployed, path, expected):
             return False
     except OSError:
         return False
@@ -404,13 +404,23 @@ def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] |
     return links or None
 
 
-def _proves_link_spelling(rendered: str, deployed: bytes, expected: list[str], live: Path) -> bool:
-    """The locked-hash gate, then the link-spelling proof; never one without the other."""
+def trusts_earlier_spelling(
+    rendered: str, deployed: bytes, live: Path, expected: list[str] | None = None
+) -> bool:
+    """The one owner of "is *deployed* APM's own render, written with an earlier link
+    spelling?" (#7410). Frozen install, install's baseline and audit all ask it.
+
+    *deployed* (the file at *live*) must differ from *rendered*, today's render, only
+    in link targets that name the same file with a HOME or APM_HOME prefix re-spelled.
+    A frozen install or an audit, which keep the file rather than rewrite it, pass the
+    lock's *expected* hashes: the file must also hold the one recorded hash. An install
+    that rewrites it with *rendered* passes none: equal content is all it needs.
+    """
     from apm_cli.utils.normalization import _normalize_line_endings
 
     if _normalize_line_endings(deployed) == _normalize_line_endings(rendered.encode("utf-8")):
         return False
-    if not _locked_hash_matches(expected, live):
+    if expected is not None and not _locked_hash_matches(expected, live):
         return False
     try:
         text = deployed.decode("utf-8")
@@ -579,7 +589,7 @@ def _replay_proves_link_spelling(claim: tuple[Path, str, Path], expected: list[s
             return False
         rendered = replayed.read_text(encoding="utf-8")  # sealed-source-exempt: replay output
         deployed = live.read_bytes()  # sealed-source-exempt: the deployed file, not a source
-        return _proves_link_spelling(rendered, deployed, expected, live)
+        return trusts_earlier_spelling(rendered, deployed, live, expected)
     except (OSError, UnicodeDecodeError):
         return False
 
