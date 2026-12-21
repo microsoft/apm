@@ -4,7 +4,7 @@ PROMISE: uninstall of a local key that neither apm.yml nor the lockfile records 
 the package is not installed in the scope it ran in, exits 1, suggests no action and
 changes nothing (I7, I8) (source: issue #7534, commands/uninstall/engine.py).
 CELL: OP=uninstall SRC=local SCOPE=project|user LOCK=present(one local dep)
-SELECT=_local/<absent key> | bare name matching nothing | installed key POLICY=default(on)
+SELECT=_local/<absent key> | bare name matching nothing | installed key POLICY=enforcing(block)
 """
 
 from __future__ import annotations
@@ -27,6 +27,10 @@ pytestmark = [
 
 _ABSENT = "_local/ghost-pkg-1.0.0"
 _SKILL = "---\nname: s0\ndescription: d\n---\nBody\n"
+_POLICY = (
+    "name: org-policy\nversion: 1.0.0\nenforcement: block\n"
+    "dependencies:\n  deny: ['blocked-org/**']\n"
+)
 
 
 def _evidence(result: CommandResult) -> str:
@@ -41,7 +45,10 @@ def test_an_absent_local_key_is_not_installed_and_changes_nothing(
     tmp_path: Path, apm_binary_path: Path, scope: str
 ) -> None:
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
-    env = isolated.subprocess_env()
+    policy = isolated.work_root / "org-policy.yml"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text(_POLICY, encoding="utf-8")
+    env = isolated.subprocess_env(overrides={"APM_POLICY_SOURCE": str(policy)})
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
     user = scope == "user"
     home = isolated.home
@@ -56,6 +63,8 @@ def test_an_absent_local_key_is_not_installed_and_changes_nothing(
         assert result.returncode == expect, _evidence(result)
         return result
 
+    if user:  # user scope reads its own policy source, not APM_POLICY_SOURCE
+        apm("config", "set", "policy-source", str(policy))
     package = isolated.work_root / "local-pkg"
     (package / ".apm" / "skills" / "s0").mkdir(parents=True)
     (package / "apm.yml").write_text("name: local-pkg\nversion: 1.0.0\n", encoding="utf-8")
