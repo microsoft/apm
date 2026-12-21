@@ -160,7 +160,10 @@ def raw_policy_url_credential_refusal(status: int, url: str, safe_url: str) -> s
         f"HTTP {status} fetching {safe_url}: "
         "private raw policy URL with no explicit credential; "
         "raw policy URLs send no ambient credentials, so put an "
-        "explicit credential in the URL or use the forge source form (owner/repo)"
+        "explicit credential in this URL, or clear the selected raw URL "
+        "source (unset APM_POLICY_SOURCE, or run apm config unset "
+        "policy-source at user scope) and pass a forge source "
+        "(owner/repo) with the --policy option"
     )
 
 

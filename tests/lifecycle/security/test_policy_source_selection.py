@@ -26,6 +26,7 @@ import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -534,11 +535,15 @@ def test_private_raw_policy_source_names_refusal_and_remedies(
     output = " ".join(_output(result).split())
     assert result.returncode == 1, _output(result)
     assert f"HTTP {status}" in output, output
-    assert SOURCE_HOST in output, output
+    parsed_urls = [
+        urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", output)
+    ]
+    assert any(parsed.hostname == SOURCE_HOST for parsed in parsed_urls), output
     assert "private raw policy URL with no explicit credential" in output, output
-    assert "explicit credential in the URL" in output, output
-    assert "forge source form" in output, output
-    assert "owner/repo" in output, output
+    assert "explicit credential in this URL" in output, output
+    assert "unset APM_POLICY_SOURCE" in output, output
+    assert "apm config unset policy-source" in output, output
+    assert "forge source (owner/repo)" in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
     assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
     for form in _secret_forms():

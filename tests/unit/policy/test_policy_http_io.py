@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 import pytest
 
@@ -257,11 +259,18 @@ def test_private_raw_policy_url_without_explicit_credential_gets_named_error(
 
     message = result.error or result.fetch_error or ""
     assert f"HTTP {status}" in message
-    assert "https://policy.example.com/apm-policy.yml" in message
+    parsed_urls = [
+        urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", message)
+    ]
+    assert any(
+        parsed.hostname == "policy.example.com" and parsed.path == "/apm-policy.yml"
+        for parsed in parsed_urls
+    ), message
     assert "private raw policy URL with no explicit credential" in message
-    assert "explicit credential in the URL" in message
-    assert "forge source form" in message
-    assert "owner/repo" in message
+    assert "explicit credential in this URL" in message
+    assert "unset APM_POLICY_SOURCE" in message
+    assert "apm config unset policy-source" in message
+    assert "forge source (owner/repo)" in message
 
 
 def test_rejected_explicit_url_credential_keeps_generic_error(tmp_path) -> None:
