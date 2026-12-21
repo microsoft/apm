@@ -223,13 +223,19 @@ write. A run whose `--target` excludes a native plugin leaves it exactly as
 deployed, keeps its previous lock entry, and says the update waits.
 To choose which harness loads a plugin, set the dependency's `targets:`. A
 `false` you write for a plugin APM declares only to Copilot, or in Claude's
-file, is kept. A harness that can load the plugin natively reads its MCP servers
-from the plugin, so `targets:` decides which of those harnesses get them. For
-an active target that cannot load the plugin natively, APM writes the servers
-into that harness's own MCP config when its client supports their transport,
-and `targets:` does not limit that. For example, a Claude Code plugin with
-`targets: [claude]` in a project where `codex` is also active still gets its
-servers in Codex's config; see [MCP servers](../../reference/targets-matrix/#mcp-servers).
+file, is kept. The plugin's MCP servers reach a harness in one of two ways.
+Claude Code and Copilot read them from the plugin itself when they load it, so
+`targets:` decides which of them get the servers. When an active target does
+not load the plugin itself (for example Codex, or Claude Code when a
+project-scope `skills: ["*"]` selection makes APM split the plugin), APM writes
+the servers into that harness's own MCP config if its client supports their
+transport, and `targets:` does not limit that: a
+Claude Code plugin with `targets: [claude]` still gets its servers in Codex's
+config when `codex` is active. A harness the plugin is parked for gets no
+servers, even where its skills deploy loose (today this includes Copilot at
+mixed targets,
+[#7465](https://github.com/microsoft/apm/issues/7465)); see
+[MCP servers](../../reference/targets-matrix/#mcp-servers).
 
 ### Upgrading from the `apm` marketplace
 
