@@ -113,8 +113,9 @@ class InstallContext:
     preview_mcp_kept_roots: frozenset[str] = frozenset()
     transaction: Any = None  # InstallTransaction
     claude_native_plugins: dict[str, ClaudeNativePlugin] = field(default_factory=dict)
-    # Dependency keys routed to native Claude this run, admitted or parked.
-    claude_native_keys: set[str] = field(default_factory=set)
+    # Dependency keys routed natively this run, admitted or parked, to the
+    # harnesses that load them (native_plugins.scopes.NativeRoutes, #7465).
+    claude_native_keys: dict[str, frozenset[str]] = field(default_factory=dict)
     # Plugin names this run evaluated for Copilot and refused (parked or withheld).
     native_rejected_names: set[str] = field(default_factory=set)
     # Native plugins this run's targets never reach: deployed nothing, rows kept whole.

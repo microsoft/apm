@@ -220,6 +220,8 @@ def _available_components_next_step(
 
 def result_from_install_context(ctx: InstallContext) -> InstallResult:
     """Build and classify the canonical result carried by an install context."""
+    from apm_cli.native_plugins.scopes import native_routes
+
     complete_dep_keys = getattr(ctx, "update_plan_complete_dep_keys", None)
     return finalize_install_result(
         InstallResult(
@@ -234,7 +236,7 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             active_package_keys=(
                 frozenset(complete_dep_keys) if complete_dep_keys is not None else None
             ),
-            claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
+            claude_native_keys=native_routes(getattr(ctx, "claude_native_keys", None)),
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
             disposition=(

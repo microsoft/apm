@@ -423,7 +423,7 @@ def check_merged_mcp(
         project_root=project_root,
         executable_context=(allow_map, True),
         no_policy=False,
-        claude_native_keys=frozenset(),
+        claude_native_keys=None,
         prospective_lock=lock,
     )
     view = prepared.current_view

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.context import InstallContext
+    from apm_cli.native_plugins.scopes import NativeRoutes
 
 
 class _AnnouncedPolicyLogger:
@@ -267,13 +268,14 @@ def _lockfile_from_rows(ctx: InstallContext, rows: Any) -> LockFile:
 
 
 def _prepare_merged_mcp(
-    ctx: InstallContext, prospective: LockFile, native_keys: frozenset[str] = frozenset()
+    ctx: InstallContext, prospective: LockFile, native_keys: NativeRoutes | None = None
 ) -> Any:
     """The merged MCP set the acquired packages declare, prepared silently."""
     from apm_cli.core.scope import is_user_scope
     from apm_cli.deps.lockfile import get_lockfile_path
     from apm_cli.install.mcp.integration import prepare_mcp_integration
     from apm_cli.install.template import effective_allow_map
+    from apm_cli.native_plugins.scopes import native_routes
 
     prepared = prepare_mcp_integration(
         apm_package=ctx.apm_package,
@@ -288,7 +290,7 @@ def _prepare_merged_mcp(
         project_root=ctx.project_root,
         executable_context=(effective_allow_map(ctx), True),
         no_policy=ctx.no_policy,
-        claude_native_keys=frozenset(ctx.claude_native_keys) | native_keys,
+        claude_native_keys=native_routes(ctx.claude_native_keys, native_keys),
         prospective_lock=prospective,
         dry_run=bool(ctx.dry_run),
     )
@@ -703,15 +705,15 @@ def _refuse_native_mcp_collisions(
     decision = service_preflight_decision(ctx)
     if decision is None:
         return
-    native_keys = frozenset(
-        package_info.dependency_ref.get_unique_key()
+    native_keys = {
+        package_info.dependency_ref.get_unique_key(): frozenset(plan.claude_native.harnesses)
         for package_info, plan, _managed in write_plan
         if getattr(plan, "claude_native", None) is not None
         and getattr(package_info, "dependency_ref", None) is not None
-    )
+    }
     dependencies = (
         _prepare_merged_mcp(ctx, prospective, native_keys).dependencies
-        if native_keys - set(ctx.claude_native_keys)
+        if set(native_keys) - set(ctx.claude_native_keys)
         else ctx.preview_mcp_dependencies
     )
     refuse_projected_mcp_collisions(

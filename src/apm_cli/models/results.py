@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -40,8 +40,8 @@ class InstallResult:
     exec_allow_resolved: bool = False
     # None is unavailable graph evidence; an empty set is a resolved empty graph.
     active_package_keys: frozenset[str] | None = None
-    # Dependencies whose Claude servers Claude loads from the native plugin.
-    claude_native_keys: frozenset[str] = frozenset()
+    # Dependencies routed natively, to the harnesses that load their servers (#7465).
+    claude_native_keys: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # The commit gate already enforced org policy on the merged MCP set.
     mcp_policy_enforced: bool = False
     # Unedited files an APM before 0.37 rendered, adopted as committed (#4398).

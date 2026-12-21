@@ -284,7 +284,7 @@ def test_a_parked_whole_plugin_records_the_native_refusal_not_the_split_status(
     from apm_cli.claude_plugins.admission import queue_native_claude
 
     ctx = SimpleNamespace(
-        claude_native_keys=set(),
+        claude_native_keys={},
         native_rejected_names=set(),
         native_carried_keys=set(),
         blocked_executables=[],
@@ -322,7 +322,7 @@ def test_a_whole_decision_without_a_split_row_still_reaches_the_lock(tmp_path: P
     from apm_cli.claude_plugins.admission import queue_native_claude
 
     ctx = SimpleNamespace(
-        claude_native_keys=set(),
+        claude_native_keys={},
         native_rejected_names=set(),
         native_carried_keys=set(),
         blocked_executables=[],

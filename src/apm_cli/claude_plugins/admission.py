@@ -27,7 +27,12 @@ from apm_cli.models.apm_package import PackageInfo, PackageType
 from apm_cli.models.dependency.server_names import is_reserved_server_name
 from apm_cli.models.dependency.subsets import has_skill_selection
 from apm_cli.native_plugins.record import is_safe_plugin_name
-from apm_cli.native_plugins.scopes import CLAUDE, COPILOT, plugin_harnesses, record_harnesses
+from apm_cli.native_plugins.scopes import (
+    CLAUDE,
+    NativeRoutes,
+    plugin_harnesses,
+    record_harnesses,
+)
 from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
 from apm_cli.utils.content_hash import compute_native_plugin_hash
 from apm_cli.utils.path_security import PathTraversalError, has_symlink_component
@@ -769,7 +774,7 @@ def _bin_consent_refusal(verdict: Any) -> bool:
 
 
 def native_service_runtimes(
-    package_key: str, locked: Any, run_keys: Collection[str] = ()
+    package_key: str, locked: Any, run_keys: NativeRoutes | None = None
 ) -> frozenset[str]:
     """Runtimes that load a dependency's MCP and LSP servers from its native plugin.
 
@@ -777,15 +782,14 @@ def native_service_runtimes(
     write them into that harness's config; a parked plugin is not deployed, so
     its servers must not reach those harnesses loose either. The lock's
     ``native_plugin`` record names the scope, and so the harnesses; *run_keys*
-    are plugins this install routed natively (admitted or parked) that have
-    no record, whose servers stay out of every harness that could load them.
+    maps each plugin this run routed natively (admitted or parked) that has no
+    record to the harnesses it was routed to, whose servers stay out of exactly
+    those: a harness that deploys the plugin loose gets them (#7465).
     """
     record = getattr(locked, "native_plugin", None)
     if record is not None:
         return record_harnesses(getattr(locked, "package_type", None), record.marketplace_path)
-    if package_key in run_keys:
-        return frozenset({CLAUDE, COPILOT})
-    return frozenset()
+    return frozenset((run_keys or {}).get(package_key, ()))
 
 
 def queue_native_claude(
@@ -802,7 +806,9 @@ def queue_native_claude(
         return
     native_keys = getattr(ctx, "claude_native_keys", None)
     if native_keys is not None:
-        native_keys.add(package_name)
+        native_keys[package_name] = native_keys.get(package_name, frozenset()) | frozenset(
+            plugin.harnesses
+        )
     if plugin.warning and diagnostics is not None:
         diagnostics.warn(plugin.warning, package=package_name)
     if plugin.parked and plugin.held:

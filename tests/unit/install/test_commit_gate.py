@@ -449,7 +449,7 @@ def _mcp_ctx(**fields: object) -> SimpleNamespace:
     values: dict[str, object] = {
         "apm_modules_dir": Path("/project/apm_modules"),
         "trust_transitive_mcp": False,
-        "claude_native_keys": set(),
+        "claude_native_keys": {},
         "mcp_runtime": None,
         "target_decision": None,
         "lsp_preflight": None,
@@ -541,7 +541,7 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
         apm_dir=tmp_path,
         trust_transitive_mcp=True,
         update_plan_complete_dep_keys={"acme/p"},
-        claude_native_keys={"acme/n"},
+        claude_native_keys={"acme/n": frozenset({"claude"})},
         mcp_runtime=runtime,
         target_decision=decision,
         logger=logger,
@@ -564,7 +564,7 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     assert kwargs["executable_context"] == ("<allow>", True)
     assert allow_for == [ctx]
     assert kwargs["no_policy"] is False
-    assert kwargs["claude_native_keys"] == frozenset({"acme/n"})
+    assert kwargs["claude_native_keys"] == {"acme/n": frozenset({"claude"})}
     assert kwargs["prospective_lock"] is prospective
     silent = kwargs["logger"]
     assert silent.verbose is False and silent.anything("x", y=1) is None
@@ -801,7 +801,8 @@ def test_a_real_install_refuses_native_collisions_of_the_set_it_will_write(
     )
     monkeypatch.setattr("apm_cli.install.lsp.integration.lsp_target_config", lambda pkg: {})
     native = SimpleNamespace(dependency_ref=DependencyReference.parse("acme/native"))
-    write_plan = [(native, SimpleNamespace(claude_native=object()), None)]
+    routed = SimpleNamespace(harnesses=frozenset({"claude"}))
+    write_plan = [(native, SimpleNamespace(claude_native=routed), None)]
     ctx = _mcp_ctx(
         install_mcp=True,
         apm_package=_mcp_package(),
@@ -823,7 +824,7 @@ def test_a_real_install_refuses_native_collisions_of_the_set_it_will_write(
     assert judged == [recollected]
     first, second = (c.kwargs for c in prepared.call_args_list)
     assert second["prospective_lock"] is first["prospective_lock"]
-    assert second["claude_native_keys"] == frozenset({"acme/native"})
+    assert second["claude_native_keys"] == {"acme/native": frozenset({"claude"})}
 
 
 @pytest.mark.parametrize(

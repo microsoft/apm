@@ -1,12 +1,13 @@
 """APMLifecycle: ``apm update -g`` honours the parking install decided (#7419).
 
 PROMISE: install and update reach one outcome for the same state; a parked
-plugin contributes nothing, its MCP server included (source: issue #7419,
-claude_plugins/admission.native_service_runtimes).
+plugin contributes nothing to the harnesses it is routed to, its MCP server
+included, while a harness that deploys it loose gets the server (source: issues
+#7419 and #7465, claude_plugins/admission.native_service_runtimes).
 CELL: OP=install-g,update-g-y SRC=local(packed bundle) PRIM=skill+hook+mcp
 SCOPE=user TGT=claude|claude+copilot|--target copilot POLICY=enforcing(block)
 ROUTE=native-parked(skills selection) | added | re-keyed | legacy row | unparked
-| loose control; plus a project-scope control
+| loose control | admitted at mixed targets; plus a project-scope control
 
 Before the fix ``install -g`` withheld the parked plugin's ``echo-srv`` while
 ``update -g -y`` wrote it into ``~/.claude.json``.
@@ -22,7 +23,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -342,11 +342,6 @@ def test_update_merges_every_declaring_edge_as_install_does(
 
 
 _MIXED_TARGETS = "[claude, copilot]"
-_COPILOT_LEG = KnownFailure(
-    "#7465",
-    "a parked plugin's MCP server is withheld from Copilot, where it deploys loose",
-    r"copilot leg",
-)
 
 
 def test_mixed_targets_update_matches_install_on_every_harness(
@@ -367,18 +362,62 @@ def test_mixed_targets_update_matches_install_on_every_harness(
     assert _SERVER not in _claude_servers(world.home), _evidence(updated)
 
 
-@_COPILOT_LEG.mark()
+def _servers_by_harness(home: Path) -> tuple[set[str], set[str]]:
+    return _claude_servers(home), _copilot_servers(home)
+
+
+def _assert_frozen_and_audit_agree(world: _UserWorld, expected: tuple[set[str], set[str]]) -> None:
+    """I3: install --frozen and audit --ci accept the converged state and keep its servers."""
+    frozen = world.run("install", "-g", "--frozen")
+    assert _servers_by_harness(world.home) == expected, _evidence(frozen)
+    audited = world.run("audit", "-g", "--ci")
+    assert _servers_by_harness(world.home) == expected, _evidence(audited)
+
+
 def test_mixed_targets_configure_the_server_for_the_harness_it_deploys_to_loose(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
+    """#7465: at [claude, copilot] the parked plugin is routed to Claude alone, so
+    Copilot, where its skills and hooks deploy loose, gets its MCP server and Claude
+    does not. install, update, --frozen and audit --ci agree; uninstall removes it."""
     world = _UserWorld(tmp_path, apm_binary_path)
     world.declare(world.bundle, targets=_MIXED_TARGETS)
+    expected = (set(), {_SERVER})
+
     installed = world.run("install", "-g")
-    config = world.home / ".copilot" / "mcp-config.json"
-    assert config.exists(), f"copilot leg: {_evidence(installed)}"
-    assert _copilot_servers(world.home) == {_SERVER}, f"copilot leg: {_evidence(installed)}"
+
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
+    assert _servers_by_harness(world.home) == expected, _evidence(installed)
+    assert not (world.home / ".claude.json").exists(), _evidence(installed)
+    _assert_frozen_and_audit_agree(world, expected)
+
     updated = world.run("update", "-g", "-y")
-    assert _copilot_servers(world.home) == {_SERVER}, f"copilot leg: {_evidence(updated)}"
+
+    assert _servers_by_harness(world.home) == expected, _evidence(updated)
+    _assert_frozen_and_audit_agree(world, expected)
+
+    removed = world.run("uninstall", "-g", world.bundle.as_posix())
+
+    assert _servers_by_harness(world.home) == (set(), set()), _evidence(removed)
+    assert not (world.home / ".claude.json").exists(), _evidence(removed)
+
+
+def test_an_admitted_plugin_at_mixed_targets_writes_the_same_servers_on_every_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7465: the first install, with no lock record yet, withholds the server from
+    exactly the harness the record names on later runs (Claude loads it whole)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle, targets=_MIXED_TARGETS, skills=False)
+
+    first = world.run("install", "-g")
+
+    assert _PARKED not in first.stdout + first.stderr, _evidence(first)
+    assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(first)
+    again = world.run("install", "-g")
+    assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(again)
+    updated = world.run("update", "-g", "-y")
+    assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(updated)
 
 
 def test_the_printed_unpark_step_lets_install_and_update_load_the_server(

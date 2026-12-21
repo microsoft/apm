@@ -61,6 +61,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -119,6 +120,7 @@ if TYPE_CHECKING:
     from ..core.target_detection import EffectiveTargetDecision
     from ..deps.lockfile import LockFile
     from ..models.dependency.reference import DependencyReference
+    from ..native_plugins.scopes import NativeRoutes
 
 
 @dataclass
@@ -539,25 +541,31 @@ def _annotate_lockfile_revision_tags(project_root: Path, updates: list[RevisionP
 
 def _pipeline_native_route(
     result: Any, target_decision: Any, target: Any
-) -> tuple[frozenset[str], frozenset[str], Any]:
+) -> tuple[NativeRoutes, frozenset[str], Any]:
     """What this run's install pipeline decided for the native route (#7419).
 
-    The keys it routed natively, the keys whose sources it processed (not the
-    whole graph recorded before the --only filter), and the command's target.
+    The keys it routed natively with their harnesses (#7465), the keys whose
+    sources it processed (not the whole graph recorded before the --only
+    filter), and the command's target.
     """
+    from apm_cli.native_plugins.scopes import native_routes
+
     return (
-        frozenset(getattr(result, "claude_native_keys", None) or ()),
+        native_routes(getattr(result, "claude_native_keys", None)),
         frozenset(getattr(result, "package_types", None) or ()),
         target_decision.value if target_decision is not None else target,
     )
 
 
 def _update_native_keys(
-    native_route: tuple[frozenset[str], frozenset[str], Any], locked_keys: frozenset[str]
-) -> frozenset[str]:
+    native_route: tuple[NativeRoutes, frozenset[str], Any], locked_keys: NativeRoutes
+) -> NativeRoutes:
     """A processed row is decided by this run alone; every other row by the lock."""
+    from apm_cli.native_plugins.scopes import native_routes
+
     routed, processed, _target = native_route
-    return routed | (locked_keys - processed)
+    kept = {key: harnesses for key, harnesses in locked_keys.items() if key not in processed}
+    return native_routes(routed, kept)
 
 
 def _run_mcp_lsp_integration(
@@ -573,7 +581,11 @@ def _run_mcp_lsp_integration(
     executable_context: tuple[dict[str, dict[str, bool]] | None, bool] = (None, False),
     force: bool = False,
     trust_transitive_mcp: bool = False,
-    native_route: tuple[frozenset[str], frozenset[str], Any] = (frozenset(), frozenset(), None),
+    native_route: tuple[NativeRoutes, frozenset[str], Any] = (
+        MappingProxyType({}),
+        frozenset(),
+        None,
+    ),
 ) -> None:
     """Reconcile MCP and LSP servers against the current apm.yml.
 

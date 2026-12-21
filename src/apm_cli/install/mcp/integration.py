@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from apm_cli.integration.mcp_integrator_install import ResolvedMcpTargets
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.mcp import MCPDependency
+    from apm_cli.native_plugins.scopes import NativeRoutes
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
 
@@ -56,7 +57,7 @@ def prepare_mcp_integration(  # noqa: PLR0913
     project_root: Path | None = None,
     executable_context: tuple[dict | None, bool] = (None, False),
     no_policy: bool = False,
-    claude_native_keys: frozenset[str] = frozenset(),
+    claude_native_keys: "NativeRoutes | None" = None,
     prospective_lock: "LockFile | None" = None,
     dry_run: bool = False,
 ) -> PreparedMcpIntegration:
@@ -423,7 +424,7 @@ def run_mcp_integration(  # noqa: PLR0913
     executable_context: tuple[dict | None, bool] = (None, False),
     pre_install_lock: "LockFile | None" = None,
     frozen: bool = False,
-    claude_native_keys: frozenset[str] = frozenset(),
+    claude_native_keys: "NativeRoutes | None" = None,
     policy_enforced: bool = False,
     mcp_entry: "McpEntryRequest | None" = None,
     resolved_targets: "ResolvedMcpTargets | None" = None,

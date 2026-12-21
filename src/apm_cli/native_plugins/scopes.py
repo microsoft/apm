@@ -21,8 +21,9 @@ import contextlib
 import functools
 import hashlib
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from apm_cli.integration.targets import KNOWN_TARGETS
@@ -59,6 +60,21 @@ Claude. Observed on Copilot CLI 1.0.112; pinned by an integration test.
 """
 
 AGENT_PLUGIN_TYPE = "agent_plugin"
+
+NativeRoutes = Mapping[str, frozenset[str]]
+"""Dependency keys a run routes natively, admitted or parked, to the harnesses that
+load them (#7465). A record-less plugin's servers stay out of exactly those."""
+
+
+def native_routes(*parts: Mapping[str, Collection[str]] | None) -> NativeRoutes:
+    """One read-only :data:`NativeRoutes`, uniting each key's harnesses across *parts*."""
+    merged: dict[str, frozenset[str]] = {}
+    for part in parts:
+        for key, harnesses in (part or {}).items():
+            merged[key] = merged.get(key, frozenset()) | frozenset(harnesses)
+    return MappingProxyType(merged)
+
+
 _PROJECT_PREFIX = "apm-p-"
 _USER_PREFIX = "apm-u-"
 
@@ -152,8 +168,9 @@ _PLUGIN_PACKAGE_TYPES = frozenset({AGENT_PLUGIN_TYPE, "marketplace_plugin", "ski
 
 def locked_native_keys(
     lockfile: Any, modules_dir: Any, targets: Any, declared: Any = None
-) -> frozenset[str]:
-    """Lock keys install routes to a native harness, admitted or parked, from the lock (#7419).
+) -> NativeRoutes:
+    """Lock keys install routes to a native harness, admitted or parked, from the lock (#7419),
+    each with the harnesses it is routed to (#7465).
 
     The same answer install's routing phase records in ``claude_native_keys``,
     for a command that runs no routing phase (``apm update`` reconciling MCP and
@@ -169,7 +186,7 @@ def locked_native_keys(
 
     from apm_cli.install.drift import _build_package_info
 
-    keys = set()
+    keys: dict[str, frozenset[str]] = {}
     for key, dep in (getattr(lockfile, "dependencies", None) or {}).items():
         if key == "." or getattr(dep, "native_plugin", None) is not None:
             continue  # the record answers
@@ -189,8 +206,8 @@ def locked_native_keys(
         except (OSError, ValueError):  # AgentPluginError is a ValueError
             continue
         if routed:  # any native route, as install's claude_native_keys records it
-            keys.add(key)
-    return frozenset(keys)
+            keys[key] = frozenset(routed)
+    return native_routes(keys)
 
 
 def declared_selections(dependencies: Any) -> dict[str, Any]:
