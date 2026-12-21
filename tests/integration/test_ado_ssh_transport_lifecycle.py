@@ -349,6 +349,15 @@ def failure_world(tmp_path: Path, apm_binary_path: Path):
 
 
 _SSH_AUTH_FAILED = "[x] SSH authentication failed for dev.azure.com"
+# HTTPS credential steps main printed for an SSH key failure (#7307 B5); none applies
+# when no HTTPS request is allowed.
+_HTTPS_CREDENTIAL_STEPS = (
+    "az login",
+    "ADO_APM_PAT",
+    "Personal Access Token",
+    "Git Credential Manager",
+    "To fix:",
+)
 _SSH_CLONE_FAILED = f"Failed to clone repository {_ORG}/{_PROJ}/{_REPO} via SSH."
 
 
@@ -384,12 +393,47 @@ def test_ado_strict_ssh_failure_names_ssh_and_sends_no_https(
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert failure_line in result.stderr, output
+    for https_step in _HTTPS_CREDENTIAL_STEPS:
+        assert https_step not in output, (https_step, output)
     assert "Permission denied (publickey)" in output, output
     assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, output
     assert _ado_https_targets() == [], _proxy_targets()
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
     assert not (project / "apm.lock.yaml").exists()
     assert output.isascii(), output
+
+
+def test_ado_strict_ssh_key_failure_names_only_the_ssh_remedy_and_it_converges(
+    failure_world: _FailureWorld,
+) -> None:
+    """--ssh with the key refused and az installed but signed out: the failure gives
+    the SSH remedy on its own line and no HTTPS credential step (az login, PAT,
+    credential manager). Once the key is accepted, the same command installs over SSH."""
+    w = failure_world
+    project = _project(w.isolated, "remedy", [_ADO_SPEC])
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    refused = w.run(("install", "--ssh"), project, w.refusing, "ado-ssh-remedy-refused")
+
+    stderr = refused.stderr
+    assert refused.returncode == 1, refused.stdout + stderr
+    assert _SSH_CLONE_FAILED in stderr, stderr
+    remedy = [line for line in stderr.splitlines() if "SSH key authentication failed" in line]
+    assert len(remedy) == 1 and remedy[0].lstrip().startswith("SSH key authentication"), stderr
+    assert "ssh-add <key-file>" in remedy[0], stderr
+    for https_step in _HTTPS_CREDENTIAL_STEPS:
+        assert https_step not in refused.stdout + stderr, (https_step, stderr)
+    assert _ado_https_targets() == [], _proxy_targets()
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+    converged = w.run(("install", "--ssh"), project, w.serving, "ado-ssh-remedy-converges")
+
+    output = converged.stdout + converged.stderr
+    assert converged.returncode == 0, output
+    assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, output
+    assert _ado_https_targets() == [], _proxy_targets()
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["repo_url"] for row in locked] == [f"{_ORG}/{_PROJ}/{_REPO}"], locked
 
 
 def test_ado_ssh_failure_with_protocol_fallback_retries_https(
