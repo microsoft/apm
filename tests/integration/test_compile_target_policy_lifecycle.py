@@ -595,9 +595,10 @@ def test_outside_git_without_a_policy_auto_detection_renders_as_before(
 def test_a_truncate_then_write_save_ends_fresh_under_watch(
     tmp_path: Path, apm_binary_path: Path, gap: float, outcome: str
 ) -> None:
-    """An editor that truncates apm.yml, then writes it: the watcher may print one
-    transient error for the empty read, then judges and renders the full save, as main
-    does (b5fa357a: the empty read took the debounce slot and the full save was dropped)."""
+    """An editor that truncates apm.yml, then writes it: the watcher prints the lines
+    main prints, no error, one "File changed" and one outcome for the full save
+    (b5fa357a: the empty read took the debounce slot and the full save was dropped;
+    1bb6d60c: the empty read printed an error, sometimes twice)."""
     import signal
     import time
 
@@ -632,12 +633,15 @@ def test_a_truncate_then_write_save_ends_fresh_under_watch(
 
     after = log.read_text(encoding="ascii")[started:]
     assert alive, after
-    assert after.count("[x] Error during recompilation") <= 1, after
+    # The lines main prints for this save: no error, one "File changed", one outcome.
+    assert "Error during recompilation" not in after, after
+    assert after.count("File changed:") == 1, after
     if outcome == "refused":
-        assert "not in allowed list ['copilot']" in after, after
+        assert after.count("not in allowed list ['copilot']") == 1, after
+        assert "Recompiled to" not in after, after
         assert not (project / "CLAUDE.md").exists(), after
     else:
-        assert "Recompiled to" in after, after
+        assert after.count("Recompiled to") == 1, after
         assert (project / "CLAUDE.md").is_file(), after
 
 

@@ -203,6 +203,11 @@ class APMFileHandler:
             if src_path:
                 self.logger.verbose_detail(f"Skipping non-primitive change: {basename}")
             return
+        saved = _save_signature(src_path) if is_manifest else None
+        if saved is not None and saved[2] == 0:
+            # An editor's truncate, mid-save: the write that completes it rebuilds (#7520).
+            self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
+            return
         current_time = time.time()
         if current_time - self.last_compile < self.debounce_delay:
             return

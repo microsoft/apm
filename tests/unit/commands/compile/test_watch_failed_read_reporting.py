@@ -1,9 +1,9 @@
 """A failed watch rebuild reports each save once, and never a superseded read (#7520).
 
-PROMISE: compile --watch prints at most one "Error during recompilation" line per save:
-a truncate raises two modify events that read the same empty apm.yml (one line), a read
-the next write supersedes prints nothing (its own event rebuilds), and a separate later
-save that is still invalid prints its own line. Every failure frees the debounce slot.
+PROMISE: compile --watch prints what main prints for a save that settles: an editor's
+truncate (an empty apm.yml) neither rebuilds, prints nor takes the debounce slot, so the
+completing write rebuilds once; a read the next write supersedes prints nothing; two
+events of one invalid save print one line; a separate later invalid save prints its own.
 OWNER: apm_cli.commands.compile.watcher.APMFileHandler._recompile
 """
 
@@ -25,7 +25,9 @@ _ERROR = "Error during recompilation: apm.yml must contain a YAML object"
 
 def _handler(rebuild) -> tuple[APMFileHandler, MagicMock]:
     error = MagicMock()
-    logger = SimpleNamespace(progress=MagicMock(), success=MagicMock(), error=error)
+    logger = SimpleNamespace(
+        progress=MagicMock(), success=MagicMock(), error=error, verbose_detail=MagicMock()
+    )
     handler = APMFileHandler("AGENTS.md", None, False, True, logger)
     handler.recheck = None
     handler._recompile_locked = rebuild  # the rebuild the owner wraps, not the owner
@@ -93,3 +95,22 @@ def test_a_rebuild_after_a_success_reports_the_same_bytes_again(tmp_path: Path) 
 
     assert [c.args[0] for c in error.call_args_list] == [_ERROR, _ERROR]
     assert outcomes == []
+
+
+def test_an_emptied_apm_yml_is_mid_save_and_neither_rebuilds_nor_takes_the_slot(
+    tmp_path: Path,
+) -> None:
+    manifest = tmp_path / "apm.yml"
+    _save(manifest, "", 1_000_000_000)
+    rebuilt: list[str] = []
+    handler, error = _handler(rebuilt.append)
+    event = SimpleNamespace(is_directory=False, src_path=str(manifest))
+
+    handler.on_modified(event)  # the editor's truncate
+    assert rebuilt == [] and handler.last_compile == 0.0
+    _save(manifest, "name: p\nversion: 1.0.0\n", 2_000_000_000)
+    handler.on_modified(event)  # the write that completes the save
+
+    assert rebuilt == [str(manifest)]
+    assert error.call_args_list == []
+    assert handler.logger.progress.call_args_list == []
