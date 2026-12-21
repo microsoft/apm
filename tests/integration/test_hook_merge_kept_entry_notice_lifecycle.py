@@ -575,3 +575,44 @@ def test_twin_running_a_lookalike_path_is_not_adopted(
         _assert_kept_named_once(result, cell)
         assert rendered.count(path) == 2, rendered  # kept beside the fresh one
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
+
+
+def _drop_records_of(node, script: str):
+    """*node* (a sidecar document) without any record naming *script*: a partial record."""
+    if isinstance(node, list):
+        return [_drop_records_of(i, script) for i in node if script not in json.dumps(i)]
+    if isinstance(node, dict):
+        return {k: _drop_records_of(v, script) for k, v in node.items()}
+    return node
+
+
+def test_a_twin_notice_then_a_withheld_package_share_one_config(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7324 review: in one install, p's unrecorded twin is named (a partial record holds
+    only p's v1) and then q, with no record, is withheld in the same config. The install
+    exits 0 and names q's withheld hooks (at 08e5c2a3: TypeError from the shared memo)."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    sibling = cell.world.project / "vendor" / "q"
+    _hook_package(sibling, "q")
+    cell.manifest([cell.spec, "./vendor/q"])
+    assert cell.apm("install").returncode == 0
+    v1_record = json.loads(cell.sidecar.read_text(encoding="utf-8"))
+    _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    assert cell.apm("install").returncode == 0  # p's v2 entry is live
+    # The record now proves only p's v1: p's live v2 entry is an unrecorded twin of its
+    # fresh one, and q has no record at all.
+    partial = _drop_records_of(v1_record, "q.sh")
+    cell.sidecar.write_text(json.dumps(partial, indent=2) + "\n", encoding="utf-8")
+    write(
+        sibling / ".apm" / "hooks" / "q.json",
+        json.dumps({"hooks": {"PreToolUse": _bash("bash ./scripts/q.sh --v2")}}),
+    )
+
+    result = cell.apm("install")
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Traceback" not in text and "TypeError" not in text, text
+    assert "the new hooks of q were not added beside them" in text, text
+    assert text.isascii(), text
