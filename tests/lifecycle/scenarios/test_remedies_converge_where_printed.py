@@ -499,7 +499,8 @@ def test_audit_of_the_user_installation_prints_drift_remedies_with_g(
     assert audited.returncode == 1, output
     assert f"'apm install -g' {promise}" in output, output
     advised = [line for line in _audit_remedies(audited) if line.startswith("apm install")]
-    assert advised and all("-g" in shlex.split(line) for line in advised), advised
+    # The user-scope form is -g, or --global where a catalog entry spells it so.
+    assert advised and all({"-g", "--global"} & set(shlex.split(line)) for line in advised), advised
     for line in advised:
         ran = _run_verbatim(world, line, "apm-home")
         assert ran.returncode == 0, (line, _output(ran))
