@@ -28,6 +28,7 @@ from apm_cli.core.deployment_state import (
     validate_deployment_rows,
 )
 from apm_cli.core.legacy_lock_evidence import RowProjection, legacy_bytes_owned, legacy_lock_hashes
+from apm_cli.core.receipt_frozen import frozen_receipt_rows
 from apm_cli.core.receipt_history import ReceiptHistory, canonical_bindings, owner_key
 from apm_cli.core.receipt_rekey import ReceiptRekey
 from apm_cli.core.receipt_root import rebinds, receipt_remedy, unbound_receipt_error
@@ -760,11 +761,10 @@ class DeploymentMaterializationSession:
         return data
 
     def _persist(self, records: dict[str, DeploymentRecord], destinations: dict[str, str]) -> None:
-        from apm_cli.core.receipt_frozen import frozen_receipt_rows
         from apm_cli.integration.write_seam import atomic_write_text, mkdir
 
         bindings, history = self._bindings, self._history.payload(records)
-        frozen = frozen_receipt_rows(self, records, destinations, bindings)
+        frozen = frozen_receipt_rows(self, records, destinations, bindings, history)
         if frozen == ():
             return  # a frozen run changed no recorded file (#7537)
         if frozen is not None:
