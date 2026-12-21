@@ -140,13 +140,17 @@ credentials, downgrade to `http://` or change host are refused. Use
 `--allow-protocol-fallback` for a migration window, no longer. `http://` sources
 need `--allow-insecure`.
 
+A GitHub package named on the command line (for example
+`apm install --ssh owner/repo`) also queries the GitHub API over HTTPS, without
+credentials, for repository metadata.
+
 One exception: a single-file dependency on GitHub or Azure DevOps (such as
-`owner/repo/prompts/review.prompt.md`) is split across transports even with
-`--ssh`, `APM_GIT_PROTOCOL=ssh` or `prefer-ssh`: APM resolves its commit over
-SSH, then downloads the file through the host's HTTPS file API. A GitHub
-dependency named on the command line under an SSH preference also queries the
-GitHub API over HTTPS for repository metadata. To fetch a single file over SSH,
-declare its repository as a package instead: `apm install --ssh <host>/<owner>/<repo>`.
+`owner/repo/prompts/review.prompt.md`) is downloaded over HTTPS even when SSH is
+selected. With `--ssh`, APM downloads the file through the host's HTTPS file
+API at the ref you named; with `APM_GIT_PROTOCOL=ssh` or `prefer-ssh` it
+resolves the commit over SSH first, then downloads the file over HTTPS. To fetch
+a single file over SSH, declare its repository as a package instead:
+`apm install --ssh <host>/<owner>/<repo>`.
 
 ## Transitive dependencies and the lockfile
 

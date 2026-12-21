@@ -23,6 +23,7 @@ def https_file_api_reason(dep_ref, protocol_pref=None, *, scope=None) -> str | N
     GitHub and Azure DevOps serve one file through their HTTPS file API even when
     SSH is selected (#7435); the repository declared as a package installs over SSH.
     """
+    from apm_cli.core.host_providers import url_authority
     from apm_cli.core.scope import is_user_scope
     from apm_cli.deps.transport_selection import ProtocolPreference
     from apm_cli.utils.github_host import is_github_hostname
@@ -34,7 +35,7 @@ def https_file_api_reason(dep_ref, protocol_pref=None, *, scope=None) -> str | N
         return None
     if _initial_scheme(dep_ref, protocol_pref or ProtocolPreference.NONE) != "ssh":
         return None
-    origin = f"{host}:{dep_ref.port}" if dep_ref.port else host
+    origin = url_authority(host, dep_ref.port)
     route = f"apm install {'-g ' if is_user_scope(scope) else ''}--ssh {origin}/{dep_ref.repo_url}"
     return (
         f"{host}'s HTTPS file API did not serve this file: a single-file dependency is "
