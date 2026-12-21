@@ -24,7 +24,7 @@ from apm_cli.deps.egress_route import EgressSurface, is_proxy_only
 from apm_cli.deps.revision_pins import is_full_revision_pin
 from apm_cli.install.errors import DirectDependencyError
 from apm_cli.install.local_plugin_replay import gate_plans, record_replay, split_replays
-from apm_cli.install.outcome import integration_changed_files
+from apm_cli.install.outcome import deploy_eligible, integration_changed_files
 from apm_cli.install.phases._skip_logic import _compute_skip_download
 from apm_cli.install.phases.heal import run_heal_chain
 from apm_cli.install.services import _targets_explicitly_requested, integrate_local_content
@@ -934,6 +934,9 @@ def run(ctx: InstallContext) -> None:
 
         # Accumulate counter deltas from this package
         installed_count += deltas.get("installed", 0)
+        ctx.deploy_eligible_count += deploy_eligible(
+            ctx, dep_key, deltas, replays, deployment_plans
+        )
         unpinned_count += deltas.get("unpinned", 0)
         total_prompts_integrated += deltas.get("prompts", 0)
         total_agents_integrated += deltas.get("agents", 0)
