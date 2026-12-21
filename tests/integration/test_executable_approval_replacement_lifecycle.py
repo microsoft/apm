@@ -275,3 +275,57 @@ def test_a_deny_for_the_declared_name_holds_when_replace_redirects_it(
     again = apm("install")
     assert again.returncode == 0, again.stdout + again.stderr
     assert _claude_hook_commands(project) == [_REPLACEMENT_COMMAND], again.stdout
+
+
+@pytest.mark.parametrize("store", ["project", "user"])
+def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
+    tmp_path: Path, apm_binary_path: Path, store: str
+) -> None:
+    """Two declared names a replace: table points at one source are one package to
+    trust: a deny for either holds for both, explain names it, and the printed
+    approve lifts it."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    _hook_package(isolated.work_root / "local-hooky", _REPLACEMENT_COMMAND)
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    executables = {"allow": {_SELECTED: {"hooks": True}}, "deny": {"acme/other": {"hooks": True}}}
+    manifest = {
+        "$schema": _SCHEMA,
+        "name": "consumer",
+        "version": "0.1.0",
+        "targets": ["claude"],
+        "dependencies": {"apm": ["acme/hooky#v1.0.0", "acme/other#v1.0.0"]},
+        "replace": [
+            {"for": {"git": _UPSTREAM}, "with": {"path": _SELECTED}},
+            {"for": {"git": "https://github.com/acme/other.git"}, "with": {"path": _SELECTED}},
+        ],
+    }
+    if store == "project":
+        manifest["executables"] = executables
+    else:
+        config = isolated.home / ".apm" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"executables": executables}) + "\n", encoding="ascii")
+    dump_yaml(manifest, project / "apm.yml")
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str):
+        return runner.run(args, cwd=project, env=env)
+
+    installed = apm("install")
+    out = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, out
+    assert _claude_hook_commands(project) == [], out
+    assert "acme/hooky: hooks skipped (denied)" in out, out
+    explained = apm("policy", "explain", "acme/other")
+    text = " ".join((explained.stdout + explained.stderr).split())
+    assert explained.returncode == 0, text
+    assert f"layer: {store}-deny" in text and "entry for acme/other" in text, text
+    hint = re.search(r"run '(apm approve[^']*)'", text)
+    assert hint, text
+    lifted = apm(*shlex.split(hint.group(1))[1:])
+    assert lifted.returncode == 0, lifted.stdout + lifted.stderr
+    again = apm("install")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _claude_hook_commands(project) == [_REPLACEMENT_COMMAND], again.stdout

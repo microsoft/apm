@@ -169,3 +169,112 @@ def write_allow_executables(
         del data["allowExecutables"]
 
     dump_yaml_roundtrip(data, manifest_path)
+
+
+def _strip_version(package_key: str) -> str:
+    """Return the version-blind canonical name from an approval key."""
+    return package_key.split("#", 1)[0]
+
+
+def _is_content_bound_key(package_key: str) -> bool:
+    """Return whether an approval key identifies one exact content digest."""
+    return "@sha256:" in package_key
+
+
+def package_deny_names(ctx: Any, package_key: str) -> tuple[str, ...]:
+    """Every name a deny for *package_key*'s package may be written under, the key first.
+
+    A content-bound key (``name#version@sha256:...``) is also its ``name#version``;
+    a source a consumer ``replace:`` rule selected is also the name ``apm.yml``
+    declares. These names only ever deny: a grant stays bound to the key itself.
+    """
+    declared = ctx.replaced_names.get(_strip_version(package_key), ())
+    return deny_names_of(package_key, sorted(declared))
+
+
+def deny_names_of(package_key: str, declared: Any = ()) -> tuple[str, ...]:
+    """*package_key*, the ``name#version`` of a content-bound key, and the *declared*
+    names a ``replace:`` rule redirects to it: the names a deny for the package holds under."""
+    names = [package_key]
+    if _is_content_bound_key(package_key):
+        names.append(package_key.split("@sha256:", 1)[0])
+    names.extend(name for name in declared if name)
+    return tuple(dict.fromkeys(names))
+
+
+def replacement_deny_names(project_data: dict[str, Any] | None) -> dict[str, frozenset[str]]:
+    """The declared names each ``replace:`` rule of *project_data* redirects, keyed by the
+    selected source's version-blind approval key. In memory, from the manifest already read;
+    a table the resolver would refuse names nothing here."""
+    raw = (project_data or {}).get("replace")
+    if not raw:
+        return {}
+    from ..models.dependency.reference import DependencyReference
+    from ..models.dependency.replacement import parse_replace_block, replacement_rule_to_dict
+    from .executables import dependency_approval_key
+
+    names: dict[str, set[str]] = {}
+    try:
+        rules = parse_replace_block(raw)
+    except ValueError:
+        return {}
+    for rule in rules:
+        spec = replacement_rule_to_dict(rule)
+        try:
+            selected = DependencyReference.parse_from_dict(spec["with"])
+            declared = DependencyReference.parse_from_dict(spec["for"])
+        except ValueError:
+            continue
+        key = _strip_version(dependency_approval_key(selected))
+        names.setdefault(key, set()).add(declared.get_unique_key())
+    return {key: frozenset(value) for key, value in names.items()}
+
+
+def _names_one_package(stored: str, name: str) -> bool:
+    """Whether a store entry *stored* names the package that *name* names: the rule the
+    deny rungs apply (content keys match exactly; others version-blind or canonically)."""
+    if _is_content_bound_key(stored) or _is_content_bound_key(name):
+        return stored == name
+    if _strip_version(stored) == _strip_version(name):
+        return True
+    from .executables import canonical_exec_identity
+
+    return canonical_exec_identity(stored) == canonical_exec_identity(name)
+
+
+def store_denies_for(deny: dict, package_key: str, declared: Any = ()) -> list[str]:
+    """The entries of a deny store that hold for *package_key*'s package, under any of
+    its names (:func:`deny_names_of`): what approving the package must lift."""
+    names = deny_names_of(package_key, declared)
+    return [key for key in deny if any(_names_one_package(key, name) for name in names)]
+
+
+def deny_decision(ctx: Any, package_key: str, exec_type: str) -> ExecDecision | None:
+    """The deny rungs of ``executables.resolve_exec_decision`` across the package's names."""
+    from .executables import (
+        LAYER_PROJECT_DENY,
+        LAYER_USER_DENY,
+        TRUST_DENIED,
+        _map_denies,
+        _org_denies,
+        _shadowed_grants,
+    )
+
+    names = package_deny_names(ctx, package_key)
+    shadowed = _shadowed_grants(ctx, _strip_version(package_key), exec_type)
+    for key in names:
+        denied, layer = _org_denies(ctx, _strip_version(key), exec_type)
+        if denied:
+            return ExecDecision(False, layer, TRUST_DENIED, shadowed, _other(key, package_key))
+    for deny_map, layer in (
+        (ctx.user_deny, LAYER_USER_DENY),
+        (ctx.project_deny, LAYER_PROJECT_DENY),
+    ):
+        for key in names:
+            if _map_denies(deny_map, key, exec_type):
+                return ExecDecision(False, layer, TRUST_DENIED, shadowed, _other(key, package_key))
+    return None
+
+
+def _other(key: str, package_key: str) -> str | None:
+    return None if key == package_key else _strip_version(key)

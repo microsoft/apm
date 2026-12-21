@@ -638,7 +638,9 @@ def _find_declaration(
     declaring a lookalike name. ``acme/hooky#1.0.0`` still finds a replaced
     ``acme/hooky``, but a partial name never matches, and a name that matches
     more than one installed package is refused rather than guessed: a wrong
-    match would grant or deny execution for another package.
+    match would grant or deny execution for another package. Rows that share one
+    approval key (declared names a ``replace:`` rule points at one source) are one
+    package to trust.
     """
 
     def _original_versioned(decl: ExecutableDeclaration) -> bool:
@@ -652,7 +654,7 @@ def _find_declaration(
     )
     for matches in tiers:
         found = list({id(d): d for d in declarations if matches(d)}.values())
-        if len(found) > 1:
+        if len({d.package_key for d in found}) > 1:
             names = ", ".join(sorted(d.package_key for d in found))
             _rich_error(f"{pkg!r} matches more than one installed package ({names}); name one.")
             sys.exit(1)
@@ -895,8 +897,11 @@ def _approve_bundles(
     """Grant parked bundle executables under their exact key: the executables.allow entry."""
     if not bundles:
         return
+    from ..security.executables_support import store_denies_for
+
     keys = [bundle.approval_key for bundle in bundles]
-    cleared = [key for key in dict.fromkeys(keys) if key in deny]
+    # Every same-store deny for the bundle's names (its content key, name#version, name).
+    cleared = list(dict.fromkeys(k for key in keys for k in store_denies_for(deny, key)))
     remaining = {key: value for key, value in deny.items() if key not in cleared}
     # Decide another layer's deny against the store as it would be saved, and
     # refuse before any write: a failed approve changes nothing (#4933).
@@ -1307,7 +1312,7 @@ def _record_and_save(
     )
     abbreviated: list[str] = []
     for decl in declarations:
-        denied = _same_store_denies(deny, decl)
+        denied = _same_store_denies(manifest, deny, decl)
         if bulk and not denied and id(decl) in layer_denied:
             layer = layer_denied[id(decl)]
             _rich_info(
@@ -1365,25 +1370,17 @@ def _user_flag(user_scope: bool) -> str:
     return "--user " if user_scope else ""
 
 
-def _same_store_denies(deny: dict, decl: ExecutableDeclaration) -> list[str]:
-    """Deny keys in the store being written that name *decl*'s package."""
-    from ..security.executables import (
-        _is_content_bound_key,
-        canonical_exec_identity,
-        deny_names_of,
-    )
+def _same_store_denies(manifest: Path, deny: dict, decl: ExecutableDeclaration) -> list[str]:
+    """Deny keys in the store being written that hold for *decl*'s package under any of its
+    names: its keys, and every name a ``replace:`` rule points at its source."""
+    from ..models.manifest_io import load_manifest
+    from ..security.executables_support import replacement_deny_names, store_denies_for
 
-    # Every name a deny for the package holds under, so approving lifts each of them.
-    keys = {*deny_names_of(decl.package_key, (decl.original_identity,)), _identity(decl)}
-    # Same spellings the deny ladder matches (URL, host, case, version), so a
-    # deny that blocks the package is the deny approve clears.
-    identities = {canonical_exec_identity(key) for key in keys if not _is_content_bound_key(key)}
-    return [
-        key
-        for key in deny
-        if key in keys
-        or (not _is_content_bound_key(key) and canonical_exec_identity(key) in identities)
-    ]
+    data = load_manifest(manifest) if manifest.is_file() else None
+    declared = replacement_deny_names(data if isinstance(data, dict) else None)
+    names = (decl.original_identity, *declared.get(decl.package_key.split("#", 1)[0], ()))
+    keys = {decl.package_key, _identity(decl)}
+    return list(dict.fromkeys(k for key in keys for k in store_denies_for(deny, key, names)))
 
 
 def _refuse_still_denied(
@@ -1400,7 +1397,7 @@ def _refuse_still_denied(
     remaining deny keys count. An org deny or a deny in the other store still
     blocks it, and a failed approve must leave every store unchanged (#4923).
     """
-    lifted = {key for decl in declarations for key in _same_store_denies(deny, decl)}
+    lifted = {key for decl in declarations for key in _same_store_denies(manifest, deny, decl)}
     remaining = {key: value for key, value in deny.items() if key not in lifted}
     blocked = _still_denied(
         manifest, declarations, logger=logger, user_scope=user_scope, deny=remaining

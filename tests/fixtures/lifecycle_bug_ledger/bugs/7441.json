@@ -1,5 +1,5 @@
 {
-  "issue": 7439,
+  "issue": 7441,
   "pr": 7439,
   "fixed_in": "Unreleased",
   "summary": "A deny written for one name of a package did not hold for another key of the same package: a deny for the name apm.yml declares was not consulted for the source a replace: rule selects, and a deny for a local bundle's name or name#version was not consulted for its exact-content key, so an allow on the other key deployed its hooks and MCP servers. Across a package's candidate keys the decision was also allow-first. A deny now holds under every name of its package at every layer (security/executables.resolve_exec_decision via package_deny_names; the replace: names come from the manifest the trust context already holds), the candidate keys decide deny-first (trust._type_decision, executables.package_type_approved and denied_exec_types), grants stay bound to the key they name, policy explain names the entry that denied the package, and apm approve lifts every same-store deny for its names.",
