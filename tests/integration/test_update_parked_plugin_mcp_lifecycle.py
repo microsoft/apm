@@ -370,7 +370,9 @@ def _assert_frozen_and_audit_agree(world: _UserWorld, expected: tuple[set[str], 
     """I3: install --frozen and audit --ci accept the converged state and keep its servers."""
     frozen = world.run("install", "-g", "--frozen")
     assert _servers_by_harness(world.home) == expected, _evidence(frozen)
-    audited = world.run("audit", "-g", "--ci")
+    # audit has no -g: it audits the user installation from its own directory.
+    audited = world.apm(world.home / ".apm", "audit", "--ci")
+    assert audited.returncode == 0, _evidence(audited)
     assert _servers_by_harness(world.home) == expected, _evidence(audited)
 
 
