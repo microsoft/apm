@@ -914,11 +914,14 @@ def _moves_or_hides(commands: list[str]) -> bool:
 def _placed_runner(placed: list[str], root: Path):
     """``runs(commands, config folder)``: whether a hook command names one of the *placed*
     files: a path word read as the harness would (``~``, ``$HOME``, relative to the config)
-    and resolved to the same file, or the file's root-relative path in its text."""
+    and resolved to the same file, the file's root-relative path in its text, or any word
+    (or ``--opt=`` value) whose last path component is a placed file's name, as
+    ``find -execdir`` or a ``--chdir`` runner reaches it (#7372)."""
     import shlex
 
     real = {os.path.realpath(path) for path in placed}
     tails = [Path(path).relative_to(root).as_posix() for path in placed]
+    names = {Path(path).name for path in placed}
     home = str(Path.home())
 
     def words(command: str) -> list[str]:
@@ -932,6 +935,11 @@ def _placed_runner(placed: list[str], root: Path):
             if any(tail in command for tail in tails):
                 return True
             for word in words(command):
+                if any(
+                    part.rstrip("/").rsplit("/", 1)[-1] in names
+                    for part in (word, word.split("=", 1)[-1])
+                ):
+                    return True
                 spelled = word.replace("${HOME}", home).replace("$HOME", home)
                 spelled = home + spelled[1:] if spelled.startswith("~/") else spelled
                 if "/" in spelled and os.path.realpath(folder / spelled) in real:
