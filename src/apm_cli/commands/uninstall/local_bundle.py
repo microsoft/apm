@@ -801,27 +801,94 @@ def _root_link_items(
     created, changed = list(dict.fromkeys(created)), list(dict.fromkeys(changed))
     sidecar = root / "apm-hooks.json"
     has_ours, only_ours = _sidecar_entries(sidecar, slug)
-    merged, unproven, runs = [], [], []
+    merged, unproven = [], []
     # An entry no record attributes that runs one of these files may be the bundle's (the
     # canonical owner's S4 candidate): it is unproven too, so it and its files stay.
-    tails = [Path(path).relative_to(root).as_posix() for path in created]
+    runs_placed = _placed_runner(created, root)
     for name in configs:
         doubtful: list[str] = []
-        found = _apm_hook_handlers(root / name, sidecar, slug, doubtful, (runs, tails))
-        if handlers := found[1]:
+        if handlers := _apm_hook_handlers(root / name, sidecar, slug, doubtful, runs_placed)[1]:
             merged.append((str(root / name), handlers))
         unproven += [f"{root / name} {place}" for place in doubtful]
-    # A file a kept, unproven entry runs stays with it (#7372): no live hook loses its script.
-    ran = [path for path in created if _runs(runs, Path(path), root)]  # kept with its runner
-    created = [path for path in created if path not in ran]
+    # A record of the bundle no entry on disk is (edited, respelled or removed) leaves the
+    # root unproven, however a live hook spells its script (#7372).
+    hook_docs = [root / name for name in configs] + [
+        Path(path) for path in created + changed if path.endswith(".json")
+    ]
+    unproven += _unmatched_records(hook_docs, sidecar, slug)
+    # Fail closed (#7372): while any entry here is unproven, every file the bundle placed
+    # here stays and is listed with it, however a live hook spells its script.
+    kept = created if unproven else []
+    created = [] if unproven else created
     sidecar_step = str(sidecar) if has_ours or only_ours else None
-    return created, merged, changed, sidecar_step, unproven + ran
+    return created, merged, changed, sidecar_step, unproven + kept
 
 
-def _runs(commands: list[str], path: Path, root: Path) -> bool:
-    """Whether any of *commands* names *path*, spelled from *root* (through any link)."""
-    tail = path.relative_to(root).as_posix()
-    return any(tail in command for command in commands)
+def _unmatched_records(docs: list[Path], sidecar: Path, slug: str) -> list[str]:
+    """*slug*'s ``apm-hooks.json`` records that no entry of the hook *docs* (the merged
+    configs sharing the root and the bundle's own hook files) is, as written, by *slug*'s
+    inline marker, or holding the record's handlers beside others: each by event and place."""
+    from ...integration.hook_ownership import (
+        PER_FILE_BUNDLE_RECORDS,
+        parse_local_bundle_hook_source,
+    )
+
+    def slug_of(entry: Any) -> str | None:
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        return (parse_local_bundle_hook_source(marker) or (None,))[0]
+
+    def plain(entry: dict) -> dict:
+        return {key: value for key, value in entry.items() if key != "_apm_source"}
+
+    disk: dict[str, list] = {}
+    for doc in docs:
+        hooks = (_read_hook(doc) or {}).get("hooks")
+        for event, entries in hooks.items() if isinstance(hooks, dict) else ():
+            disk.setdefault(event, []).extend(e for e in entries or () if isinstance(e, dict))
+    data = _read_hook(sidecar, sidecar=True) or {}
+    missing = []
+    for event, records in data.items() if isinstance(data, dict) else ():
+        if event == PER_FILE_BUNDLE_RECORDS:
+            continue  # the per-file hook configs a bundle placed, not a hook entry
+        for k, record in enumerate(records if isinstance(records, list) else (), 1):
+            if not isinstance(record, dict) or slug_of(record) != slug:
+                continue
+            if not any(
+                slug_of(entry) == slug or plain(entry) == plain(record) or _fits(entry, record)
+                for entry in disk.get(event, ())
+            ):
+                missing.append(f"{sidecar} {event} record {k}")
+    return missing
+
+
+def _placed_runner(placed: list[str], root: Path):
+    """``runs(commands, config folder)``: whether a hook command names one of the *placed*
+    files: a path word read as the harness would (``~``, ``$HOME``, relative to the config)
+    and resolved to the same file, or the file's root-relative path in its text."""
+    import shlex
+
+    real = {os.path.realpath(path) for path in placed}
+    tails = [Path(path).relative_to(root).as_posix() for path in placed]
+    home = str(Path.home())
+
+    def words(command: str) -> list[str]:
+        try:
+            return shlex.split(command)
+        except ValueError:
+            return command.split()
+
+    def runs(commands: list[str], folder: Path) -> bool:
+        for command in commands:
+            if any(tail in command for tail in tails):
+                return True
+            for word in words(command):
+                spelled = word.replace("${HOME}", home).replace("$HOME", home)
+                spelled = home + spelled[1:] if spelled.startswith("~/") else spelled
+                if "/" in spelled and os.path.realpath(folder / spelled) in real:
+                    return True
+        return False
+
+    return runs
 
 
 def _sidecar_entries(sidecar: Path, slug: str) -> tuple[bool, bool]:
@@ -850,14 +917,13 @@ def _apm_hook_handlers(
     sidecar: Path,
     slug: str,
     unproven: list[str] | None = None,
-    scripts: tuple[list[str], list[str]] | None = None,
+    runs_placed: Any = None,
 ) -> tuple[bool, list[str]]:
     """``(every handler in *config* is APM's and it holds nothing else, APM's handlers)``;
     *unproven* receives each entry that may be *slug*'s but whose owner no record proves
-    uniquely (#7372): it is kept and none of its handlers is named. With *scripts*
-    ``(runs, tails)``, an entry no owner holds that runs a file of *tails* (*slug*'s
-    placed files, root-relative) is unproven too, and *runs* receives the commands every
-    unproven entry runs, so the files they name stay.
+    uniquely (#7372): it is kept and none of its handlers is named. With *runs_placed*
+    (:func:`_placed_runner`), an entry no owner holds that runs one of *slug*'s placed
+    files is unproven too.
 
     Every disk entry is attributed with the whole ``apm-hooks.json``, every owner's
     records, before *slug*'s are picked (#7372): an entry equal to a recorded one goes to
@@ -881,13 +947,12 @@ def _apm_hook_handlers(
     for event, entries in hooks.items():
         for i, entry in enumerate(entries if isinstance(entries, list) else (), 1):
             owner, places = owners.get((event, i), (None, set()))
-            ran = list(_commands(entry)) if scripts is not None else []
             if (isinstance(owner, frozenset) and slug in owner) or (
-                owner is None and any(tail in run for tail in scripts[1] for run in ran)
+                owner is None
+                and runs_placed is not None
+                and runs_placed(list(_commands(entry)), config.parent)
             ):
                 unproven.append(f"{event} entry {i}")
-                if scripts is not None:
-                    scripts[0].extend(ran)
             nested = isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
             for j, handler in enumerate(entry["hooks"] if nested else [entry], 1):
                 if owner != slug or j not in places:
