@@ -754,17 +754,23 @@ def _root_link_items(
     # An entry no record attributes that runs one of these files may be the bundle's (the
     # canonical owner's S4 candidate): it is unproven too, so it and its files stay.
     runs_placed = _placed_runner(created, root)
+    held: list[Path] = []
     for name in configs:
         doubtful: list[str] = []
         if handlers := _apm_hook_handlers(root / name, sidecar, slug, doubtful, runs_placed)[1]:
             merged.append((str(root / name), handlers))
         unproven += [f"{root / name} {place}" for place in doubtful]
+        if handlers or doubtful:
+            held.append(root / name)
     # A record of the bundle no entry on disk is (edited, respelled or removed) leaves the
-    # root unproven, however a live hook spells its script (#7372).
+    # root unproven, however a live hook spells its script (#7372); so does one that a
+    # config holding the bundle's entries lacks, though another config has it.
     hook_docs = [root / name for name in configs] + [
         Path(path) for path in created + changed if path.endswith(".json")
     ]
     unproven += _unmatched_records(hook_docs, sidecar, slug)
+    for config in held:
+        unproven += _unmatched_records([config], sidecar, slug, where=config)
     # Fail closed (#7372): while any entry here is unproven, every file the bundle placed
     # here stays and is listed with it, however a live hook spells its script.
     kept = created if unproven else []
@@ -773,7 +779,9 @@ def _root_link_items(
     return created, merged, changed, sidecar_step, unproven + kept
 
 
-def _unmatched_records(docs: list[Path], sidecar: Path, slug: str) -> list[str]:
+def _unmatched_records(
+    docs: list[Path], sidecar: Path, slug: str, *, where: Path | None = None
+) -> list[str]:
     """*slug*'s ``apm-hooks.json`` records that no entry of the hook *docs* (the merged
     configs sharing the root and the bundle's own hook files) is, as written, by *slug*'s
     inline marker, or holding the record's handlers beside others: each by event and place."""
@@ -806,8 +814,27 @@ def _unmatched_records(docs: list[Path], sidecar: Path, slug: str) -> list[str]:
                 slug_of(entry) == slug or plain(entry) == plain(record) or _fits(entry, record)
                 for entry in disk.get(event, ())
             ):
-                missing.append(f"{sidecar} {event} record {k}")
+                missing.append(f"{sidecar} {event} record {k}" + (f" in {where}" if where else ""))
     return missing
+
+
+def _moves_or_hides(commands: list[str]) -> bool:
+    """Whether a hook command changes directory or hides what it runs (``cd``, ``pushd``,
+    a subshell or command substitution, unparsable quoting): no fixed path is read from
+    it, so it may run any placed file (#7372). The shell is never emulated."""
+    import re
+    import shlex
+
+    for command in commands:
+        if "$(" in command or "`" in command:
+            return True
+        if re.search(r"(?:^|[\s;&|(])(?:cd|pushd|popd)(?:\s|$|;)", command):
+            return True
+        try:
+            shlex.split(command)
+        except ValueError:
+            return True
+    return False
 
 
 def _placed_runner(placed: list[str], root: Path):
@@ -899,7 +926,10 @@ def _apm_hook_handlers(
             if (isinstance(owner, frozenset) and slug in owner) or (
                 owner is None
                 and runs_placed is not None
-                and runs_placed(list(_commands(entry)), config.parent)
+                and (
+                    runs_placed(list(_commands(entry)), config.parent)
+                    or _moves_or_hides(list(_commands(entry)))
+                )
             ):
                 unproven.append(f"{event} entry {i}")
             nested = isinstance(entry, dict) and isinstance(entry.get("hooks"), list)

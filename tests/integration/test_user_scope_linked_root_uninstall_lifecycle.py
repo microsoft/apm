@@ -1153,16 +1153,23 @@ def _live_hooks_keep_their_records_and_scripts(real: Path, home: Path) -> None:
         hooks = json.loads((real / name).read_text(encoding="utf-8")).get("hooks", {})
         for entry in hooks.get("SessionStart", []):
             for command in (h["command"] for h in entry["hooks"]):
-                for word in command.split():
-                    word = str(home) + word[1:] if word.startswith("~/") else word
-                    word = word.replace("$HOME", str(home))
-                    if word.startswith((str(real), str(home))):
+                words = [
+                    str(home) + w[1:] if w.startswith("~/") else w.replace("$HOME", str(home))
+                    for w in command.split()
+                ]
+                base = Path(words[1]) if words[:1] == ["cd"] else real
+                for word in words[2:] if words[:1] == ["cd"] else words:
+                    if word.startswith("./"):
+                        assert (base / word).is_file(), (name, command)
+                    elif word.startswith((str(real), str(home))):
                         assert Path(word).is_file(), (name, word)
                 if "start.sh" in command or command == _COMMON["command"]:
                     assert ours, (name, command, recorded)  # the bundle's hook keeps its record
 
 
-@pytest.mark.parametrize("hook", ["inline", "script", "script-via-a-user-link"])
+@pytest.mark.parametrize(
+    "hook", ["inline", "script", "script-via-a-user-link", "script-via-cd-into-a-user-link"]
+)
 def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
     tmp_path: Path, apm_binary_path: Path, hook: str
 ) -> None:
@@ -1177,10 +1184,17 @@ def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
     world, home, real = _default_claude_root_codex_links_to(tmp_path, apm_binary_path, script)
     settings = real / "settings.json"
     assert ("start.sh" if script else "echo common") in settings.read_text(encoding="utf-8")
-    if hook == "script-via-a-user-link":
+    if hook.startswith("script-via-"):
         (home / "hk").symlink_to(real / "hooks")
         text = settings.read_text(encoding="utf-8")
-        spelled = text.replace("$HOME/.claude/hooks/", "~/hk/")
+        if hook == "script-via-a-user-link":
+            spelled = text.replace("$HOME/.claude/hooks/", "~/hk/")
+        else:  # only Claude's handler is rewritten; Codex's hooks.json still matches
+            data = json.loads(text)
+            data["hooks"]["SessionStart"][0]["hooks"][0]["command"] = (
+                f"cd {home}/hk && ./{_NAME}/scripts/start.sh"
+            )
+            spelled = json.dumps(data)
         assert spelled != text, text
         settings.write_text(spelled, encoding="utf-8")
     write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
