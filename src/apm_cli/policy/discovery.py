@@ -73,6 +73,7 @@ from .discovery_support import (
     _strip_source_prefix,
     _unsupported_schema,
     merged_outcome,
+    raw_policy_url_credential_refusal,
     with_admin_layer,
 )
 from .explicit_source import (
@@ -1254,7 +1255,8 @@ def _fetch_from_url(
                 f"Refusing HTTP redirect ({resp.status_code}) from {safe_url} to {location}"
             )
         elif resp.status_code != 200:
-            fetch_error = f"HTTP {resp.status_code} fetching {safe_url}"
+            fetch_error = raw_policy_url_credential_refusal(resp.status_code, url, safe_url)
+            fetch_error = fetch_error or f"HTTP {resp.status_code} fetching {safe_url}"
         else:
             content = resp.text
     except requests.exceptions.Timeout:

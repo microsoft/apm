@@ -145,6 +145,25 @@ def _expand_policy_path(ref: str) -> Path:
         return Path(ref)
 
 
+def raw_policy_url_credential_refusal(status: int, url: str, safe_url: str) -> str | None:
+    """Name a refused private raw policy URL and both ways to authenticate it."""
+    if status not in (401, 403):
+        return None
+    try:
+        parts = urlsplit(url)
+        has_explicit_credential = parts.username is not None or parts.password is not None
+    except ValueError:
+        return None
+    if has_explicit_credential:
+        return None
+    return (
+        f"HTTP {status} fetching {safe_url}: "
+        "private raw policy URL with no explicit credential; "
+        "raw policy URLs send no ambient credentials, so put an "
+        "explicit credential in the URL or use the forge source form (owner/repo)"
+    )
+
+
 def _masked_private_policy_hint(org: str, repo: str) -> str:
     """Explain a possibly masked 404 on a private policy repo (#3754).
 
