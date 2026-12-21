@@ -588,3 +588,38 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     assert _tree_bytes(project) == before, _evidence(installed)
     assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
     assert not (project / "apm_modules").exists(), _evidence(installed)
+
+
+_PLAIN_SKILL_HINT = "use: apm install ./vendor/ap-kit/skills/kit-skill --target {target}"
+
+
+@pytest.mark.parametrize("via_aggregator", [True, False], ids=["aggregator", "direct"])
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_the_plain_skill_hint_runs_verbatim_from_the_project(
+    tmp_path: Path, apm_binary_path: Path, target: str, via_aggregator: bool
+) -> None:
+    """The skipped plugin's plain-skill-bundle hint names a path relative to the folder
+    it is printed in, also when an aggregator declares the plugin with its own relative
+    path (#7561): run verbatim from the project it exits 0 and deploys the skill. The
+    direct dependency's hint is the same text, as on main."""
+    project, apm = _runner(tmp_path, apm_binary_path, target, ("kit",))
+    if via_aggregator:
+        _write(
+            project / "vendor" / "agg" / "apm.yml",
+            "name: agg\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../ap-kit\n",
+        )
+        (project / "apm.yml").write_text(
+            f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\n"
+            "dependencies:\n  apm:\n    - ./vendor/agg\n",
+            encoding="ascii",
+        )
+
+    installed = apm("install")
+
+    hint = _PLAIN_SKILL_HINT.format(target=target)
+    assert installed.returncode == 1, _evidence(installed)
+    assert hint in installed.stdout + installed.stderr, _evidence(installed)
+    ran = apm(*hint.removeprefix("use: apm ").split())
+    assert ran.returncode == 0, _evidence(ran)
+    skills = project / KNOWN_TARGETS[target].skills_rel_root
+    assert (skills / "kit-skill" / "SKILL.md").is_file(), _evidence(ran)
