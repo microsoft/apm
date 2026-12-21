@@ -1,26 +1,35 @@
 """``apm install --dry-run`` writes nothing, even with an MCP server (#7492).
 
-With an MCP server declared, the dry-run preview resolved target runtimes
-through the materializing resolver, creating an empty target config
-directory (.windsurf/, .cursor/, .codex/, .claude/) at the project root.
-The preview now resolves read-only. A control without an MCP server and a
-user-scope (-g) dry run stay identical too, and a real install still
-creates its config.
+PROMISE: P-OWN-prospective-dry-run-install-plan -- with an MCP server
+declared, the dry-run preview resolved target runtimes through the
+materializing resolver, creating an empty target config directory
+(.windsurf/, .cursor/, .codex/, .claude/) at the project root. The preview
+now resolves read-only, so a dry run leaves the whole project tree and HOME
+byte-identical (empty directories included), at project scope and with -g.
+A control without an MCP server stays identical too, and a real install
+still creates its config.
+
+CELL. OP {install --dry-run, install -g --dry-run, install} x TGT {windsurf,
+cursor, codex, claude} SCOPE {project, user} PRIM=mcp(stdio) SRC=apm.yml.
+HOME is the world's; cases run the installed CLI through the lifecycle
+harness, following test_user_wide_mcp_notice_lifecycle.py.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
-from apm_cli.cli import cli
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.e2e,
     pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
     pytest.mark.promise("P-OWN-prospective-dry-run-install-plan"),
 ]
 
@@ -41,6 +50,13 @@ _MCP = """\
 """
 
 
+def _evidence(result: CommandResult) -> str:
+    return (
+        f"command={result.command!r}\nexit={result.returncode}\n"
+        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    )
+
+
 def _snapshot(root: Path) -> dict[str, str]:
     """Every path under *root*: empty dirs explicit, files by content hash.
 
@@ -50,6 +66,8 @@ def _snapshot(root: Path) -> dict[str, str]:
     state: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
+        if relative == ".cache" or relative.startswith(".cache/"):
+            continue  # version-check cache, not install state
         if path.is_dir() and not path.is_symlink():
             state[relative] = "<dir>"
         elif path.is_file():
@@ -57,84 +75,80 @@ def _snapshot(root: Path) -> dict[str, str]:
     return state
 
 
-def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
-    monkeypatch.setenv("APM_E2E_TESTS", "1")
+class _World:
+    """An isolated HOME + work tree and a consumer project, per the template."""
 
+    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+        isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+        self.work_root = isolated.work_root
+        self.home = isolated.home
+        self.env = isolated.subprocess_env()
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+        self.project = isolated.work_root / "project"
+        self.project.mkdir()
 
-def _run(*args: str):
-    return CliRunner().invoke(cli, list(args))
+    def manifest(self, root: Path, target: str, mcp: str = _MCP) -> None:
+        (root / "apm.yml").write_text(_MANIFEST.format(target=target, mcp=mcp), encoding="utf-8")
+
+    def snapshot(self) -> dict[str, str]:
+        """Full project tree plus HOME (the law's two roots)."""
+        return {
+            **{f"work/{k}": v for k, v in _snapshot(self.work_root).items()},
+            **{f"home/{k}": v for k, v in _snapshot(self.home).items()},
+        }
+
+    def run(self, *argv: str) -> CommandResult:
+        return self.runner.run(argv, cwd=self.project, env=self.env)
 
 
 @pytest.mark.parametrize("target", ["windsurf", "cursor", "codex", "claude"])
 def test_dry_run_with_mcp_server_creates_no_target_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+    tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    (project / "apm.yml").write_text(_MANIFEST.format(target=target, mcp=_MCP), encoding="utf-8")
-    monkeypatch.chdir(project)
-    _env(tmp_path, monkeypatch)
-    before = _snapshot(tmp_path)
+    """Red without the fix: the dry run leaves an empty target directory."""
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest(world.project, target)
+    before = world.snapshot()
 
-    result = _run("install", "--dry-run")
+    result = world.run("install", "--dry-run")
 
-    assert result.exit_code == 0, result.output
-    assert _snapshot(tmp_path) == before
+    assert result.returncode == 0, _evidence(result)
+    assert world.snapshot() == before
 
 
-def test_dry_run_without_mcp_server_creates_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_dry_run_without_mcp_server_creates_nothing(tmp_path: Path, apm_binary_path: Path) -> None:
     """Negative control: no MCP server declared, nothing is created."""
-    project = tmp_path / "project"
-    project.mkdir()
-    (project / "apm.yml").write_text(
-        _MANIFEST.format(target="cursor", mcp="    []\n"), encoding="utf-8"
-    )
-    monkeypatch.chdir(project)
-    _env(tmp_path, monkeypatch)
-    before = _snapshot(tmp_path)
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest(world.project, "cursor", mcp="    []\n")
+    before = world.snapshot()
 
-    result = _run("install", "--dry-run")
+    result = world.run("install", "--dry-run")
 
-    assert result.exit_code == 0, result.output
-    assert _snapshot(tmp_path) == before
+    assert result.returncode == 0, _evidence(result)
+    assert world.snapshot() == before
 
 
 @pytest.mark.parametrize("target", ["windsurf", "cursor", "codex", "claude"])
 def test_user_scope_dry_run_with_mcp_server_creates_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+    tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    apm_home = tmp_path / "home" / ".apm"
-    apm_home.mkdir(parents=True)
-    (apm_home / "apm.yml").write_text(_MANIFEST.format(target=target, mcp=_MCP), encoding="utf-8")
-    monkeypatch.chdir(project)
-    _env(tmp_path, monkeypatch)
-    before = _snapshot(tmp_path)
+    world = _World(tmp_path, apm_binary_path)
+    apm_home = world.home / ".apm"
+    world.manifest(apm_home, target)
+    before = world.snapshot()
 
-    result = _run("install", "-g", "--dry-run")
+    result = world.run("install", "-g", "--dry-run")
 
-    assert result.exit_code == 0, result.output
-    assert _snapshot(tmp_path) == before
+    assert result.returncode == 0, _evidence(result)
+    assert world.snapshot() == before
 
 
-def test_real_install_still_creates_its_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_real_install_still_creates_its_config(tmp_path: Path, apm_binary_path: Path) -> None:
     """Negative control: the real install behaves as before."""
-    project = tmp_path / "project"
-    project.mkdir()
-    (project / "apm.yml").write_text(_MANIFEST.format(target="cursor", mcp=_MCP), encoding="utf-8")
-    monkeypatch.chdir(project)
-    _env(tmp_path, monkeypatch)
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest(world.project, "cursor")
 
-    result = _run("install")
+    result = world.run("install")
 
-    assert result.exit_code == 0, result.output
-    assert (project / ".cursor" / "mcp.json").is_file()
+    assert result.returncode == 0, _evidence(result)
+    assert (world.project / ".cursor" / "mcp.json").is_file()
