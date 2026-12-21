@@ -1,0 +1,23 @@
+{
+  "issue": 7361,
+  "pr": 7186,
+  "fixed_in": "Unreleased",
+  "summary": "A native plugin install decides every native deploy target before any write, in one owner (native_plugins/layout.refuse_linked_native_state): the plugins folder .agents/plugins (a link at or under it, at either scope, wherever it points, a user's dotfiles included) and, at project scope, the settings file of each harness the run declares a native plugin to (.github/copilot/settings.json and .claude/settings.json: the file or its folder, dangling or not). Before, a declared Claude plugin folder or a marketplace entry with a local source never reached the preflight, a followed user link exempted the plugins folder, and only Claude's project settings were checked. Every native route now calls the owner: the named bundle route, a declared plugin folder (install/bundle_route._refuse_declared_bundle_servers), a marketplace entry the resolve phase turns into a local plugin folder (bundle_route.refuse_resolved_native_links) and the registrar before it changes any root or settings file (claude_plugins/registrar._refuse_linked_declaration). The refusal names the link once with one remedy (replace the symlink with a regular file or directory and rerun the command), the dry run refuses alike, and every root stays byte-identical. A user's settings file linked into dotfiles is written as before.",
+  "failure_modes": [
+    "routing",
+    "transaction",
+    "outcome"
+  ],
+  "properties": [
+    "links.scope_policy",
+    "transaction.failed_command_preserves_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_plugin_folder_link_preflight_lifecycle.py::test_a_linked_plugins_folder_is_refused_before_a_plugin_folder_writes_anything",
+    "tests/integration/test_native_plugin_folder_link_preflight_lifecycle.py::test_a_linked_project_settings_file_is_refused_before_a_native_plugin_writes_anything",
+    "tests/integration/test_native_plugin_folder_link_preflight_lifecycle.py::test_a_users_settings_file_linked_into_dotfiles_is_written_through_for_a_plugin_folder"
+  ],
+  "why_missed": "The native link cells installed a packed bundle only, and only with Claude's project settings or a plugins folder linked into APM's own tree. No cell installed a Claude plugin folder or a marketplace entry as a dependency (a route the packed-bundle shape check skips), none linked Copilot's project settings file or its folder, and none linked the -g plugins folder somewhere a followed user link allows (a package source or dotfiles), so the snapshot oracle never ran on those cells.",
+  "negative_control": "On #7186's 483aebcf (src of bundle_route.py, pipeline.py, layout.py, registrar.py and path_security.py restored) the module is 24 failed, 1 passed: every refusal leg exits 0 or leaves the snapshot changed, and the dotfiles settings control stays green. With the plugin-folder preflight in place but layout._checked still on has_symlink_component (the followed-user-link exemption), the four -g package and dotfiles legs exit 0. Without the post-resolve call (pipeline.py), a declared marketplace entry's dry run completes with no Would fail while its install refuses."
+}
