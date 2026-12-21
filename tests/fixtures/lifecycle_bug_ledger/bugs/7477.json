@@ -1,0 +1,17 @@
+{
+  "issue": 7477,
+  "pr": 7488,
+  "fixed_in": "Unreleased",
+  "summary": "With HOME reached through a symlink and ~/.claude or ~/.agents linked to a dotfiles folder, apm install -g of a local package with a skill failed with 'Cannot record unverified materialization' because following_user_links() registered only the lexical root while _logical_name() resolved parent and DeploymentLedger passed the resolved ledger.root. _root_spellings() now registers both lexical and resolved-parent spellings when parent is an existing directory.",
+  "failure_modes": [
+    "portability"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "existing user-scope dotfiles-link lifecycle cells ran with a real (non-symlinked) HOME path, so the lexical root always matched the resolved ledger.root.",
+  "regression_tests": [
+    "tests/integration/test_user_scope_links_lifecycle.py::test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link"
+  ],
+  "negative_control": "mutation: restore tuple(os.path.abspath(root) for root in roots) in following_user_links() -> [claude-symhome-dotfiles] and [agents-symhome-dotfiles] fail with 'Cannot record unverified materialization', while [claude-realhome-dotfiles] and [claude-symhome-plain] keep passing."
+}
