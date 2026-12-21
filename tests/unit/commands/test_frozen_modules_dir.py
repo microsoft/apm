@@ -1,4 +1,4 @@
-"""Frozen user installs leave the filesystem alone when there is no work."""
+"""Package materialization creates the modules directory at both scopes."""
 
 import json
 from pathlib import Path
@@ -7,40 +7,12 @@ import pytest
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
-from apm_cli.deps.lockfile import LockFile
 from tests.unit.copilot_plugins._builders import write_legacy_package
 
-
-def test_frozen_user_install_leaves_home_unchanged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    home = tmp_path / "home"
-    workspace = home / ".apm"
-    workspace.mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("APM_HOME", str(workspace))
-    monkeypatch.setenv("APM_NO_CACHE", "1")
-    monkeypatch.setenv("APM_E2E_TESTS", "1")
-    monkeypatch.setenv("COPILOT_HOME", str(home / ".copilot"))
-    # Harness and deployment-lock roots are outside this regression.
-    (home / ".copilot").mkdir()
-    (home / ".apm-local").mkdir()
-    monkeypatch.chdir(tmp_path)
-    (workspace / "apm.yml").write_text("name: empty\nversion: 1.0.0\n", encoding="utf-8")
-    LockFile().write(workspace / "apm.lock.yaml")
-
-    def snapshot() -> dict[Path, bytes | None]:
-        return {
-            path.relative_to(home): None if path.is_dir() else path.read_bytes()
-            for path in home.rglob("*")
-        }
-
-    before = snapshot()
-    result = CliRunner().invoke(cli, ["install", "-g", "--frozen"])
-    assert result.exit_code == 0, result.output
-    after = snapshot()
-    assert after == before, sorted(str(p) for p in after.keys() - before.keys())
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-LAW-filesystem.open_world_observation"),
+]
 
 
 @pytest.mark.parametrize("global_scope", [False, True], ids=["project", "user"])

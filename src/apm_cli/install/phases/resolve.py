@@ -223,13 +223,16 @@ def _load_lockfile(ctx: InstallContext) -> None:
 
 
 def _ensure_modules_dir(ctx: InstallContext) -> None:
-    """Resolve the modules path without creating it before a package write."""
+    """Set the modules path, deferring creation for frozen user installs."""
     # ------------------------------------------------------------------
     # 2. apm_modules directory
     # ------------------------------------------------------------------
-    from apm_cli.core.scope import get_modules_dir
+    from apm_cli.core.scope import InstallScope, get_modules_dir
 
     apm_modules_dir = get_modules_dir(ctx.scope)
+    # Frozen user installs only need this directory if a package is written.
+    if not (ctx.frozen and ctx.scope is InstallScope.USER):
+        apm_modules_dir.mkdir(parents=True, exist_ok=True)
     ctx.apm_modules_dir = apm_modules_dir
 
 

@@ -7,7 +7,7 @@
   "properties": ["filesystem.open_world_observation"],
   "why_missed": "Checking installed packages or file contents alone does not observe an empty directory created by resolution.",
   "regression_tests": [
-    "tests/unit/commands/test_frozen_modules_dir.py::test_frozen_user_install_leaves_home_unchanged"
+    "tests/integration/test_frozen_modules_dir_lifecycle.py::test_frozen_user_install_leaves_home_unchanged"
   ],
   "negative_control": "Restore the eager mkdir in resolve: the home snapshot gains .apm/apm_modules while both materialization controls still pass."
 }
