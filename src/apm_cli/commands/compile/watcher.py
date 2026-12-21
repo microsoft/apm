@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -180,6 +181,8 @@ class APMFileHandler:
         self.last_compile = 0.0
         self.debounce_delay = 1.0  # 1 second debounce
         self.reported_failure: tuple[int, int, int] | None = None
+        self.empty_recheck: threading.Timer | None = None
+        self.rebuilding = threading.Lock()
         # The observer thread has no Click context: keep the command's reader gate (#6383).
         self.recheck = lifecycle_recheck()
 
@@ -205,8 +208,10 @@ class APMFileHandler:
             return
         saved = _save_signature(src_path) if is_manifest else None
         if saved is not None and saved[2] == 0:
-            # An editor's truncate, mid-save: the write that completes it rebuilds (#7520).
+            # An editor's truncate, mid-save: the write that completes it rebuilds (#7520);
+            # still empty when the debounce window ends, it is judged as main judges it.
             self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
+            self._recheck_when_settled(src_path, saved)
             return
         current_time = time.time()
         if current_time - self.last_compile < self.debounce_delay:
@@ -214,8 +219,28 @@ class APMFileHandler:
         self.last_compile = current_time
         self._recompile(src_path)
 
+    def _recheck_when_settled(self, src_path: str, saved: tuple[int, int, int]) -> None:
+        """One deferred re-check at the end of the debounce window, re-armed by each event."""
+        if self.empty_recheck is not None:
+            self.empty_recheck.cancel()
+        self.empty_recheck = threading.Timer(
+            self.debounce_delay, self._rebuild_if_unchanged, (src_path, saved)
+        )
+        self.empty_recheck.daemon = True
+        self.empty_recheck.start()
+
+    def _rebuild_if_unchanged(self, src_path: str, saved: tuple[int, int, int]) -> None:
+        if _save_signature(src_path) != saved:
+            return  # a later write completed the save, and its own event rebuilt it
+        self.last_compile = time.time()
+        self._recompile(src_path)
+
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
+        with self.rebuilding:  # the observer and a settled re-check never rebuild at once
+            self._recompile_once(changed_file)
+
+    def _recompile_once(self, changed_file: str) -> None:
         read = _save_signature(changed_file)
         try:
             if self.dry_run and self.recheck is not None:

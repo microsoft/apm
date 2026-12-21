@@ -2,8 +2,10 @@
 
 PROMISE: compile --watch prints what main prints for a save that settles: an editor's
 truncate (an empty apm.yml) neither rebuilds, prints nor takes the debounce slot, so the
-completing write rebuilds once; a read the next write supersedes prints nothing; two
-events of one invalid save print one line; a separate later invalid save prints its own.
+completing write rebuilds once, while an apm.yml still empty when the debounce window
+ends is judged once, as main judges it; a read the next write supersedes prints nothing;
+two events of one invalid save print one line; a separate later invalid save prints its
+own.
 OWNER: apm_cli.commands.compile.watcher.APMFileHandler._recompile
 """
 
@@ -106,11 +108,28 @@ def test_an_emptied_apm_yml_is_mid_save_and_neither_rebuilds_nor_takes_the_slot(
     handler, error = _handler(rebuilt.append)
     event = SimpleNamespace(is_directory=False, src_path=str(manifest))
 
+    handler.debounce_delay = 0.05
     handler.on_modified(event)  # the editor's truncate
     assert rebuilt == [] and handler.last_compile == 0.0
     _save(manifest, "name: p\nversion: 1.0.0\n", 2_000_000_000)
     handler.on_modified(event)  # the write that completes the save
+    handler.empty_recheck.join(timeout=5)  # the settled re-check sees the new save
 
     assert rebuilt == [str(manifest)]
     assert error.call_args_list == []
     assert handler.logger.progress.call_args_list == []
+
+
+def test_an_apm_yml_still_empty_when_the_window_ends_is_judged_once(tmp_path: Path) -> None:
+    manifest = tmp_path / "apm.yml"
+    _save(manifest, "", 1_000_000_000)
+    handler, error = _handler(_invalid)
+    handler.debounce_delay = 0.05
+    event = SimpleNamespace(is_directory=False, src_path=str(manifest))
+
+    handler.on_modified(event)
+    handler.on_modified(event)  # a truncate raises two events: one re-check, re-armed
+    handler.empty_recheck.join(timeout=5)
+
+    assert [c.args[0] for c in error.call_args_list] == [_ERROR]
+    assert manifest.read_bytes() == b""

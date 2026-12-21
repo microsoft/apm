@@ -645,11 +645,18 @@ def test_a_truncate_then_write_save_ends_fresh_under_watch(
         assert (project / "CLAUDE.md").is_file(), after
 
 
+@pytest.mark.parametrize(
+    "saves",
+    [("- one\n", "- one\n- two\n"), ("",)],
+    ids=["not-a-mapping", "left-empty"],
+)
 def test_a_persistently_invalid_apm_yml_prints_one_error_per_save_under_watch(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, saves: tuple[str, ...]
 ) -> None:
-    """Two separate saves of an apm.yml that is not a mapping: one error line each, and
+    """Separate saves of an apm.yml that is not a mapping, or one save that leaves it
+    empty (judged once the debounce window ends): main's error line once per save, and
     none while the watcher sits idle on the broken file (no loop)."""
+    import itertools
     import signal
     import time
 
@@ -670,7 +677,7 @@ def test_a_persistently_invalid_apm_yml_prints_one_error_per_save_under_watch(
         try:
             time.sleep(8)
             marks.append(len(log.read_text(encoding="ascii")))
-            for text in ("- one\n", "- one\n- two\n"):
+            for text in saves:
                 (project / "apm.yml").write_text(text, encoding="ascii")  # one in-place save
                 time.sleep(3)
                 marks.append(len(log.read_text(encoding="ascii")))
@@ -681,8 +688,11 @@ def test_a_persistently_invalid_apm_yml_prints_one_error_per_save_under_watch(
             watch.wait(timeout=30)
 
     text = log.read_text(encoding="ascii")
-    first, second, idle = text[marks[0] : marks[1]], text[marks[1] : marks[2]], text[marks[2] :]
+    per_save = [text[start:end] for start, end in itertools.pairwise(marks)]
+    idle = text[marks[-1] :]
     assert alive, text
-    assert first.count("[x] Error during recompilation") == 1, first
-    assert second.count("[x] Error during recompilation") == 1, second
+    assert len(per_save) == len(saves), text
+    error = "[x] Error during recompilation: apm.yml must contain a YAML object"
+    for printed in per_save:
+        assert printed.count(error) == 1 and printed.count("[x]") == 1, printed
     assert "Error during recompilation" not in idle and "Recompil" not in idle, idle
