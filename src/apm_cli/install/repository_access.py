@@ -11,6 +11,7 @@ from __future__ import annotations
 import shlex
 
 from apm_cli.core.auth_outcome import classify_auth_outcome, reports_repository_not_found
+from apm_cli.core.remediation import SSH_KEY_REMEDY
 from apm_cli.deps.transport_selection import contact_scheme, is_ado_services
 from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
 from apm_cli.install.errors import AuthenticationError
@@ -131,7 +132,7 @@ def raise_if_managed_auth_failure(
                 f"SSH authentication failed for {host}",
                 diagnostic_context=(
                     f"    SSH authentication was rejected by {host}.\n"
-                    "    Ensure your SSH key is loaded in ssh-agent (ssh-add -l) and authorised.\n"
+                    f"    {SSH_KEY_REMEDY}\n"
                     f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
                 ),
             )
@@ -158,3 +159,17 @@ def raise_if_managed_auth_failure(
             f"Authentication failed for {host}",
             diagnostic_context=diag,
         )
+
+
+def preflight_ssh_key_step(dep_ref) -> str:
+    """The key step an update preflight prints for an SSH auth failure.
+
+    Azure DevOps Services gets the one converging remedy (#7307 B5); other hosts
+    keep their current wording.
+    """
+    if is_ado_services(dep_ref):
+        return f"    {SSH_KEY_REMEDY}\n"
+    return (
+        "    Ensure your SSH key is loaded in ssh-agent (ssh-add -l) and that the\n"
+        "    public key is authorised on the server.\n"
+    )

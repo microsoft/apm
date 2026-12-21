@@ -403,30 +403,46 @@ def test_ado_strict_ssh_failure_names_ssh_and_sends_no_https(
     assert output.isascii(), output
 
 
+@pytest.mark.parametrize(
+    ("declared", "extra_args", "failure_line"),
+    [
+        ("argument", (_ADO_SPEC,), _SSH_AUTH_FAILED),
+        ("manifest", (), _SSH_CLONE_FAILED),
+        ("update", ("--update",), _SSH_AUTH_FAILED),
+    ],
+    ids=["validation", "download", "update-preflight"],
+)
 def test_ado_strict_ssh_key_failure_names_only_the_ssh_remedy_and_it_converges(
     failure_world: _FailureWorld,
+    declared: str,
+    extra_args: tuple[str, ...],
+    failure_line: str,
 ) -> None:
-    """--ssh with the key refused and az installed but signed out: the failure gives
-    the SSH remedy on its own line and no HTTPS credential step (az login, PAT,
-    credential manager). Once the key is accepted, the same command installs over SSH."""
+    """--ssh with the key refused and az installed but signed out: every strict path
+    prints the one SSH remedy that loads the key ('ssh-add <key-file>'), on its own
+    line, and no HTTPS credential step or bare 'ssh-add -l' check. Once the key is
+    loaded (the shim then accepts it), the same command installs over SSH."""
     w = failure_world
-    project = _project(w.isolated, "remedy", [_ADO_SPEC])
+    deps = None if declared == "argument" else [_ADO_SPEC]
+    project = _project(w.isolated, f"remedy-{declared}", deps)
+    argv = ("install", "--ssh", *extra_args)
     before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
 
-    refused = w.run(("install", "--ssh"), project, w.refusing, "ado-ssh-remedy-refused")
+    refused = w.run(argv, project, w.refusing, f"ado-ssh-remedy-refused-{declared}")
 
-    stderr = refused.stderr
-    assert refused.returncode == 1, refused.stdout + stderr
-    assert _SSH_CLONE_FAILED in stderr, stderr
-    remedy = [line for line in stderr.splitlines() if "SSH key authentication failed" in line]
-    assert len(remedy) == 1 and remedy[0].lstrip().startswith("SSH key authentication"), stderr
-    assert "ssh-add <key-file>" in remedy[0], stderr
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert failure_line in refused.stderr, output
+    remedy = [line for line in output.splitlines() if "ssh-add <key-file>" in line]
+    assert len(remedy) == 1, output
+    assert remedy[0].lstrip().startswith(("SSH key authentication failed", "Verify that")), output
+    assert "ssh-add -l" not in output, output
     for https_step in _HTTPS_CREDENTIAL_STEPS:
-        assert https_step not in refused.stdout + stderr, (https_step, stderr)
+        assert https_step not in output, (https_step, output)
     assert _ado_https_targets() == [], _proxy_targets()
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
-    converged = w.run(("install", "--ssh"), project, w.serving, "ado-ssh-remedy-converges")
+    converged = w.run(argv, project, w.serving, f"ado-ssh-remedy-converges-{declared}")
 
     output = converged.stdout + converged.stderr
     assert converged.returncode == 0, output

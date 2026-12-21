@@ -960,13 +960,11 @@ def _ssh_key_auth_diagnostic(
         return ""
     if not _is_ssh_key_auth_failure(_git_failure_text(last_error), last_attempt_scheme):
         return ""
-    return ("\n    " if own_line else " ") + (
-        "SSH key authentication failed while APM ran git non-interactively. "
-        "Verify that the key is available to SSH. For a passphrase-protected key, "
-        "unlock it before running APM (for example, with 'ssh-add <key-file>'). "
-        "In CI, load a dedicated deploy key non-interactively, or switch the "
-        "dependency to token-backed HTTPS. APM does not open an interactive "
-        "passphrase prompt during clone."
+    from ..core.remediation import SSH_KEY_REMEDY
+
+    lead = "\n    " if own_line else " "
+    return (
+        f"{lead}SSH key authentication failed while APM ran git non-interactively. {SSH_KEY_REMEDY}"
     )
 
 
