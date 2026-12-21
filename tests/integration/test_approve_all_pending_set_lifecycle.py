@@ -25,6 +25,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
     output,
+    remote_url,
     tree_bytes,
     write,
 )
@@ -45,6 +46,9 @@ pytestmark = [
     pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-LAW-outcome.status_matches_state"),
 ]
+
+# The identity org dependency policy matches for an installed local bundle.
+_DENIED_SUBJECT = "_local/hookpkg"
 
 
 def test_approve_all_approves_exactly_what_pending_lists(
@@ -167,3 +171,49 @@ def test_approve_all_keeps_a_denied_bundle_denied(
     before = tree_bytes(consumer)
     world.apm(consumer, "install", str(bundle))
     assert tree_bytes(consumer) == before  # I2
+
+
+def test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """approve.md: '--all' skips what any layer denies, org policy included, says why and
+    approves the rest. Org policy starts denying an installed bundle: '--all' names it
+    once and approves the permitted bundle and the git package (main: exit 1, nothing
+    approved); a named approval of the denied bundle stays fatal and writes nothing."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    other, other_key = _other_bundle(world, tmp_path)
+    source = _hooked_package(world.isolated.work_root / "gitpkg-src", "gitpkg", "Read", "gs")
+    world.publish("gitpkg", source)
+    consumer = world.consumer(
+        "approve-all-policy-consumer", targets=("claude",), deps=[{"git": remote_url("gitpkg")}]
+    )
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+    rules = 'name: org\nversion: "1.0"\nenforcement: block\ndependencies:\n  deny:\n'
+    policy = write(world.isolated.root / "org-policy.yml", rules + "    - contoso/forbidden\n")
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    world.apm(consumer, "install")
+    world.apm(consumer, "install", str(bundle))
+    world.apm(consumer, "install", str(other))
+    write(policy, rules + "    - contoso/forbidden\n    - " + _DENIED_SUBJECT + "\n")
+
+    approved = world.apm(consumer, "approve", "--all", expect=None)
+
+    text = output(approved)
+    assert approved.returncode == 0, text
+    skipped = [ln for ln in text.splitlines() if "denied by org policy" in ln]
+    assert len(skipped) == 1 and "Skipped:" in skipped[0], text
+    assert text.count("[+] Approved local bundle 'otherpkg': hooks") == 1, text
+    allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
+    assert key not in allow and allow[other_key] == {"hooks": True}, allow
+    assert any("gitpkg" in name for name in allow), allow
+    assert text.isascii(), text
+    after = (consumer / "apm.yml").read_bytes()
+
+    named = world.apm(consumer, "approve", key, expect=None)
+
+    assert named.returncode == 1, output(named)
+    assert "approving cannot lift it" in output(named), output(named)
+    assert (consumer / "apm.yml").read_bytes() == after, output(named)

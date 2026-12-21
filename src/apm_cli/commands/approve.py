@@ -828,15 +828,15 @@ def _approve_all_pending(
     Each bundle is approved under the content-bound key ``--pending`` printed, so
     the grant covers only the listed bytes: a bundle changed afterwards is listed
     again. A bundle denied in any layer is skipped and named, and its deny stays:
-    only a named approval lifts a deny. Bundles are judged first, so a refused
-    bundle leaves nothing written.
+    only a named approval lifts a deny. A bundle org policy blocks is skipped and
+    named too, as a blocked package is; the rest are approved (approve.md).
     """
     pending, bundles, _effective, _ctx = _pending_set(manifest, logger=logger)
     if not pending and not bundles:
         _rich_success("All packages with executables are already approved.")
         return
     if bundles:
-        _refuse_policy_denied_dependencies(manifest, [], logger=logger, bundles=bundles)
+        bundles = _without_policy_denied_bundles(manifest, bundles, logger=logger)
         bundles = _without_denied_bundles(manifest, user_scope, deny, bundles, logger=logger)
     if bundles:
         _approve_bundles(manifest, user_scope, allow, deny, bundles, logger=logger)
@@ -1465,6 +1465,17 @@ def _without_policy_denied(
     """The bulk approvals the org dependency policy admits; each blocked one is named (#5407)."""
     denied = _report_policy_denied(manifest, declarations, logger=logger, bulk=True)
     return [decl for decl in declarations if _identity(decl) not in denied]
+
+
+def _without_policy_denied_bundles(
+    manifest: Path, bundles: Sequence[PendingBundle], *, logger: CommandLogger
+) -> list[PendingBundle]:
+    """The bulk bundle approvals the org dependency policy admits; each blocked one is named."""
+    return [
+        bundle
+        for bundle in bundles
+        if not _report_policy_denied(manifest, [], logger=logger, bulk=True, bundles=(bundle,))
+    ]
 
 
 def _unlocked_dependency_ref(
