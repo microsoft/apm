@@ -246,3 +246,93 @@ def test_a_receipts_link_below_a_dotfiles_apm_home_names_that_link(lifecycle_wor
     ) in text, text
     assert "APM package" not in text and ".apm -> dotfiles/apm" not in text, text
     assert list(elsewhere.iterdir()) == []
+
+
+# -- a refused -g --frozen under a dotfiles ~/.apm writes nothing (#7473) ----------------
+
+
+def _linked_skill_package(world: World) -> Path:
+    """A skill that links outside its folder: its deployed text follows the spelling
+    of the APM home path, so moving ~/.apm behind a link drifts its locked hash."""
+    root = world.root / "alias-packages" / "t-linked"
+    skill = root / ".apm" / "skills" / "t-linked" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(
+        "---\nname: t-linked\ndescription: Links out.\n---\n\n"
+        "Read [the guide](../../../docs/guide.md) first.\n",
+        encoding="ascii",
+    )
+    (root / "docs").mkdir()
+    (root / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
+    (root / "apm.yml").write_text("name: t-linked\nversion: 1.0.0\n", encoding="ascii")
+    return root
+
+
+def _dotfiles(world: World) -> Path:
+    """The dotfiles move: ~/.apm becomes a link to a dotfiles checkout beside HOME
+    (the lifecycle oracles own HOME's tree), with APM_HOME unset."""
+    real = world.root / "dotfiles" / "apm"
+    real.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(world.apm_home, real)
+    os.symlink(real, world.apm_home)
+    world.env.pop("APM_HOME", None)
+    return real
+
+
+def _undo_dotfiles(world: World, real: Path) -> None:
+    """Back to a plain ~/.apm folder: the control, where no link sits above a receipt."""
+    world.apm_home.unlink()
+    shutil.move(real, world.apm_home)
+
+
+_DRIFT = re.compile(r"^\s*- (\S+): expected sha256:\S+, observed sha256:\S+$", re.MULTILINE)
+_TIP = "move the listed files aside, then run 'apm install --no-frozen -g'"
+
+
+@pytest.mark.lifecycle_smoke  # record cells run in PR CI (#7473)
+@pytest.mark.parametrize("move", ["into-dotfiles", "out-of-dotfiles"])
+def test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing(
+    lifecycle_world: World, move: str
+) -> None:
+    """PROMISE: P-INV-I7 -- a refused ``apm install -g --frozen`` leaves HOME, the
+    dotfiles target of ``~/.apm`` and the project byte for byte as they were, says the
+    deployed files were restored, and prints no restore advice. Its tip, run as
+    printed, converges and a second ``--frozen`` changes no byte (I2, I8).
+    ``out-of-dotfiles`` is the control: the same refusal under a plain ``~/.apm``."""
+    world = lifecycle_world
+    policy = world.root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="utf-8")
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    package = _linked_skill_package(world)
+    real = _dotfiles(world) if move == "out-of-dotfiles" else None
+    _ok(world, ["install", str(package)], "user")
+    if real is None:
+        _dotfiles(world)
+    else:
+        _undo_dotfiles(world, real)
+    roots = (world.project, world.home, world.root / "dotfiles")
+    before = _tree(*roots)
+
+    for _ in range(3):  # a refusal never accumulates state (receipts, markers, copies)
+        refused = driver.run(world, ["install", "--frozen"], scope="user")
+        said = f"{refused.stdout}\n{refused.stderr}"
+        text = " ".join(said.split())
+        assert refused.returncode == 1, text
+        assert said.isascii(), said
+        assert "deployed files do not match the hashes recorded in apm.lock.yaml" in text, text
+        assert "Deployed files restored to their previous state." in text, text
+        assert "could not be restored" not in text and "Close programs" not in text, text
+        assert "Deploy restore path" not in text, text
+        assert _tree(*roots) == before
+
+    drifted = _DRIFT.findall(said)
+    assert drifted and _TIP in text, said
+    aside = world.root / "aside"
+    for rel in drifted:  # the tip, as printed: move the listed files aside ...
+        (aside / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(world.home / rel, aside / rel)
+    _ok(world, ["install", "--no-frozen"], "user")  # ... then run the named command
+    _ok(world, ["install", "--frozen"], "user")
+    converged = _tree(*roots)
+    _ok(world, ["install", "--frozen"], "user")
+    assert _tree(*roots) == converged
