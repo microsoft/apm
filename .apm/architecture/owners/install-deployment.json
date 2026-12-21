@@ -220,7 +220,8 @@
         "src/apm_cli/install/verdict_env_log.py",
         "src/apm_cli/install/verdict_attest.py",
         "src/apm_cli/install/verdict_write.py",
-        "src/apm_cli/integration/mcp_install_summary.py"
+        "src/apm_cli/integration/mcp_install_summary.py",
+        "src/apm_cli/install/mcp/status_line.py"
       ],
       "guards": [
         "install-deployment-diff-apply-personal-proof",
