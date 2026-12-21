@@ -420,3 +420,113 @@ def test_a_skipped_plugin_beside_a_parked_codex_plugin_still_fails_at_user_scope
     frozen = runner.run(("install", "-g", "--frozen"), cwd=home, env=env)
     assert frozen.returncode == 1, _evidence(frozen)
     assert _home_tree(home) == before
+
+
+# A package that deploys no file, only a stdio MCP server for the selected target (#7559).
+_MCP_ONLY = (
+    "name: mcp-only\nversion: 1.0.0\ndependencies:\n  mcp:\n"
+    "    - name: local-srv\n      registry: false\n      transport: stdio\n      command: echo\n"
+)
+_MCP_CONFIG = {"claude": ".mcp.json", "codex": ".codex/config.toml"}
+
+
+def _mcp_world(project: Path, target: str, *, with_plugin: bool) -> None:
+    _world(project, target, deps=())
+    _write(project / "vendor" / "mcp-only" / "apm.yml", _MCP_ONLY)
+    deps = ("    - ./vendor/ap-kit\n" if with_plugin else "") + "    - ./vendor/mcp-only\n"
+    (project / "apm.yml").write_text(
+        f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\ndependencies:\n  apm:\n{deps}",
+        encoding="ascii",
+    )
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+@pytest.mark.parametrize("with_plugin", [True, False], ids=["beside-skipped-plugin", "control"])
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin(
+    tmp_path: Path, apm_binary_path: Path, target: str, with_plugin: bool
+) -> None:
+    """The target-excluded Agent Plugin is skipped with its notice and the rest of the
+    install commits: the MCP-only sibling's server is configured for the target, and
+    ``install --frozen`` then a second install change no byte (#7559). The control
+    without the plugin is the same install with no skip line."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, target, with_plugin=with_plugin)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(args, policy), cwd=project, env=env)
+        assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+        return result
+
+    installed = apm("install", "--trust-transitive-mcp")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == (1 if with_plugin else 0), _evidence(installed)
+    config = project / _MCP_CONFIG[target]
+    assert "local-srv" in config.read_text(encoding="utf-8"), _evidence(installed)
+    converged = _tree_bytes(project)
+    for args in (
+        ("install", "--frozen", "--trust-transitive-mcp"),
+        ("install", "--trust-transitive-mcp"),
+    ):
+        again = apm(*args)
+        assert again.returncode == 0, _evidence(again)
+        assert _tree_bytes(project) == converged, _evidence(again)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin_at_user_scope(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """-g with absolute dependency paths: the skipped plugin's notice prints, the MCP-only
+    sibling's server is configured in the user config, and frozen then a second install
+    change no byte in HOME (#7559). Policy comes from ``apm config set``."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.config_root.parent
+    (home / f".{target}").mkdir(exist_ok=True)
+    seed = isolated.work_root / "seed"
+    _mcp_world(seed, target, with_plugin=True)
+    (isolated.config_root / "apm.yml").write_text(
+        f"name: user\nversion: 0.1.0\ntargets: [{target}]\ndependencies:\n  apm:\n"
+        f"    - {seed / 'vendor' / 'ap-kit'}\n    - {seed / 'vendor' / 'mcp-only'}\n",
+        encoding="ascii",
+    )
+    policy = _policy_file(isolated.work_root)
+    configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=home, env=env)
+    assert configured.returncode == 0, _evidence(configured)
+
+    installed = runner.run(("install", "-g", "--trust-transitive-mcp"), cwd=home, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert text.isascii(), _evidence(installed)
+    assert "local-srv" in "".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in (home / ".claude.json", home / ".codex" / "config.toml")
+        if path.is_file()
+    ), _evidence(installed)
+    converged = _home_tree(home)
+    for args in (
+        ("install", "-g", "--frozen", "--trust-transitive-mcp"),
+        ("install", "-g", "--trust-transitive-mcp"),
+    ):
+        again = runner.run(args, cwd=home, env=env)
+        assert again.returncode == 0, _evidence(again)
+        assert _home_tree(home) == converged, _evidence(again)
