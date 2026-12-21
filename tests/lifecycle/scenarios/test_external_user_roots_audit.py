@@ -167,9 +167,11 @@ def test_claude_and_copilot_sharing_a_root_outside_home_agree(lifecycle_world: W
 
     report = json.loads(audited.stdout)
     failing = {check["name"]: check for check in report["checks"] if not check["passed"]}
-    assert set(failing) <= {"content-integrity"}, failing
-    details = " ".join(map(str, failing.get("content-integrity", {}).get("details", [])))
-    assert not failing or "requires nested handlers" in details, failing
+    if failing:  # exactly #7524's one line; anything else is red, not a known failure
+        assert set(failing) == {"content-integrity"}, failing
+        (detail,) = failing["content-integrity"]["details"]
+        assert detail.startswith("incomplete-coverage: claude:hooks/p-hooked-pre.json "), detail
+        assert "requires nested handlers" in detail, detail
     assert audited.returncode == 0, f"shared root: only content-integrity fails: {failing}"
 
 

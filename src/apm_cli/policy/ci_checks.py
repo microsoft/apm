@@ -1517,6 +1517,7 @@ def _check_drift(
         tracked_files=tracked_files,
     )
     external = [target for target in resolved_targets if target.managed_deploy_root is not None]
+    seen = {finding.path for finding in findings}  # one set, updated as findings grow
     for target in external:
         live_root = target.managed_deploy_root
         from ..install.audit_target_roots import external_target_relative_roots
@@ -1533,11 +1534,11 @@ def _check_drift(
             absolute_claims_only=True,
             governed_roots=governed_roots,
         )
-        findings.extend(
-            replace(finding, path=str(live_root / finding.path))
-            for finding in _not_a_siblings_render(external_findings, target, external, scratch)
-            if str(live_root / finding.path) not in {f.path for f in findings}
-        )
+        for finding in _not_a_siblings_render(external_findings, target, external, scratch):
+            path = str(live_root / finding.path)
+            if path not in seen:
+                seen.add(path)
+                findings.append(replace(finding, path=path))
 
     findings.extend(
         _receipt_orphan_findings(deployment_root, lockfile, findings, user_scope, project_targets)
