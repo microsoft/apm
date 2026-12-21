@@ -3,22 +3,24 @@
 PROMISE: update and install reach one state; after ``update -g`` the next
 ``install -g`` changes no byte (I2) (source: issue #7507,
 install/frozen_selection.frozen_selection_changes).
-CELL: OP=install-g,update-g-y,install-g SRC=local PRIM=skill+hook+mcp SCOPE=user
-TGT=claude+copilot SELECT=targets:[copilot] added after install | none (control)
-POLICY=enforcing(block)
+CELL: OP=install-g,update-g-y,install-g(x2) SRC=local PRIM=skill+hook+mcp SCOPE=user
+TGT=claude+copilot SELECT=targets:[copilot] added after install (~/.claude emptied | holding
+a user file) | none (control) POLICY=enforcing(block)
+PROMISE: an install never re-creates a target root it deploys nothing into (#7533).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
 import yaml
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
-from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -81,9 +83,19 @@ _POLICY = (
 _PARKED = "Parked native plugin"
 
 
-@pytest.mark.parametrize("narrowed", [True, False], ids=["narrowed", "control"])
+_CONTROL_LOCK = Path(__file__).parent / "goldens" / "update_selection_control_lock.yaml"
+
+
+def _masked_lock(home: Path, producer: Path) -> str:
+    """The user lockfile with the world's producer path and the APM version masked."""
+    text = (home / ".apm" / "apm.lock.yaml").read_text(encoding="utf-8")
+    text = text.replace(producer.as_posix(), "<PRODUCER>")
+    return re.sub(r"(?m)^apm_version: .*$", "apm_version: <VERSION>", text)
+
+
+@pytest.mark.parametrize("case", ["narrowed", "user-file", "control"])
 def test_update_records_the_declared_selection_so_install_changes_nothing(
-    tmp_path: Path, apm_binary_path: Path, narrowed: bool
+    tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
@@ -100,6 +112,9 @@ def test_update_records_the_declared_selection_so_install_changes_nothing(
     _write_producer(producer)
     for harness in (".claude", ".copilot", ".apm"):
         (home / harness).mkdir(parents=True, exist_ok=True)
+    user_file = home / ".claude" / "notes.md"
+    if case == "user-file":
+        user_file.write_text("mine\n", encoding="utf-8")
     policy = isolated.work_root / "org-policy.yml"
     policy.write_text(
         "name: org-policy\nversion: 1.0.0\nenforcement: block\n"
@@ -114,6 +129,7 @@ def test_update_records_the_declared_selection_so_install_changes_nothing(
         encoding="utf-8",
     )
     apm("install", "-g")
+    narrowed = case != "control"
     if narrowed:
         # GIVEN: the installed dependency is narrowed to Copilot afterwards.
         manifest.write_text(
@@ -128,19 +144,17 @@ def test_update_records_the_declared_selection_so_install_changes_nothing(
     assert row.get("target_subset") == (["copilot"] if narrowed else None), _evidence(updated)
     if narrowed:
         assert not (home / ".claude" / "skills" / "s0").exists(), _evidence(updated)
-    lock_bytes = (home / ".apm" / "apm.lock.yaml").read_bytes()
+    if case == "user-file":
+        # A root holding a user file stays, the file untouched, as on main.
+        assert user_file.read_text(encoding="utf-8") == "mine\n", _evidence(updated)
+    if case == "control":
+        assert _masked_lock(home, producer) == _CONTROL_LOCK.read_text(encoding="utf-8")
     after_update = ArtifactSnapshotSet.capture({"home": home})
 
-    # THEN: install finds nothing to change, lockfile and deployed files included.
-    installed = apm("install", "-g")
-    assert (home / ".apm" / "apm.lock.yaml").read_bytes() == lock_bytes, _evidence(installed)
-    assert "Cleaned" not in installed.stdout, _evidence(installed)
-    diff = after_update.snapshot("home").diff(
-        ArtifactSnapshotSet.capture({"home": home}).snapshot("home")
-    )
-    changed = diff.added | diff.removed | diff.changed
-    # Only an empty target root may reappear: cleanup prunes an emptied ~/.claude and
-    # install re-creates Claude's root, as install alone does after the narrowing.
-    assert changed <= {".claude"}, changed
-    if changed:
-        assert not any((home / ".claude").iterdir()), _evidence(installed)
+    # THEN: install, twice, changes no file and no directory, lockfile included.
+    for attempt in ("first", "second"):
+        installed = apm("install", "-g")
+        assert "Cleaned" not in installed.stdout, f"{attempt}: {_evidence(installed)}"
+        assert_snapshot_set_unchanged(after_update, ArtifactSnapshotSet.capture({"home": home}))
+    if case == "control":
+        assert _masked_lock(home, producer) == _CONTROL_LOCK.read_text(encoding="utf-8")

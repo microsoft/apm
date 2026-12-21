@@ -14,5 +14,5 @@
     "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_the_declared_selection_so_install_changes_nothing[control]"
   ],
   "why_missed": "Selection cells (req-rs-018) drove install and --frozen; no cell changed a selection and then ran update, whose no-change decision reads refs only, so update followed by install was never checked for I2.",
-  "negative_control": "On main 6f0a7b47 src with this PR's test, [narrowed] fails at the lock row after update (assert None == ['copilot']); [control] passes on main and on head."
+  "negative_control": "On main 6f0a7b47 src with this PR's test, [narrowed] fails at the lock row after update (assert None == ['copilot']); [control] passes on main and on head. The control lock is compared with a golden captured from a main-src run (tests/integration/goldens/update_selection_control_lock.yaml), after update and after install."
 }
