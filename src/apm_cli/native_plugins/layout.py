@@ -66,11 +66,14 @@ def _linked(base: Path, path: Path) -> bool:
         return True
 
 
-def refuse_linked_native_state(deploy_root: Path, *, user_scope: bool) -> None:
-    """Refuse, before any write, the native state a Claude install would change when it is
-    reached through a link: the plugins folder (the check :func:`_checked` runs at the
-    write) and, at project scope, Claude's project settings, which the loose hook layer
-    never reads through a link. A user's settings linked into dotfiles is written through.
+def refuse_linked_native_state(
+    deploy_root: Path, *, user_scope: bool, harnesses: Iterable[str] | None = None
+) -> None:
+    """Refuse, before any write, the native state a native install would change when it is
+    reached through a link (a dangling one too): the plugins folder (the check
+    :func:`_checked` runs at the write) and, at project scope, the project settings of each
+    harness in *harnesses* (Claude's when ``None``). A user's settings linked into dotfiles
+    is written through.
     """
     root = plugins_root(deploy_root)
     try:
@@ -85,12 +88,13 @@ def refuse_linked_native_state(deploy_root: Path, *, user_scope: bool) -> None:
     from .scopes import CLAUDE, settings_path
 
     project = Path(deploy_root).absolute()
-    settings = settings_path(CLAUDE, user_scope=False, project_root=project)
-    if has_symlink_component(project, settings):
-        raise NativeLayoutError(
-            f"Refusing to change native plugin state through a symlink: {settings}. "
-            "Replace the symlink with a regular file or directory and rerun the command."
-        )
+    for harness in sorted({CLAUDE} if harnesses is None else set(harnesses)):
+        settings = settings_path(harness, user_scope=False, project_root=project)
+        if has_symlink_component(project, settings):
+            raise NativeLayoutError(
+                f"Refusing to change native plugin state through a symlink: {settings}. "
+                "Replace the symlink with a regular file or directory and rerun the command."
+            )
 
 
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:

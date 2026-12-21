@@ -166,3 +166,111 @@ def test_a_users_settings_file_linked_into_dotfiles_is_written_through_for_a_plu
     assert written["theme"] == "dark", written
     assert any(key.startswith(f"{_FOLDER_PLUGIN}@") for key in written["enabledPlugins"])
     assert (scope.root / ".agents" / "plugins" / _FOLDER_PLUGIN).is_dir()
+
+
+def _project_source(scope: _Scope, source: str) -> tuple[tuple[str, ...], str]:
+    """``(install argv tail, plugin name)`` for a plugin folder declared in apm.yml, a packed
+    bundle named on the command line, or a marketplace entry with a local source."""
+    manifest = "name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+    if source == "bundle":
+        bundle, key = scope.world.pack()
+        scope.manifest.write_text(manifest, "utf-8")
+        scope.grant(key)
+        return (str(bundle),), "rh-pack"
+    plugin = _plugin_folder(scope.world)
+    if source == "folder":
+        scope.manifest.write_text(manifest + f"dependencies:\n  apm:\n    - {plugin}\n", "utf-8")
+        return (), _FOLDER_PLUGIN
+    catalog = scope.world.work / "catalog"
+    catalog.mkdir()
+    plugin.rename(catalog / "plug")
+    (catalog / "marketplace.json").write_text(
+        json.dumps(
+            {
+                "name": "acme",
+                "owner": {"name": "a"},
+                "plugins": [{"name": _FOLDER_PLUGIN, "source": "./plug"}],
+            }
+        ),
+        "utf-8",
+    )
+    added = scope.apm("marketplace", "add", str(catalog), "--name", "acme")
+    assert added.returncode == 0, _evidence(added)
+    scope.manifest.write_text(
+        manifest
+        + f"dependencies:\n  apm:\n    - name: {_FOLDER_PLUGIN}\n      marketplace: acme\n",
+        "utf-8",
+    )
+    return (), _FOLDER_PLUGIN
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+@pytest.mark.parametrize("source", ["folder", "bundle", "marketplace"])
+@pytest.mark.parametrize("kind", ["file", "folder", "dangling-file", "dangling-folder"])
+def test_a_linked_project_settings_file_is_refused_before_a_native_plugin_writes_anything(
+    tmp_path: Path, apm_binary_path: Path, kind: str, source: str
+) -> None:
+    """The project settings a native plugin is declared in (.github/copilot/settings.json),
+    reached through a link (the file or its folder, dangling or not), is refused before any
+    write, by the dry run and the install alike, naming the link once; a dangling link's
+    target is never created. The printed remedy converges."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    tail, name = _project_source(scope, source)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    folder = scope.root / ".github" / "copilot"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    if kind.endswith("folder"):
+        target = outside / ("copilotdir" if kind == "folder" else "nodir")
+        link, settings = folder, folder / "settings.json"
+    else:
+        folder.mkdir()
+        target = outside / ("settings.json" if kind == "file" else "new-settings.json")
+        link = settings = folder / "settings.json"
+    if kind == "folder":
+        target.mkdir()
+        (target / "settings.json").write_text('{"user": "keep"}\n', "utf-8")
+    elif kind == "file":
+        target.write_text('{"user": "keep"}\n', "utf-8")
+    link.symlink_to(target, target_is_directory=kind.endswith("folder"))
+    roots = (scope.root, scope.world.home, scope.world.work, outside)
+    before = _regular_files(*roots)
+
+    planned = scope.apm("install", "--dry-run", *tail)
+    installed = scope.apm("install", *tail)
+
+    dry = " ".join((planned.stdout + planned.stderr).split())
+    real = " ".join((installed.stdout + installed.stderr).split())
+    refusal = f"{_REFUSAL}: {settings}."
+    assert installed.returncode == 1, _evidence(installed)
+    assert real.count(refusal) == 1 and "Errno" not in real, real
+    assert dry.count(refusal) == 1 and "Errno" not in dry, dry
+    assert planned.returncode in (0, 1) and (planned.returncode == 1 or "Would fail" in dry)
+    after = _regular_files(*roots)
+    changed = sorted(
+        Path(k).relative_to(tmp_path).as_posix()
+        for k in after.keys() | before.keys()
+        if after.get(k) != before.get(k)
+    )
+    assert changed == [], (changed, real)
+    assert link.is_symlink() and os.readlink(link) == str(target)
+    assert not (scope.root / ".agents").exists()
+    if kind.startswith("dangling"):
+        assert not target.exists()
+    remedy = "Replace the symlink with a regular file or directory and rerun the command."
+    assert real.count(remedy) == 1, real
+
+    # The remedy, as printed: a regular file or folder (holding what the link held).
+    kept = settings.read_bytes() if settings.exists() else None
+    link.unlink()
+    if kind.endswith("folder"):
+        link.mkdir()
+    if kept is not None:
+        settings.write_bytes(kept)
+    rerun = scope.apm("install", *tail)
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert not settings.is_symlink() and not folder.is_symlink()
+    declared = json.loads(settings.read_text(encoding="utf-8"))
+    assert any(key.startswith(f"{name}@") for key in declared["enabledPlugins"]), declared
+    if kept is not None:
+        assert declared["user"] == "keep", declared

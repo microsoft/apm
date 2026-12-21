@@ -40,7 +40,8 @@ def route_bundle(
 
     names = frozenset(getattr(target, "name", None) for target in targets) - {None}
     _refuse_unusable_harness_homes(names, global_)
-    _refuse_linked_native_state(InstallScope.USER if global_ else InstallScope.PROJECT)
+    scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    _refuse_linked_native_state(scope, _loads_native(names, global_) | (names & {"claude"}))
     from .bundle_admission import admit_declared_bundle
 
     admit_declared_bundle(bundle_info, targets, user_scope=global_, logger=logger, flags=params)
@@ -250,9 +251,10 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     # A Claude plugin folder loads natively too (dependency route): the same preflight
     # before any write, wherever a harness that loads it natively is deployed.
     folders = _native_plugin_folders(declared)
-    if (bundles and reached) or (folders and _loads_native(names, global_)):
+    loads = _loads_native(names, global_)
+    if (bundles and reached) or (folders and loads):
         # The named route's preflights, in the preview too: the dry run refuses alike.
-        _refuse_linked_native_state(scope)
+        _refuse_linked_native_state(scope, loads | (reached & {"claude"}))
     if not reached:
         return
     if bundles:
@@ -270,16 +272,59 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
                 shutil.rmtree(info.temp_dir, ignore_errors=True)
 
 
-def _refuse_linked_native_state(scope: Any) -> None:
+def refuse_resolved_native_links(
+    scope: Any, apm_package: Any, cli_target: Any, resolved: Any
+) -> None:
+    """A dependency the resolve phase turned into a local Claude plugin folder apm.yml does
+    not name by path (a marketplace entry with a local source) takes the same native
+    preflight as a declared one: before any write, in the dry run alike."""
+    import click
+
+    from ..core.scope import is_user_scope
+
+    base = getattr(apm_package, "package_path", None)
+    if base is None:
+        return
+    named = {
+        str(dependency.local_path)
+        for dependency in apm_package.get_apm_dependencies()
+        if getattr(dependency, "is_local", False) and dependency.local_path
+    }
+    folders = _native_plugin_folders(
+        [
+            _declared_path(base, dependency.local_path)
+            for dependency in resolved or ()
+            if getattr(dependency, "is_local", False)
+            and dependency.local_path
+            and str(dependency.local_path) not in named
+        ]
+    )
+    if not folders:
+        return
+    loads = _loads_native(
+        _run_target_names(scope, apm_package, cli_target)[0], is_user_scope(scope)
+    )
+    if not loads:
+        return
+    try:
+        _refuse_linked_native_state(scope, loads)
+    except click.ClickException as exc:
+        raise _preflight_refusal(exc.message) from exc
+
+
+def _refuse_linked_native_state(scope: Any, harnesses: frozenset[str] | None = None) -> None:
     """A native install refuses linked native state before any lock, .gitignore or
-    primitive write (I7), with the declaration's own refusal (native_plugins/layout)."""
+    primitive write (I7), with the declaration's own refusal (native_plugins/layout):
+    the plugins folder, and the project settings of *harnesses*."""
     import click
 
     from ..core.scope import get_deploy_root, is_user_scope
     from ..native_plugins.layout import NativeLayoutError, refuse_linked_native_state
 
     try:
-        refuse_linked_native_state(get_deploy_root(scope), user_scope=is_user_scope(scope))
+        refuse_linked_native_state(
+            get_deploy_root(scope), user_scope=is_user_scope(scope), harnesses=harnesses
+        )
     except NativeLayoutError as exc:
         raise click.ClickException(f"Native plugin declaration failed: {exc}") from exc
 
@@ -292,11 +337,11 @@ def _native_plugin_folders(declared: list[Path]) -> list[Path]:
     return [path for path in declared if claude_manifest_path(path, sealed_root=False)]
 
 
-def _loads_native(names: frozenset[str], user_scope: bool) -> bool:
-    """Whether a deployed target loads a Claude plugin natively at this scope."""
+def _loads_native(names: frozenset[str], user_scope: bool) -> frozenset[str]:
+    """The deployed targets that load a Claude plugin natively at this scope."""
     from ..native_plugins.scopes import plugin_harnesses
 
-    return bool(plugin_harnesses(agent_plugin=False, user_scope=user_scope) & names)
+    return plugin_harnesses(agent_plugin=False, user_scope=user_scope) & names
 
 
 def _run_target_names(
