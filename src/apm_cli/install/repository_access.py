@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import shlex
 
-from apm_cli.core.auth_outcome import classify_auth_outcome, reports_repository_not_found
+from apm_cli.core.auth_outcome import (
+    classify_auth_outcome,
+    is_repository_not_found,
+    reports_repository_not_found,
+)
 from apm_cli.core.remediation import SSH_KEY_REMEDY
 from apm_cli.deps.transport_selection import contact_scheme, is_ado_services
 from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
@@ -117,12 +121,17 @@ def raise_if_managed_auth_failure(
     chain_attempts,
     *,
     is_ado: bool,
+    strict: bool = False,
 ) -> None:
-    """Raise ``AuthenticationError`` with transport-appropriate context on auth failures."""
+    """Raise ``AuthenticationError`` with transport-appropriate context on auth failures.
+
+    *strict*: the plan was SSH only, so no HTTPS request was made (#7307 B5).
+    """
     host = dep_ref.host or "dev.azure.com"
     stderr_text = result.stderr or ""
-    if getattr(failed_attempt, "scheme", None) == "ssh" and is_ado_services(dep_ref):
-        if reports_repository_not_found(stderr_text):
+    ssh_only = strict and getattr(failed_attempt, "scheme", None) == "ssh"
+    if ssh_only and is_ado_services(dep_ref):
+        if is_repository_not_found(stderr_text):
             return
         git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
         if is_ssh_key_failure_signal(stderr_text):

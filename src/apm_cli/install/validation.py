@@ -653,6 +653,7 @@ def _validate_ado_git_package(
             result,
             chain_attempts,
             is_ado=is_ado,
+            strict=transport_plan.strict,
         )
 
     return result.returncode == 0

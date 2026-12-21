@@ -282,3 +282,42 @@ def test_ado_services_https_port_shorthand_under_ssh_uses_the_default_ssh_port()
     assert https == ["https://dev.azure.com:8443/acmeorg/proj/_git/tools"]
     assert cache_remote(dep_ref, AuthResolver(), ProtocolPreference.SSH) == ssh_url
     assert dl._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref) == ssh_url
+
+
+_REFUSED = "ssh: connect to host ssh.dev.azure.com port 22: Connection refused"
+_TF401019 = "remote: TF401019: The Git repository with name or identifier tools does not exist"
+
+
+def _ssh_failure(stderr: str, *, strict: bool) -> None:
+    from types import SimpleNamespace
+
+    repository_access.raise_if_managed_auth_failure(
+        DependencyReference.parse("dev.azure.com/acmeorg/proj/_git/tools"),
+        AuthResolver(),
+        None,
+        SimpleNamespace(scheme="ssh"),
+        SimpleNamespace(stderr=stderr, returncode=255),
+        None,
+        is_ado=True,
+        strict=strict,
+    )
+
+
+def test_strict_ssh_failure_names_its_cause_and_no_https() -> None:
+    """An SSH-only plan's connection failure names the cause; no HTTPS was made."""
+    from apm_cli.install.errors import AuthenticationError
+
+    with pytest.raises(AuthenticationError) as raised:
+        _ssh_failure(_REFUSED, strict=True)
+    assert str(raised.value) == "SSH connection for dev.azure.com failed: connection refused"
+    assert "No HTTPS request was made" in raised.value.diagnostic_context
+
+
+def test_fallback_plan_ssh_failure_keeps_mains_path() -> None:
+    """A fallback plan also contacted HTTPS: its SSH failure never claims otherwise."""
+    _ssh_failure(_REFUSED, strict=False)
+
+
+def test_strict_ssh_repository_not_found_keeps_the_not_found_path() -> None:
+    """TF401019 over SSH is a missing repository, not an SSH connection failure."""
+    _ssh_failure(_TF401019, strict=True)

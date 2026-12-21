@@ -514,11 +514,72 @@ def test_ado_strict_ssh_failure_of_any_cause_names_it_and_no_https_step(
     assert named in output, output
     assert stderr_line.splitlines()[-1] in output, output
     assert "SSH authentication failed" not in output, output
+    assert "no https request was made" in output.lower(), output
     assert "ssh-add" not in output, output
     for https_step in _HTTPS_CREDENTIAL_STEPS:
         assert https_step not in output, (https_step, output)
     assert _ado_https_targets() == [], _proxy_targets()
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+_TF401019 = (
+    "remote: TF401019: The Git repository with name or identifier tools does not exist "
+    "or you do not have permissions for the operation you are attempting.\n"
+    "fatal: Could not read from remote repository."
+)
+
+
+@pytest.mark.parametrize(
+    ("declared", "extra_args"),
+    [("argument", (_ADO_SPEC,)), ("manifest", ())],
+    ids=["validation", "download"],
+)
+def test_ado_strict_ssh_repository_not_found_keeps_the_not_found_path(
+    failure_world: _FailureWorld, declared: str, extra_args: tuple[str, ...]
+) -> None:
+    """Strict SSH to a missing Azure DevOps repository (TF401019) takes the not-found
+    path: no "SSH connection ... failed" headline, no HTTPS request."""
+    w = failure_world
+    shim = w.isolated.root / "ssh_tf401019.py"
+    git = shutil.which("git")
+    assert git is not None
+    _write_ado_ssh_shim(shim, log=w.ssh_log, origin=w.isolated.root, git=git, failure=_TF401019)
+    env = {**w.refusing, "GIT_SSH_COMMAND": _ssh_command(shim)}
+    project = _project(w.isolated, f"tf401019-{declared}", None if extra_args else [_ADO_SPEC])
+
+    result = w.run(("install", "--ssh", *extra_args), project, env, f"tf401019-{declared}")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    not_found = {
+        "argument": "git ls-remote over SSH failed",
+        "manifest": "Repository acmeorg/proj/tools not found on dev.azure.com",
+    }[declared]
+    assert not_found in result.stderr, output
+    assert "SSH connection for" not in output, output
+    assert _ado_https_targets() == [], _proxy_targets()
+
+
+def test_ado_fallback_plan_failing_on_both_transports_never_claims_no_https(
+    failure_world: _FailureWorld,
+) -> None:
+    """With --allow-protocol-fallback the plan contacts HTTPS too: when both transports
+    fail, the output never says "No HTTPS request was made" (#7307 B5)."""
+    w = failure_world
+    project = _project(w.isolated, "fallback-both")
+
+    result = w.run(
+        ("install", "--allow-protocol-fallback", _ADO_SPEC),
+        project,
+        {**w.refusing, "ADO_APM_PAT": _ADO_PAT},
+        "fallback-both",
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "dev.azure.com:443" in _ado_https_targets(), _proxy_targets()
+    assert "no https request was made" not in output.lower(), output
+    assert "SSH connection for" not in output, output
 
 
 def test_ado_ssh_failure_with_protocol_fallback_retries_https(
