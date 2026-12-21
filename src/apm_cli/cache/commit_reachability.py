@@ -408,7 +408,13 @@ def _origin(downloader, dep_ref) -> tuple[Path, str]:
     cache = getattr(downloader, "persistent_git_cache", None)
     root = getattr(cache, "_cache_root", None)
     root = Path(root if isinstance(root, (str, Path)) else get_cache_root(ensure=False))
-    return root, downloader._persistent_cache_remote(dep_ref, dep_ref.to_github_url())
+    from ..deps.cache_remote import cache_remote
+
+    return root, cache_remote(
+        dep_ref,
+        getattr(downloader, "auth_resolver", None),
+        getattr(downloader, "_protocol_pref", None),
+    )
 
 
 def _at_origin(downloader, dep_ref, fn) -> None:
@@ -820,14 +826,16 @@ def name_a_lost_admitted_commit(download):
 
 
 def _commit_gone(ref: str, admitted: str, now: str) -> AdmittedCommitGoneError:
+    from apm_cli.core.remediation import scoped_command
+
     from ..utils.diagnostics import printable_ascii_text
 
     ref = printable_ascii_text(repr(ref))
     return AdmittedCommitGoneError(
         f"{ref} was admitted at commit {admitted[:12]}, which can no longer be "
         f"fetched from the origin ({ref} now points to {now}). Run the install "
-        "again to admit its current commit, or 'apm update' when the lockfile "
-        "pins it."
+        f"again to admit its current commit, or '{scoped_command('apm update')}' when the "
+        "lockfile pins it."
     )
 
 

@@ -268,6 +268,11 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
 
     modules = project_root / APM_MODULES_DIR
     cache = GitCache(get_cache_root(), read_only=True)
+    from apm_cli.deps.cache_remote import CacheRemotes
+    from apm_cli.deps.transport_selection import protocol_pref_from_env
+
+    # Replay never runs with --ssh (not a neutral option); APM_GIT_PROTOCOL keys alike.
+    cache_remote = CacheRemotes(cli_pref=protocol_pref_from_env())
     plan: list[tuple[Path, Path, str]] = []
     for key, dep in lock.dependencies.items():
         if key == "." or getattr(dep, "source", None) is not None:
@@ -302,7 +307,7 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             # The full run materializes the selected subdirectory: only a proven copy replays.
             raise Decline("virtual package copy missing")
         try:
-            checkout = cache.get_checkout(ref.to_github_url(), dep.resolved_ref, locked_sha=sha)
+            checkout = cache.get_checkout(cache_remote(ref), dep.resolved_ref, locked_sha=sha)
         except Exception:
             raise Decline("package not in the git cache") from None
         plan.append((checkout, install_path, sha))
@@ -345,6 +350,19 @@ def _publish(staging: Any, replacement: Path) -> None:
 def _discard_staging(staging: Path) -> None:
     """Remove the engine's own ``mkdtemp`` staging root, outside the project."""
     shutil.rmtree(staging, ignore_errors=True)
+
+
+def _refuse_unrecorded_files(lock: Any) -> None:
+    """Decline when the lock hashes a deployed file it does not record (#7388).
+
+    The full run's unrecorded-set decision on the files a replay deploys (the
+    package records equal the lock's hashes): it refuses under ``--frozen`` and
+    records them otherwise. In memory, on the lock already read.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec as codec
+
+    if codec.unrecorded_claims(lock, codec.legacy_deployed_file_hash_paths(lock)):
+        raise Decline("deployed file not recorded")
 
 
 def _refuse_orphans(project_root: Path, lock: Any, receipts: dict[str, str]) -> None:
@@ -737,6 +755,7 @@ def try_apply(
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
             raise Decline("local content or LSP")
+        _refuse_unrecorded_files(lock)
         if any(
             dep.marketplace_plugin_name and dep.discovered_via and not dep.virtual_path
             for dep in lock.dependencies.values()

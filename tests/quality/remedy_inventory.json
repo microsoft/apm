@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 872,
+  "unmapped_ceiling": 869,
   "ceiling_history": [
     {
       "from": 848,
@@ -3736,11 +3736,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/frozen_retirement.py::frozen_missing_files_error | apm install --global",
-      "command": "apm install --global",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/install/frozen_retirement.py::vcs_metadata_remedy | apm install --global --no-frozen",
       "command": "apm install --global --no-frozen",
       "placeholders": []
@@ -4054,11 +4049,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/local_edits.py::merged_entry_remediation | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/install/local_edits.py::overwrite_notice | apm export-patch",
       "command": "apm export-patch",
       "placeholders": [],
@@ -4113,11 +4103,6 @@
       ],
       "step": "J32:8",
       "outcome": "after an install killed while writing its record leaves it torn, the printed 'apm install' sets the record aside and installs what apm.yml declares: .claude/skills/s2/SKILL.md holds S2. and apm.lock.yaml names _local/pkg2"
-    },
-    {
-      "id": "src/apm_cli/install/manifest_journal.py::continue_remedy | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/manifest_journal.py::replay_abandoned_manifest | apm install",
@@ -4603,14 +4588,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/service.py::<module> | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "catalog": [
-        "frozen-lockfile-withheld"
-      ]
-    },
-    {
       "id": "src/apm_cli/install/service.py::InstallService._enforce_frozen_no_rewrite | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],
@@ -4661,6 +4638,14 @@
       "placeholders": [],
       "catalog": [
         "frozen-operation-rejected"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/service.py::_frozen_repair_tip | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-withheld"
       ]
     },
     {

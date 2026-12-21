@@ -318,6 +318,12 @@ agents and the rest) stay installed and recorded under `local_deployed_files` in
 `apm.lock.yaml`; uninstall prints how many and exits 0. APM cannot remove them
 yet.
 
+The MCP servers a bundle wired also stay. For Hermes (`~/.hermes/config.yaml`) and
+Windsurf (`~/.codeium/windsurf/mcp_config.json`) that entry sits in a user-wide
+file every workspace reads, and the install names that file. To remove the
+entry, delete the server under `mcp_servers` (Hermes) or `mcpServers` (Windsurf)
+in that file; your own entries are not touched.
+
 ### Supply-chain guard
 
 When marketplace notation (`name@marketplace`) falls through to the registry (Stage 2), APM refuses any canonical the registry returns that is not already recorded in `apm.lock.yaml`. The refusal is reported as a warning naming the resolved canonical so you can decide whether to re-run with `apm uninstall owner/repo` directly. This prevents a poisoned marketplace registry from coercing APM into removing an unrelated installed package.
@@ -342,7 +348,9 @@ When it changes the user lockfile, it keeps the previous `apm.yml` and lockfile 
 `~/.apm/previous/`: see [Roll back a user-scope update](../update/#roll-back-a-user-scope-update).
 It removes files through the dotfiles links `apm install -g` wrote through. A link on
 the way that now resolves nowhere (a loop, or a missing target) is refused before any
-change and named: point it back at its directory, then retry.
+change and named: point it back at its directory, then retry. The same holds for a
+linked hook config holding APM's entries (such as `~/.gemini/settings.json`): point it
+back at its file, then retry.
 
 Uninstalling a package that is not installed exits 1, names it, and changes nothing.
 

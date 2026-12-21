@@ -54,6 +54,7 @@ from apm_cli.core.remediation import (
     COWORK_SKILLS_DIR_UNDETECTED,
     KEPT_DELETE_MANUALLY,
     kept_note,
+    scoped_command,
 )
 from apm_cli.integration import write_seam
 from apm_cli.integration.skill_bytecode import (
@@ -1669,7 +1670,7 @@ def remove_stale_deployed_files(
                     (
                         f"Could not remove stale file {stale_path}: {exc}. "
                         "Path retained in lockfile; will retry on next "
-                        "'apm install'."
+                        f"'{scoped_command('apm install')}'."
                     ),
                     package=dep_key,
                 )

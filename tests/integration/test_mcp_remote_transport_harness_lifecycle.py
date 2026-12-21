@@ -12,6 +12,8 @@ local MCP Registry v0.1 endpoint; nothing reaches a real host.
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -244,6 +246,24 @@ def test_harnesses_outside_the_changed_rows_keep_their_remote_shape(
     # scope; the output names it there, as the self-defined route does (#3994).
     named = "user-wide: ~/.codeium/windsurf/mcp_config.json" in " ".join(result.stdout.split())
     assert named is not user, describe(result)
+    if user:
+        return
+    # The one [!] names the file and the native key the adapter wrote (#7323): the
+    # slash-qualified registry name is keyed by its short name, and that key is the
+    # entry the line points at.
+    output = " ".join((result.stdout + result.stderr).split())
+    notice = re.search(
+        r"user-wide config that every workspace reads, not only this project: "
+        r"(\S+) \(mcpServers: ([^)]+)\)\.",
+        output,
+    )
+    assert notice is not None, describe(result)
+    path, keys = notice.groups()
+    assert keys == _SHORT_NAME, describe(result)
+    assert _REGISTRY_NAME not in notice.group(0), describe(result)
+    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    del document["mcpServers"][keys]  # the entry removed by hand, as the line names it
+    assert _SHORT_NAME not in document["mcpServers"]
 
 
 @pytest.mark.parametrize(

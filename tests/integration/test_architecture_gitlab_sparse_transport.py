@@ -64,12 +64,12 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "AuthResolver routing",
         ),
         (
-            "attempt_ctx = (\n                resolver.resolve_for_remote(",
-            "attempt_ctx = (\n                bypass_auth(",
+            "resolver.resolve_for_remote(\n                        host,\n                        effective_url,",
+            "bypass_auth(\n                        host,\n                        effective_url,",
             "lazy token-attempt credential",
         ),
         (
-            "                if attempt.use_token\n                else None\n",
+            "                    if attempt.use_token\n                    else None\n",
             "",
             "lazy token-attempt credential",
         ),
@@ -109,8 +109,8 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "executed HTTPS REST gate",
         ),
         (
-            "rest_eligible = rest_eligible or self._gitlab_rest_eligible(",
-            "rest_eligible = rest_eligible or bypass_gate(",
+            "self._gitlab_rest_eligible(effective_url, host_info.api_base)",
+            "bypass_gate(effective_url, host_info.api_base)",
             "executed HTTPS REST gate",
         ),
         (
@@ -124,8 +124,8 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "throttle-exempt challenge escalation",
         ),
         (
-            "if not escalated and not attempt.use_token:",
-            "if not attempt.use_token:",
+            "if not escalated and not attempt.use_token and not anonymous:",
+            "if not attempt.use_token and not anonymous:",
             "throttle-exempt challenge escalation",
         ),
         (

@@ -846,8 +846,8 @@ class InstallService:
                 reasons=reasons,
                 tip=(
                     "Tip: review the restored sources and lockfile before running "
-                    "'apm install --no-frozen' to record the intended declarations. "
-                    "MCP configuration has not been activated."
+                    f"'{remediation.scoped_command('apm install --no-frozen')}' to record the intended "
+                    "declarations. MCP configuration has not been activated."
                 ),
             )
 
@@ -890,11 +890,8 @@ class InstallService:
         committed = LockFile.read(lockfile_path)
         if committed is None:  # nothing declared, nothing locked (#4050)
             return
-        # DeploymentLedgerCodec owns the deployed-files vocabulary (see
-        # `scripts/lint-architecture-boundaries.sh`); ask it directly rather
-        # than borrowing drift.py's private wrapper around the same call.
-        committed_paths = set(DeploymentLedgerCodec.legacy_deployed_file_claims(committed))
-
+        # DeploymentLedgerCodec owns the deployed-files vocabulary and the
+        # unrecorded-set decision the fast path asks too (#7388).
         changed_selections: dict[str, str] = {}
         unclaimed: set[str] = set()
         for payload in withheld:
@@ -902,8 +899,8 @@ class InstallService:
             if committed.is_semantically_equivalent(candidate):
                 continue
             changed_selections.update(_changed_selections(committed, candidate))
-            claimed = set(DeploymentLedgerCodec.legacy_deployed_file_claims(candidate))
-            unclaimed |= claimed - committed_paths
+            claimed = DeploymentLedgerCodec.legacy_deployed_file_claims(candidate)
+            unclaimed |= DeploymentLedgerCodec.unrecorded_claims(committed, claimed)
         if changed_selections:
             # An older lockfile recorded one parent's selection where the
             # graph now merges every declaring edge (#3735).
@@ -964,7 +961,9 @@ class InstallService:
         if deployed:
             from apm_cli.install.local_edits import frozen_deployed_tip
 
-            tip = frozen_deployed_tip(drifted, unresolved, lockfile_path, repair=_FROZEN_REPAIR_TIP)
+            tip = frozen_deployed_tip(
+                drifted, unresolved, lockfile_path, repair=_frozen_repair_tip()
+            )
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
             advice = frozen_file_advice(drifted, committed, user_scope)
@@ -982,10 +981,12 @@ class InstallService:
         )
 
 
-_FROZEN_REPAIR_TIP = (
-    "Tip: the files were still deployed; only the lockfile write was withheld. "
-    f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
-)
+def _frozen_repair_tip() -> str:
+    """Rendered when the refusal is raised, so the bound command scope applies (#7365)."""
+    return (
+        "Tip: the files were still deployed; only the lockfile write was withheld. "
+        f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
+    )
 
 
 def _frozen_lockfile_path(request: InstallRequest) -> Path:

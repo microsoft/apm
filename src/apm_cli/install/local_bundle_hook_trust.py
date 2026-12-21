@@ -575,15 +575,15 @@ class BundleHookRetirement:
         return self.deployed
 
 
-def _bundle_script_rows(
-    lock_paths: Collection[str], targets: Any, slug: str, project_root: Path
-) -> set[str]:
+def _bundle_script_rows(lock_paths, targets: Any, slug: str, project_root: Path, known) -> set[str]:
     """Return the lock rows of hook scripts the hook integrator copied for *slug*."""
-    prefixes = tuple(f"{base}{slug}/" for base in _script_bases(targets))
+    from apm_cli.install.local_bundle_hook_configs import script_row_owner
+
+    bases, key, known = _script_bases(targets), os.path.normcase(slug), {*known, slug}
     return {
         value
         for value in lock_paths
-        if _relative_value(value, project_root).startswith(prefixes) and prefixes
+        if os.path.normcase(script_row_owner(project_root, value, bases, known) or "") == key
     }
 
 
@@ -614,15 +614,12 @@ def bundle_hook_leftovers(
     found: dict[str, set[str]] = {}
     for slug, _key in _sidecar_identities(project_root, targets):
         found.setdefault(slug, set())
+    from apm_cli.install.local_bundle_hook_configs import script_row_owner
+
     bases = _script_bases(targets)
     for value in lock_paths:
-        rel = _relative_value(value, Path(project_root))
-        for base in bases:
-            slug, sep, _rest = (
-                rel[len(base) :].partition("/") if rel.startswith(base) else ("", "", "")
-            )
-            if slug and sep:
-                found.setdefault(slug, set()).add(value)
+        if owner := script_row_owner(Path(project_root), value, bases):
+            found.setdefault(owner, set()).add(value)
     return found
 
 
@@ -712,7 +709,11 @@ def _script_path(project_root: Path, value: str, targets: Any) -> tuple[Path, Pa
         return (path, root) if path is not None else None
     prefixes = _hooks_prefixes(targets)
     path = contained_bundle_path(project_root, value, prefixes)
-    return (path, project_root) if path is not None else None
+    if path is not None:
+        return path, project_root
+    from apm_cli.install.local_bundle_hook_configs import row_through_user_link
+
+    return row_through_user_link(project_root, value, targets)
 
 
 def _remove_unedited(
@@ -765,11 +766,12 @@ def _remove_unedited(
 
 def _bundle_hook_inputs(project_root: Path, targets: Any, slug: str, lock_paths):
     """``(state, hook files, script rows)`` one bundle's hook retirement acts on."""
-    state = deployed_bundle_hook_keys(project_root, targets, lock_paths).get(slug)
+    deployed = deployed_bundle_hook_keys(project_root, targets, lock_paths)
+    state = deployed.get(slug)
     hook_files = {
         _relative_value(value, project_root) for value in (state.hook_files if state else ())
     }
-    return state, hook_files, _bundle_script_rows(lock_paths, targets, slug, project_root)
+    return state, hook_files, _bundle_script_rows(lock_paths, targets, slug, project_root, deployed)
 
 
 def _still_running(project_root: Path, targets: Any, slug: str, hook_files, scripts) -> set[str]:

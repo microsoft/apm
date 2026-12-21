@@ -1228,7 +1228,7 @@ class MarketplaceBuilder:
                 host_info = self._host_info
             else:
                 try:
-                    host_info = AuthResolver.classify_host(effective_host)
+                    host_info = AuthResolver.classify_host(effective_host, port=None)
                 except InvalidGitHubHostError:
                     raise
                 except Exception:
@@ -1347,6 +1347,7 @@ class MarketplaceBuilder:
                     effective_host,
                     _open_metadata,
                     org=org,
+                    port=None,  # the source grammar names a bare host
                     path=pkg.source_repo,
                     unauth_first=unauth_first,
                 )
@@ -1423,7 +1424,7 @@ class MarketplaceBuilder:
             # Always classify the host, regardless of token availability,
             # so _fetch_remote_metadata() can branch on host kind.
             if self._host_info is None:
-                self._host_info = AuthResolver.classify_host(self._host)
+                self._host_info = AuthResolver.classify_host(self._host, port=None)
             ctx = resolver.resolve(self._host)  # type: ignore[union-attr]
             if ctx.token:
                 logger.debug("Resolved GitHub token for metadata fetch (source=%s)", ctx.source)
@@ -1477,7 +1478,7 @@ class MarketplaceBuilder:
             if self._auth_resolver is None:
                 self._auth_resolver = AuthResolver()
             if self._host_info is None:
-                self._host_info = AuthResolver.classify_host(self._host)
+                self._host_info = AuthResolver.classify_host(self._host, port=None)
             workers = min(self._options.concurrency, len(remote))
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 future_to_package = {
