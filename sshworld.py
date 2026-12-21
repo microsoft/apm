@@ -138,6 +138,12 @@ port = %(port)r
 if mode.startswith("hostkey-"):
     base = [("StrictHostKeyChecking=yes" if x == "StrictHostKeyChecking=no" else
              (("UserKnownHostsFile=" + W + "/sshd/kh_" + mode.split("-", 1)[1]) if x == "UserKnownHostsFile=/dev/null" else x)) for x in base]
+if mode == "hostkey-home":  # #7479 L2 legs: the user's own $HOME/.ssh/known_hosts, keyed by the user-facing [host]:port
+    _h = rec["target"].split("@")[-1]; _p = rec.get("port")
+    _alias = ("[" + _h + "]:" + _p) if _p and _p != "22" else _h
+    base = [("UserKnownHostsFile=" + os.environ["HOME"] + "/.ssh/known_hosts") if x.startswith("UserKnownHostsFile=") else x for x in base] + ["-o", "HostKeyAlias=" + _alias]
+    rec["alias"] = _alias
+    with open(W + "/sshd/client.jsonl", "a") as f: f.write(json.dumps({"alias": _alias, "t": time.time()}) + "\n")
 if mode == "refused":
     port = %(closed)r
 if mode == "denied-publickey-password":  # the ssh client's own text when auth methods are exhausted
@@ -160,7 +166,7 @@ class World:
         mitm = True
         self.mitm = mitm
         self.upstream_status = _Proxy.status_code
-        self.root = Path(tempfile.mkdtemp(prefix=f"ver-ssh-{tag}-", dir="/opt/ver"))
+        self.root = Path(tempfile.mkdtemp(prefix=f"ver-ssh-{tag}-", dir="/tmp"))
         (self.root / safe_rm.MARK).write_text(safe_rm.OWNER_ID + "\n")
         self.user = os.environ.get("USER") or subprocess.check_output(["id", "-un"], text=True).strip()
         self.sshd_dir = self.root / "sshd"; self.sshd_dir.mkdir()

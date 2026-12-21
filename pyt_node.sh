@@ -5,7 +5,7 @@ T=$1; B=$2; TAG=$3; shift 3
 cd "$T" || exit 2
 umask ${VER_UMASK:-022}  # S138 parity: the root driver ran with 022; the test user logs in with 002 (group-writable worlds)
 BT=$(python3 -c "import sys; sys.path.insert(0, '/opt/ver'); import safe_rm, tempfile, os
-d = tempfile.mkdtemp(prefix='ver-bt-', dir='/opt/ver'); open(os.path.join(d, safe_rm.MARK), 'w').write(safe_rm.OWNER_ID + '\n'); print(d)")
+d = tempfile.mkdtemp(prefix='ver-bt-', dir=os.environ.get('VER_BT_PARENT', '/tmp')); open(os.path.join(d, safe_rm.MARK), 'w').write(safe_rm.OWNER_ID + '\n'); print(d)")
 LOG=/opt/ver/evidence/node-$TAG.log
 # Engine pin (21 Dec #7401 artifact): instrumented/preload children use APM_TEST_VENV; default it to the venv of the
 # apm under test so no child can fall back to the pytest interpreter env. A frozen binary has no venv: say so.
