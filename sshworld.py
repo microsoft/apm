@@ -1,0 +1,205 @@
+"""Black-box SSH/HTTPS recording world (S140) for transport cells (#7430, #7435).
+
+A real non-root sshd on 127.0.0.1 (key auth, ForceCommand logs every remote command and
+serves git upload-pack from a local origin), a GIT_SSH_COMMAND client wrapper that logs the
+target APM asked for (git@host) and connects to that sshd, a recording HTTPS proxy that
+refuses every request (CONNECT host:port is logged), strace connect() logging of every
+socket the apm process tree opens, and GIT_TRACE. World dirs are mktemp + owner marker.
+"""
+import http.server, json, os, re, shlex, socket, socketserver, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+
+sys.path.insert(0, "/opt/ver")
+import safe_rm  # noqa: E402
+
+os.umask(0o022)
+GIT = "/usr/local/bin/git"
+SSHD = "/usr/sbin/sshd"
+
+
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+class _Proxy(http.server.BaseHTTPRequestHandler):
+    rec = []
+    lock = threading.Lock()
+
+    def _log(self, m):
+        with self.lock:
+            self.rec.append(f"{m} {self.path}")
+        self.send_error(502, "recorded refusal")
+
+    def do_CONNECT(self): self._log("CONNECT")
+    def do_GET(self): self._log("GET")
+    def do_POST(self): self._log("POST")
+    def do_HEAD(self): self._log("HEAD")
+    def log_message(self, *a): return
+
+
+class _TS(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+
+
+SRV = r'''#!/usr/bin/python3
+import json, os, shlex, subprocess, sys, time
+W = %(w)r
+cmd = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+with open(W + "/sshd/server.jsonl", "a") as f:
+    f.write(json.dumps({"cmd": cmd, "conn": os.environ.get("SSH_CONNECTION", ""), "t": time.time()}) + "\n")
+t = shlex.split(cmd)
+if not t or t[0] not in ("git-upload-pack", "git"):
+    sys.stderr.write("refused: %%s\n" %% cmd); sys.exit(128)
+sys.exit(subprocess.run([%(git)r, "upload-pack", W + "/origin/tools.git"]).returncode)
+'''
+
+CLI = r'''#!/usr/bin/python3
+import json, os, sys, time
+W = %(w)r
+a = sys.argv[1:]
+rec = {"argv": a, "t": time.time(), "key": os.environ.get("VER_SSH_KEY", "good")}
+key = W + "/sshd/" + ("bad_key" if rec["key"] == "bad" else "good_key")
+base = ["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
+if "-G" in a:
+    rec["kind"] = "G"
+    with open(W + "/sshd/client.jsonl", "a") as f: f.write(json.dumps(rec) + "\n")
+    os.execvp("ssh", ["ssh", *a])
+opts, i = [], 0
+pre = a[:-2]
+while i < len(pre):
+    if pre[i] == "-p": rec["port"] = pre[i + 1]; i += 2; continue
+    opts.append(pre[i]); i += 1
+rec["target"], rec["cmd"] = a[-2], a[-1]
+with open(W + "/sshd/client.jsonl", "a") as f: f.write(json.dumps(rec) + "\n")
+os.execvp("ssh", [*base, *opts, "-p", %(port)r, "-l", %(user)r, "127.0.0.1", a[-1]])
+'''
+
+POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
+
+
+class World:
+    def __init__(self, tag):
+        self.root = Path(tempfile.mkdtemp(prefix=f"ver-ssh-{tag}-", dir="/opt/ver"))
+        (self.root / safe_rm.MARK).write_text(safe_rm.OWNER_ID + "\n")
+        self.user = os.environ.get("USER") or subprocess.check_output(["id", "-un"], text=True).strip()
+        self.sshd_dir = self.root / "sshd"; self.sshd_dir.mkdir()
+        self._origin(); self._az(); self._sshd(); self._proxy()
+        (self.root / "org-policy.yml").write_text(POLICY)
+        self.policy = str(self.root / "org-policy.yml")
+
+    def _git(self, *a, cwd=None):
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.root), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x",
+               "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
+        return subprocess.run([GIT, *a], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def _origin(self):
+        wt = self.root / "origin" / "wt"; wt.mkdir(parents=True)
+        (wt / "apm.yml").write_text("name: tools\nversion: 1.0.0\ndescription: ssh transport fixture\nauthor: VER\n")
+        sk = wt / "skills" / "ado-ssh-skill"; sk.mkdir(parents=True)
+        (sk / "SKILL.md").write_text("---\nname: ado-ssh-skill\ndescription: ADO SSH skill\n---\nHello.\n")
+        pr = wt / ".apm" / "prompts"; pr.mkdir(parents=True)
+        (pr / "hello.prompt.md").write_text("---\ndescription: hello prompt\n---\nSay hello.\n")
+        self._git("init", "-q", "-b", "main", cwd=wt); self._git("add", "-A", cwd=wt)
+        self._git("commit", "-q", "-m", "seed", cwd=wt); self._git("tag", "v1.0.0", cwd=wt)
+        self.commit = self._git("rev-parse", "HEAD", cwd=wt)
+        self._git("clone", "-q", "--bare", str(wt), str(self.root / "origin" / "tools.git"))
+
+    def _az(self):
+        d = self.root / "az-shim"; d.mkdir()
+        (d / "az").write_text("#!/bin/sh\necho \"ERROR: Please run 'az login' to setup account.\" >&2\nexit 1\n")
+        (d / "az").chmod(0o755); self.az_dir = str(d)
+
+    def _sshd(self):
+        s = self.sshd_dir
+        for k in ("host_key", "good_key", "bad_key"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(s / k)], check=True)
+        (s / "authorized_keys").write_text((s / "good_key.pub").read_text())
+        self.port = free_port()
+        (s / "srv.py").write_text(SRV % {"w": str(self.root), "git": GIT}); (s / "srv.py").chmod(0o755)
+        (s / "cli.py").write_text(CLI % {"w": str(self.root), "port": str(self.port), "user": self.user}); (s / "cli.py").chmod(0o755)
+        (s / "sshd_config").write_text(
+            f"Port {self.port}\nListenAddress 127.0.0.1\nHostKey {s}/host_key\nPidFile {s}/sshd.pid\n"
+            f"AuthorizedKeysFile {s}/authorized_keys\nStrictModes no\nUsePAM no\nPasswordAuthentication no\n"
+            f"KbdInteractiveAuthentication no\nPubkeyAuthentication yes\nForceCommand {s}/srv.py\n"
+            f"AcceptEnv GIT_PROTOCOL\nLogLevel VERBOSE\nAllowUsers {self.user}\n")
+        self.sshd = subprocess.Popen([SSHD, "-D", "-f", str(s / "sshd_config"), "-E", str(s / "sshd.log")])
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.0.0.1", self.port), 0.2).close(); break
+            except OSError: time.sleep(0.1)
+        else:
+            raise RuntimeError("sshd did not start: " + (s / "sshd.log").read_text()[-500:])
+
+    def _proxy(self):
+        _Proxy.rec = []
+        self.proxy = _TS(("127.0.0.1", 0), _Proxy)
+        threading.Thread(target=self.proxy.serve_forever, daemon=True).start()
+        self.pport = self.proxy.server_address[1]
+
+    def close(self):
+        self.proxy.shutdown(); self.proxy.server_close()
+        self.sshd.terminate(); self.sshd.wait(10)
+
+    def project(self, name, deps=None):
+        p = self.root / "work" / name; (p / ".github").mkdir(parents=True)
+        y = f"name: {name}\nversion: 1.0.0\ntargets:\n  - copilot\n"
+        if deps:
+            y += "dependencies:\n  apm:\n" + "".join(f"    - {d}\n" for d in deps)
+        (p / "apm.yml").write_text(y)
+        return p
+
+    def env(self, cell, extra=None):
+        c = self.root / "cells" / cell
+        for d in ("home", "tmp", "cache"):
+            (c / d).mkdir(parents=True, exist_ok=True)
+        purl = f"http://127.0.0.1:{self.pport}"
+        e = {"PATH": f"{self.az_dir}:/usr/local/bin:/usr/bin:/bin", "HOME": str(c / "home"), "LANG": "C.UTF-8",
+             "USER": self.user, "TMPDIR": str(c / "tmp"), "APM_CACHE_DIR": str(c / "cache"),
+             "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_VARIANT": "ssh",
+             "GIT_SSH_COMMAND": f"/usr/bin/python3 {self.sshd_dir}/cli.py", "GIT_ALLOW_PROTOCOL": "file:https:ssh",
+             "HTTPS_PROXY": purl, "https_proxy": purl, "HTTP_PROXY": purl, "http_proxy": purl, "ALL_PROXY": purl,
+             "APM_TEST_LOOPBACK_PORTS": str(self.pport), "APM_PROGRESS": "never", "APM_DISABLE_UPDATE_CHECK": "1",
+             "GIT_TRACE": str(c / "git_trace.log")}
+        e.update(extra or {})
+        return e
+
+    def run(self, binary, argv, cwd, env, cell, key="good", timeout=300):
+        """Run apm under strace; return a record of the command and every request it made."""
+        for f in ("client.jsonl", "server.jsonl"):
+            (self.sshd_dir / f).unlink(missing_ok=True)
+        _Proxy.rec.clear()
+        st = self.root / "cells" / cell / "strace.log"
+        st.parent.mkdir(parents=True, exist_ok=True)
+        sl0 = (self.sshd_dir / "sshd.log").stat().st_size if (self.sshd_dir / "sshd.log").exists() else 0
+        env = {**env, "VER_SSH_KEY": key}
+        Path(env["GIT_TRACE"]).unlink(missing_ok=True)
+        t0 = time.time()
+        p = subprocess.run(["strace", "-f", "-qq", "-e", "trace=connect", "-o", str(st), binary, *argv],
+                           cwd=cwd, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+        rd = lambda f: [json.loads(x) for x in (self.sshd_dir / f).read_text().splitlines() if x.strip()] \
+            if (self.sshd_dir / f).exists() else []
+        sshd_log = (self.sshd_dir / "sshd.log").read_text()[sl0:] if (self.sshd_dir / "sshd.log").exists() else ""
+        conns = []
+        for ln in st.read_text().splitlines() if st.exists() else []:
+            mp = re.search(r"sin6?_port=htons\((\d+)\)", ln)
+            mi = re.search(r'inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6?, "([^"]+)"', ln)
+            if mp and "AF_INET" in ln:
+                port, ip = int(mp.group(1)), (mi.group(1) or mi.group(2)) if mi else "?"
+                lab = ("proxy" if port == self.pport else "sshd" if port == self.port else "dns" if port == 53 else "DIRECT")
+                conns.append(f"{lab}:{ip}:{port}")
+        trace = Path(env["GIT_TRACE"]).read_text() if Path(env["GIT_TRACE"]).exists() else ""
+        rem_https = sorted(set(m for ln in trace.splitlines() if "trace: exec: git-remote-http" in ln for m in re.findall(r"(https?://\S+)", ln)))
+        return {"cell": cell, "argv": ["apm", *argv], "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr,
+                "secs": round(time.time() - t0, 1),
+                "ssh_client": [{k: r.get(k) for k in ("target", "cmd", "port", "key", "kind")} for r in rd("client.jsonl")],
+                "ssh_server": [r["cmd"] for r in rd("server.jsonl")],
+                "sshd_auth": re.findall(r"(Accepted publickey[^\n]*|Connection closed by authenticating[^\n]*|Failed publickey[^\n]*)", sshd_log),
+                "https": list(_Proxy.rec), "connects": conns, "git_remote_https": rem_https}
+
+    def norm(self, s, binary):
+        s = s.replace(str(self.root), "<W>").replace(binary, "<apm>")
+        s = re.sub(r"\b\d+(\.\d+)?s\b", "<T>s", s)
+        s = re.sub(r"\b\d+(\.\d+)? ?ms\b", "<T>ms", s)
+        return s
