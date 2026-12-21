@@ -967,6 +967,9 @@ def test_a_script_two_installed_bundles_both_run_is_kept_and_named(
     assert result.returncode == 0, said
     warned = [line for line in said.splitlines() if f"Kept hook script {shared}" in line]
     assert len(warned) == 1 and warned[0].startswith("[!]"), said
+    # Run by both: the next step is the other bundle's uninstall, never a manual delete.
+    assert "It goes when the last bundle that runs it is uninstalled." in warned[0], said
+    assert "Delete it by hand" not in warned[0], said
     assert shared.read_bytes() == script, "a script another bundle runs was changed"
     assert shared in _recorded(home), "its lockfile row was dropped"
     assert str(shared) in configs[later].read_text(encoding="utf-8"), "the other bundle broke"
@@ -1014,3 +1017,17 @@ def test_a_script_no_installed_bundle_runs_is_kept_and_named(
     assert spare.read_bytes() == spare_bytes, "a script no bundle provably owns was changed"
     assert spare in _recorded(home), "its lockfile row was dropped while the file stays"
     assert not ran.exists() and ran not in _recorded(home)
+    # Run by neither: the printed step is a manual delete. Run it, then the next commands
+    # converge: no kept-script line, and the deleted script never comes back.
+    assert "Delete it by hand once no installed bundle's hooks run it." in warned[0], said
+    assert "It goes when the last bundle" not in warned[0], said
+    spare.unlink()
+    for argv in (("install", "-g"), ("uninstall", "-g", "bin")):
+        after = world.apm(*argv, expect=None)
+        text = after.stdout + after.stderr
+        assert after.returncode == 0 and "Kept hook script" not in text, text
+        assert not spare.exists(), "the deleted spare script came back"
+    settled = tree_digest(root), (home / ".apm/apm.lock.yaml").read_bytes()
+    again = world.apm("install", "-g", expect=None)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (tree_digest(root), (home / ".apm/apm.lock.yaml").read_bytes()) == settled
