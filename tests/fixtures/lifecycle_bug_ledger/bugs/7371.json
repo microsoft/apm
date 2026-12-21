@@ -2,7 +2,7 @@
   "issue": 7371,
   "pr": 7393,
   "fixed_in": "Unreleased",
-  "summary": "apm approve --all approved the lifecycle packages apm approve --pending listed but skipped the local bundles it listed, so a bundle stayed parked after --all and the next install kept it parked, contradicting the reference ('Pin and approve every package --pending lists'). One owner, _pending_set, now decides the pending set both flags use: --all approves each listed bundle under the content-bound key --pending printed, so the grant covers only the listed bytes. Neither prints an 'apm install <bundle>' template any more (it failed verbatim): APM records no install path for a bundle, so both say to rerun the same install command used for each bundle (the exact per-bundle command is #7516). --pending's package section names the concrete 'apm approve <key>' command too, which pins the listed packages run verbatim. The --list status view names the concrete command too ('Trust with' and 'Pin it').",
+  "summary": "apm approve --all approved the lifecycle packages apm approve --pending listed but skipped the local bundles it listed, so a bundle stayed parked after --all and the next install kept it parked, contradicting the reference ('Pin and approve every package --pending lists'). One owner, _pending_set, now decides the pending set both flags use: --all approves each listed bundle under the content-bound key --pending printed, so the grant covers only the listed bytes. Neither prints an 'apm install <bundle>' template any more (it failed verbatim): APM records no install path for a bundle, so both say to rerun the same install command used for each bundle (the exact per-bundle command is #7516). --pending's package section names the concrete 'apm approve <key>' command too, which pins the listed packages run verbatim. The --list status view names the concrete command too ('Trust with' and 'Pin it'). A printed command names only what approving can lift: an org executables.deny is left out (the decision approve's refusal uses), and with nothing liftable the legend states the deny instead.",
   "failure_modes": [
     "outcome"
   ],
@@ -16,6 +16,7 @@
     "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_keeps_a_denied_bundle_denied",
     "tests/integration/test_architecture_owner_rule_mutations.py::test_approve_pending_and_all_share_one_pending_set",
     "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest",
-    "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_asks_once_before_its_first_approval_turns_the_gate_on"
+    "tests/integration/test_approve_all_pending_set_lifecycle.py::test_approve_all_asks_once_before_its_first_approval_turns_the_gate_on",
+    "tests/integration/test_approve_all_pending_set_lifecycle.py::test_printed_approve_commands_name_only_what_approving_can_lift"
   ]
 }
