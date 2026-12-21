@@ -122,12 +122,21 @@ def test_partial_selection_parks(tmp_path: Path) -> None:
     _assert_parked(_plan(_plugin(tmp_path), skill_subset=("only-one",)), "skills:", "Remove")
 
 
-def test_missing_manifest_and_unsafe_name_park(tmp_path: Path) -> None:
+def test_unsafe_name_parks(tmp_path: Path) -> None:
     info = _plugin(tmp_path)
     write_json(info.install_path / ".claude-plugin/plugin.json", {"name": "../escape"})
     _assert_parked(_plan(info), "'../escape'", "fix 'name'")
+
+
+def test_user_scope_deploys_a_non_claude_format_plugin_loose(tmp_path: Path) -> None:
+    """#7152: a hook-less bundle (root plugin.json only) must not park
+    at user scope and deploy nothing while install exits 0; like project
+    scope, it keeps its loose route so skills and MCP servers deploy."""
+    info = _plugin(tmp_path)
     (info.install_path / ".claude-plugin/plugin.json").unlink()
-    _assert_parked(_plan(info), ".claude-plugin/plugin.json", "exclude Claude")
+    write_json(info.install_path / "plugin.json", {"name": "owned"})
+    assert _plan(info) is None
+    assert (info.install_path / "plugin.json").is_file()
 
 
 def test_reset_to_complete_skill_selection_is_not_a_subset(tmp_path: Path) -> None:
