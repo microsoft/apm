@@ -347,7 +347,7 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
                     f"SSH authentication failed for {host}",
                     diagnostic_context=(
                         f"    SSH authentication was rejected by {host_display}.\n"
-                        f"{preflight_ssh_key_step(dep)}\n"
+                        f"{preflight_ssh_key_step(dep, stderr_text)}\n"
                         f"    git output: {redact_git_diagnostic(stderr_text.strip())}\n\n"
                         f"    No files were modified.\n"
                         f"    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
