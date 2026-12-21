@@ -11,6 +11,8 @@ deploys as on 1.0.0, and a skill declaring no hooks is never gated.
 from __future__ import annotations
 
 import os
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -367,3 +369,99 @@ def test_an_internal_hooked_skill_named_in_the_selection_can_be_approved(
     world.apm("approve", str(collection))
     approved = world.apm("install")
     assert deployed.is_file(), approved
+
+
+_BLOCK_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """Every file under *root* outside git and APM's module store, by relative path."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not {".git", "apm_modules"} & set(path.relative_to(root).parts)
+    }
+
+
+def _locked_native_row(lock_text: str) -> dict:
+    """The lock row of the native plugin ``plug`` (one row) in the lock *lock_text*."""
+    import yaml
+
+    lock = yaml.safe_load(lock_text) or {}
+    rows = [
+        d for d in lock.get("dependencies") or [] if str(d.get("local_path", "")).endswith("plug")
+    ]
+    assert len(rows) == 1, lock.get("dependencies")
+    return rows[0]
+
+
+def _argv(printed: str) -> list[str]:
+    """A printed ``apm`` command as arguments for ``_World.apm``, which adds ``-g`` itself."""
+    return [arg for arg in shlex.split(printed)[1:] if arg != "-g"]
+
+
+@pytest.mark.parametrize("first", ["gate-off", "gate-on"])
+def test_a_user_scope_native_plugin_hooked_only_by_a_skill_is_judged_once_the_gate_is_on(
+    tmp_path: Path, apm_binary_path: Path, first: str
+) -> None:
+    """``-g``: a Claude plugin whose only executable is a skill's frontmatter hook is
+    never live without approval once the user's executables gate is on. Turned on after
+    a gate-off install, ``install -g --frozen`` refuses without writing and its printed
+    tip converges; either way the next install leaves the plugin pending, ``approve -g
+    --pending`` lists it, and the printed approve plus install deploy it."""
+    world = _World(tmp_path, apm_binary_path, "user", gate=None if first == "gate-off" else {})
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_BLOCK_POLICY, encoding="ascii")
+    # -g reads no APM_POLICY_SOURCE: the user-scope policy source is configured.
+    configured = world.runner.run(
+        ("config", "set", "policy-source", str(policy)), cwd=world.cwd, env=world.env
+    )
+    assert configured.returncode == 0, configured.stdout + configured.stderr
+    plugin = world.package.parent / "plug"
+    for name, text in (("hooked", _HOOKED), ("plain", _PLAIN)):
+        (plugin / "skills" / name).mkdir(parents=True)
+        (plugin / "skills" / name / "SKILL.md").write_text(text, encoding="ascii")
+    (plugin / ".claude-plugin").mkdir()
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "plug"}\n', encoding="ascii")
+    world.manifest["dependencies"] = {"apm": [str(plugin)]}
+    dump_yaml(world.manifest, world.manifest_path)
+    claude = world.skills.parent
+    settings = claude / "settings.json"
+    lock_path = world.manifest_path.parent / "apm.lock.yaml"
+    first_install = world.apm("install")
+    assert "enforcement=block" in first_install, first_install
+    if first == "gate-off":
+        locked = _locked_native_row(lock_path.read_text(encoding="utf-8"))
+        assert locked.get("exec_status") is None, first_install
+        world.manifest["executables"] = {}
+        dump_yaml(world.manifest, world.manifest_path)
+        before = (_tree(claude), lock_path.read_bytes())
+        frozen = world.apm("install", "--frozen", expect=1)
+        assert "now gated_pending_approval" in frozen, frozen
+        assert (_tree(claude), lock_path.read_bytes()) == before, frozen  # nothing written
+        tip = re.search(r"Run '(apm install (?:-g )?--no-frozen)'", frozen)
+        assert tip, frozen
+        world.apm(*_argv(tip.group(1)))  # the printed tip, verbatim, converges
+        assert world.apm("install", "--frozen")
+    else:
+        assert "plug@" not in (settings.read_text("utf-8") if settings.is_file() else "")
+
+    gated = world.apm("install")
+
+    row = _locked_native_row(lock_path.read_text(encoding="utf-8"))
+    assert row.get("exec_status") == "gated_pending_approval", (row, gated)
+    assert not row.get("exec_allowed_types"), (row, gated)  # nothing admitted
+    assert "plug@" not in (settings.read_text("utf-8") if settings.is_file() else ""), gated
+    pending = world.apm("approve", "--pending")
+    assert "plug" in pending, pending
+    approve = re.search(r"Trust one: (apm approve (?:-g )?\S+)", gated)
+    assert approve, gated
+    world.apm(*_argv(approve.group(1)))
+    deployed = world.apm("install")
+    row = _locked_native_row(lock_path.read_text(encoding="utf-8"))
+    assert row.get("exec_status") == "deployed", (row, deployed)
+    assert "plug@" in settings.read_text("utf-8"), deployed
+    world.apm("install", "--frozen")
