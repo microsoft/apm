@@ -583,11 +583,14 @@ def _record_observed_tip(downloader, dep_ref, sha: str, url: str, env) -> None:
 
 
 def _record_tip(downloader, dep_ref, sha: str) -> None:
-    from ..deps.transport_selection import initial_transport_scheme
+    from ..deps.transport_selection import contact_scheme
     from .url_normalize import cache_shard_key
 
     root, origin = _origin(downloader, dep_ref)
-    ssh = not dep_ref.artifactory_prefix and initial_transport_scheme(dep_ref) == "ssh"
+    ssh = (
+        not dep_ref.artifactory_prefix
+        and contact_scheme(dep_ref, getattr(downloader, "_protocol_pref", None)) == "ssh"
+    )
     contact = downloader._build_repo_url(dep_ref.repo_url, use_ssh=ssh, dep_ref=dep_ref)
     if not _persists(downloader):
         return

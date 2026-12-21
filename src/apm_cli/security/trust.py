@@ -658,38 +658,6 @@ def unliftable_deny(
     return None
 
 
-def remedy_user_scope() -> bool:
-    """Whether a printed approve remedy takes ``-g``: the running command is bound to
-    user scope, or an audit runs in ``$APM_HOME`` (the user installation)."""
-    from apm_cli.core.remediation import bound_user_scope
-    from apm_cli.core.scope import is_user_workspace
-
-    return bound_user_scope() or is_user_workspace(Path.cwd())
-
-
-def liftable_keys(keys: Iterable[str], exec_policy: Any) -> list[str]:
-    """The *keys* an ``apm approve`` of them can pin under *exec_policy* (#7541).
-
-    Judged by :func:`unliftable_deny` over the trust context of the running
-    command's scope (the project, or ``$APM_HOME`` under ``-g``).
-    """
-    from types import SimpleNamespace
-
-    from apm_cli.core.scope import scope_manifest_path
-
-    from .executables import ALL_EXEC_TYPES, exec_trust_context_for_project
-
-    keys = list(keys)
-    if not keys:
-        return []
-    ctx = exec_trust_context_for_project(
-        scope_manifest_path(Path.cwd(), user_scope=remedy_user_scope()),
-        policy=SimpleNamespace(executables=exec_policy),
-        migrate_user_legacy=False,
-    )
-    return [key for key in keys if not unliftable_deny(ctx, (key,), ALL_EXEC_TYPES)]
-
-
 def approve_keys_command(keys: Iterable[str], *, user_scope: bool | None = None) -> str | None:
     """The one concrete ``apm approve`` naming *keys*, or ``None`` with none (#7371, #7541).
 
@@ -1620,23 +1588,24 @@ def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) ->
     unreviewed), and its pin step is the concrete command (#7541).
     """
     global _CONTENT_BLIND_WARNED
+    if _CONTENT_BLIND_WARNED or ctx is None or logger is None:
+        return
     grants = [
         (package, exec_type)
         for package, exec_type in content_blind_grants(ctx)
-        if ctx is not None and resolve_exec_decision(ctx, package, exec_type).allowed
+        if resolve_exec_decision(ctx, package, exec_type).allowed
     ]
-    pinnable = [p for p, t in grants if ctx is not None and not unliftable_deny(ctx, (p,), (t,))]
-    if _CONTENT_BLIND_WARNED or not grants or logger is None:
+    if not grants:
         return
     _CONTENT_BLIND_WARNED = True
+    pin = approve_keys_command(p for p, t in grants if not unliftable_deny(ctx, (p,), (t,)))
     shown = ", ".join(f"{package} ({exec_type})" for package, exec_type in grants[:3])
     more = f" and {len(grants) - 3} more" if len(grants) > 3 else ""
     noun = "approval is" if len(grants) == 1 else "approvals are"
     logger.warning(
         f"{len(grants)} executable {noun} not pinned to content: {shown}{more}. "
         "Upstream changes deploy without review.\n"
-        "    Review: apm approve --list  |  Pin: "
-        f"{approve_keys_command(pinnable)}",
+        "    Review: apm approve --list" + (f"  |  Pin: {pin}" if pin else ""),
         symbol="warning",
     )
 

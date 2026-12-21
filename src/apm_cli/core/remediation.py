@@ -18,6 +18,7 @@ anywhere else under ``src/apm_cli``.
 from __future__ import annotations
 
 import contextvars
+import os
 import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
@@ -27,9 +28,10 @@ from types import MappingProxyType
 
 # The scope of the running command: a -g command prints every remedy in its -g form
 # (#7365). Bound once per command by bind_remedy_scope; read by every render below.
-_RENDER_USER_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "apm_remedy_user_scope", default=False
-)
+_RENDER_USER_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar("apm_remedy_user_scope")
+# The same binding for threads the command starts: a worker thread begins with an empty
+# context, so a remedy rendered there reads the running command's scope here (#7400).
+_COMMAND_USER_SCOPE: list[bool] = []
 # The command prefix that takes -g: the verbs whose -g selects the user installation, and
 # the subcommands that own their -g (``apm lock export``, ``apm deps list|tree|update``).
 _SCOPED_PREFIX = re.compile(
@@ -50,8 +52,64 @@ def bind_remedy_scope(*, user_scope: bool) -> None:
     import click
 
     ctx = click.get_current_context(silent=True)
-    if ctx is not None:
-        ctx.call_on_close(lambda: _RENDER_USER_SCOPE.reset(token))
+    if ctx is None:
+        return
+    # Recorded only where the command's close removes it again: nothing outlives it.
+    _COMMAND_USER_SCOPE.append(user_scope)
+
+    def _unbind() -> None:
+        _RENDER_USER_SCOPE.reset(token)
+        _COMMAND_USER_SCOPE.pop()
+
+    ctx.call_on_close(_unbind)
+
+
+def _render_user_scope() -> bool:
+    """The running command's scope, in its own thread or in a worker it started."""
+    bound = _RENDER_USER_SCOPE.get(None)
+    if bound is not None:
+        return bound
+    return bool(_COMMAND_USER_SCOPE) and _COMMAND_USER_SCOPE[-1]
+
+
+# ``apm install`` options that take a value: the word after one is not a package.
+_INSTALL_VALUE_OPTIONS = frozenset(
+    {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as"}
+    | {"--parallel-downloads", "--mcp-version", "--registry"}
+)
+# An install that resolves, or names its frozen mode, is never frozen by CI.
+_INSTALL_RESOLVES = frozenset({"--update", "--refresh", "--mcp", "--frozen", "--no-frozen"})
+
+
+def _converging_command(command: str) -> str:
+    """*command* in the form that converges where installs run frozen (#7394).
+
+    A truthy ``CI`` makes a plain ``apm install`` frozen (req-lk-018), so a printed one
+    could only fail there: it gets ``--no-frozen``. An install that resolves (packages,
+    ``--update``, ``--refresh``, ``--mcp``) or names its frozen mode is left as written,
+    as is every other command.
+    """
+    # No CI value freezes nothing (req-lk-018); the owner's predicate is loaded only
+    # when there is one, so a command that renders a remedy imports nothing more.
+    if not os.environ.get("CI"):
+        return command
+    from apm_cli.install.ci_frozen import ci_selects_frozen
+
+    if not ci_selects_frozen():
+        return command
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return command
+    if words[:1] != ["apm"] or words[1:2] != ["install"] or _INSTALL_RESOLVES & set(words):
+        return command
+    rest = words[2:]
+    for index, word in enumerate(rest):
+        if not word.startswith("-") and (
+            index == 0 or rest[index - 1] not in _INSTALL_VALUE_OPTIONS
+        ):
+            return command
+    return f"{command} --no-frozen"
 
 
 def _user_scope_command(command: str) -> str:
@@ -81,7 +139,14 @@ def _scope_quoted(text: str | None) -> str | None:
 
 def bound_user_scope() -> bool:
     """Whether the running command is bound to user scope (``-g``)."""
-    return _RENDER_USER_SCOPE.get()
+    return _render_user_scope()
+
+
+def _converging_quoted(text: str | None) -> str | None:
+    """Every quoted ``'apm ...'`` command in *text* in its converging form (#7394)."""
+    if not text:
+        return text
+    return _QUOTED_COMMAND.sub(lambda m: f"'{_converging_command(m.group(1))}'", text)
 
 
 def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
@@ -90,8 +155,9 @@ def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
     *user_scope* when the caller knows it (an audit of the user installation), else
     the running command's bound scope; the same rule as :meth:`Remediation.for_scope`.
     """
-    scope = _RENDER_USER_SCOPE.get() if user_scope is None else user_scope
-    return Remediation("scoped-command", command, "").for_scope(user_scope=scope).command
+    scope = _render_user_scope() if user_scope is None else user_scope
+    scoped = Remediation("scoped-command", command, "").for_scope(user_scope=scope).command
+    return _converging_command(scoped)
 
 
 # What a double-quoted shell string still interprets: a command holding any of these is
@@ -151,13 +217,22 @@ class Remediation:
     def _scoped(self) -> Remediation:
         """This remediation as the running command's scope prints it, its ``before``
         and ``then`` steps included (#7365)."""
-        if not _RENDER_USER_SCOPE.get() or self.project_only:
-            return self
-        return replace(
-            self.for_scope(user_scope=True),
-            before=_scope_quoted(self.before),
-            then=_scope_quoted(self.then),
+        user_scope = _render_user_scope() and not self.project_only
+        scoped = (
+            replace(
+                self.for_scope(user_scope=True),
+                before=_scope_quoted(self.before),
+                then=_scope_quoted(self.then),
+            )
+            if user_scope
+            else self
         )
+        # Where CI freezes installs, every install printed names the form that converges.
+        command = _converging_command(scoped.command)
+        before, then = _converging_quoted(scoped.before), _converging_quoted(scoped.then)
+        if (command, before, then) == (scoped.command, scoped.before, scoped.then):
+            return scoped
+        return replace(scoped.with_command(command), before=before, then=then)
 
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
@@ -343,6 +418,15 @@ def catalog() -> Mapping[str, Remediation]:
 
 
 # -- Lockfile and deployed state (apm audit, apm install) --------------------
+
+# The one SSH key remedy: it loads the key, so running it converges (#7307 B5).
+SSH_KEY_REMEDY = (
+    "Verify that the key is available to SSH. For a passphrase-protected key, "
+    "unlock it before running APM (for example, with 'ssh-add <key-file>'). "
+    "In CI, load a dedicated deploy key non-interactively, or switch the "
+    "dependency to token-backed HTTPS. APM does not open an interactive "
+    "passphrase prompt during clone."
+)
 
 LOCKFILE_MISSING = _entry("lockfile-missing", "apm install", "generate apm.lock.yaml")
 DEPLOYED_FILES_MISSING = _entry(

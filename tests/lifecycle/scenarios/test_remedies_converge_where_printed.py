@@ -1,0 +1,297 @@
+"""A printed remedy converges where it is printed: under CI and from a worker thread.
+
+#7394: a truthy ``CI`` makes a plain ``apm install`` frozen (req-lk-018), so every
+install remedy printed there names ``--no-frozen``. ``apm approve``'s follow-up (one
+package or ``--all``) and a frozen refusal's remedies, run as printed, reach a state
+the next CI install accepts. Without ``CI`` the printed install is unchanged.
+
+#7400: a ``-g`` remedy rendered inside the resolver's worker threads (a parallel
+download) names the ``-g`` command, and run as printed from HOME it converges.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.scenarios._kit import identity
+from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.contract import World
+from tests.lifecycle.world.packages import MCP_SERVER
+from tests.lifecycle.world.services import ORG
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-outcome.printed_remedy_converges", "P-INV-I8"),
+]
+
+_APPROVED = re.compile(r"Run '(apm install[^']*)' to deploy the approved executables")
+_QUOTED = re.compile(r"'(apm [^']*)'")
+
+
+def _output(result) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _root(world: World, scope: str) -> Path:
+    return world.apm_home if scope == "user" else world.project
+
+
+def _declare(world: World, scope: str, *names: str) -> None:
+    """Declare git packages *names* in the scope's apm.yml without installing them."""
+    manifest = _root(world, scope) / "apm.yml"
+    if manifest.is_file():
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    else:
+        project = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+        data = {"name": "user", "version": "1.0.0", "targets": project.get("targets")}
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+    data.setdefault("dependencies", {})["apm"] = [world.packages[n].spec for n in names]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _run_verbatim(world: World, line: str, scope: str):
+    """Run a printed command exactly as printed, from the scope's working directory
+    (outside the driver, which would add its own scope flag)."""
+    args = shlex.split(line)
+    assert args[0] == "apm", line
+    if scope == "user":
+        driver.seed_world_homes(world)
+    runner = ApmLifecycleRunner(driver.driver_command(), timeout_seconds=driver.TIMEOUT_SECONDS)
+    return runner.run(
+        tuple(args[1:]),
+        cwd=driver.command_cwd(world, scope),
+        env=driver.driver_env(world.env),
+        scenario_id="lifecycle-printed-hint",
+    )
+
+
+def _surfaces(world: World, scope: str) -> set[str]:
+    """The config files under the scope's root that wire p-exec's MCP server or hook."""
+    root = world.home if scope == "user" else world.project
+    found = set()
+    for path in root.rglob("*"):
+        rel = path.relative_to(root).as_posix()
+        # APM's own records (manifest grants, lockfile, state) are not wiring.
+        if not path.is_file() or rel.endswith(("apm.yml", "apm.lock.yaml")):
+            continue
+        if "apm_modules" in rel or rel.startswith(".apm/"):
+            continue
+        if path.suffix not in (".json", ".toml", ".yaml", ".yml"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if MCP_SERVER in text or "echo p-exec" in text:
+            found.add(rel)
+    return found
+
+
+def _tree(world: World, scope: str) -> dict[str, bytes]:
+    root = world.home if scope == "user" else world.project
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink() and ".git/" not in f"{path}/"
+    }
+
+
+def _parked(world: World, scope: str, *, ci: bool) -> None:
+    """Install p-exec at *scope* under org policy: its executables park until approved."""
+    use_policy(world, "exec-gate-on")  # a real org policy whose executables gate is on
+    if ci:
+        world.env["CI"] = "1"
+    _declare(world, scope, "p-exec:git")
+    installed = driver.run(world, ["install"], scope=scope)
+    assert installed.returncode == 0, _output(installed)
+    assert (_root(world, scope) / "apm.lock.yaml").is_file(), _output(installed)
+
+
+@pytest.mark.parametrize("ci", [True, False], ids=["ci", "no-ci"])
+@pytest.mark.parametrize("which", ["package", "all"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_approve_prints_the_install_that_converges_in_its_environment(
+    lifecycle_world: World, scope: str, which: str, ci: bool
+) -> None:
+    """Under CI approve's follow-up is the scoped `apm install --no-frozen`; run as
+    printed it deploys, and the next CI install passes with nothing to do. Without CI
+    the follow-up is the plain scoped install, as before. Red on main 6f0a7b47 under
+    CI: the follow-up is `apm install`, which CI runs frozen and refuses."""
+    world = lifecycle_world
+    _parked(world, scope, ci=ci)
+    target = ["--all"] if which == "all" else [identity(world, "p-exec:git")]
+
+    approved = driver.run(world, ["approve", *target], scope=scope)
+
+    output = _output(approved)
+    assert approved.returncode == 0, output
+    assert _surfaces(world, scope) == set(), "parked until the printed install runs"
+    install = "apm install -g" if scope == "user" else "apm install"
+    expected = f"{install} --no-frozen" if ci else install
+    assert _APPROVED.findall(output) == [expected], output
+    ran = _run_verbatim(world, expected, scope)
+    assert ran.returncode == 0, _output(ran)
+    assert _surfaces(world, scope), _output(ran)  # the approved executables are wired
+    # The next install (frozen under CI) has nothing to do: no byte changes, no warnings.
+    before = _tree(world, scope)
+    again = driver.run(world, ["install"], scope=scope)
+    rerun = _output(again)
+    assert again.returncode == 0, rerun
+    # Silent: no error, no remedy to run, and the only warnings are the org policy's own.
+    assert "[x]" not in rerun and "run '" not in rerun.lower(), rerun
+    warnings = re.findall(r"\[!\] ([^\[]*)", rerun)
+    assert all("policy" in warning.lower() for warning in warnings), warnings
+    assert "up to date" in rerun or "verified against apm.lock.yaml" in rerun, rerun
+    assert _tree(world, scope) == before
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_every_remedy_of_a_ci_frozen_refusal_converges_as_printed(
+    lifecycle_world: World, scope: str
+) -> None:
+    """Under CI the plain install after an approval is frozen and refused; every
+    command the refusal prints, run as printed in order, converges, and the next CI
+    install passes. A guard: it holds on main 6f0a7b47 too, and must keep holding now
+    that every printed install takes its CI form."""
+    world = lifecycle_world
+    _parked(world, scope, ci=True)
+    approved = driver.run(world, ["approve", identity(world, "p-exec:git")], scope=scope)
+    assert approved.returncode == 0, _output(approved)
+
+    refused = driver.run(world, ["install"], scope=scope)
+
+    output = _output(refused)
+    assert refused.returncode == 1, output
+    advised = list(dict.fromkeys(_QUOTED.findall(output)))
+    installs = [line for line in advised if line.startswith("apm install")]
+    assert installs and all("--no-frozen" in shlex.split(line) for line in installs), advised
+    for line in advised:
+        ran = _run_verbatim(world, line, scope)
+        assert ran.returncode == 0, (line, _output(ran))
+    again = driver.run(world, ["install"], scope=scope)
+    assert again.returncode == 0, _output(again)
+
+
+# Run inside the CLI: right after p-skill's ref is admitted, its origin is force-pushed
+# and the admitted commit pruned, as a rewrite between admission and fetch does (#5138).
+_FORCE_PUSH_AFTER_ADMISSION = """
+import subprocess
+import apm_cli.cache.commit_reachability as admission
+
+_BARE = {bare!r}
+_record_tip = admission._record_tip
+_done = []
+
+
+def _git(*args):
+    return subprocess.run(
+        ("git", "-C", _BARE, *args), check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _admit_then_force_push(downloader, dep_ref, sha):
+    _record_tip(downloader, dep_ref, sha)
+    if _done or "p-skill" not in str(getattr(dep_ref, "repo_url", "")):
+        return
+    _done.append(sha)
+    tree = _git("rev-parse", "refs/heads/main^{{tree}}")
+    rewritten = _git(
+        "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "rewritten"
+    )
+    _git("update-ref", "refs/heads/main", rewritten)
+    _git("update-ref", "refs/tags/v1.0.0", rewritten)
+    _git("reflog", "expire", "--expire=now", "--all")
+    _git("gc", "-q", "--prune=now")
+
+
+admission._record_tip = _admit_then_force_push
+"""
+
+
+def _run_answering_yes(world: World, line: str, scope: str) -> subprocess.CompletedProcess:
+    """Run a printed command as printed on a terminal whose user answers its prompt."""
+    import pty
+
+    args = shlex.split(line)
+    if scope == "user":
+        driver.seed_world_homes(world)
+    master, slave = pty.openpty()
+    try:
+        os.write(master, b"y\n")
+        return subprocess.run(
+            [*driver.driver_command(), *args[1:]],
+            cwd=driver.command_cwd(world, scope),
+            env=driver.driver_env(world.env),
+            stdin=slave,
+            capture_output=True,
+            text=True,
+            timeout=driver.TIMEOUT_SECONDS,
+            check=False,
+        )
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(
+            "terminal", marks=pytest.mark.skipif(os.name == "nt", reason="needs a POSIX pty")
+        ),
+        "no-tty",
+    ],
+)
+@pytest.mark.parametrize(
+    ("scope", "printed"), [("user", "apm update -g"), ("project", "apm update")]
+)
+def test_a_parallel_download_failure_names_the_update_of_its_scope(
+    lifecycle_world: World, tmp_path: Path, scope: str, printed: str, answer: str
+) -> None:
+    """Two git dependencies load in the resolver's worker threads; p-skill's origin is
+    rewritten between its admission and its fetch, so its admitted commit is gone. The
+    failure names the update of the command's scope. Run as printed from that scope's
+    folder on a terminal whose user confirms, it admits the current commit; without a
+    terminal it refuses and names its --yes route, which run as printed does the same.
+    The install then passes. Red on main 6f0a7b47 at user scope: the worker renders
+    `apm update`, which fails outside a project. The project twin is the control."""
+    world = lifecycle_world
+    # A private origin for p-skill: the rewrite never touches the world's shared one.
+    private = tmp_path / "p-skill-origin"
+    shutil.copytree(world.packages["p-skill"].spec, private)
+    bare = world.services.override_repository(f"{ORG}/p-skill", private)
+    _declare(world, scope, "p-skill:git", "p-lsp:git")
+
+    failed = driver.run(
+        world,
+        ["install"],
+        scope=scope,
+        preload=_FORCE_PUSH_AFTER_ADMISSION.format(bare=str(bare)),
+        fault=True,
+    )
+
+    output = _output(failed)
+    assert failed.returncode != 0, output
+    assert "can no longer be fetched from the origin" in output, output
+    updates = re.findall(r"'(apm update[^']*)'", output)
+    assert updates == [printed], output
+    if answer == "terminal":
+        ran = _run_answering_yes(world, printed, scope)
+    else:
+        refused = _run_verbatim(world, printed, scope)
+        assert refused.returncode == 1, _output(refused)
+        assert "Re-run with --yes to apply" in _output(refused), _output(refused)
+        ran = _run_verbatim(world, f"{printed} --yes", scope)
+    assert ran.returncode == 0, _output(ran)
+    again = driver.run(world, ["install"], scope=scope)
+    assert again.returncode == 0, _output(again)

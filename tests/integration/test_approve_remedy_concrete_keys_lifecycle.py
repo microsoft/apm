@@ -225,3 +225,41 @@ def test_user_scope_audit_names_the_g_command(tmp_path: Path, apm_binary_path: P
     trust = re.search(r"Trust them to deploy: `(apm approve -g [^`]+)`", message)
     assert trust and "gitpkg" in trust.group(1), message
     _run_twice(world, world.isolated.work_root, trust.group(1), home / "apm.yml")
+
+
+@pytest.mark.parametrize(
+    ("scope", "layer", "cause"),
+    [
+        ("project", "user", "your --user executables.deny denies it"),
+        ("user", "user", "your --user executables.deny denies it"),
+        ("project", "org", "org policy denies it"),
+    ],
+)
+def test_audit_names_the_layer_that_denies_an_unliftable_key(
+    tmp_path: Path, apm_binary_path: Path, scope: str, layer: str, cause: str
+) -> None:
+    """The only required key is denied where approving cannot lift it: audit names no
+    approve command and states the layer that denies it, never an org policy that
+    does not (QL 20:44). The other store's (--user) deny is named as such at both scopes."""
+    policy = _POLICY + 'executables:\n  require:\n    - "git.example.invalid/acme/gitpkg"\n'
+    if layer == "org":
+        policy += '  deny:\n    - "*gitpkg"\n'
+    if scope == "user":
+        world, root = _user_world(tmp_path, apm_binary_path, {}, policy)
+        world.apm(root, "install", "-g", expect=None)
+    else:
+        world, root = _world(tmp_path, apm_binary_path, {}, policy)
+        world.apm(root, "install", expect=None)
+    if layer == "user":
+        world.apm(root, "deny", "--user", "git.example.invalid/acme/gitpkg")
+
+    audit = world.apm(root, "audit", "--ci", "--no-fail-fast", "-f", "json", expect=None)
+
+    assert audit.returncode == 1, audit.stdout
+    checks = {c.get("name"): c for c in json.loads(audit.stdout).get("checks", [])}
+    assert "required-executable-untrusted" in checks, audit.stdout
+    message = json.dumps(checks["required-executable-untrusted"])
+    assert "apm approve" not in message, message
+    assert cause in message, message
+    if layer != "org":
+        assert "org policy" not in message.lower(), message
