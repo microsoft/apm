@@ -955,6 +955,7 @@ def test_strict_ssh_repository_not_found_on_other_hosts_keeps_the_not_found_path
     assert result.returncode == 1, output
     assert "SSH connection for" not in output, output
     assert "ssh-add" not in output, output
+    assert "  Last error" not in output, output
 
 
 def test_fallback_plan_method_list_refusal_keeps_mains_message(

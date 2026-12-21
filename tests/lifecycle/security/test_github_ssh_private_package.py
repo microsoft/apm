@@ -22,7 +22,11 @@ from tests.lifecycle import driver
 from tests.lifecycle.world import World
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
-pytestmark = [pytest.mark.promise("P-LAW-outcome.transport_parity", "P-INV-I7")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-LAW-outcome.transport_parity", "P-INV-I7"),
+]
 
 _SLUG = "acme/private-kit"
 _PROMPT = "---\ndescription: review\n---\n\nReview the change.\n"

@@ -1087,7 +1087,7 @@ def build_clone_failure_message(
     elif strict_ssh:
         # HTTPS credential steps (az login, a PAT, a credential helper) cannot fix
         # the key failure of a plan that sends no HTTPS request.
-        pass
+        error_msg = error_msg.rstrip(" ")
     elif is_ado and not has_ado_token:
         host = dep_host or "dev.azure.com"
         error_msg += auth_resolver.build_error_context(
