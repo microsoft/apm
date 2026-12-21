@@ -35,6 +35,10 @@ _SAMPLES = {
         },
         "event_map": {"PreToolUse": "preToolUse", "SessionStart": "sessionStart"},
     },
+    ("*", "skills"): {
+        "rendered": "Read [the guide](../../../.apm/m/docs/guide.md) and [notes](n.md#top).\n",
+        "links": {"../../../.apm/m/docs/guide.md": "../../../../real/.apm/m/docs/guide.md"},
+    },
 }
 
 # Released entries, in table order: (id, target, primitive, retired_in, retired_by, digest).
@@ -46,6 +50,14 @@ _RELEASED = (
         "0.41.0",
         "#6162",
         "d671f3b1ddfd4ce3e61bfdce37dac49696b048276307b0f67fe3aefe48608629",
+    ),
+    (
+        "pre-7410-link-spelling",
+        "*",
+        "skills",
+        "1.0.1",
+        "#7410",
+        "0ce27210cbf57dced6570c4b0b7658f53361ec909610fe216e88d8e110e66a45",
     ),
 )
 
