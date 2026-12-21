@@ -517,3 +517,56 @@ def test_a_watch_target_removed_then_restored_rebuilds_again(
     assert "Recompiled to" not in removed, removed  # the removal is skipped
     assert "Recompiled to" in restored, text  # the restore rebuilds
     assert (project / "CLAUDE.md").is_file(), text
+
+
+def test_outside_git_a_github_folder_alone_is_judged_as_copilot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Outside git, nothing chosen, ``.github/`` alone: compile's auto-detection renders
+    copilot, so allow [claude] refuses before any write (ed6f83d7 judged no harness and
+    wrote AGENTS.md and .github/copilot-instructions.md)."""
+    allow_claude = "compilation:\n  target:\n    allow: [claude]\n"
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=allow_claude)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\n")
+    (project / ".github").mkdir()
+    before = tree_digest(project)
+
+    result = scenario.run("compile", cwd=project, expect=None)
+
+    assert result.returncode == 1, _text(result)
+    assert not (project / "AGENTS.md").exists(), _text(result)
+    assert not (project / ".github" / "copilot-instructions.md").exists(), _text(result)
+    assert tree_digest(project) == before, _text(result)
+
+
+@pytest.mark.parametrize(
+    ("signals", "written", "absent"),
+    [
+        ((".github/",), ("AGENTS.md",), ("CLAUDE.md", "GEMINI.md")),
+        (("CLAUDE.md",), ("AGENTS.md",), ("GEMINI.md",)),
+        ((".github/", ".claude/"), ("AGENTS.md", "CLAUDE.md", "GEMINI.md"), ()),
+    ],
+    ids=["github-alone", "claude-md-alone", "github-and-claude"],
+)
+def test_outside_git_without_a_policy_auto_detection_renders_as_before(
+    tmp_path: Path, apm_binary_path: Path, signals, written, absent
+) -> None:
+    """Control: with no policy, outside git, compile's own auto-detection still picks the
+    files (byte-equal to the #7458 head 59a68ebd), never install's detection."""
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=None)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\n")
+    for signal in signals:
+        if signal.endswith("/"):
+            (project / signal).mkdir()
+        else:
+            write(project / signal, "# My notes\n")
+
+    result = scenario.run("compile", cwd=project, expect=None)
+
+    assert result.returncode == 0, _text(result)
+    for name in written:
+        assert (project / name).is_file(), (name, _text(result))
+    for name in absent:
+        assert not (project / name).exists(), (name, _text(result))
+    if "CLAUDE.md" in signals:
+        assert (project / "CLAUDE.md").read_text(encoding="ascii") == "# My notes\n"
