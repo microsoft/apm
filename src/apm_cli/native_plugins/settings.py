@@ -185,6 +185,17 @@ def settings_target(path: Path) -> Path:
     return path.resolve() if path.is_symlink() else path
 
 
+def declares_marketplace(path: Path, name: str) -> bool:
+    """Whether the settings document at *path* names marketplace *name*: its source or
+    an enable key under it."""
+    document = read_settings(settings_target(path))
+    marketplaces = document.get(MARKETPLACES_KEY)
+    enabled = document.get(ENABLED_KEY)
+    return (isinstance(marketplaces, dict) and name in marketplaces) or (
+        isinstance(enabled, dict) and any(str(key).endswith(f"@{name}") for key in enabled)
+    )
+
+
 def preview_declaration(path: Path, declaration: SettingsDeclaration) -> SettingsChange:
     """What :func:`write_declaration` would change, without writing anything."""
     target = settings_target(path)

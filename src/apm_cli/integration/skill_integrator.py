@@ -1675,6 +1675,10 @@ class SkillIntegrator(BaseIntegrator):
         memo_key = source_memo_key(package_info)  # the same-name decision's listing (#5832)
         # Canonicalize only the root; preserve descendant links and caller metadata.
         package_info = copy(package_info)
+        if package_info.deployment_package_root is None:
+            # Link text stays in the coordinates the target paths use, so a HOME
+            # reached through a symbolic link writes the same links (#7410).
+            package_info.deployment_package_root = Path(package_info.install_path).absolute()
         package_path = package_info.install_path.resolve()
         package_info.install_path = package_path
         selection = self.skill_source_memo.get(memo_key)  # the decision's listing, as narrowed

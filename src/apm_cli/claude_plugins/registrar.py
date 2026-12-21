@@ -63,6 +63,7 @@ from apm_cli.native_plugins.settings import (
     NativeSettingsError,
     SettingsChange,
     SettingsDeclaration,
+    declares_marketplace,
     preview_declaration,
     read_settings,
     restore_settings,
@@ -388,7 +389,11 @@ def reconcile_native_plugins(
                 "The previous apm.lock.yaml declared native plugins under "
                 + ", ".join(f"{name} at {where}" for name, where in sorted(prior_bindings))
                 + f"; this scope now uses {marketplace} at {path}. APM changed nothing. "
-                + CLAUDE_PLUGIN_BINDING_MOVED.bind(plugins_dir=_display_root(root, user_scope))
+                + CLAUDE_PLUGIN_BINDING_MOVED.bind(
+                    **_binding_moved_steps(
+                        prior_bindings, settings_paths.values(), root, modules_dir, user_scope
+                    )
+                )
                 .with_command(hint)
                 .sentence()
             )
@@ -1021,6 +1026,33 @@ def _declared_plugins(
             )
         declared[name] = (key, own, source)
     return declared
+
+
+def _binding_moved_steps(
+    prior_bindings: Collection[tuple[str, str]],
+    settings_paths: Collection[Path],
+    root: Path,
+    modules_dir: Path,
+    user_scope: bool,
+) -> dict[str, str]:
+    """The moved-binding remedy's steps that apply on this machine (#7408).
+
+    Old entries to remove exist only where a settings file here still names a previous
+    marketplace; a lock written under another home names one nothing here declares.
+    """
+    lockfile = Path(modules_dir).parent / "apm.lock.yaml"
+    shown = _display_path(lockfile, Path.home(), True) if user_scope else lockfile.name
+    old = any(
+        declares_marketplace(path, name)
+        for name, _where in prior_bindings
+        for path in settings_paths
+    )
+    cleanup = (
+        f"remove the old entries from the harness settings and {_display_root(root, user_scope)}, "
+        if old
+        else ""
+    )
+    return {"cleanup": cleanup, "lockfile": shown, "kept": f"{shown}.moved"}
 
 
 def _display_root(root: Path, user_scope: bool) -> str:

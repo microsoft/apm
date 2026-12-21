@@ -516,3 +516,28 @@ def test_the_replay_ignores_mode_bits_on_windows(tmp_path: Path) -> None:
     deployed.write_text("{}", encoding="utf-8")
     deployed.chmod(0o600)
     assert not registrar._wider_than_owner(tmp_path)
+
+
+@pytest.mark.parametrize("declared", (True, False), ids=("declared-here", "another-home"))
+def test_a_moved_binding_remedy_names_only_the_steps_that_apply_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: bool
+) -> None:
+    """#7408: old entries are removed only where a settings file here names the old marketplace."""
+    home = tmp_path / "home"
+    settings = home / ".claude/settings.json"
+    settings.parent.mkdir(parents=True)
+    entries = {"enabledPlugins": {f"p@{_NAME}": True}} if declared else {"theme": "dark"}
+    settings.write_text(json.dumps(entries), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    steps = registrar._binding_moved_steps(
+        {(_NAME, "/elsewhere/.agents/plugins")},
+        [settings],
+        home / ".agents/plugins",
+        home / ".apm/apm_modules",
+        True,
+    )
+
+    assert steps["lockfile"] == "~/.apm/apm.lock.yaml"
+    assert steps["kept"] == "~/.apm/apm.lock.yaml.moved"
+    assert ("remove the old entries" in steps["cleanup"]) is declared

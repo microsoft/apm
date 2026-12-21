@@ -342,10 +342,18 @@ def _said(result) -> str:
     return " ".join((result.stdout + result.stderr).split())
 
 
-def test_a_user_lock_with_a_claude_plugin_installs_under_another_home(lifecycle_world) -> None:
-    """#7408: a user-scope lock holding a Claude native plugin, carried to a machine with
-    another HOME and APM_HOME (dotfiles), installs there with and without --frozen; on
-    the machine that wrote it the same lock still verifies byte for byte."""
+_MOVED_REMEDY = re.compile(
+    r"Move (\S+) aside to (\S+) \(its pins re-resolve\), then run '(apm [^']+)'"
+)
+
+
+def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
+    lifecycle_world,
+) -> None:
+    """#7408: a user-scope lock holding a Claude native plugin, carried to another HOME
+    and APM_HOME (dotfiles), is refused by install and by --frozen alike: nothing is
+    written, and both print one remedy that, run as printed, lets --frozen pass there.
+    On the machine that wrote it the same lock still verifies byte for byte."""
     world = lifecycle_world
     scenario, name = from_source(world, "native-plugin", scope="user")
     scenario.run(f"install {name}")
@@ -358,23 +366,45 @@ def test_a_user_lock_with_a_claude_plugin_installs_under_another_home(lifecycle_
     for carried in world.apm_home.iterdir():
         if carried.is_file():
             shutil.copy2(carried, other / ".apm" / carried.name)
+    there = {"home": other}
+    before = law_c.capture(there)
 
+    remedies = set()
     with _home(world, other):
+        for argv in (("install",), ("install", "--frozen")):
+            refused = driver.run(world, argv, scope="user")
+            said = _said(refused)
+            assert refused.returncode == 1, said
+            assert "APM changed nothing." in said, said
+            assert "remove the old entries" not in said, said
+            after = law_c.capture(there)
+            assert not law_c.unexempt(before, after, result=refused), (
+                law_c.writes(before, after),
+                said,
+            )
+            remedies.update(_MOVED_REMEDY.findall(said))
+        assert len(remedies) == 1, remedies
+        ((lockfile, kept, command),) = remedies
+        lock = Path(lockfile.replace("~", str(other), 1))
+        aside = Path(kept.replace("~", str(other), 1))
+        lock.rename(aside)
+        repaired = driver.run(world, tuple(command.split()[1:]), scope="user")
+        assert repaired.returncode == 0, _said(repaired)
+        rewritten = lock.read_bytes()
         frozen = driver.run(world, ("install", "--frozen"), scope="user")
         assert frozen.returncode == 0, _said(frozen)
-        assert (other / ".apm" / "apm.lock.yaml").read_bytes() == written, _said(frozen)
-        installed = driver.run(world, ("install",), scope="user")
-        assert installed.returncode == 0, _said(installed)
+    assert lock.read_bytes() == rewritten != written
+    assert aside.read_bytes() == written, "the moved lock is kept as it was"
     assert (other / ".agents/plugins" / name / ".claude-plugin/plugin.json").is_file()
     settings = json.loads((other / ".claude/settings.json").read_text(encoding="utf-8"))
     assert any(key.split("@")[0] == name for key in settings.get("enabledPlugins") or {}), settings
 
     roots = law_c.world_roots(world)
-    before = law_c.capture(roots)
+    mine = law_c.capture(roots)
     again = driver.run(world, ("install", "--frozen"), scope="user")
     assert again.returncode == 0, _said(again)
     assert (world.apm_home / "apm.lock.yaml").read_bytes() == written
-    assert law_c.capture(roots) == before, _said(again)
+    assert law_c.capture(roots) == mine, _said(again)
 
 
 _LINKED = "p-linked"
@@ -425,9 +455,11 @@ def test_a_home_reached_through_a_link_writes_the_same_bytes(lifecycle_world, fi
     with _home(world, paths[other]):
         rerun = driver.run(world, ("install",), scope="user")
         frozen = driver.run(world, ("install", "--frozen"), scope="user")
+        audited = driver.run(world, ("audit", "--ci"), scope="user")
 
     assert rerun.returncode == 0, _said(rerun)
     assert frozen.returncode == 0, _said(frozen)
+    assert audited.returncode == 0, _said(audited)
     assert _user_state(world) == before, _said(rerun)
 
 
