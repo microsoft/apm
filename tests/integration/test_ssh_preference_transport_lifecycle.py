@@ -64,10 +64,14 @@ _SKILL_TEXT = f"---\nname: {_SKILL}\ndescription: Tools skill\n---\nHello.\n"
 _PROMPT = "prompts/hello.prompt.md"
 _PROMPT_TEXT = "---\ndescription: Hello prompt\n---\nSay hello.\n"
 _ADO_SERVER = "ado.corp.example.com"
+_REJECTED_TOKEN = "LifecycleRejectedToken".ljust(40, "0")
+_FOREIGN_TOKEN = "LifecycleForeignToken".ljust(40, "0")
 _POLICY = (
     "name: org\nversion: '1.0'\nenforcement: block\n"
     "dependencies:\n  deny:\n    - contoso/forbidden\n"
 )
+# APM's own release check, once per home; not a dependency request.
+_APM_RELEASE_CHECK = "/repos/microsoft/apm/"
 _GIT_BUILTIN = re.compile(r"trace: built-in: git (\S+) (.*)$")
 _REMOTE_HTTPS = re.compile(r"(exec|run_command): git-remote-https ")
 
@@ -161,6 +165,7 @@ class _World:
                 self.isolated.root / "tls",
                 {_SLUG: repository},
                 private=(_SLUG,) if private else (),
+                rejected_tokens=(_REJECTED_TOKEN,),
             )
         )
         env = self.proxy.child_environment(env)
@@ -218,7 +223,11 @@ class _World:
             ssh_targets=ssh,
             git_calls=tuple(calls),
             remote_https_execs=sum(1 for line in lines if _REMOTE_HTTPS.search(line)),
-            https=tuple((o.host, o.path, o.status) for o in self.proxy.observations),
+            https=tuple(
+                (o.host, o.path, o.status)
+                for o in self.proxy.observations
+                if not o.path.startswith(_APM_RELEASE_CHECK)
+            ),
         )
 
     def close(self) -> None:
@@ -370,19 +379,72 @@ def test_virtual_dependency_resolves_alike_under_every_ssh_spelling(
         assert not flag.connects_to("github.com"), flag.https
 
 
+# Credential advice the REST probe prints; none applies to an SSH install.
+_CREDENTIAL_ADVICE = ("GITHUB_APM_PAT", "GITHUB_TOKEN", "gh auth", "credential helper")
+
+
+@pytest.mark.parametrize(
+    ("scope", "form", "token"),
+    [
+        ("project", _SLUG, None),
+        ("project", f"github.com/{_SLUG}", None),
+        ("user", _SLUG, None),
+        ("user", f"github.com/{_SLUG}", None),
+        ("project", _SLUG, _REJECTED_TOKEN),
+        ("project", _SLUG, _FOREIGN_TOKEN),
+    ],
+    ids=[
+        "owner-repo-404",
+        "github-com-404",
+        "user-owner-repo-404",
+        "user-github-com-404",
+        "owner-repo-401-bad-token",
+        "owner-repo-404-token-without-access",
+    ],
+)
 def test_private_github_repository_installs_over_ssh_from_a_cli_argument(
-    private_world: _World,
+    private_world: _World, scope: str, form: str, token: str | None
 ) -> None:
-    """A private github.com repository (the REST API answers 404 without a token) given
-    as a CLI argument installs over SSH under every SSH spelling (#7486)."""
+    """``apm install --ssh <owner>/<repo>`` (or ``github.com/<owner>/<repo>``, project or
+    ``-g``) for a private repository whose REST API answers 404 or 401 validates and
+    installs over SSH, prints no credential advice and never calls the API (#7486).
+    The command is the SSH route #7435 prints, so it converges."""
     w = private_world
-    for spelling in _SPELLINGS:
-        installed = _install_with(w, spelling, _SLUG)
-        _ok(installed)
-        assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
-        assert installed.remote_https_execs == 0, installed.git_calls
-        assert not any(host == "api.github.com" for host, _, _ in installed.https), installed.https
-        assert "doesn't exist" not in installed.output, installed.output
+    project = w.project(f"private-{scope}")
+    # --policy is a project-scope flag; -g has no per-command policy file.
+    argv = ("install", "-g", "--ssh", form)
+    if scope == "project":
+        argv = ("install", "--ssh", "--policy", str(w.policy), form)
+    extra = {"GITHUB_APM_PAT": token} if token else {}
+
+    installed = w.run(argv, project, **extra)
+
+    assert installed.result.returncode == 0, installed.output
+    assert installed.output.isascii(), installed.output
+    assert scope == "user" or "enforcement=block" in installed.result.stdout, installed.output
+    assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
+    assert installed.git_urls("ls-remote")[0] == "git@github.com:acme/tools.git"
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert not [row for row in installed.https if row[0] == "api.github.com"], installed.https
+    for advice in _CREDENTIAL_ADVICE:
+        assert advice not in installed.output, (advice, installed.output)
+    root = w.isolated.home / ".apm" if scope == "user" else project
+    locked = load_yaml(root / "apm.lock.yaml")["dependencies"]
+    assert [row["resolved_commit"] for row in locked] == [w.commit.sha], locked
+
+
+@pytest.mark.parametrize("spelling", ["env", "config"])
+def test_private_github_repository_installs_over_ssh_under_every_spelling(
+    private_world: _World, spelling: str
+) -> None:
+    """APM_GIT_PROTOCOL=ssh and prefer-ssh validate a private repository over SSH,
+    as --ssh does (#7486)."""
+    installed = _install_with(private_world, spelling, _SLUG)
+
+    _ok(installed)
+    assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert not [row for row in installed.https if row[0] == "api.github.com"], installed.https
 
 
 def test_private_github_repository_with_the_key_refused_names_ssh(
@@ -400,9 +462,22 @@ def test_private_github_repository_with_the_key_refused_names_ssh(
 
     assert refused.result.returncode == 1, refused.output
     assert "doesn't exist" not in refused.output, refused.output
-    assert "SSH" in refused.result.stderr, refused.output
-    assert "Permission denied (publickey)" in refused.output, refused.output
+    assert "git ls-remote over SSH failed" in refused.output, refused.output
+    for advice in _CREDENTIAL_ADVICE:
+        assert advice not in refused.output, (advice, refused.output)
     assert refused.remote_https_execs == 0, refused.git_calls
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+    # The printed hint: run with --verbose for the git output.
+    verbose = w.run(
+        ("install", "--ssh", "--verbose", "--policy", str(w.policy), _SLUG),
+        project,
+        APM_TEST_SSH_REFUSE="1",
+    )
+
+    assert verbose.result.returncode == 1, verbose.output
+    assert "Permission denied (publickey)" in verbose.output, verbose.output
+    assert verbose.remote_https_execs == 0, verbose.git_calls
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
 

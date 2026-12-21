@@ -15,7 +15,7 @@ from apm_cli.core.remediation import SSH_KEY_REMEDY
 from apm_cli.deps.transport_selection import contact_scheme, is_ado_services
 from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
 from apm_cli.install.errors import AuthenticationError
-from apm_cli.install.validation import _uses_clone_root_probe
+from apm_cli.install.validation import _github_repository_over_ssh, _uses_clone_root_probe
 from apm_cli.models.dependency.host_virtual import dependency_repository_owner
 from apm_cli.utils.git_env import redact_git_diagnostic
 from apm_cli.utils.github_host import (
@@ -68,7 +68,9 @@ def probe_failure_reason(
     clone_root_probe = _uses_clone_root_probe(dep_ref, protocol_pref=protocol_pref)
     ado_services = is_ado_services(dep_ref)
     initial_scheme = (
-        contact_scheme(dep_ref, protocol_pref) if ado_services else _initial_scheme(dep_ref)
+        contact_scheme(dep_ref, protocol_pref)
+        if ado_services
+        else _initial_scheme(dep_ref, protocol_pref)
     )
     # A virtual subdirectory with an explicit ref exhausts the four-step probe
     # chain; name it instead of the generic "not accessible". A clone-root
@@ -85,8 +87,10 @@ def probe_failure_reason(
             "credentials have read access"
         )
         return reason if verbose else reason + " (run with --verbose for the full probe log)"
-    ado_repository = ado_services and not dep_ref.is_virtual
-    if (clone_root_probe or ado_repository) and initial_scheme == "ssh":
+    ssh_repository = (ado_services and not dep_ref.is_virtual) or _github_repository_over_ssh(
+        dep_ref, protocol_pref
+    )
+    if (clone_root_probe or ssh_repository) and initial_scheme == "ssh":
         reason = "git ls-remote over SSH failed -- verify that your SSH key has read access to the repository"
         return reason if verbose else reason + " (run with --verbose for the git output)"
     return inaccessible_package_reason(

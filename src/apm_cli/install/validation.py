@@ -39,7 +39,7 @@ from ..models.dependency.host_virtual import (
     repository_owner,
     repository_path_segments,
 )
-from ..utils.console import _rich_echo, _rich_info, _rich_warning
+from ..utils.console import _rich_echo, _rich_info
 from ..utils.git_env import (
     GitUrlRewriteError,
     GitUrlRewriteProbeError,
@@ -770,6 +770,19 @@ def _clone_starts_over_ssh(dep_ref, protocol_pref=None) -> bool:
     return initial_transport_scheme(dep_ref, protocol_pref) == "ssh"
 
 
+def _github_repository_over_ssh(dep_ref, protocol_pref=None) -> bool:
+    """A github.com repository validated with ``git ls-remote`` over SSH (#7486).
+
+    The REST API cannot see a private repository through an SSH key, so its
+    answer never decides whether the repository exists.
+    """
+    return (
+        not dep_ref.is_virtual
+        and (dep_ref.host or default_host()) == "github.com"
+        and _clone_starts_over_ssh(dep_ref, protocol_pref)
+    )
+
+
 def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     """Return True when a virtual subdirectory is validated with ``git ls-remote``.
 
@@ -862,15 +875,14 @@ def _validate_package_exists(
                 allow_fallback=allow_protocol_fallback,
             )
 
-        # For Azure DevOps or GitHub Enterprise (non-github.com hosts),
-        # use git ls-remote which handles authentication properly. A github.com
-        # repository reached over SSH is validated over SSH too: the REST API
-        # cannot see a private repository through an SSH key.
+        # For Azure DevOps or GitHub Enterprise (non-github.com hosts), and a
+        # github.com repository reached over SSH, use git ls-remote, which
+        # handles authentication properly.
         if (
             virtual_subdir_repo_probe
             or dep_ref.is_azure_devops()
             or (dep_ref.host and dep_ref.host != "github.com")
-            or _clone_starts_over_ssh(dep_ref, protocol_pref)
+            or _github_repository_over_ssh(dep_ref, protocol_pref)
         ):
             return _validate_ado_git_package(
                 dep_ref,
