@@ -1798,8 +1798,9 @@ def linked_component_rel(base_dir: Path, rel: Path) -> str:
     return link.relative_to(base_dir).as_posix() if link is not None else rel.as_posix()
 
 
-def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
-    """Return the first symlinked component of *path* below *base_dir*, or ``None``.
+def first_symlink_component(base_dir: Path, path: Path, *, user_links: bool = True) -> Path | None:
+    """Return the first symlinked component of *path* below *base_dir*, or ``None``;
+    with *user_links* False, a link :func:`followed_user_link` allows counts too.
 
     ``..`` is collapsed first; the walk stops at the first missing component.
     Raises ``ValueError`` when *path* is not under *base_dir* or a ``..``
@@ -1814,7 +1815,8 @@ def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
         # command (utils/realpath.py); only the leaf can be a link.
         leaf = base_dir.joinpath(*parts)
         try:
-            return leaf if _is_link(leaf) and not followed_user_link(leaf) else None
+            linked = _is_link(leaf) and not (user_links and followed_user_link(leaf))
+            return leaf if linked else None
         except FileNotFoundError:
             return None
     current = base_dir
@@ -1824,7 +1826,7 @@ def first_symlink_component(base_dir: Path, path: Path) -> Path | None:
             linked = _is_link(current)
         except FileNotFoundError:
             return None
-        if linked and not followed_user_link(current):
+        if linked and not (user_links and followed_user_link(current)):
             return current
     return None
 

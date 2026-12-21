@@ -57,12 +57,15 @@ def _plugin_folder(world: _World) -> Path:
 
 
 def _regular_files(*roots: Path) -> dict[str, bytes]:
-    """Every regular file under *roots* (links are not followed)."""
+    """Every regular file under *roots* (links are not followed), but what every command
+    touches: the lifecycle lock files and the update-check cache (~/.cache)."""
     found = {}
     for root in roots:
         if not root.exists():
             continue
         for path in root.rglob("*"):
+            if ".cache" in path.parts or path.name == ".apm-lifecycle.lock":
+                continue
             if stat.S_ISREG(path.lstat().st_mode):
                 found[path.as_posix()] = path.read_bytes()
     return found
@@ -116,7 +119,13 @@ def test_a_linked_plugins_folder_is_refused_before_a_plugin_folder_writes_anythi
     # The dry run reaches the same refusal: an error, or the preview's "Would fail".
     assert dry.count(_REFUSAL) == 1 and "Errno" not in dry, dry
     assert planned.returncode in (0, 1) and (planned.returncode == 1 or "Would fail" in dry)
-    assert _regular_files(*roots) == before, real
+    after = _regular_files(*roots)
+    changed = sorted(
+        Path(k).relative_to(tmp_path).as_posix()
+        for k in after.keys() | before.keys()
+        if after.get(k) != before.get(k)
+    )
+    assert changed == [], (changed, real)
     assert link.is_symlink() and os.readlink(link) == str(target)
     if kind == "dangling":
         assert not target.exists() and not target.parent.exists()
