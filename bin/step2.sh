@@ -27,12 +27,15 @@ done | sort -u >> "$L/consumers.txt" || true
 # extras: per-job additions (one path per line) from $EXTRAS if set
 [ -n "${EXTRAS:-}" ] && [ -f "$EXTRAS" ] && cat "$EXTRAS" >> "$L/run.txt"
 sort -u "$L/run.txt" "$L/consumers.txt" > "$L/files.txt"
+# VER trim rule: CI-judged heavy suites are dropped unless named (EXCLUDE regex, default below)
+EXCLUDE=${EXCLUDE-'test_architecture_owner_rule_mutations\.py|^tests/lifecycle/(machines|journeys)/'}
+if [ -n "$EXCLUDE" ]; then grep -vE "$EXCLUDE" "$L/files.txt" > "$L/files.kept" || true; grep -E "$EXCLUDE" "$L/files.txt" > "$L/files.dropped" || true; mv "$L/files.kept" "$L/files.txt"; fi
 echo "files: $(wc -l < "$L/run.txt") changed + $(wc -l < "$L/consumers.txt") consumers -> $(wc -l < "$L/files.txt") unique (list in $L)"
 [ "$WHICH" = list ] && exit 0
 need() { local a; a=$(df --output=avail -B1 / | tail -1); [ "$a" -ge $((5 * 1024 * 1024 * 1024)) ] || { echo "ABORT: <5G free ($a) before $1"; exit 3; }; }
 run() { # $1 label $2 build dir
   local b=$2 bt; bt=$(vernew "bt-$1-$tag"); chown ver "$bt"
-  asver "cd $b/t && ( APM_E2E_TESTS=1 APM_UPGRADE_LANE=1 APM_UPGRADE_CACHE=$UPG APM_LIFECYCLE_DRIVER=binary APM_BINARY_PATH=$b/venv/bin/apm uv run --extra dev pytest $(tr '\n' ' ' < "$L/files.txt") -n 1 -q -rA -p no:cacheprovider --basetemp=$bt/t > $L/$1.log 2>&1; echo $1 exit \$? ) || true"
+  asver "cd $b/t && ( APM_E2E_TESTS=1 APM_UPGRADE_LANE=1 APM_UPGRADE_CACHE=$UPG APM_LIFECYCLE_DRIVER=binary APM_BINARY_PATH=$b/venv/bin/apm uv run --extra dev pytest $(tr '\n' ' ' < "$L/files.txt") -n 1 -q -rA -p no:cacheprovider -o tmp_path_retention_policy=failed --basetemp=$bt/t > $L/$1.log 2>&1; echo $1 exit \$? ) || true"
   tail -1 "$L/$1.log"
   grep -E '^(PASSED|FAILED|ERROR|SKIPPED)' "$L/$1.log" > "$S/r7186-$tag-$1-rA.txt" || true
   verrm "$bt"

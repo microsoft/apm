@@ -21,3 +21,11 @@ GUARDS (Regent S138, 20:58-22:16 incidents):
 - Every pytest gets --basetemp inside a marked vernew dir (VER standing rule); never treat a pytest-of-<user> basetemp as stale.
 - No root shell for test, inspection or cleanup: everything runs as ver (asver / sudo -u ver); root only for a single reviewed
   system step (package install, mknod). Removals only through verrm.
+UPDATES (S140, 23:xx):
+- bin/asver runs every command with umask 022 (CI runners use 022; the seat user default 0002 made test worlds
+  group-writable and tripped APM permission refusals, e.g. journeys J32/E08).
+- step2.sh / prun.sh pass -o tmp_path_retention_policy=failed (a full smoke basetemp grew to 770M at 15%); note one
+  cross-module cached-home test (test_http_credentials) depends on another test tmp dir surviving.
+- step2.sh EXCLUDE (default drops test_architecture_owner_rule_mutations and tests/lifecycle/{machines,journeys}: CI-judged).
+- S140 (Regent): a finding is "verified in vX" only with a black-box repro on that version binary (exact command +
+  output); otherwise it is labelled "suspected".
