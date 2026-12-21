@@ -32,9 +32,7 @@ def _skill(name: str) -> str:
     return f"---\nname: {name}\ndescription: {name}.\n---\n\n{name}\n"
 
 
-def test_an_exclusion_applies_to_the_replacement_source(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
+def _replaced_consumer(tmp_path: Path, apm_binary_path: Path):
     isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     sources = LocalPackageFactory(isolated.package_root)
@@ -63,7 +61,13 @@ def test_an_exclusion_applies_to_the_replacement_source(
     manifest["replace"] = [{"for": {"git": _UPSTREAM}, "with": {"git": _FORK, "ref": fork_sha}}]
     dump_yaml(manifest, consumer.manifest_path)
 
-    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    return consumer, environment, ApmLifecycleRunner((str(apm_binary_path),)), sources
+
+
+def test_an_exclusion_applies_to_the_replacement_source(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    consumer, environment, runner, _ = _replaced_consumer(tmp_path, apm_binary_path)
     result = runner.run(("install", *_FLAGS), cwd=consumer.root, env=environment)
     assert result.returncode == 0, result.stdout + result.stderr
     skills = consumer.root / ".claude" / "skills"
@@ -74,4 +78,42 @@ def test_an_exclusion_applies_to_the_replacement_source(
 
     again = runner.run(("install", *_FLAGS, "--frozen"), cwd=consumer.root, env=environment)
     assert again.returncode == 0, again.stdout + again.stderr
+    assert sorted(p.name for p in skills.iterdir()) == ["build", "extra"]
+
+
+def _installed_replacement(tmp_path: Path, apm_binary_path: Path):
+    consumer, environment, runner, sources = _replaced_consumer(tmp_path, apm_binary_path)
+    result = runner.run(("install", *_FLAGS), cwd=consumer.root, env=environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return consumer, environment, runner, sources
+
+
+def test_a_replaced_exclusion_locks_the_kept_list(tmp_path: Path, apm_binary_path: Path) -> None:
+    consumer, _, _, _ = _installed_replacement(tmp_path, apm_binary_path)
+    (row,) = load_yaml(consumer.root / "apm.lock.yaml")["dependencies"]
+    assert row["skill_subset"] == ["build", "extra"]
+
+
+def test_a_replaced_exclusion_passes_audit_ci(tmp_path: Path, apm_binary_path: Path) -> None:
+    consumer, environment, runner, _ = _installed_replacement(tmp_path, apm_binary_path)
+    audit = runner.run(("audit", "--ci"), cwd=consumer.root, env=environment)
+    assert audit.returncode == 0, audit.stdout + audit.stderr
+
+
+def test_uninstalling_another_dependency_keeps_the_replaced_exclusion(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    consumer, environment, runner, sources = _installed_replacement(tmp_path, apm_binary_path)
+    other = sources.create("other", targets=("claude",))
+    sources.add_skill(other, "extra-other", _skill("extra-other"))
+    manifest = load_yaml(consumer.manifest_path)
+    manifest["dependencies"]["apm"].append({"path": str(other.root)})
+    dump_yaml(manifest, consumer.manifest_path)
+    added = runner.run(("install", *_FLAGS), cwd=consumer.root, env=environment)
+    assert added.returncode == 0, added.stdout + added.stderr
+    removed = runner.run(
+        ("uninstall", str(other.root)), cwd=consumer.root, env=environment
+    )
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    skills = consumer.root / ".claude" / "skills"
     assert sorted(p.name for p in skills.iterdir()) == ["build", "extra"]

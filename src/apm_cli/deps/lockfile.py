@@ -850,6 +850,10 @@ class LockedDependency:
                 extensions=extensions,
             )
             locked.replacement = ReplacementBinding.from_dict(binding.to_dict(), binding.original)
+            if dep_ref.skill_exclude is not None:
+                # The binding's original never meets the package's skills; the
+                # effective reference is the one install resolved.
+                locked.skill_subset = _recorded_skills(dep_ref, from_reference=True)["skill_subset"]
             locked.resolved_ref = (
                 git_semver_resolution.resolved_tag
                 if git_semver_resolution is not None
@@ -1009,6 +1013,9 @@ class LockedDependency:
         # The binding's original carries the merged flat selection; the exact
         # per-edge pairing comes from the lock entry (req-rs-018).
         selected.subset_pairings = dep.subset_pairings
+        if dep.skill_exclude is not None:
+            selected.skill_subset = dep.skill_subset
+            selected.skill_exclude = dep.skill_exclude
         if not selected.is_local:
             selected.reference = self.resolved_ref or selected.reference
         return selected
