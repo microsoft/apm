@@ -1005,21 +1005,29 @@ def _reject_quoted_specs(
 
 
 def _bundle_paths_as_keys(manifest: Path, specs: Sequence[str]) -> tuple[str, ...]:
-    """Each spec naming an installed local bundle by its path, as that bundle's exact-content key.
+    """Each spec naming an installed local bundle by its path, as that bundle's recorded keys.
 
     A bundle installed by path (``apm install ./dist/x``, a folder or an archive) is known
-    to the gate only by the key that binds its content. The key is computed as install
-    and uninstall compute it (``uninstall.local_bundle._bundle_identity``) and used only
-    when an install recorded it in this scope, so a deny on the installed path binds
-    exactly the deployed content and the next install retires it; any other spec is kept.
+    to the gate only by the key that binds its content, which the install recorded with
+    the path. A spec resolves to every key recorded for that path, so the deny reaches
+    the deployed bundle even after the bytes there changed or were removed; a record
+    without a path is matched by the content key the path holds now, or by its package
+    identity. Any other spec is kept, so nothing unrecorded is denied (#4189).
     """
+    from ..install.local_bundle_handler import bundle_source
+    from ..install.local_bundle_pending import recorded_bundles
     from .uninstall.local_bundle import _bundle_identity, _is_bundle_path
 
+    recorded = recorded_bundles(manifest.parent)
     resolved: list[str] = []
     for spec in specs:
-        identity = _bundle_identity(Path(spec)) if _is_bundle_path(spec) else None
-        key = identity[1] if identity is not None else None
-        resolved.append(key if key and key in _local_bundle_keys(manifest, key) else spec)
+        keys = [b.approval_key for b in recorded if b.source == bundle_source(spec)]
+        if not keys and _is_bundle_path(spec):
+            package_id, key = _bundle_identity(Path(spec)) or ("", "")
+            legacy = [b.approval_key for b in recorded if b.source is None]
+            keys = [key] if key in legacy else []
+            keys = keys or [k for k in legacy if package_id and k.split("#", 1)[0] == package_id]
+        resolved.extend(keys or [spec])
     return tuple(resolved)
 
 

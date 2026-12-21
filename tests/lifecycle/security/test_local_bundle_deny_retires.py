@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
+import zipfile
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -120,20 +122,31 @@ def _deployed_bundle(world: World) -> tuple[str, str, set[str]]:
     return bundle, shlex.split(hint.group(1))[2], hooks
 
 
-@pytest.mark.parametrize("named_by", ["path", "key"])
+def _change_bundle_at(bundle: str, how: str) -> None:
+    """Repack the bundle at its installed path (new bytes, a new content key) or remove it."""
+    if how == "path-removed":
+        Path(bundle).unlink()
+    elif how == "path-repacked":
+        with zipfile.ZipFile(bundle, "a") as archive:
+            archive.writestr("NOTES.txt", "repacked after install\n")
+
+
+@pytest.mark.parametrize("named_by", ["path", "key", "path-repacked", "path-removed"])
 def test_a_deny_retires_an_already_deployed_local_bundle(
     lifecycle_world: World, named_by: str
 ) -> None:
     """Red on main e59e5e08 for the path: ``apm deny <bundle path>`` exits 1 with
     "not found in installed packages", so the hook and MCP server stay wired. The
-    printed content key is the control: it denies on main too."""
+    printed content key is the control: it denies on main too. The path still names
+    the deployed bundle after the bytes there were repacked or removed."""
     world = lifecycle_world
     bundle, key, hooks = _deployed_bundle(world)
     sibling = _files(world.project, ".agents/skills/p-skill")
     assert sibling, "the sibling skill must deploy"
+    _change_bundle_at(bundle, named_by)
     before = _files(world.project, "")
 
-    denied = _run(world, "deny", bundle if named_by == "path" else key)
+    denied = _run(world, "deny", key if named_by == "key" else bundle)
     assert denied.returncode == 0, _output(denied)
     # The deny names the exact bundle content it pins, and the step that retires it.
     assert f"Denied {key}" in _output(denied), _output(denied)
@@ -163,12 +176,34 @@ def test_a_deny_retires_an_already_deployed_local_bundle(
         ran = _run(world, *shlex.split(line)[1:])
         assert ran.returncode == 0, (line, _output(ran))
         assert _wired(world, hooks) == (False, False), (line, _output(ran))
-    # Installing the bundle again by its path keeps it denied, and says so.
-    again = _run(world, "install", bundle)
-    assert again.returncode == 0, _output(again)
-    assert f"is denied for this exact bundle ({key})" in _output(again), _output(again)
-    assert _wired(world, hooks) == (False, False), _output(again)
+    if named_by in ("path", "key"):
+        # Installing the same bundle again by its path keeps it denied, and says so.
+        again = _run(world, "install", bundle)
+        assert again.returncode == 0, _output(again)
+        assert f"is denied for this exact bundle ({key})" in _output(again), _output(again)
+        assert _wired(world, hooks) == (False, False), _output(again)
     frozen = _run(world, "install", "--frozen")
     audit = _run(world, "audit", "--ci")
     assert (frozen.returncode, audit.returncode) == (0, 0), _output(frozen) + _output(audit)
     assert _wired(world, hooks) == (False, False), _output(frozen)
+
+
+def test_a_deny_of_a_path_no_install_recorded_is_refused_and_writes_nothing(
+    lifecycle_world: World,
+) -> None:
+    """The same bundle bytes at another path were never installed from there: the deny
+    matches no recorded bundle, exits 1 and changes nothing (#4189); the deployed
+    bundle stays wired."""
+    world = lifecycle_world
+    bundle, _key, hooks = _deployed_bundle(world)
+    elsewhere = world.root / "elsewhere" / Path(bundle).name
+    elsewhere.parent.mkdir(parents=True)
+    shutil.copyfile(bundle, elsewhere)
+    before = _files(world.project, "")
+
+    denied = _run(world, "deny", str(elsewhere))
+
+    assert denied.returncode == 1, _output(denied)
+    assert "not found in installed packages" in _output(denied), _output(denied)
+    assert _files(world.project, "") == before, _output(denied)
+    assert _wired(world, hooks) == (True, True), _output(denied)
