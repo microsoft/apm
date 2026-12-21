@@ -590,7 +590,7 @@ def _owned_by_other_bundles(lock_dir: Path, slugs: list[str], deployed: Any) -> 
     return others | {slug for slug in deployed if slug not in slugs and slug not in recorded}
 
 
-def _stays_line(servers: list[str], unattributed: bool, kept: int) -> str | None:
+def _stays(servers: list[str], unattributed: bool, kept: int) -> str | None:
     """What stays installed, named where APM can tell which bundle owns it (#7391)."""
     stays = [f"MCP server(s) {', '.join(servers)}"] if servers else []
     # Without an approval key nothing links an installed name to its package id, so
@@ -600,12 +600,7 @@ def _stays_line(servers: list[str], unattributed: bool, kept: int) -> str | None
     stays += [f"{kept} other file(s)"] if kept else []
     if not stays:
         return None
-    listed = " and ".join([", ".join(stays[:-1]), stays[-1]] if len(stays) > 1 else stays)
-    return (
-        f"{listed} from local bundles stay installed: 'apm uninstall' "
-        "removes a local bundle's hooks only. See "
-        "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles"
-    )
+    return " and ".join([", ".join(stays[:-1]), stays[-1]] if len(stays) > 1 else stays)
 
 
 def uninstall_local_bundles(
@@ -713,9 +708,13 @@ def uninstall_local_bundles(
     mcp = _bundle_mcp_owners(lock)
     servers = sorted(name for name, by in mcp.items() if by & owners)
     unattributed = keyless and any(not by & (owners | others) for by in mcp.values())
-    if line := _stays_line(servers, unattributed, kept):
+    if stays := _stays(servers, unattributed, kept):
         # Out of uninstall's reach by design (#3700, R132a, #7390): context, not a kept item.
-        logger.info(line)
+        logger.info(
+            f"{stays} from local bundles stay installed: 'apm uninstall' "
+            "removes a local bundle's hooks only. See "
+            "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles"
+        )
 
 
 def uninstall_selected_local_bundles(
