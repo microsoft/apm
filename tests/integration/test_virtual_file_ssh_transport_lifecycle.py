@@ -352,3 +352,44 @@ def test_ssh_inaccessible_repository_names_the_probe_cause_and_no_route(world: _
     assert "declare its repository as a package" not in output, output
     assert _PRINTED_COMMAND.findall(output) == [], output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_wrong_file_path_in_a_repository_reached_over_ssh_names_the_cause_then_the_route(
+    world: _World,
+) -> None:
+    """A wrong file path under --ssh in a repository SSH reaches (QL (a), (b)): the probe's
+    cause comes first, then the hedged sentence (a wrong path, or a repository its HTTPS
+    API does not serve) and the route. Run verbatim, the route installs the repository;
+    no output claims the missing file exists."""
+    project = world.project("wrong-path")
+    spec = "github.com/acme/tools/prompts/missing.prompt.md#main"
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    refused = world.run(
+        ("install", "--ssh", "--policy", str(world.policy), spec), project, world.env, "wrong-path"
+    )
+
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    cause = refused.stderr.find("not accessible or doesn't exist")
+    hedge = refused.stderr.find("(a wrong path, or a repository its HTTPS API does not serve)")
+    assert 0 <= cause < hedge, output
+    route = shlex.quote("github.com/acme/tools#main")
+    assert _PRINTED_COMMAND.findall(refused.stderr) == [f"apm install --ssh {route}"], output
+    assert "[+]" not in output, output
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+    hinted = world.run(
+        tuple(shlex.split(_PRINTED_COMMAND.findall(refused.stderr)[0]))[1:],
+        project,
+        world.env,
+        "wrong-path-route",
+    )
+
+    output = hinted.stdout + hinted.stderr
+    assert hinted.returncode == 0, output
+    assert "missing.prompt.md" not in output, output
+    assert world.ssh_targets() == {"git@github.com"}, output
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["repo_url"] for row in locked] == ["acme/tools"], locked
+    assert not list(project.rglob("missing.prompt.md")), output
