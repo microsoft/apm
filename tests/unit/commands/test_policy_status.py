@@ -160,6 +160,8 @@ class TestCountRules:
         assert counts["dependencies_deny"] == 0
         assert counts["mcp_transports_allowed"] == -1
         assert counts["compilation_targets_allowed"] == -1
+        assert counts["compilation_target_enforced"] == 0
+        assert counts["compilation_strategy_enforced"] == 0
 
     def test_rich_policy(self):
         counts = _count_rules(_rich_policy())
@@ -174,6 +176,66 @@ class TestCountRules:
 
     def test_none(self):
         assert _count_rules(None) == {}
+
+    def test_compilation_target_enforce_only(self, runner):
+        policy = _make_policy(
+            "name: target-enforce\nversion: '1'\ncompilation:\n  target:\n    enforce: copilot\n"
+        )
+        counts = _count_rules(policy)
+        assert counts["compilation_target_enforced"] == 1
+        assert counts["compilation_strategy_enforced"] == 0
+        result_obj = PolicyFetchResult(policy=policy, source="org:contoso/.github", outcome="found")
+        with patch(
+            "apm_cli.commands.policy.discover_policy_with_chain",
+            return_value=result_obj,
+        ):
+            result = runner.invoke(policy_group, ["status"])
+        assert result.exit_code == 0, result.output
+        assert "enforced compilation target (copilot)" in result.output
+        assert "Effective rules | none" not in result.output
+        assert _ascii_only(result.output)
+
+    def test_compilation_strategy_enforce_only(self, runner):
+        policy = _make_policy(
+            "name: strategy-enforce\nversion: '1'\ncompilation:\n  strategy:\n    enforce: distributed\n"
+        )
+        counts = _count_rules(policy)
+        assert counts["compilation_strategy_enforced"] == 1
+        assert counts["compilation_target_enforced"] == 0
+        result_obj = PolicyFetchResult(policy=policy, source="org:contoso/.github", outcome="found")
+        with patch(
+            "apm_cli.commands.policy.discover_policy_with_chain",
+            return_value=result_obj,
+        ):
+            result = runner.invoke(policy_group, ["status"])
+        assert result.exit_code == 0, result.output
+        assert "enforced compilation strategy (distributed)" in result.output
+        assert "Effective rules | none" not in result.output
+        assert _ascii_only(result.output)
+
+    def test_whitespace_enforce_counts_as_unset(self):
+        policy = _make_policy(
+            "name: blank-enforce\nversion: '1'\ncompilation:\n  target:\n    enforce: '   '\n"
+            "  strategy:\n    enforce: ''\n"
+        )
+        counts = _count_rules(policy)
+        assert counts["compilation_target_enforced"] == 0
+        assert counts["compilation_strategy_enforced"] == 0
+
+    def test_allow_only_policy_keeps_enforce_counts_zero(self):
+        policy = _make_policy(
+            "name: allow-only\nversion: '1'\ncompilation:\n  target:\n    allow: [copilot]\n"
+        )
+        counts = _count_rules(policy)
+        assert counts["compilation_targets_allowed"] == 1
+        assert counts["compilation_target_enforced"] == 0
+        assert counts["compilation_strategy_enforced"] == 0
+        report = _build_report(
+            PolicyFetchResult(policy=policy, source="org:contoso/.github", outcome="found"),
+            [],
+            counts,
+        )
+        assert report["rule_summary"] == ["1 compilation target restrictions"]
 
 
 # -- Status command renderings -------------------------------------
