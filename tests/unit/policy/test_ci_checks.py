@@ -1668,22 +1668,33 @@ class TestContentIntegrity:
             """),
         )
         lock = LockFile.read(get_lockfile_path(tmp_path))
-        real_stat = os.stat
+        import io
+
         swapped = []
 
-        def stat_then_swap(path, *args, **kwargs):
-            result = real_stat(path, *args, **kwargs)
+        def swap_first(path) -> None:
             if (
-                os.fspath(path) == os.fspath(second)
-                and not swapped
-                and kwargs.get("follow_symlinks", True)
+                not swapped
+                and isinstance(path, str | os.PathLike)
+                and os.fspath(path) == os.fspath(second)
             ):
                 swapped.append(path)
                 second.unlink()
                 os.link(first, second)
-            return result
 
-        monkeypatch.setattr(os, "stat", stat_then_swap)
+        real_os_open, real_io_open = os.open, io.open
+
+        def os_open(path, *args, **kwargs):
+            swap_first(path)
+            return real_os_open(path, *args, **kwargs)
+
+        def io_open(path, *args, **kwargs):
+            swap_first(path)
+            return real_io_open(path, *args, **kwargs)
+
+        # The swap lands at the read, after the claim was judged on its stat.
+        monkeypatch.setattr(os, "open", os_open)
+        monkeypatch.setattr(io, "open", io_open)
         drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
         monkeypatch.undo()
         assert swapped, "the claim was never judged"
