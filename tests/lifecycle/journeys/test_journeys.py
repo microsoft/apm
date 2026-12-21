@@ -141,6 +141,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import tempfile
 from collections.abc import Mapping
@@ -856,11 +857,29 @@ class JourneyRun:
                 _rendered_by(self.world, edit)
                 continue
             path = _world_path(self.world, edit.get("append") or edit["replace"])
-            text = path.read_text(encoding="utf-8") if path.exists() or "replace" in edit else ""
             if "append" in edit:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text + _sub(edit["text"]), encoding="utf-8")
+                # Keep newly created entries independent of the process umask.
+                missing = []
+                for parent in path.parents:
+                    if parent.exists():
+                        break
+                    missing.append(parent)
+
+                for parent in reversed(missing):
+                    parent.mkdir()
+                    if os.name == "posix":
+                        parent.chmod(0o755)
+
+                if path.exists():
+                    text = path.read_text(encoding="utf-8")
+                    path.write_text(text + _sub(edit["text"]), encoding="utf-8")
+                else:
+                    with path.open("x", encoding="utf-8") as handle:
+                        handle.write(_sub(edit["text"]))
+                    if os.name == "posix":
+                        path.chmod(0o644)
             else:
+                text = path.read_text(encoding="utf-8")
                 old = _sub(edit["old"])
                 assert old in text, f"edit: {old!r} not in {path.name}"
                 path.write_text(text.replace(old, _sub(edit["new"]), 1), encoding="utf-8")
@@ -2985,3 +3004,38 @@ def test_marketplace_twin_catalog_is_the_real_one(tmp_path: Path) -> None:
     real = [plugin["name"] for plugin in catalog["plugins"]]
 
     assert sorted(real) == sorted(consumer.UPSTREAM_PLUGINS), real
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX file permissions")
+def test_append_preserves_existing_permissions(lifecycle_world) -> None:
+    """Append sets modes only on newly created entries (#7424)."""
+    run = JourneyRun(world=lifecycle_world, journey={}, index_entry={})
+
+    existing_dir = lifecycle_world.home / "existing"
+    existing_dir.mkdir()
+    existing_dir.chmod(0o700)
+
+    existing_file = existing_dir / "existing.txt"
+    existing_file.write_text("original", encoding="utf-8")
+    existing_file.chmod(0o600)
+
+    step = {
+        "edit": [
+            {"append": "$HOME/existing/existing.txt", "text": " updated"},
+            {"append": "$HOME/existing/new/nested/file.txt", "text": "new"},
+        ]
+    }
+
+    assert run._prepare(step) == []
+
+    new_dir = existing_dir / "new"
+    nested_dir = new_dir / "nested"
+    new_file = nested_dir / "file.txt"
+
+    assert stat.S_IMODE(existing_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(existing_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(new_dir.stat().st_mode) == 0o755
+    assert stat.S_IMODE(nested_dir.stat().st_mode) == 0o755
+    assert stat.S_IMODE(new_file.stat().st_mode) == 0o644
+    assert existing_file.read_text(encoding="utf-8") == "original updated"
+    assert new_file.read_text(encoding="utf-8") == "new"
