@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import re
 import shlex
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
+import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World, use_policy
@@ -33,7 +34,6 @@ pytestmark = [
     pytest.mark.promise("P-INV-I4", "P-INV-I3", "P-INV-I7"),
 ]
 
-_HOOK = ".github/hooks/p-exec-hooks.json"
 _MCP = ".mcp.json"
 _SERVER = "p-exec-mcp"
 _APPROVE = re.compile(r"^\s*(apm approve '[^']+')$", re.M)
@@ -61,16 +61,46 @@ def _files(root: Path, prefix: str) -> dict[str, bytes]:
     }
 
 
-def _wired(world: World) -> tuple[bool, bool]:
+def _lock_strings(world: World) -> list[str]:
+    """Every string the project lock records, keys and values alike."""
+    lock = world.project / "apm.lock.yaml"
+    found: list[str] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(key)
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, str):
+            found.append(node)
+
+    walk(yaml.safe_load(lock.read_text(encoding="utf-8")) if lock.is_file() else None)
+    return found
+
+
+def _recorded_hooks(world: World) -> set[str]:
+    """The bundle's hook files as the lock records them (never a hard-coded target path)."""
+    return {
+        text
+        for text in _lock_strings(world)
+        if "p-exec" in text and "hook" in text and text.endswith(".json") and "/" in text
+    }
+
+
+def _wired(world: World, hooks: set[str]) -> tuple[bool, bool]:
     mcp = world.project / _MCP
     server = mcp.is_file() and _SERVER in mcp.read_text(encoding="utf-8")
-    return (world.project / _HOOK).is_file(), server
+    return any((world.project / hook).is_file() for hook in hooks), server
 
 
-def _deployed_bundle(world: World) -> tuple[str, str]:
+def _deployed_bundle(world: World) -> tuple[str, str, set[str]]:
     """Install the bundle by path, approve it as printed, install it again.
 
-    Returns the bundle path as installed and the approval key the install printed.
+    Returns the bundle path as installed, the approval key the install printed and
+    the hook files the lock records for it.
     """
     use_policy(world, "exec-gate-on")
     sibling = _run(world, "install", world.packages["p-skill:git"].spec)
@@ -84,8 +114,10 @@ def _deployed_bundle(world: World) -> tuple[str, str]:
     assert approved.returncode == 0, _output(approved)
     deployed = _run(world, "install", bundle)
     assert deployed.returncode == 0, _output(deployed)
-    assert _wired(world) == (True, True), _output(deployed)
-    return bundle, shlex.split(hint.group(1))[2]
+    hooks = _recorded_hooks(world)
+    assert hooks, _lock_strings(world)
+    assert _wired(world, hooks) == (True, True), _output(deployed)
+    return bundle, shlex.split(hint.group(1))[2], hooks
 
 
 @pytest.mark.parametrize("named_by", ["path", "key"])
@@ -96,9 +128,10 @@ def test_a_deny_retires_an_already_deployed_local_bundle(
     "not found in installed packages", so the hook and MCP server stay wired. The
     printed content key is the control: it denies on main too."""
     world = lifecycle_world
-    bundle, key = _deployed_bundle(world)
+    bundle, key, hooks = _deployed_bundle(world)
     sibling = _files(world.project, ".agents/skills/p-skill")
     assert sibling, "the sibling skill must deploy"
+    before = _files(world.project, "")
 
     denied = _run(world, "deny", bundle if named_by == "path" else key)
     assert denied.returncode == 0, _output(denied)
@@ -108,21 +141,34 @@ def test_a_deny_retires_an_already_deployed_local_bundle(
     retired = _run(world, "install")
 
     assert retired.returncode == 0, _output(retired)
-    assert _wired(world) == (False, False), _output(retired)
+    assert _wired(world, hooks) == (False, False), _output(retired)
     assert _files(world.project, ".agents/skills/p-skill") == sibling, _output(retired)
+    # I5: the deny and the retiring install move only the bundle's wiring and records.
+    after = _files(world.project, "")
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    assert hooks | {_MCP} <= changed, sorted(changed)
+    # APM's own records of that wiring: the lock, the deny in apm.yml, the hook
+    # ownership sidecar beside the hooks folder and the generated-file marking.
+    sidecars = {(PurePosixPath(hook).parent.parent / "apm-hooks.json").as_posix() for hook in hooks}
+    records = {"apm.lock.yaml", "apm.yml", ".gitattributes"} | sidecars
+    assert changed <= hooks | {_MCP} | records, sorted(changed)
+    # I1: the lock no longer records the retired hook files or MCP server as deployed.
+    recorded = set(_lock_strings(world))
+    assert not hooks & recorded, sorted(hooks & recorded)
+    assert _SERVER not in recorded, "the lock still records the retired MCP server"
     # Every command the deny and the install print runs as printed and keeps the deny.
     for line in dict.fromkeys(_PRINTED.findall(_output(denied) + _output(retired))):
         if line.startswith(("apm approve", "apm trust")) or "<" in line:
             continue  # lifting the deny is the user's choice; a <template> is not a step
         ran = _run(world, *shlex.split(line)[1:])
         assert ran.returncode == 0, (line, _output(ran))
-        assert _wired(world) == (False, False), (line, _output(ran))
+        assert _wired(world, hooks) == (False, False), (line, _output(ran))
     # Installing the bundle again by its path keeps it denied, and says so.
     again = _run(world, "install", bundle)
     assert again.returncode == 0, _output(again)
     assert f"is denied for this exact bundle ({key})" in _output(again), _output(again)
-    assert _wired(world) == (False, False), _output(again)
+    assert _wired(world, hooks) == (False, False), _output(again)
     frozen = _run(world, "install", "--frozen")
     audit = _run(world, "audit", "--ci")
     assert (frozen.returncode, audit.returncode) == (0, 0), _output(frozen) + _output(audit)
-    assert _wired(world) == (False, False), _output(frozen)
+    assert _wired(world, hooks) == (False, False), _output(frozen)
