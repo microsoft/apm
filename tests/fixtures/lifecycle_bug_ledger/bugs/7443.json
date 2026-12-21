@@ -1,0 +1,19 @@
+{
+  "issue": 7443,
+  "fixed_in": "Unreleased",
+  "summary": "apm pack in the default Claude plugin format exited 0 and built a bundle without the files of the APM dependencies apm.yml declares when apm.lock.yaml was missing, while --format agent-plugin and --format apm refused. Every format now reads the pack lock through one owner, bundle/pack_lock.py: declared APM dependencies with no lock refuse with the same line, exit 1, nothing written; a lock that lacks a declared dependency still packs (#4097) and names each omitted dependency in one [!] line with the converging apm install.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_pack_lock_states.py::test_pack_refuses_declared_dependencies_without_a_lock",
+    "tests/lifecycle/scenarios/test_pack_lock_states.py::test_pack_builds_from_a_stale_lock",
+    "tests/lifecycle/scenarios/test_pack_lock_states.py::test_pack_without_dependencies_or_a_lock_still_packs",
+    "tests/lifecycle/scenarios/test_pack_lock_states.py::test_pack_with_a_complete_lock_packs_its_dependencies"
+  ],
+  "why_missed": "The pack lock cells covered a stale lock and a newer-APM lock but never a missing one in the Claude plugin format, and asserted only what the stale bundle lists, not that the omission is reported; the #3994 no-lock rule lived inline in the agent-plugin exporter only.",
+  "negative_control": "On main 6f0a7b47 (red-first commit 9d6b7644) test_pack_refuses_declared_dependencies_without_a_lock[claude-plugin] fails ('pack --format claude-plugin' exited 0, expected [1]; the bundle is written) and test_pack_builds_from_a_stale_lock fails (no [!] line names p-lsp); the agent-plugin leg and the no-dependency and complete-lock controls pass on main and on the fix. Mutation: in plugin_exporter.export_plugin_bundle read the lock with LockFile.read instead of read_pack_lockfile; the claude-plugin refusal leg goes red again and the other cells stay green."
+}

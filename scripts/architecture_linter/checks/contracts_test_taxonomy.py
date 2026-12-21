@@ -103,9 +103,8 @@ _SRC_PREFIX = "src/apm_cli/"
 _LOCKFILE_OWNER = "src/apm_cli/deps/lockfile.py"
 
 _LOCKFILE_CONSUMERS = (
-    "src/apm_cli/bundle/packer.py",
-    "src/apm_cli/bundle/plugin_exporter.py",
-    "src/apm_cli/bundle/agent_plugin_exporter.py",
+    # Every bundle format reads the lock it packs from through this one owner (#7443).
+    "src/apm_cli/bundle/pack_lock.py",
     "src/apm_cli/commands/outdated.py",
     "src/apm_cli/commands/lock.py",
     "src/apm_cli/install/bundle_admission.py",

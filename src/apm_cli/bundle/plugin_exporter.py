@@ -1216,10 +1216,6 @@ def export_plugin_bundle(
     # 1. Read apm.yml, then the lock it packs from (#7443)
     apm_yml_path = manifest_file(project_root)
     package = APMPackage.from_apm_yml(apm_yml_path)
-    lockfile = read_pack_lockfile(
-        project_root, package, dry_run=dry_run, servers_from_manifest=True
-    )
-    warn_unlocked_dependencies(package, lockfile, logger)
     pkg_name = package.name
     pkg_version = package.version or "0.0.0"
 
@@ -1232,6 +1228,11 @@ def export_plugin_bundle(
                 f"Local dependencies are for development only. Replace them with "
                 f"remote references (e.g., 'owner/repo') before packing."
             )
+
+    lockfile = read_pack_lockfile(
+        project_root, package, dry_run=dry_run, servers_from_manifest=True
+    )
+    warn_unlocked_dependencies(package, lockfile, logger)
 
     # 3. Find or synthesize plugin.json; never from a manifest this pack writes (#5737)
     from ..core.plugin_manifest import bundle_manifest_source, pack_written_manifests
