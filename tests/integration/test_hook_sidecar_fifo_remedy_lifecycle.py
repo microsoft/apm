@@ -9,7 +9,8 @@ remedy, then ``apm install`` again ends at ``apm audit --ci`` exit 0 (project); 
 same refusal and remedy end at a converged ``apm install -g``
 (source: #7338 record 7891235122).
 CELL: OP=audit,install SRC=local-path PRIM=hook SCOPE=project|user TGT=claude
-FAULT=hook ownership record is a FIFO.
+FAULT=hook ownership record is a FIFO. POLICY=enforcement=block (APM_POLICY_SOURCE in the
+project, 'apm config set policy-source' at -g); every apm run is bounded by a timeout.
 """
 
 from __future__ import annotations
@@ -24,22 +25,43 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml
-from tests.integration._install_audit_replay_kit import ReplayWorld, write
+from tests.integration._install_audit_replay_kit import write
+from tests.integration.test_hook_config_special_file_lifecycle import _world
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.skipif(sys.platform == "win32", reason="needs os.mkfifo"),
     pytest.mark.promise("P-INV-I3", "P-INV-I7"),
 ]
 
 _REMEDY = "Replace it with a regular file or remove it, then run 'apm install'"
 _REMEDY_G = "Replace it with a regular file or remove it, then run 'apm install -g'"
+# Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
+_POLICY = {
+    "name": "block-policy",
+    "version": "1.0.0",
+    "enforcement": "block",
+    "dependencies": {"deny": ["contoso/unrelated"]},
+}
 
 
 def _said(result) -> str:
     return " ".join((result.stdout + result.stderr).split())
+
+
+def _block_policy(world) -> Path:
+    policy = world.isolated.work_root / "org-policy.yml"
+    dump_yaml(_POLICY, policy)
+    return policy
+
+
+def _enforced(result):
+    """*result*, after checking the run was under the blocking policy."""
+    assert "enforcement=block" in _said(result), _said(result)
+    return result
 
 
 def _hook_package(root: Path) -> None:
@@ -61,8 +83,9 @@ def _printed_apm_commands(text: str) -> list[list[str]]:
 def test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remedy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world = _world(tmp_path, apm_binary_path)  # each apm run bounded: a hang fails
     project = world.project
+    world.env["APM_POLICY_SOURCE"] = str(_block_policy(world))
     _hook_package(project / "hk")
     manifest = {
         "name": "p",
@@ -73,7 +96,7 @@ def test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remed
     }
     dump_yaml(manifest, project / "apm.yml")
     (project / ".claude").mkdir(exist_ok=True)
-    world.apm("install")
+    _enforced(world.apm("install"))
     record = project / ".claude" / "apm-hooks.json"
     assert record.is_file()
     record.unlink()
@@ -84,7 +107,7 @@ def test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remed
     printed = _printed_apm_commands(audit.stdout + audit.stderr)
     assert ["install"] in printed, _said(audit)
 
-    refused = world.apm("install", expect=None)  # the printed command, verbatim
+    refused = _enforced(world.apm("install", expect=None))  # the printed command, verbatim
     said = _said(refused)
     assert refused.returncode == 1, said
     assert (
@@ -96,7 +119,7 @@ def test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remed
     assert record.is_fifo(), said  # never opened or replaced
 
     record.unlink()  # the printed remedy: remove it, then run install again
-    retried = world.apm("install", expect=None)
+    retried = _enforced(world.apm("install", expect=None))
     assert retried.returncode == 0, _said(retried)
 
     # Without its record, the earlier entry cannot be proven APM's, so it is kept beside
@@ -113,7 +136,7 @@ def test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remed
         del data["hooks"][event][int(index)]
         settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         assert ["install"] in _printed_apm_commands(audit.stdout + audit.stderr), said
-        assert world.apm("install", expect=None).returncode == 0
+        assert _enforced(world.apm("install", expect=None)).returncode == 0
         audit = world.apm("audit", "--ci", expect=None)
     assert audit.returncode == 0, _said(audit)
 
@@ -121,7 +144,7 @@ def test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remed
 def test_install_g_with_a_fifo_hook_record_converges_through_the_printed_remedy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world = _world(tmp_path, apm_binary_path)  # each apm run bounded: a hang fails
     home = world.isolated.home
     package = world.isolated.package_root / "hk"
     _hook_package(package)
@@ -134,13 +157,14 @@ def test_install_g_with_a_fifo_hook_record_converges_through_the_printed_remedy(
     }
     dump_yaml(manifest, world.isolated.config_root / "apm.yml")
     (home / ".claude").mkdir(exist_ok=True)
-    world.apm("install", "-g", cwd=home)
+    world.apm("config", "set", "policy-source", str(_block_policy(world)), cwd=home)
+    _enforced(world.apm("install", "-g", cwd=home))
     record = home / ".claude" / "apm-hooks.json"
     assert record.is_file()
     record.unlink()
     os.mkfifo(record)
 
-    refused = world.apm("install", "-g", cwd=home, expect=None)
+    refused = _enforced(world.apm("install", "-g", cwd=home, expect=None))
     said = _said(refused)
     assert refused.returncode == 1, said
     assert (
@@ -151,9 +175,9 @@ def test_install_g_with_a_fifo_hook_record_converges_through_the_printed_remedy(
     assert record.is_fifo(), said
 
     record.unlink()  # the printed remedy: remove it, then run install again
-    retried = world.apm("install", "-g", cwd=home, expect=None)
+    retried = _enforced(world.apm("install", "-g", cwd=home, expect=None))
     assert retried.returncode == 0, _said(retried)
     lock = (world.isolated.config_root / "apm.lock.yaml").read_bytes()
-    again = world.apm("install", "-g", cwd=home, expect=None)
+    again = _enforced(world.apm("install", "-g", cwd=home, expect=None))
     assert again.returncode == 0, _said(again)
     assert (world.isolated.config_root / "apm.lock.yaml").read_bytes() == lock

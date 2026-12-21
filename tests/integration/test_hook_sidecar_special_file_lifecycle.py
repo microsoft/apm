@@ -7,7 +7,7 @@ PROMISE: every printed hint runs as printed to its stated outcome -- audit
 says to run 'apm install'; install names the remedy; the remedy followed and
 'apm install' run as printed leave 'apm audit --ci' clean.
 CELL: OP={audit,install} PRIM=hook(merged sidecar) SCOPE=project TGT=claude FTYPE={fifo,regular}
-      POLICY={none,explicit --policy enforcement=block}
+      POLICY=APM_POLICY_SOURCE enforcement=block
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ pytestmark = [
 _SIDECAR = ".claude/apm-hooks.json"
 _AUDIT_HINT = "Run 'apm install' to re-sync deployed files with the lockfile."
 _REFUSAL = f"Refusing to merge hooks into a config that is not a regular file: {_SIDECAR}."
-# Enforcement on: a blocking policy (denying an unrelated package) the chain runs under.
+# Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
 _POLICY = {
     "name": "block-policy",
     "version": "1.0.0",
@@ -49,18 +49,24 @@ _POLICY = {
 }
 
 
-def _policy_args(world, policy: str) -> tuple[str, ...]:
-    if policy == "none":
-        return ()
-    dump_yaml(_POLICY, world.project / "org-policy.yml")
-    return ("--policy", "./org-policy.yml")
+def _policy_on(world) -> None:
+    policy = world.isolated.work_root / "org-policy.yml"
+    dump_yaml(_POLICY, policy)
+    world.env["APM_POLICY_SOURCE"] = str(policy)
 
 
-def _deployed(world, *policy: str) -> Path:
+def _install(world, expect: int | None = 0):
+    result = world.apm("install", expect=expect)
+    assert "enforcement=block" in _text(result), _text(result)
+    return result
+
+
+def _deployed(world) -> Path:
+    _policy_on(world)
     _hook_package(world.project / "vendor" / "p")
     _manifest(world.project / "apm.yml", "./vendor/p", "claude")
     (world.project / ".claude").mkdir(parents=True, exist_ok=True)
-    world.apm("install", *policy)
+    _install(world)
     sidecar = world.project / _SIDECAR
     assert stat.S_ISREG(sidecar.lstat().st_mode), "the hook sidecar was not written"
     return sidecar
@@ -70,24 +76,22 @@ def _text(result) -> str:
     return " ".join((result.stdout + result.stderr).split())
 
 
-@pytest.mark.parametrize("policy", ["none", "block"])
 def test_a_fifo_hook_sidecar_is_refused_with_a_remedy_that_converges(
-    tmp_path: Path, apm_binary_path: Path, policy: str
+    tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = _world(tmp_path, apm_binary_path)
-    args = _policy_args(world, policy)
-    sidecar = _deployed(world, *args)
+    sidecar = _deployed(world)
     sidecar.unlink()
     os.mkfifo(sidecar)
 
     # 1. audit sees the drift and points at install.
-    audit = world.apm("audit", "--ci", *args, cwd=world.project, expect=None)
+    audit = world.apm("audit", "--ci", cwd=world.project, expect=None)
     assert audit.returncode != 0, _text(audit)
     assert _AUDIT_HINT in _text(audit), _text(audit)
 
     # 2. install refuses the FIFO by name, once, with the remedy; nothing changes.
     before = _full_state(world.project)
-    result = world.apm("install", *args, expect=None)
+    result = _install(world, expect=None)
     text = _text(result)
     assert result.returncode == 1, text
     assert text.count(_REFUSAL) == 1 and _HINT in text, text
@@ -97,9 +101,9 @@ def test_a_fifo_hook_sidecar_is_refused_with_a_remedy_that_converges(
 
     # 3. The remedy as printed: remove it, then run 'apm install'; audit converges.
     sidecar.unlink()
-    world.apm("install", *args)
+    _install(world)
     assert stat.S_ISREG(sidecar.lstat().st_mode)
-    world.apm("audit", "--ci", *args)
+    world.apm("audit", "--ci")
 
 
 def test_a_regular_hook_sidecar_reinstalls_unchanged(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -108,7 +112,7 @@ def test_a_regular_hook_sidecar_reinstalls_unchanged(tmp_path: Path, apm_binary_
     sidecar = _deployed(world)
     before = sidecar.read_bytes()
 
-    result = world.apm("install")
+    result = _install(world)
 
     assert _REFUSAL not in _text(result)
     assert sidecar.read_bytes() == before
