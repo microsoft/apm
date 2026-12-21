@@ -7,6 +7,8 @@ precedence ladder shared by the install gate and the policy audit. The
 
 from __future__ import annotations
 
+import pytest
+
 from apm_cli.security.executables import (
     EXEC_TYPE_BIN,
     EXEC_TYPE_HOOKS,
@@ -352,3 +354,131 @@ class TestOrgDenyGlob:
         d = resolve_exec_decision(ctx, "evil/tool#v1", EXEC_TYPE_BIN)
         assert d.allowed is False
         assert d.deciding_layer == LAYER_ORG_DENY
+
+
+# One package's approval keys name the same bytes: an exact-content key and the
+# version-blind name of a local bundle decide apart (content keys match exactly).
+_CONTENT = "p-lsp#1.0.0@sha256:" + "a" * 64
+_NAMED = "p-lsp"
+_KEY_A, _KEY_B = "owner/pkg-a#v1", "owner/pkg-b#v1"
+
+
+class TestOneDecisionAcrossApprovalKeys:
+    """Across a package's candidate keys, a deny on any of them wins over an allow on another
+    (two keys that resolve apart, so the order rule itself is under test)."""
+
+    @pytest.mark.parametrize(
+        ("allow_layer", "deny_layer", "deciding"),
+        [
+            ("project_allow", "project_deny", LAYER_PROJECT_DENY),
+            ("user_allow", "user_deny", LAYER_USER_DENY),
+            ("project_allow", "user_deny", LAYER_USER_DENY),
+            ("user_allow", "project_deny", LAYER_PROJECT_DENY),
+        ],
+    )
+    @pytest.mark.parametrize("keys", [(_KEY_A, _KEY_B), (_KEY_B, _KEY_A)], ids=["a-b", "b-a"])
+    def test_a_deny_on_one_key_wins_over_an_allow_on_another(
+        self, allow_layer: str, deny_layer: str, deciding: str, keys: tuple[str, str]
+    ) -> None:
+        from apm_cli.security.executables import denied_exec_types, package_type_approved
+        from apm_cli.security.trust import _type_decision, package_denies_type, package_grants_type
+
+        allow = {_KEY_A: {EXEC_TYPE_LSP: True}}
+        deny = {_KEY_B: {EXEC_TYPE_LSP: True}}
+        ctx = _ctx(**{allow_layer: allow, deny_layer: deny})
+        # The keys decide apart: the split this rule exists for.
+        assert resolve_exec_decision(ctx, _KEY_A, EXEC_TYPE_LSP).allowed is True
+        assert resolve_exec_decision(ctx, _KEY_B, EXEC_TYPE_LSP).trust_state == TRUST_DENIED
+
+        decision = _type_decision(ctx, keys, EXEC_TYPE_LSP)
+        assert (decision.allowed, decision.trust_state, decision.deciding_layer) == (
+            False,
+            TRUST_DENIED,
+            deciding,
+        )
+        assert package_grants_type(ctx, keys, EXEC_TYPE_LSP) is False
+        assert package_denies_type(ctx, keys, EXEC_TYPE_LSP) is True
+        assert denied_exec_types(ctx, list(keys), (EXEC_TYPE_LSP,)) == {EXEC_TYPE_LSP}
+        assert package_type_approved(materialize_exec_map(ctx), keys, EXEC_TYPE_LSP) is False
+
+    @pytest.mark.parametrize(
+        ("grants", "allowed", "state"),
+        [
+            ({"project_allow": {_KEY_A: {EXEC_TYPE_LSP: True}}}, True, TRUST_DEPLOYED),
+            ({"project_deny": {_KEY_B: {EXEC_TYPE_LSP: True}}}, False, TRUST_DENIED),
+            ({}, False, TRUST_GATED),
+        ],
+        ids=["allow-only", "deny-only", "neither"],
+    )
+    def test_one_opinion_across_the_keys_decides_as_before(
+        self, grants: dict, allowed: bool, state: str
+    ) -> None:
+        from apm_cli.security.executables import denied_exec_types, package_type_approved
+        from apm_cli.security.trust import _type_decision
+
+        ctx = _ctx(**grants)
+        keys = (_KEY_A, _KEY_B)
+        decision = _type_decision(ctx, keys, EXEC_TYPE_LSP)
+        assert (decision.allowed, decision.trust_state) == (allowed, state)
+        assert package_type_approved(materialize_exec_map(ctx), keys, EXEC_TYPE_LSP) is allowed
+        assert bool(denied_exec_types(ctx, list(keys), (EXEC_TYPE_LSP,))) is (state == TRUST_DENIED)
+
+
+class TestADenyHoldsUnderEveryNameOfItsPackage:
+    """Deny-only names: a content key's name#version and name, and a replaced source's
+    declared name. A grant under those names never reaches the key."""
+
+    @pytest.mark.parametrize("denied", [_NAMED, "p-lsp#1.0.0"], ids=["name", "name#version"])
+    @pytest.mark.parametrize("layer", ["project", "user"])
+    def test_a_name_deny_holds_for_the_content_key(self, denied: str, layer: str) -> None:
+        ctx = _ctx(
+            **{f"{layer}_allow": {_CONTENT: {EXEC_TYPE_HOOKS: True}}},
+            **{f"{layer}_deny": {denied: {EXEC_TYPE_HOOKS: True}}},
+        )
+        decision = resolve_exec_decision(ctx, _CONTENT, EXEC_TYPE_HOOKS)
+        assert (decision.allowed, decision.trust_state) == (False, TRUST_DENIED)
+        assert decision.deciding_layer == f"{layer}-deny"
+        assert decision.deciding_key == _NAMED
+
+    def test_a_name_grant_never_reaches_the_content_key(self) -> None:
+        ctx = _ctx(project_allow={_NAMED: {EXEC_TYPE_HOOKS: True}})
+        decision = resolve_exec_decision(ctx, _CONTENT, EXEC_TYPE_HOOKS)
+        assert (decision.allowed, decision.trust_state) == (False, TRUST_GATED)
+
+    @pytest.mark.parametrize("layer", ["project", "user"])
+    def test_a_declared_name_deny_holds_for_the_selected_source(self, layer: str) -> None:
+        ctx = _ctx(
+            **{f"{layer}_allow": {"../fork": {EXEC_TYPE_HOOKS: True}}},
+            **{f"{layer}_deny": {"acme/tool": {EXEC_TYPE_HOOKS: True}}},
+            replaced_names={"../fork": frozenset({"acme/tool"})},
+        )
+        decision = resolve_exec_decision(ctx, "../fork", EXEC_TYPE_HOOKS)
+        assert (decision.allowed, decision.deciding_layer) == (False, f"{layer}-deny")
+        assert decision.deciding_key == "acme/tool"
+
+    def test_a_declared_name_grant_never_reaches_the_selected_source(self) -> None:
+        ctx = _ctx(
+            project_allow={"acme/tool": {EXEC_TYPE_HOOKS: True}},
+            replaced_names={"../fork": frozenset({"acme/tool"})},
+        )
+        decision = resolve_exec_decision(ctx, "../fork", EXEC_TYPE_HOOKS)
+        assert (decision.allowed, decision.trust_state) == (False, TRUST_GATED)
+
+    def test_the_replace_table_maps_each_selected_source_to_its_declared_name(self) -> None:
+        from apm_cli.security.executables import replacement_deny_names
+
+        data = {
+            "replace": [
+                {"for": {"git": "https://github.com/acme/tool.git"}, "with": {"path": "../fork"}},
+                {
+                    "for": {"git": "https://github.com/acme/other.git"},
+                    "with": {"git": "https://github.com/me/other-fork.git", "ref": "v2"},
+                },
+            ]
+        }
+        assert replacement_deny_names(data) == {
+            "../fork": frozenset({"acme/tool"}),
+            "me/other-fork": frozenset({"acme/other"}),
+        }
+        assert replacement_deny_names({"replace": "not a list"}) == {}
+        assert replacement_deny_names({}) == {}

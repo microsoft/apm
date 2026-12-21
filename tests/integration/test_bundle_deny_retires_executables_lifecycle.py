@@ -111,3 +111,59 @@ def test_deny_then_install_retires_every_bundle_executable(
     assert "To approve this exact local bundle's hooks" not in text, _evidence(again)
     assert "not approved for this exact bundle content" not in text, _evidence(again)
     assert _executables(world)["mcp"] == [], _evidence(again)
+
+
+@pytest.mark.parametrize("store", ["project", "user"])
+@pytest.mark.parametrize("named", ["name", "name#version"])
+def test_a_deny_for_the_bundle_name_holds_against_its_content_key_grant(
+    lifecycle_world: World,  # noqa: F811
+    store: str,
+    named: str,
+) -> None:
+    """A deny written for the bundle's name (or name#version) holds for the exact-content
+    key that grants it: audit --ci and --frozen refuse, the install retires every
+    executable, and a reinstall names the deny."""
+    import json
+    from pathlib import Path
+
+    world = lifecycle_world
+    spec = world.packages[_BUNDLE].spec
+    first = _apm(world, "install", spec)
+    key = re.search(r'"(p-exec#[^"]+@sha256:[0-9a-f]+)"', first.stdout)
+    assert key, _evidence(first)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    grant = {"hooks": True, "mcp": True, "bin": True}
+    data.setdefault("executables", {}).setdefault("allow", {})[key.group(1)] = grant
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _ok(world, "install", spec)
+    deployed = _executables(world)
+    assert deployed["hook"] and deployed["mcp"], deployed
+
+    versioned = key.group(1).split("@sha256:", 1)[0]
+    deny_key = versioned if named == "name#version" else versioned.split("#", 1)[0]
+    if store == "project":
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["executables"]["deny"] = {deny_key: {"hooks": True, "mcp": True, "bin": True}}
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    else:
+        config = Path(world.env["APM_HOME"]) / "config.json"
+        stored = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+        stored.setdefault("executables", {"allow": {}})["deny"] = {
+            deny_key: {"hooks": True, "mcp": True, "bin": True}
+        }
+        config.write_text(json.dumps(stored) + "\n", encoding="utf-8")
+
+    if store == "project":
+        stale = _apm(world, "audit", "--ci")
+        assert stale.returncode != 0, "I3: audit --ci passed a denied bundle\n" + _evidence(stale)
+    retired = _ok(world, "install")
+    assert _executables(world) == {"hook": [], "mcp": []}, _evidence(retired)
+    _ok(world, "install", "--frozen")
+    _ok(world, "audit", "--ci")
+    # A reinstall names the deny, not a pending approval.
+    again = _ok(world, "install", spec)
+    text = " ".join(f"{again.stdout} {again.stderr}".split())
+    assert _executables(world) == {"hook": [], "mcp": []}, _evidence(again)
+    assert "hooks is denied for this exact bundle" in text, _evidence(again)
+    assert "To approve this exact local bundle's hooks" not in text, _evidence(again)

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -158,3 +160,118 @@ def test_approve_original_name_unlocks_replacement_hooks(
     denied = apm("install", "--no-policy")
     assert "hooks skipped" in denied, denied
     assert _exec_status(project) == "denied"
+
+
+def _replaced_world(tmp_path: Path) -> tuple[IsolatedApmEnvironment, Path, dict[str, str]]:
+    """A consumer whose declared ``acme/hooky`` a ``replace:`` rule points at ../local-hooky."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    _hook_package(isolated.work_root / "local-hooky", _REPLACEMENT_COMMAND)
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml(
+        {
+            "$schema": _SCHEMA,
+            "name": "consumer",
+            "version": "0.1.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["acme/hooky#v1.0.0"]},
+            "replace": [{"for": {"git": _UPSTREAM}, "with": {"path": "../local-hooky"}}],
+        },
+        project / "apm.yml",
+    )
+    return isolated, project, isolated.subprocess_env()
+
+
+_ORIGINAL, _SELECTED = "acme/hooky", "../local-hooky"
+
+
+# A user-store grant alone leaves the gate off (it opens through a project
+# executables block, a user deny or org policy), so the grant-only controls run
+# against the project store.
+@pytest.mark.parametrize(
+    ("store", "allowed", "denied", "deploys"),
+    [
+        ("project", _SELECTED, _ORIGINAL, False),
+        ("user", _SELECTED, _ORIGINAL, False),
+        ("project", _ORIGINAL, _SELECTED, False),
+        ("user", _ORIGINAL, _SELECTED, False),
+        ("project", _SELECTED, None, True),
+        ("project", _ORIGINAL, None, False),
+    ],
+    ids=[
+        "deny-declared-project",
+        "deny-declared-user",
+        "deny-selected-project",
+        "deny-selected-user",
+        "allow-selected",
+        "allow-declared",
+    ],
+)
+def test_a_deny_for_the_declared_name_holds_when_replace_redirects_it(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    store: str,
+    allowed: str,
+    denied: str | None,
+    deploys: bool,
+) -> None:
+    """Grants stay keyed by the selected source; a deny for either the selected source
+    or the name apm.yml declares withholds the hooks, and every reader says so."""
+    isolated, project, env = _replaced_world(tmp_path)
+    executables: dict[str, dict] = {"allow": {allowed: {"hooks": True}}, "deny": {}}
+    if denied is not None:
+        executables["deny"][denied] = {"hooks": True}
+    if store == "project":
+        manifest = load_yaml(project / "apm.yml")
+        manifest["executables"] = executables
+        dump_yaml(manifest, project / "apm.yml")
+    else:
+        config = isolated.home / ".apm" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"executables": executables}) + "\n", encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str):
+        return runner.run(args, cwd=project, env=env)
+
+    installed = apm("install")
+    out = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, out
+    assert out.isascii(), out
+    commands = _claude_hook_commands(project)
+    hook_dir = project / ".claude" / "hooks"
+    if deploys:
+        assert commands == [_REPLACEMENT_COMMAND], out
+        assert _exec_status(project) == "deployed"
+        return
+    assert commands == [], out
+    assert not hook_dir.exists() or not any(hook_dir.rglob("*")), out
+    assert "hooks skipped" in out, out
+    if denied is None:
+        assert _exec_status(project) == "gated_pending_approval", out
+        return
+
+    # Every reader agrees with the install: the hooks are denied, and by which entry.
+    assert _exec_status(project) == "denied", out
+    assert "denied" in out, out
+    explained = apm("policy", "explain", _ORIGINAL)
+    text = " ".join((explained.stdout + explained.stderr).split())
+    assert explained.returncode == 0, text
+    assert "verdict: allowed" not in text, text
+    assert f"layer: {store}-deny" in text, text
+    assert denied in text, text
+    pending = apm("approve", "--pending")
+    assert "All packages with executables are approved" not in pending.stdout, pending.stdout
+    frozen = apm("install", "--frozen")
+    assert frozen.returncode == 0 and _claude_hook_commands(project) == [], frozen.stdout
+    audit = apm("audit", "--ci")
+    assert audit.returncode == 0, audit.stdout + audit.stderr
+
+    # The printed way out, run verbatim, lifts that entry and the hooks deploy.
+    hint = re.search(r"run '(apm (?:approve|deny)[^']*)'", text)
+    assert hint, text
+    lifted = apm(*shlex.split(hint.group(1))[1:])
+    assert lifted.returncode == 0, lifted.stdout + lifted.stderr
+    again = apm("install")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _claude_hook_commands(project) == [_REPLACEMENT_COMMAND], again.stdout

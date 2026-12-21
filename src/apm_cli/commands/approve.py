@@ -530,6 +530,9 @@ def _explain_next_step(manifest: Path, decl: ExecutableDeclaration, verdicts) ->
         return
     for layer, store in ((LAYER_PROJECT_DENY, "apm.yml"), (LAYER_USER_DENY, "--user config")):
         if layer in layers:
+            # The entry that denies it: another name of the package, or its own key.
+            denying = [v.deciding_key for v in verdicts if v.layer == layer and v.deciding_key]
+            identity = denying[0] if denying else identity
             _rich_info(
                 f"Denied in {store} (the executables.deny entry for {identity}). To lift it, "
                 f"remove that entry, or run '{_lift_deny_hint(layer, identity, user_scope=user_scope)}'.",
@@ -1364,9 +1367,14 @@ def _user_flag(user_scope: bool) -> str:
 
 def _same_store_denies(deny: dict, decl: ExecutableDeclaration) -> list[str]:
     """Deny keys in the store being written that name *decl*'s package."""
-    from ..security.executables import _is_content_bound_key, canonical_exec_identity
+    from ..security.executables import (
+        _is_content_bound_key,
+        canonical_exec_identity,
+        deny_names_of,
+    )
 
-    keys = {decl.package_key, _identity(decl)}
+    # Every name a deny for the package holds under, so approving lifts each of them.
+    keys = {*deny_names_of(decl.package_key, (decl.original_identity,)), _identity(decl)}
     # Same spellings the deny ladder matches (URL, host, case, version), so a
     # deny that blocks the package is the deny approve clears.
     identities = {canonical_exec_identity(key) for key in keys if not _is_content_bound_key(key)}
