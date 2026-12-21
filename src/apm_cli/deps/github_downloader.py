@@ -394,11 +394,16 @@ class GitHubPackageDownloader:
         cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
         contact = self._cache_contact(dep_ref, cache_remote)
         if contact is not None:
+            from ..utils.git_env import clear_git_platform_token_env
+
+            # An SSH contact carries no HTTPS credential: none is looked up (as the clone).
+            ssh_env = self._build_noninteractive_git_env()
+            clear_git_platform_token_env(ssh_env, remove=True)
             checkout = cache.get_checkout(
                 cache_remote,
                 ref,
                 locked_sha=locked_sha,
-                env=self._cache_git_env(dep_ref, remote_url=contact),
+                env=ssh_env,
                 sparse_paths=sparse_paths,
                 label=dep_ref.get_unique_key(),
                 contact=contact,
