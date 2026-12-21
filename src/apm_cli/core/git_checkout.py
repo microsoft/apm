@@ -62,7 +62,8 @@ def read_small(path: Path, limit: int = 1 << 16) -> str:
 
 
 def _linked_worktree(candidate: Path, marker: Path) -> Path:
-    """The Git directory a ``.git`` file names, proven to point back at *marker*."""
+    """The Git directory a ``.git`` file names: a linked worktree's (one with ``commondir``)
+    proven to point back at *marker*, any other (a submodule's) taken as it is."""
     try:
         text = read_small(marker)
     except OSError as exc:
@@ -75,6 +76,8 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
         target = candidate / target
     if _linked_marker(target) or not target.is_dir():
         raise CheckoutError(f"The Git directory {target} of this checkout is a link or missing.")
+    if not os.path.lexists(target / "commondir"):
+        return Path(os.path.realpath(target))
     try:
         back = Path(read_small(target / "gitdir").strip())
     except OSError:

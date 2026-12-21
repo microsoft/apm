@@ -1,0 +1,1 @@
+- A project that is a git submodule no longer warns that its worktree was moved without git, and keeps its personal harness record. (#PR)

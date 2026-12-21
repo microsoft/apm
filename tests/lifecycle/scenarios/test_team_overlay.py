@@ -2490,7 +2490,7 @@ def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer
     assert not (foreign / "harness-overlay.json").exists(), args
 
 
-@pytest.mark.parametrize("worktree", ["moved-without-git", "healthy"])
+@pytest.mark.parametrize("worktree", ["moved-without-git", "repaired", "submodule", "healthy"])
 def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
     tmp_path: Path, worktree: str
 ) -> None:
@@ -2504,13 +2504,23 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     bob = world.dev("bob", harness="claude")
     linked = tmp_path / "linked"
     bob.git("worktree", "add", "--quiet", str(linked))
-    if worktree == "moved-without-git":
+    if worktree in ("moved-without-git", "repaired"):
         os.rename(linked, tmp_path / "moved")
         linked = tmp_path / "moved"
+    elif worktree == "submodule":
+        parent = tmp_path / "parent"
+        bob.git_in(tmp_path, "init", "--quiet", str(parent))
+        source = str(bob.project)
+        bob.git_in(parent, "-c", "protocol.file.allow=always", "submodule", "add", source, "sub")
+        linked = parent / "sub"
     bob.project = linked
     lock = (linked / "apm.lock.yaml").read_bytes()
     attributes = linked / ".gitattributes"
     before = attributes.read_bytes() if attributes.exists() else None
+    if worktree == "repaired":
+        warned = bob.apm("install", "--target", "cursor")
+        assert "git worktree repair" in warned.stdout + warned.stderr, _args(bob, warned)
+        bob.git("worktree", "repair")
 
     result = bob.apm("install", "--target", "cursor")
 
@@ -2521,8 +2531,13 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     assert (linked / "apm.lock.yaml").read_bytes() == lock, args
     assert (attributes.read_bytes() if attributes.exists() else None) == before, args
     assert (linked / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    compiled = bob.apm("compile")
+    compile_said = compiled.stdout + compiled.stderr
+    assert compiled.returncode == 0, _args(bob, compiled)
+    moved = worktree == "moved-without-git"
+    assert ("git worktree repair" in compile_said) == moved, _args(bob, compiled)
     personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
-    if worktree == "healthy":
+    if worktree != "moved-without-git":
         assert repair == [] and personal.is_file(), (repair, args)
         return
     assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
