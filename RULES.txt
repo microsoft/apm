@@ -28,3 +28,7 @@ S141 (Regent, 2026-12-21 ~10:0xZ): long-lived worlds live under the session file
 $TMPDIR. This harness: per-cell worlds are short-lived (created and removed within a cell via safe_rm under /tmp);
 anything kept across cells/runs goes under /opt/ver. Push WIP every ~30 min. After any gap run ./wake.sh before acting.
 Main control from 2026-12-21: 6f0a7b476a9a04305b549735497e41c4612ef66f (T5a landed).
+
+Shallow-clone rule (VER, 2026-12-21 ~10:5xZ, from Cloud F): the CI lint chain (git fetch --depth=1 origin <base>) runs only
+in a throwaway clone (git clone --no-local /opt/ver/repo <owner-marked scratch under /opt/ver>), never in /opt/ver/repo.
+If /opt/ver/repo ever reports is-shallow-repository=true: git fetch --unshallow, then tell VER. wake.sh checks it.
