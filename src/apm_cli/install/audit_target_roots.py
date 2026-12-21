@@ -36,7 +36,10 @@ def replay_deployment_frame(
         scope = InstallScope.USER
         live = get_deploy_root(scope)
         return get_modules_dir(scope), deployment_frame(scratch_root, live, targets)
-    return project_root / APM_MODULES_DIR, deployment_frame(scratch_root, project_root, targets)
+    # A project's install renders from apm_modules' real location (a linked
+    # apm_modules, #7506); so does its replay. Project bytes stay as install wrote.
+    modules = (project_root / APM_MODULES_DIR).resolve()
+    return modules, deployment_frame(scratch_root, project_root, targets)
 
 
 def deployment_frame(scratch_root: Path, live_root: Path, targets=()) -> tuple[Path, Path]:
