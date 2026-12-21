@@ -237,6 +237,20 @@ def bounded_common_ancestor(path: Path, base: Path) -> bool:
     return home is None or not is_home_or_above(common, home)
 
 
+def source_relpath(path: Path, base: Path) -> str:
+    """:func:`portable_relpath` of a compile source, keeping ``apm_modules/<rel>`` for a
+    file read through *base*'s own ``apm_modules`` (a linked store, #7508).
+
+    Resolving such a file would name the store's real location (an absolute path
+    outside *base*), so its sort order and ``<!-- Source: -->`` line would differ
+    from a regular folder's. Every other path is :func:`portable_relpath`'s.
+    """
+    lexical, root = os.path.abspath(path), os.path.abspath(base)
+    if lexical.startswith(os.path.join(root, "apm_modules") + os.sep):
+        return Path(os.path.relpath(lexical, root)).as_posix()
+    return portable_relpath(path, base)
+
+
 def portable_relpaths(paths: Iterable[Path], base: Path) -> list[str]:
     """:func:`portable_relpath` of each path against one *base*, resolving it once.
 

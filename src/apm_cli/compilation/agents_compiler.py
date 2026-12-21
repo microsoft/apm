@@ -23,7 +23,7 @@ from ..core.target_detection import (
 from ..primitives.discovery import discover_primitives
 from ..primitives.models import Instruction, PrimitiveCollection
 from ..utils.path_security import PathTraversalError, ensure_path_within
-from ..utils.paths import portable_relpath, resolve_base_and_source_dirs
+from ..utils.paths import portable_relpath, resolve_base_and_source_dirs, source_relpath
 from ..version import get_version
 from .build_id import has_valid_build_id, stabilize_build_id
 from .claude_agents_md import (
@@ -1499,7 +1499,7 @@ class AgentsCompiler:
 
         global_instructions = sorted(
             [instruction for instruction in primitives.instructions if not instruction.apply_to],
-            key=lambda instruction: portable_relpath(instruction.file_path, self.base_dir),
+            key=lambda instruction: source_relpath(instruction.file_path, self.base_dir),
         )
         if global_instructions and not config.no_dedup:
             rules_dir = self.base_dir / ".github" / "instructions"
@@ -1650,7 +1650,7 @@ class AgentsCompiler:
             # `../../` or absolute deploy-relative paths into the
             # `<!-- Source: -->` provenance comments (sources stay in $PWD
             # while writes redirect to base_dir).
-            rel_path = portable_relpath(instruction.file_path, self.source_dir)
+            rel_path = source_relpath(instruction.file_path, self.source_dir)
             if config.source_attribution:
                 sections.append(f"<!-- Source: {rel_path} -->")
             content = instruction.content.strip()
@@ -1990,7 +1990,7 @@ class AgentsCompiler:
                 # instruction.file_path is a source-tree file; relativise
                 # against source_dir so `apm compile --root` produces
                 # human-readable paths in verbose output.
-                inst_path = portable_relpath(instruction.file_path, self.source_dir)
+                inst_path = source_relpath(instruction.file_path, self.source_dir)
 
                 self._log(
                     "verbose_detail",

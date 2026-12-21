@@ -78,6 +78,14 @@ class _World:
         (self.package.root / "CLAUDE.md").write_text(_MEMORY, encoding="ascii")
         self.project: LocalPackage = packages.create("consumer", targets=(target,))
         packages.add_relative_dependency(self.project, self.package)
+        if target == "codex":
+            # A rule of the project's own sorts beside the dependency's, and every
+            # rendered rule names its source: both spell apm_modules/<rel>.
+            self.exclude([])
+            manifest = self.project.root / "apm.yml"
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            data["compilation"] = {"source_attribution": True}
+            dump_yaml(data, manifest)
         (self.project.root / "src").mkdir()
         (self.project.root / "src" / "a.py").write_text("x = 1\n", encoding="ascii")
         self.target = target
@@ -93,7 +101,7 @@ class _World:
         """Set the consumer's compilation.exclude, and give it a rule of its own."""
         manifest = self.project.root / "apm.yml"
         data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-        data["compilation"] = {"exclude": patterns}
+        data["compilation"] = {**(data.get("compilation") or {}), "exclude": patterns}
         dump_yaml(data, manifest)
         own = self.project.root / ".apm" / "instructions" / "own.instructions.md"
         own.parent.mkdir(parents=True, exist_ok=True)
@@ -159,6 +167,8 @@ def test_a_linked_apm_modules_compiles_byte_equal_to_a_regular_one(
         assert b"store" not in regular, regular
         if target == "codex":
             assert b"](../apm_modules/_local/shared/.apm/context/" in regular, regular
+            assert b"<!-- Source: " in regular and b"apm_modules/_local/shared/" in regular
+            assert regular.index(b"Project rule.") < regular.index(b"Use type hints."), regular
     else:
         # An inside link already compiled on main, through its in-project spelling.
         assert _FROM_STORE[target] in world.outputs(), world.outputs()

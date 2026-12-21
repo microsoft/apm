@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..primitives.models import Chatmode, Instruction
-from ..utils.paths import portable_relpath
+from ..utils.paths import source_relpath
 from .constants import AGENTS_MD_GENERATED_MARKER, BUILD_ID_PLACEHOLDER
 from .footer import build_generation_footer
 
@@ -65,7 +65,7 @@ def render_instructions_block(
     global_heading = global_heading or f"{section_heading_prefix} Global Instructions"
 
     def _sort_key(inst: Instruction) -> str:
-        return portable_relpath(inst.file_path, base_dir)
+        return source_relpath(inst.file_path, base_dir)
 
     globals_: list[Instruction] = []
     pattern_groups: dict[str, list[Instruction]] = {}
@@ -128,7 +128,7 @@ def build_attributed_instructions(
         lines: list[str] = []
         if source_attribution:
             source = source_attribution.get(str(instruction.file_path), "local")
-            rel_path = portable_relpath(instruction.file_path, base_dir)
+            rel_path = source_relpath(instruction.file_path, base_dir)
             lines.append(f"<!-- Source: {source} {rel_path} -->")
         content = instruction.content.strip()
         if link_resolver is not None and output is not None:
@@ -180,7 +180,7 @@ def build_conditional_sections(
     def emit(instruction: Instruction) -> list[str]:
         try:
             if instruction.file_path.is_absolute():
-                relative_path = portable_relpath(instruction.file_path, relpath_root)
+                relative_path = source_relpath(instruction.file_path, relpath_root)
             else:
                 relative_path = str(instruction.file_path)
         except (ValueError, OSError):
