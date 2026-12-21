@@ -621,10 +621,6 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         named_install=named_install,
     )
     transaction.track_created_target_roots(ctx.created_target_roots)
-    from apm_cli.core.scope import is_user_scope
-
-    if is_user_scope(ctx.scope):
-        transaction.drop_unfilled_target_roots()
 
     # ------------------------------------------------------------------
     # Workstream B (#1116): one Live region per major phase boundary.

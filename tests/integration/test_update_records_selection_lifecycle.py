@@ -1,12 +1,13 @@
 """APMLifecycle: ``apm update -g`` records a narrowed selection as install does (#7507).
 
-PROMISE: update and install reach one state; after ``update -g`` the next
-``install -g`` changes no byte (I2) (source: issue #7507,
-install/frozen_selection.frozen_selection_changes).
-CELL: OP=install-g,update-g-y,install-g(x2) SRC=local PRIM=skill+hook+mcp SCOPE=user
+PROMISE: update and install reach one state; after ``update -g`` an install changes
+no file (only the root update emptied comes back, as on main) and a second one changes
+no byte (I2) (source: issue #7507, install/frozen_selection.frozen_selection_changes).
+CELL: OP=install-g,update-g-y,install-g-frozen,install-g(x2),install-g-frozen SRC=local PRIM=skill+hook+mcp SCOPE=user
 TGT=claude+copilot SELECT=targets:[copilot] added after install (~/.claude emptied | holding
 a user file) | none (control) POLICY=enforcing(block)
-PROMISE: an install never re-creates a target root it deploys nothing into (#7533).
+PROMISE: a user-scope ``install --frozen`` never creates a target root, even for a
+moment (#7533, install/phases/targets.py).
 """
 
 from __future__ import annotations
@@ -14,13 +15,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import threading
+import time
 from pathlib import Path
 
 import pytest
 import yaml
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
-from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
+from tests.utils.artifact_snapshot import (
+    ArtifactDiff,
+    ArtifactSnapshotSet,
+    assert_snapshot_set_unchanged,
+)
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -81,6 +89,30 @@ _POLICY = (
     "dependencies:\n  deny: ['blocked-org/**']\n"
 )
 _PARKED = "Parked native plugin"
+
+
+class _RootWatch:
+    """Poll for *root* while a command runs: catches a create-then-remove too."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.seen = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._poll, daemon=True)
+
+    def _poll(self) -> None:
+        while not self._stop.is_set():
+            if os.path.lexists(self.root):
+                self.seen = True
+            time.sleep(0.001)
+
+    def __enter__(self) -> _RootWatch:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        self._thread.join()
 
 
 _CONTROL_LOCK = Path(__file__).parent / "goldens" / "update_selection_control_lock.yaml"
@@ -151,10 +183,104 @@ def test_update_records_the_declared_selection_so_install_changes_nothing(
         assert _masked_lock(home, producer) == _CONTROL_LOCK.read_text(encoding="utf-8")
     after_update = ArtifactSnapshotSet.capture({"home": home})
 
-    # THEN: install, twice, changes no file and no directory, lockfile included.
-    for attempt in ("first", "second"):
-        installed = apm("install", "-g")
-        assert "Cleaned" not in installed.stdout, f"{attempt}: {_evidence(installed)}"
-        assert_snapshot_set_unchanged(after_update, ArtifactSnapshotSet.capture({"home": home}))
+    # THEN: a frozen install right after update changes nothing and never creates
+    # the emptied root, not even for a moment (#7533).
+    claude_root = home / ".claude"
+    gone = not claude_root.exists()
+    with _RootWatch(claude_root) as watch:
+        frozen = apm("install", "-g", "--frozen")
+    assert not (gone and watch.seen), f"~/.claude was created: {_evidence(frozen)}"
+    assert_snapshot_set_unchanged(after_update, ArtifactSnapshotSet.capture({"home": home}))
+    # The first plain install re-creates exactly the root update emptied, as main
+    # does (an empty ~/.claude is how Claude Code is detected; #7542 tracks it).
+    first = apm("install", "-g")
+    assert "Cleaned" not in first.stdout, _evidence(first)
+    settled = ArtifactSnapshotSet.capture({"home": home})
+    assert after_update.snapshot("home").diff(settled.snapshot("home")) == ArtifactDiff(
+        added=frozenset({".claude"} if gone else ()),
+        removed=frozenset(),
+        changed=frozenset(),
+    ), _evidence(first)
+    # From there, install and a frozen install change no file and no directory.
+    for attempt in (("install", "-g"), ("install", "-g", "--frozen")):
+        installed = apm(*attempt)
+        assert "Cleaned" not in installed.stdout, _evidence(installed)
+        assert_snapshot_set_unchanged(settled, ArtifactSnapshotSet.capture({"home": home}))
     if case == "control":
         assert _masked_lock(home, producer) == _CONTROL_LOCK.read_text(encoding="utf-8")
+        # A frozen install restores exactly what the lock records under a missing
+        # root (the fresh-machine contract, as on main): every file comes back byte
+        # equal, only APM's own receipt of the re-merged config is rewritten, and a
+        # second frozen run changes nothing.
+        before_loss = ArtifactSnapshotSet.capture({"home": home})
+        shutil.rmtree(claude_root)
+        replayed = apm("install", "-g", "--frozen")
+        assert "Deployed files verified against apm.lock.yaml" in replayed.stdout, _evidence(
+            replayed
+        )
+        restored = ArtifactSnapshotSet.capture({"home": home})
+        diff = before_loss.snapshot("home").diff(restored.snapshot("home"))
+        assert not diff.added and not diff.removed, _evidence(replayed)
+        assert all(path.startswith(".apm/deployment-receipts/") for path in diff.changed), (
+            diff,
+            _evidence(replayed),
+        )
+        again = apm("install", "-g", "--frozen")
+        assert "Deployed files verified against apm.lock.yaml" in again.stdout, _evidence(again)
+        assert_snapshot_set_unchanged(restored, ArtifactSnapshotSet.capture({"home": home}))
+
+
+def test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """An install keeps the user-scope root it created, as main does: once ``targets:``
+    go, the root still selects its runtime and the runtime's MCP entry stays (#7532 review).
+    """
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    pinned = isolated.root / "pinned-bin"
+    pinned.mkdir()
+    git = shutil.which("git")
+    assert git is not None
+    (pinned / "git").symlink_to(git)
+    env = isolated.subprocess_env(
+        overrides={"PATH": os.pathsep.join([str(pinned), "/usr/bin", "/bin"])}
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.home
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=home, env=env)
+        _assert_output_oracles(result)
+        assert result.returncode == 0, _evidence(result)
+        return result
+
+    policy = isolated.work_root / "org-policy.yml"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text(_POLICY, encoding="utf-8")
+    apm("config", "set", "policy-source", str(policy))
+    (home / ".apm").mkdir(parents=True, exist_ok=True)
+    manifest = home / ".apm" / "apm.yml"
+    declared = (
+        "dependencies:\n  mcp:\n    - name: notes\n      registry: false\n"
+        "      transport: http\n      url: http://127.0.0.1:9/notes\n"
+    )
+    manifest.write_text(
+        f"name: user\nversion: 1.0.0\ntargets: [claude, codex]\n{declared}", encoding="utf-8"
+    )
+    first = apm("install", "-g")
+    claude_config = home / ".claude.json"
+    assert "notes" in json.loads(claude_config.read_text(encoding="utf-8"))["mcpServers"], (
+        _evidence(first)
+    )
+    # The root the install created stays, as on main: it is how Claude Code is detected.
+    assert (home / ".claude").is_dir(), _evidence(first)
+
+    # WHEN: the targets go; the runtimes on disk select again.
+    manifest.write_text(f"name: user\nversion: 1.0.0\n{declared}", encoding="utf-8")
+    second = apm("install", "-g")
+
+    assert "Claude Code" in second.stdout, _evidence(second)
+    assert ".claude.json" not in second.stdout, _evidence(second)
+    servers = json.loads(claude_config.read_text(encoding="utf-8"))["mcpServers"]
+    assert servers["notes"]["url"] == "http://127.0.0.1:9/notes", _evidence(second)
+    assert (home / ".claude").is_dir(), _evidence(second)

@@ -2,7 +2,7 @@
   "issue": 7533,
   "pr": 7532,
   "fixed_in": "Unreleased",
-  "summary": "After a narrowing emptied ~/.claude, cleanup pruned it (a user-scope root APM created goes with its last file, #4132) and every following apm install -g re-created the empty root for the still-active Claude target, so a repeated install changed the tree. A committed user-scope install now removes the target roots it created and deployed nothing into (InstallTransaction.drop_unfilled_target_roots, run after the lockfile commits), so install x2 is a zero-change no-op; #4132's cleanup rule and project-scope roots are unchanged.",
+  "summary": "After a narrowing emptied ~/.claude, cleanup pruned it (a user-scope root APM created goes with its last file, #4132) and apm install -g --frozen re-created the empty root, so a frozen run changed the tree. A user-scope frozen install no longer creates target roots in the targets phase (install/phases/targets.py _materializes_roots), so it creates and changes nothing, not even for a moment. A plain install still re-creates the emptied root as before (an empty ~/.claude is how Claude Code is detected; #7542 tracks it), user-scope runtime selection and held MCP entries are unchanged, and project-scope roots are unchanged.",
   "failure_modes": [
     "idempotency"
   ],
@@ -12,8 +12,9 @@
   "regression_tests": [
     "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_the_declared_selection_so_install_changes_nothing[narrowed]",
     "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_the_declared_selection_so_install_changes_nothing[user-file]",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go",
     "tests/integration/test_cleanup_target_root_lifecycle.py::test_user_scope_removes_the_target_root_it_created"
   ],
-  "why_missed": "The #4132 cells proved cleanup at each scope (a project root stays, a user-scope root APM created goes with its last file) but never reran install after a user-scope root was pruned while its target stayed active, where the targets phase re-creates it empty (I2).",
-  "negative_control": "On d7920dc6 src with this PR's test, [narrowed] fails: the first install after update adds an empty '.claude' (ArtifactDiff(added={'.claude'})). [user-file] (a root holding a user file stays, file unchanged) and [control] (lock equals main's golden after update and after install) pass there and on head; test_user_scope_removes_the_target_root_it_created stays green."
+  "why_missed": "The #4132 cells proved cleanup at each scope (a project root stays, a user-scope root APM created goes with its last file) but never ran install --frozen after a user-scope root was pruned while its target stayed active, where the targets phase re-created it empty; no cell watched the file system during a frozen run (I3, I5).",
+  "negative_control": "On 5b5bc96e src with this PR's test (main's targets phase), [narrowed] fails at the frozen watch: '~/.claude was created' under install -g --frozen; test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go fails there too (its post-commit root removal dropped ~/.claude, so Claude Code stopped being selected). [user-file], [control] and #4132's cell pass there and on head."
 }

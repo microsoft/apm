@@ -304,7 +304,6 @@ class InstallTransaction:
         self._manifest_waits = False  # the manifest record settles after the deploy mark
         self._manifest_settle: Callable[[], None] | None = None
         self._created_target_roots: list[Path] = []
-        self._drop_empty_created_roots = False
         self._migrated_lockfile: tuple[Path, Path, bytes] | None = None
         self._materialization_moves: tuple[tuple[Path, Path, tuple[Path, ...]], ...] = ()
         self.committed = False
@@ -448,8 +447,6 @@ class InstallTransaction:
                     # A trust "yes" is saved once the lockfile write lands (#6825 review).
                     after_lockfile_commit(lambda: persist_staged_trust(self._staged_consent))
                     self._completed = True
-                    if self._drop_empty_created_roots:
-                        after_lockfile_commit(self._remove_created_target_roots)
                     self._report_resolution_cleanup_issues(cleanup_issues)
                     after_lockfile_commit(  # a dead run's backups are recovery data until then
                         lambda: self._report_resolution_cleanup_issues(
@@ -683,15 +680,6 @@ class InstallTransaction:
     def track_created_target_roots(self, roots: list[Path]) -> None:
         """Follow the target roots this attempt creates; rollback removes empty ones."""
         self._created_target_roots = roots
-
-    def drop_unfilled_target_roots(self) -> None:
-        """At user scope a committed run also removes the roots it deployed nothing into.
-
-        A root APM created goes with its last file (#4132), so an install must not
-        leave one it did not fill, or every rerun re-creates what the last cleanup
-        pruned (#7533).
-        """
-        self._drop_empty_created_roots = True
 
     def _remove_created_target_roots(self) -> None:
         """Remove target roots this attempt created that a failure left empty (#4159)."""

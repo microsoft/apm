@@ -138,6 +138,18 @@ def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     )
 
 
+def _materializes_roots(ctx: Any) -> bool:
+    """Whether a user-scope install may create harness roots: never under ``--frozen``.
+
+    A frozen user-scope install writes nothing the lock does not already record,
+    not even a root it would remove again (#7533). Project scope keeps creating
+    its roots: a fresh clone's frozen install deploys into an ignored root.
+    """
+    from apm_cli.install.service import InstallService
+
+    return not InstallService.frozen_disposition(ctx).replay
+
+
 def target_roots_to_create(
     targets: Iterable[TargetProfile], project_root: Path, explicit: object
 ) -> list[tuple[TargetProfile, Path]]:
@@ -436,9 +448,10 @@ def _resolve_targets_by_scope(
                     "No global targets resolved -- nothing will be "
                     "deployed. Check 'target:' in apm.yml or use --target."
                 )
-        _create_target_dirs(
-            targets, ctx.project_root, explicit, ctx.logger, created=ctx.created_target_roots
-        )
+        if _materializes_roots(ctx):
+            _create_target_dirs(
+                targets, ctx.project_root, explicit, ctx.logger, created=ctx.created_target_roots
+            )
         return targets
 
     # Project scope: v2 resolution.
