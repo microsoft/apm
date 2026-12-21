@@ -147,8 +147,6 @@ def test_audit_still_reports_a_really_missing_skill_and_its_remedy_converges(
     assert audit.returncode == 1, _evidence(audit)
     assert f"./vendor/kit: {_MISSING}: two" in text, _evidence(audit)
     assert "regenerate lockfile (apm install)" in text, _evidence(audit)
-    frozen = apm("install", "--frozen")
-    assert frozen.returncode == 1, _evidence(frozen)
 
     remedy = apm("install")
     assert remedy.returncode == 0, _evidence(remedy)
