@@ -15,7 +15,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.hook_script_refs import runs_script, script_refs
+from apm_cli.install.hook_script_refs import resolves_to_script, runs_script, script_refs
 
 
 def hook_entry_commands(entry: Any) -> list[str]:
@@ -188,7 +188,12 @@ def bundle_script_runner(project_root: Path, targets: Any, lock_paths: Any):
         return found
 
     def runs(slug: str, value: str) -> bool:
-        refs = script_refs(root, [value])
-        return any(runs_script(text, refs, (root, base), root) for text, base in commands(slug))
+        # As written, or the same file by identity: a command spelled through one root's
+        # link runs a row recorded at the folder it reaches (#7562), whatever the roots' names.
+        refs, script = script_refs(root, [value]), [root / _relative_value(value, root)]
+        return any(
+            runs_script(text, refs, (root, base), root) or resolves_to_script(text, script, (base,))
+            for text, base in commands(slug)
+        )
 
     return runs

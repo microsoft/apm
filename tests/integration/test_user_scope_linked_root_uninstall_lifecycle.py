@@ -761,20 +761,33 @@ def test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_cl
     assert {p: p.read_bytes() for p in kept_files} == kept_files
 
 
+@pytest.mark.parametrize(
+    ("claude_name", "copilot_name"),
+    [
+        ("a-much-longer-claude-config-root", "cp"),
+        ("a-much-longer-claude-config-root", "copilot-root"),
+        ("claude-root", "cp"),
+        ("claude-root", "copilot-root"),
+        ("zz-claude", "cp"),
+        ("aa", "copilot-root"),
+    ],
+)
 def test_a_copilot_script_behind_hooks_links_two_roots_share_stays_its_bundles(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, claude_name: str, copilot_name: str
 ) -> None:
-    """#7372 review: a longer Claude root and a shorter Copilot root whose hooks links
-    point at one dotfiles folder. The Copilot script of bundle 'other' reads, by resolved
-    folder, as Claude bundle 'scripts' too; uninstalling 'scripts' removes only its own."""
+    """#7372 review, #7562: a Claude root and a Copilot root whose hooks links point at one
+    dotfiles folder, whatever their names' lengths or order. The Copilot script of bundle
+    'other' reads, by resolved folder, as Claude bundle 'scripts' too; its own recorded hook
+    runs it, so uninstalling 'scripts' removes only its own: other's script and its lock
+    row stay, and uninstalling 'other' then removes both (no orphan)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
     world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
     shared = home / "dotfiles/hooks"
     shared.mkdir(parents=True)
-    claude_root = tmp_path / "elsewhere/a-much-longer-claude-config-root"
-    copilot_root = tmp_path / "elsewhere/cp"
+    claude_root = tmp_path / "elsewhere" / claude_name
+    copilot_root = tmp_path / "elsewhere" / copilot_name
     for root in (claude_root, copilot_root):
         root.mkdir(parents=True)
         os.symlink(shared, root / "hooks", target_is_directory=True)
@@ -796,6 +809,13 @@ def test_a_copilot_script_behind_hooks_links_two_roots_share_stays_its_bundles(
     assert not gone.exists(), "the uninstalled bundle's script stayed"
     assert kept.read_bytes() == kept_bytes, "another bundle's script changed"
     assert any(p.name == "start.sh" and "other" in p.parts for p in map(Path, _recorded(home)))
+
+    removed = world.apm("uninstall", "-g", "other", expect=0)
+
+    said = removed.stdout + removed.stderr
+    assert "Removed hooks from local bundle 'other'" in said, said
+    assert not kept.exists(), "the last bundle's script stayed behind"
+    assert not [p for p in map(Path, _recorded(home)) if "other" in p.parts], _recorded(home)
 
 
 @pytest.mark.parametrize("first", ["claude", "copilot"])
