@@ -103,8 +103,9 @@ def test_pack_refuses_declared_dependencies_without_a_lock(lifecycle_world, fmt)
 
 @pytest.mark.parametrize("fmt", _FORMATS)
 def test_pack_without_dependencies_or_a_lock_still_packs(lifecycle_world, fmt) -> None:
-    # Control (#3994): nothing to resolve, so no lock is needed.
-    scenario = Scenario(lifecycle_world, {})
+    # Control (#3994): nothing to resolve, so no lock is needed. Policy on, as pack reads it.
+    use_policy(lifecycle_world, "allow")
+    scenario = Scenario(lifecycle_world, {}, policy="allow")
     assert not scenario.lock_path.exists()
     step = scenario.run(f"pack --format {fmt}", exit=0)
     assert step.result.returncode == 0
