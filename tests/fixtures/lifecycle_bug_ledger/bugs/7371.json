@@ -2,7 +2,7 @@
   "issue": 7371,
   "pr": 7393,
   "fixed_in": "Unreleased",
-  "summary": "apm approve --all approved the lifecycle packages apm approve --pending listed but skipped the local bundles it listed, so a bundle stayed parked after --all and the next install kept it parked, contradicting the reference ('Pin and approve every package --pending lists'). One owner, _pending_set, now decides the pending set both flags use: --all approves each listed bundle under the content-bound key --pending printed, so the grant covers only the listed bytes. Neither prints an 'apm install <bundle>' template any more (it failed verbatim): APM records no install path for a bundle, so both say to rerun the same install command used for each bundle (the exact per-bundle command is #7516).",
+  "summary": "apm approve --all approved the lifecycle packages apm approve --pending listed but skipped the local bundles it listed, so a bundle stayed parked after --all and the next install kept it parked, contradicting the reference ('Pin and approve every package --pending lists'). One owner, _pending_set, now decides the pending set both flags use: --all approves each listed bundle under the content-bound key --pending printed, so the grant covers only the listed bytes. Neither prints an 'apm install <bundle>' template any more (it failed verbatim): APM records no install path for a bundle, so both say to rerun the same install command used for each bundle (the exact per-bundle command is #7516). --pending's package section names the concrete 'apm approve <key>' command too, which pins the listed packages run verbatim.",
   "failure_modes": [
     "outcome"
   ],
