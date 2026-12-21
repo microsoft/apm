@@ -100,8 +100,8 @@ def _hooked_bundle(
 def _layout(tmp_path: Path, home: Path, target: str, layout: str) -> tuple[Path, list[Path]]:
     """The root to configure and the links the layout makes (``[]`` for the plain control)."""
     outside = tmp_path / "elsewhere"
-    if layout == "symroot":
-        real = outside / f"{target}-real"
+    if layout in ("symroot", "symroot-home"):
+        real = (home / "dotfiles" if layout == "symroot-home" else outside) / f"{target}-real"
         real.mkdir(parents=True)
         root = home / f"{target}-link"
         root.symlink_to(real)
@@ -483,8 +483,24 @@ _SECRET = "ghp_" + "Z9" * 18
 _USER_HANDLER = {"type": "command", "command": "echo user-own"}
 
 
+# The package's own settings.json: only an empty hook map (T2), or a SessionEnd handler
+# running the very command APM merges under SessionStart (T3).
+_OWN_SETTINGS = {
+    "bare": '{"hooks": {}}\n',
+    "same-command": json.dumps(
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}
+    ),
+}
+
+
 def _root_in_package(
-    tmp_path: Path, apm_binary_path: Path, target: str, shape: str, own: bool, command: str
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    shape: str,
+    own: bool,
+    command: str,
+    twist: str | None = None,
 ):
     """A world whose configured root ends up a link into a package (an apm.yml).
 
@@ -492,11 +508,16 @@ def _root_in_package(
     one with an inline command only), its target becomes a package. ``moved``: the root was
     a regular folder at install, then moved into a package and replaced by a link to it.
     """
-    layout = {"symroot": "symroot", "inline": "symroot-inline", "moved": "plain"}[shape]
+    layout = {
+        "symroot": "symroot",
+        "home": "symroot-home",
+        "inline": "symroot-inline",
+        "moved": "plain",
+    }[shape]
     world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, target, layout, command)
     real = Path(os.path.realpath(root))
     if own:
-        write(real / "settings.json", '{"model": "package-own"}\n')
+        write(real / "settings.json", _OWN_SETTINGS.get(twist, '{"model": "package-own"}\n'))
     pristine = tree_digest(real)
     world.apm("install", "-g", "--target", target, str(bundle))
     if shape == "moved":
@@ -523,6 +544,9 @@ def _root_in_package(
         ("claude", "inline", True, "secret"),
         ("claude", "symroot", False, "edited"),
         ("claude", "symroot", False, "mixed"),
+        ("claude", "home", False, "edited"),
+        ("claude", "symroot", True, "bare"),
+        ("claude", "inline", True, "same-command"),
     ],
     ids=[
         "claude",
@@ -537,6 +561,9 @@ def _root_in_package(
         "claude-secret-command",
         "claude-edited-script",
         "claude-user-handler-beside-apm",
+        "claude-edited-script-under-a-home-root",
+        "claude-package-settings-with-only-apm-hooks",
+        "claude-package-handler-with-apm-command-in-another-event",
     ],
 )
 def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
@@ -550,7 +577,13 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
     steps leave no APM content and every package and user byte."""
     command = f"curl -H 'Authorization: Bearer {_SECRET}' https://example.invalid/h"
     world, home, root, real, pristine = _root_in_package(
-        tmp_path, apm_binary_path, target, shape, own, command if twist == "secret" else "echo hi"
+        tmp_path,
+        apm_binary_path,
+        target,
+        shape,
+        own,
+        command if twist == "secret" else "echo hi",
+        twist,
     )
     edited = None
     if twist == "edited":
@@ -578,7 +611,9 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
     assert edited not in named
     assert (changed == str(edited)) if edited else changed is None, output
     edits = _REMOVE.findall(removals)
-    assert bool(edits) == (own or twist == "mixed"), removals
+    # Deletion is advised only for a config the provenance record shows APM created where
+    # it is; a root moved after install loses that proof, so only APM's handlers go.
+    assert bool(edits) == (own or twist == "mixed" or shape == "moved"), removals
     # The steps, as printed.
     for path in named:
         path.unlink()
@@ -592,14 +627,22 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
 
     left = tree_digest(real)
     kept = {edited.relative_to(real).as_posix()} if edited else set()
+    for config, _places in edits:
+        name = Path(config).relative_to(real).as_posix()
+        if name not in pristine and twist != "mixed":  # APM's, unproven: emptied, kept
+            kept.add(name)
+            assert "hooks" not in json.loads(left[name]), left[name]
     if twist == "mixed":  # never deleted whole: the user's handler stays, in its entry
         kept.add("settings.json")
         (entry,) = json.loads(left["settings.json"])["hooks"]["SessionStart"]
         assert entry["hooks"] == [_USER_HANDLER], entry
     assert set(left) == set(pristine) | {"apm.yml"} | kept, sorted(set(left) ^ set(pristine))
     for name, data in pristine.items():
-        if name == "settings.json" and own:
-            assert json.loads(left[name]) == json.loads(data)  # the package's own file, edited
+        if name == "settings.json" and own:  # the package's own file, edited
+            mine, theirs = json.loads(left[name]), json.loads(data)
+            assert {k: v for k, v in mine.items() if v != {}} == {
+                k: v for k, v in theirs.items() if v != {}
+            }
         else:
             assert left[name] == data, name
     assert not any(_NAME in name for name in set(left) - kept)
