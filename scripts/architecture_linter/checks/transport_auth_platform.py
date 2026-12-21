@@ -379,7 +379,10 @@ def _check_host_credential_resolution(provider: FactsProvider) -> tuple[Violatio
         ),
         (
             "src/apm_cli/install/pipeline.py",
-            ("probe_env = auth_resolver.git_env_for_remote(", "key = (host, dep.port, org)"),
+            (
+                "probe_env = auth_resolver.git_env_for_remote(",
+                "key = (host, dep.port, org, _use_ssh)",
+            ),
         ),
         ("src/apm_cli/install/helpers/ref_reuse.py", ("hardened_git_env_for_context",)),
         (
