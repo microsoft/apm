@@ -58,6 +58,7 @@ from tests.fixtures.perf.count_budgets import (
     FLOOR_TABLE_PATH,
     IMPORT_MODULES,
     JOURNAL_JOURNEYS,
+    LINKING_SKILL_JOURNEYS,
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
     NATIVE_JOURNEYS,
@@ -1126,6 +1127,12 @@ def test_each_install_phase_is_at_its_floor_or_names_a_faster_design(plugin_runs
 @pytest.mark.parametrize("journey", SKILL_JOURNEYS)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
     """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
+    _assert_within_budget(journey, *skill_runs[journey])
+
+
+@pytest.mark.parametrize("journey", LINKING_SKILL_JOURNEYS)
+def test_linking_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
+    """#7410: link text for 50 linking skills costs per distinct path, not per link."""
     _assert_within_budget(journey, *skill_runs[journey])
 
 

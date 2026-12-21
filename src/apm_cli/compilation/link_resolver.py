@@ -879,12 +879,12 @@ def canonical_link_relpath(source: Path, target: Path, *, user_scope: bool) -> s
     if not user_scope:
         return portable_link_relpath(source, target)
     try:
-        return portable_link_relpath(_user_scope_source(Path(source)), _real(Path(target)))
+        return portable_link_relpath(_user_scope_source(Path(source)), real_path(Path(target)))
     except (OSError, RuntimeError):
         return portable_link_relpath(source, target)
 
 
-def _real(path: Path) -> Path:
+def real_path(path: Path) -> Path:
     """``path.resolve()``, each path once per integration (:func:`link_paths_cache`): a new
     path costs one ``lstat`` of its own name above its parent's cached real path, so a
     run's cost follows its distinct folders, not its links. Link text only, never a
@@ -901,7 +901,7 @@ def _real(path: Path) -> Path:
         if parent == path:
             real = path.resolve()
         else:
-            here = _real(parent) / path.name
+            here = real_path(parent) / path.name
             real = here.resolve() if here.is_symlink() else here
         cache[key] = real
     return real
@@ -911,7 +911,7 @@ def _user_scope_source(source: Path) -> Path:
     """*source* as the user-scope rule spells it: real, APM_HOME by its own name."""
     from apm_cli.core.scope import get_apm_home
 
-    real = _real(source)
+    real = real_path(source)
     physical, logical = _apm_home_spellings(str(get_apm_home()))
     if real == physical or real.is_relative_to(physical):
         return logical / real.relative_to(physical)

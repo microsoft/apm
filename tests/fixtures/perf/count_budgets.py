@@ -45,8 +45,10 @@ SKILL_JOURNEYS = (
     "uninstall-50-skills",
     "uninstall-g-50-skills",
     "uninstall-g-50-skills-linked",
-    # 50 user-scope skills that each link out of their folder: link rendering costs per
-    # distinct folder, not per link, on install, audit and a frozen install (#7410).
+)
+# 50 user-scope skills that each link out of their folder: link rendering costs per
+# distinct path, not per link, on install, audit and a frozen install (#7410).
+LINKING_SKILL_JOURNEYS = (
     "install-g-50-linking-skills",
     "audit-g-50-linking-skills",
     "install-g-50-linking-skills-frozen",
@@ -89,6 +91,7 @@ OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
+    + LINKING_SKILL_JOURNEYS
     + PLUGIN_JOURNEYS
     + LIST_JOURNEYS
     + CLAUDE_JOURNEYS

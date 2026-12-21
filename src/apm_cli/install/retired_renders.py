@@ -321,14 +321,15 @@ def keeps_link_spelling(path: Path, rendered: str) -> bool:
 
 def _locked_key(path: Path, deploy_root: Path) -> str | None:
     """*path*'s lock key under the resolved *deploy_root*: by HOME as spelled when the
-    path is under it (no walk), else by its real path."""
+    path is under it (no walk), else by its real path through the integration's memo."""
+    from apm_cli.compilation.link_resolver import real_path
     from apm_cli.utils.paths import portable_relpath
 
     home = Path(os.path.abspath(Path.home()))
     try:
         if path.is_relative_to(home) and _real_home(str(home)) == deploy_root:
             return path.relative_to(home).as_posix()
-        return portable_relpath(path.resolve(), deploy_root)
+        return portable_relpath(real_path(path), deploy_root)
     except (OSError, ValueError):
         return None
 

@@ -86,9 +86,10 @@ def keeps_earlier_link_spelling(integrator, source: Path, destination: Path, mem
     if not frozen_user_scope() or getattr(integrator, "link_resolver", None) is None:
         return False
     target, origin = destination / member, source / member
-    if not origin.is_file() or origin.is_symlink() or not target.is_file():
+    try:  # an admitted member; the proof itself checks the deployed file
+        rendered, count = render_skill_markdown(integrator.resolve_links, origin, target, source)
+    except (OSError, UnicodeDecodeError):
         return False
-    rendered, count = render_skill_markdown(integrator.resolve_links, origin, target, source)
     if bool(count) and keeps_link_spelling(target, rendered):
         return True
     cache = link_paths_cache()
