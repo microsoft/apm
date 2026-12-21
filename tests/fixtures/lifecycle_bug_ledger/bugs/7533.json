@@ -13,6 +13,7 @@
     "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_the_declared_selection_so_install_changes_nothing[narrowed]",
     "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_the_declared_selection_so_install_changes_nothing[user-file]",
     "tests/integration/test_update_records_selection_lifecycle.py::test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_a_frozen_install_restores_a_missing_codex_root_as_main_does",
     "tests/integration/test_cleanup_target_root_lifecycle.py::test_user_scope_removes_the_target_root_it_created"
   ],
   "why_missed": "The #4132 cells proved cleanup at each scope (a project root stays, a user-scope root APM created goes with its last file) but never ran install --frozen after a user-scope root was pruned while its target stayed active, where the targets phase re-created it empty; no cell watched the file system during a frozen run (I3, I5).",

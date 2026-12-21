@@ -19,6 +19,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -230,12 +231,15 @@ def test_update_records_the_declared_selection_so_install_changes_nothing(
         assert_snapshot_set_unchanged(restored, ArtifactSnapshotSet.capture({"home": home}))
 
 
-def test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """An install keeps the user-scope root it created, as main does: once ``targets:``
-    go, the root still selects its runtime and the runtime's MCP entry stays (#7532 review).
-    """
+_NOTES = (
+    "dependencies:\n  mcp:\n    - name: notes\n      registry: false\n"
+    "      transport: http\n      url: http://127.0.0.1:9/notes\n"
+)
+
+
+def _pinned_user_world(tmp_path: Path, apm_binary_path: Path) -> tuple[Path, Any]:
+    """A policy-on user scope declaring ``notes``; only git on PATH, so no host harness
+    CLI feeds runtime discovery."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     pinned = isolated.root / "pinned-bin"
     pinned.mkdir()
@@ -259,14 +263,20 @@ def test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go(
     policy.write_text(_POLICY, encoding="utf-8")
     apm("config", "set", "policy-source", str(policy))
     (home / ".apm").mkdir(parents=True, exist_ok=True)
+    (home / ".apm" / "apm.yml").write_text(
+        f"name: user\nversion: 1.0.0\ntargets: [claude, codex]\n{_NOTES}", encoding="utf-8"
+    )
+    return home, apm
+
+
+def test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """An install keeps the user-scope root it created, as main does: once ``targets:``
+    go, the root still selects its runtime and the runtime's MCP entry stays (#7532 review).
+    """
+    home, apm = _pinned_user_world(tmp_path, apm_binary_path)
     manifest = home / ".apm" / "apm.yml"
-    declared = (
-        "dependencies:\n  mcp:\n    - name: notes\n      registry: false\n"
-        "      transport: http\n      url: http://127.0.0.1:9/notes\n"
-    )
-    manifest.write_text(
-        f"name: user\nversion: 1.0.0\ntargets: [claude, codex]\n{declared}", encoding="utf-8"
-    )
     first = apm("install", "-g")
     claude_config = home / ".claude.json"
     assert "notes" in json.loads(claude_config.read_text(encoding="utf-8"))["mcpServers"], (
@@ -276,7 +286,7 @@ def test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go(
     assert (home / ".claude").is_dir(), _evidence(first)
 
     # WHEN: the targets go; the runtimes on disk select again.
-    manifest.write_text(f"name: user\nversion: 1.0.0\n{declared}", encoding="utf-8")
+    manifest.write_text(f"name: user\nversion: 1.0.0\n{_NOTES}", encoding="utf-8")
     second = apm("install", "-g")
 
     assert "Claude Code" in second.stdout, _evidence(second)
@@ -284,3 +294,31 @@ def test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go(
     servers = json.loads(claude_config.read_text(encoding="utf-8"))["mcpServers"]
     assert servers["notes"]["url"] == "http://127.0.0.1:9/notes", _evidence(second)
     assert (home / ".claude").is_dir(), _evidence(second)
+
+
+def test_a_frozen_install_restores_a_missing_codex_root_as_main_does(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Frozen restores the Codex MCP entry the lock records under a missing ``~/.codex``,
+    byte-equal to what main restores, now that a frozen run creates no root up front;
+    a second frozen run changes nothing (#7533 review)."""
+    home, apm = _pinned_user_world(tmp_path, apm_binary_path)
+    first = apm("install", "-g")
+    codex_config = home / ".codex" / "config.toml"
+    assert "notes" in codex_config.read_text(encoding="utf-8"), _evidence(first)
+    before_loss = ArtifactSnapshotSet.capture({"home": home})
+
+    shutil.rmtree(home / ".codex")
+    replayed = apm("install", "-g", "--frozen")
+
+    assert "notes" in codex_config.read_text(encoding="utf-8"), _evidence(replayed)
+    restored = ArtifactSnapshotSet.capture({"home": home})
+    diff = before_loss.snapshot("home").diff(restored.snapshot("home"))
+    assert not diff.added and not diff.removed, (diff, _evidence(replayed))
+    assert all(path.startswith(".apm/deployment-receipts/") for path in diff.changed), (
+        diff,
+        _evidence(replayed),
+    )
+    again = apm("install", "-g", "--frozen")
+    assert again.returncode == 0, _evidence(again)
+    assert_snapshot_set_unchanged(restored, ArtifactSnapshotSet.capture({"home": home}))
