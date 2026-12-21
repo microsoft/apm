@@ -1344,30 +1344,6 @@ def _lockless_receipt_drift(
     ]
 
 
-def _not_a_siblings_render(findings, target, external, scratch: Path) -> list:
-    """*findings* without the orphans another target sharing *target*'s live root rendered.
-
-    Targets sharing one folder (``CLAUDE_CONFIG_DIR`` == ``COPILOT_HOME``) each replay
-    under their own scratch root but are compared with the one live folder (#7543).
-    cost: one stat per orphan finding per sibling; nothing on a clean audit.
-    """
-    import os
-
-    from ..install.audit_target_roots import external_replay_root
-
-    live = os.path.realpath(target.managed_deploy_root)
-    siblings = [
-        external_replay_root(scratch, other)
-        for other in external
-        if other is not target and os.path.realpath(other.managed_deploy_root) == live
-    ]
-    return [
-        finding
-        for finding in findings
-        if not (finding.kind == "orphaned" and any((s / finding.path).exists() for s in siblings))
-    ]
-
-
 def _check_drift(
     project_root: Path,
     lockfile: LockFile,
@@ -1516,9 +1492,10 @@ def _check_drift(
         project_targets,
         tracked_files=tracked_files,
     )
-    external = [target for target in resolved_targets if target.managed_deploy_root is not None]
-    for target in external:
+    for target in resolved_targets:
         live_root = target.managed_deploy_root
+        if live_root is None:
+            continue
         from ..install.audit_target_roots import external_target_relative_roots
 
         governed_roots = external_target_relative_roots(target)
@@ -1534,9 +1511,7 @@ def _check_drift(
             governed_roots=governed_roots,
         )
         findings.extend(
-            replace(finding, path=str(live_root / finding.path))
-            for finding in _not_a_siblings_render(external_findings, target, external, scratch)
-            if str(live_root / finding.path) not in {f.path for f in findings}
+            replace(finding, path=str(live_root / finding.path)) for finding in external_findings
         )
 
     findings.extend(
