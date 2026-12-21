@@ -2,9 +2,9 @@
 
 PROMISE: P-INV-I3 / P-INV-I7 -- when ``.claude/apm-hooks.json`` (the ownership record APM
 keeps beside a merged hook config) is a named pipe, ``apm install`` refuses it at the
-deployment snapshot without opening it and prints the hook-config remedy (the
-``hook-config-not-regular`` catalog entry): "Replace it with a regular file or remove it,
-then run 'apm install' ...". Following ``apm audit --ci``'s printed ``apm install``, then that
+deployment snapshot without opening it and prints the one special-file remedy (the
+``deployed-path-not-regular`` catalog entry): "Move it aside, then run 'apm install'
+...". Following ``apm audit --ci``'s printed ``apm install``, then that
 remedy, then ``apm install`` again ends at ``apm audit --ci`` exit 0 (project); at -g the
 same refusal and remedy end at a converged ``apm install -g``
 (source: #7338 record 7891235122).
@@ -37,8 +37,8 @@ pytestmark = [
     pytest.mark.promise("P-INV-I3", "P-INV-I7"),
 ]
 
-_REMEDY = "Replace it with a regular file or remove it, then run 'apm install'"
-_REMEDY_G = "Replace it with a regular file or remove it, then run 'apm install -g'"
+_REMEDY = "Move it aside, then run 'apm install'"
+_REMEDY_G = "Move it aside, then run 'apm install -g'"
 # Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
 _POLICY = {
     "name": "block-policy",
@@ -118,7 +118,7 @@ def test_audit_chain_with_a_fifo_hook_record_converges_through_the_printed_remed
     assert "named pipe" not in said and "Traceback" not in said, said
     assert record.is_fifo(), said  # never opened or replaced
 
-    record.unlink()  # the printed remedy: remove it, then run install again
+    record.rename(world.isolated.work_root / "apm-hooks.json.aside")  # the printed remedy
     retried = _enforced(world.apm("install", expect=None))
     assert retried.returncode == 0, _said(retried)
 
@@ -174,7 +174,7 @@ def test_install_g_with_a_fifo_hook_record_converges_through_the_printed_remedy(
     assert said.count(_REMEDY_G) == 1, said
     assert record.is_fifo(), said
 
-    record.unlink()  # the printed remedy: remove it, then run install again
+    record.rename(world.isolated.work_root / "apm-hooks.json.aside")  # the printed remedy
     retried = _enforced(world.apm("install", "-g", cwd=home, expect=None))
     assert retried.returncode == 0, _said(retried)
     lock = (world.isolated.config_root / "apm.lock.yaml").read_bytes()

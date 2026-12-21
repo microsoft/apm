@@ -99,13 +99,16 @@ def refuse_unsafe_output(path: Path, base_dir: Path, *, managed: bool) -> None:
         raise CompiledOutputSpecialFileError(special_file_refusal(shown))
 
 
-def special_file_refusal(shown: str, action: str = "compile") -> str:
+def special_file_refusal(shown: str, action: str = "compile", kind: str | None = None) -> str:
     """The refusal a path that is not a regular file shows: compile output (#5187), or an
-    install write the deployment snapshot refuses, with ``action="install"`` (#7338)."""
-    return (
-        f"Refusing to {action}: {shown} is not a regular file "
-        "(a FIFO, socket, device or directory), so it was not read."
+    install write the deployment snapshot refuses, with ``action="install"`` and the
+    *kind* it found (``a named pipe (FIFO)``, ``a socket``, ``a device``; #7338)."""
+    what = (
+        f"{kind}, not a regular file"
+        if kind
+        else "not a regular file (a FIFO, socket, device or directory)"
     )
+    return f"Refusing to {action}: {shown} is {what}, so it was not read."
 
 
 def output_error_message(action: str, path: Path, exc: Exception) -> str:

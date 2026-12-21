@@ -16,7 +16,11 @@ from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
 from ...utils.json_config import json_config_text, write_json_config
-from ...utils.path_security import has_symlink_component, user_config_crosses_link
+from ...utils.path_security import (
+    PathTraversalError,
+    has_symlink_component,
+    user_config_crosses_link,
+)
 from . import config_journal
 from .config_journal import journal_config_write, journal_config_written
 from .fingerprint_final import FinalFingerprint
@@ -198,6 +202,11 @@ def _docker_image_repository(reference: str) -> str:
 # not be injectable via passthrough. Enforced unconditionally per adapter path
 # (NOT guarded by "key absent from config"), so it also closes paths that do not
 # pre-set the key. Security boundary for PR #1765 / issue #1670.
+class MCPConfigNotRegularError(PathTraversalError):
+    """An MCP config path that is a FIFO, socket or device (#7338): its message is APM's
+    own refusal, built only from the path and its kind, so an adapter may print it."""
+
+
 @dataclass(frozen=True)
 class _MCPLauncherArgumentGroup:
     """One atomic registry argument and its rendered argv values."""
@@ -619,6 +628,13 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         if self._is_linked_project_config(config_path):
             _warn_symlinked_mcp_config(config_path)
             return None
+        from ...compilation.output_writer import CompiledOutputSpecialFileError
+        from ...install.deploy_state import refuse_unopenable
+
+        try:
+            refuse_unopenable(config_path)  # one lstat: a FIFO is never opened (#7338)
+        except CompiledOutputSpecialFileError as refusal:
+            raise MCPConfigNotRegularError(str(refusal)) from None  # stops, never skipped
         try:
             raw = config_path.read_text(encoding="utf-8")
         except FileNotFoundError:

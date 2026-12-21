@@ -193,15 +193,39 @@ def snapshot_kind(path: Path) -> str:
     for test, kind in ((stat.S_ISLNK, "symlink"), (stat.S_ISDIR, "dir"), (stat.S_ISREG, "file")):
         if test(mode):
             return kind
+    _refuse(path, mode)
+
+
+def refuse_unopenable(path: Path) -> None:
+    """Refuse *path* before a writer opens it to merge (an MCP config, #7338) unless one
+    ``lstat`` shows it missing, a regular file, a folder or a link. Fails closed: when the
+    ``lstat`` itself fails, *path* is refused, never read (a read could block)."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        _refuse(path, None)
+    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+        _refuse(path, mode)
+
+
+def _refuse(path: Path, mode: int | None) -> None:
+    """Raise the one special-file refusal: the path, its kind and the catalog's remedy."""
     from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError as Refusal
     from apm_cli.compilation.output_writer import special_file_refusal
     from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    if mode is None:
+        kind = "a path APM could not check"
+    elif stat.S_ISFIFO(mode):
+        kind = "a named pipe (FIFO)"
+    else:
+        kind = "a socket" if stat.S_ISSOCK(mode) else "a device"
     shown = printable_ascii_text(_shown(Path(os.path.abspath(path))))
-    raise Refusal(
-        f"{special_file_refusal(shown, 'install')} {DEPLOYED_PATH_NOT_REGULAR.sentence()}"
-    )
+    refusal = special_file_refusal(shown, "install", kind)
+    raise Refusal(f"{refusal} {DEPLOYED_PATH_NOT_REGULAR.sentence()}")
 
 
 def _shown(path: Path) -> str:

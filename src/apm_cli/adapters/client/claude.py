@@ -30,7 +30,7 @@ from ...core.command_logger import library_logger
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import PathTraversalError, validate_path_segments
 from ._remote_shapes import remote_shape_row
-from .base import _ENV_VAR_RE, _translate_env_placeholder
+from .base import _ENV_VAR_RE, MCPConfigNotRegularError, _translate_env_placeholder
 from .copilot import CopilotClientAdapter
 
 _log = logging.getLogger(__name__)
@@ -706,6 +706,10 @@ class ClaudeClientAdapter(CopilotClientAdapter):
             # The integrator's install tree reports success once (#3994).
             return True
 
+        except MCPConfigNotRegularError as refusal:
+            # APM's own refusal: the path, its kind and the fix, never a credential (#7338).
+            library_logger().error(str(refusal))
+            return False
         except Exception:
             # Do not interpolate the exception message: registry URLs and
             # other inputs may carry embedded credentials.

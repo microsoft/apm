@@ -347,12 +347,14 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
-# A FIFO, socket or device where install writes, refused at the deployment snapshot (#7338).
+# A FIFO, socket or device where install writes (a deployed file or folder, the hook
+# record, an MCP config), refused before it is opened (#7338). Moving it aside is the one
+# step that converges (#7229): an empty replacement JSON config fails the next audit.
 DEPLOYED_PATH_NOT_REGULAR = _entry(
     "deployed-path-not-regular",
     "apm install",
     "deploy the package's files to it",
-    before="replace it with a regular file or remove it",
+    before="move it aside",
 )
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"

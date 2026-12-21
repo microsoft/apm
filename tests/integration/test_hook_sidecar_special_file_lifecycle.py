@@ -21,7 +21,6 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration.test_hook_config_special_file_lifecycle import (
-    _HINT,
     _full_state,
     _hook_package,
     _manifest,
@@ -40,6 +39,7 @@ pytestmark = [
 _SIDECAR = ".claude/apm-hooks.json"
 _AUDIT_HINT = "Run 'apm install' to re-sync deployed files with the lockfile."
 _REFUSAL = f"Refusing to merge hooks into a config that is not a regular file: {_SIDECAR}."
+_HINT = "Move it aside, then run 'apm install'"
 # Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
 _POLICY = {
     "name": "block-policy",
@@ -99,8 +99,8 @@ def test_a_fifo_hook_sidecar_is_refused_with_a_remedy_that_converges(
     assert _full_state(world.project) == before
     assert stat.S_ISFIFO(sidecar.lstat().st_mode)
 
-    # 3. The remedy as printed: remove it, then run 'apm install'; audit converges.
-    sidecar.unlink()
+    # 3. The remedy as printed: move it aside, then run 'apm install'; audit converges.
+    sidecar.rename(world.isolated.work_root / "apm-hooks.json.aside")
     _install(world)
     assert stat.S_ISREG(sidecar.lstat().st_mode)
     world.apm("audit", "--ci")
