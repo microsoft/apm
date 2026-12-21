@@ -1,0 +1,25 @@
+{
+  "issue": 7537,
+  "pr": 7556,
+  "fixed_in": "Unreleased",
+  "summary": "After a layout change, apm install -g --frozen rewrote a deployment receipt. (a) With CLAUDE_CONFIG_DIR=~/.claude, ~/.claude moved into a dotfiles folder and linked back after an install: the next install recorded each file under the new dotfiles spelling but kept the old .claude claim for the same file, its receipt stayed on the old spelling, and the next frozen run rewrote it. (b) With CLAUDE_CONFIG_DIR == COPILOT_HOME, a hooked dependency and targets narrowed to [copilot], the first frozen run re-keyed a receipt from claude to copilot. The install now drops a prior claim naming the same place as a current one (install/respelled_claims.py, using the core/claim_place rule #7514's verifier uses: one root-relative path under one physical root), re-keys the receipt record to the current claim at the lock commit (bind_final_claims), and under --frozen the receipt writer persists only records for files the run physically created or changed (core/receipt_frozen.py at DeploymentMaterializationSession._persist).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_relinked_harness_receipts.py::test_a_relinked_claude_folder_keeps_one_spelling_and_frozen_writes_nothing[relinked]",
+    "tests/lifecycle/scenarios/test_relinked_harness_receipts.py::test_a_relinked_claude_folder_keeps_one_spelling_and_frozen_writes_nothing[unmoved]",
+    "tests/lifecycle/scenarios/test_relinked_harness_receipts.py::test_a_relinked_claude_folder_keeps_one_spelling_and_frozen_writes_nothing[no-config-dir]",
+    "tests/lifecycle/scenarios/test_relinked_harness_receipts.py::test_narrowing_targets_on_a_shared_folder_leaves_frozen_nothing_to_write[shared]",
+    "tests/lifecycle/scenarios/test_relinked_harness_receipts.py::test_narrowing_targets_on_a_shared_folder_leaves_frozen_nothing_to_write[separate]",
+    "tests/lifecycle/scenarios/test_relinked_harness_receipts.py::test_a_first_frozen_deploy_records_what_it_wrote",
+    "tests/unit/install/test_respelled_claims.py::test_a_relinked_harness_folder_drops_the_old_spelling",
+    "tests/unit/install/test_respelled_claims.py::test_a_distinct_path_reaching_the_same_file_keeps_its_claim[hard-link]",
+    "tests/unit/install/test_respelled_claims.py::test_a_distinct_path_reaching_the_same_file_keeps_its_claim[linked-other-folder]"
+  ],
+  "why_missed": "Frozen cells judged the lockfile and the deployed files but not the deployment receipts, and no cell changed the layout (a relinked harness folder, a narrowed shared folder) between an install and a frozen run (law: a frozen install writes no byte).",
+  "negative_control": "With deployment_ledger.py, manifest_reconcile.py, pipeline.py and ci_checks.py restored from the base 50278161 (main 3b47f627 + #7514), test_a_relinked_claude_folder_keeps_one_spelling_and_frozen_writes_nothing[relinked] fails (the lock holds both spellings) and test_narrowing_targets_on_a_shared_folder_leaves_frozen_nothing_to_write[shared] fails (the first frozen run changes a receipt); the unmoved, no-config-dir, separate and first-frozen cells pass. Mutation: make frozen_receipt_rows return () for every frozen run (a receipt writer that persists nothing under --frozen); test_a_first_frozen_deploy_records_what_it_wrote fails (the later install refuses to overwrite the skill)."
+}
