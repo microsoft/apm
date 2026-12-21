@@ -71,5 +71,5 @@ steps:
     remediate:
       - advice: apm uninstall acme/two
         outcome:
-          lacks: {apm.yml: [acme/two]}
-          has: {apm.yml: [acme/one]}
+          lacks: {apm.yml: ["- acme/two#v1.0.0"]}
+          has: {apm.yml: ["- acme/one#v1.0.0"]}
