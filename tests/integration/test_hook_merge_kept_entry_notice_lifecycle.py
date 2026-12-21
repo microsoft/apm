@@ -616,3 +616,32 @@ def test_a_twin_notice_then_a_withheld_package_share_one_config(
     assert "Traceback" not in text and "TypeError" not in text, text
     assert "the new hooks of q were not added beside them" in text, text
     assert text.isascii(), text
+
+
+def test_a_twin_notice_then_a_withheld_package_name_the_config_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7324 round 3 (I9): the twin notice, then a package withheld in the same config,
+    give exactly ONE warning for the config: the later line restates the earlier one
+    (at 56e2d484 the restated end state lost its kept entries and a second warning was
+    added)."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    sibling = cell.world.project / "vendor" / "q"
+    _hook_package(sibling, "q")
+    cell.manifest([cell.spec, "./vendor/q"])
+    assert cell.apm("install").returncode == 0
+    v1_record = json.loads(cell.sidecar.read_text(encoding="utf-8"))
+    _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
+    assert cell.apm("install").returncode == 0
+    partial = _drop_records_of(v1_record, "q.sh")
+    cell.sidecar.write_text(json.dumps(partial, indent=2) + "\n", encoding="utf-8")
+    write(
+        sibling / ".apm" / "hooks" / "q.json",
+        json.dumps({"hooks": {"PreToolUse": _bash("bash ./scripts/q.sh --v2")}}),
+    )
+
+    result = cell.apm("install")
+
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count(f"[!] Kept the hook entries in {cell.shown}: ") == 1, text

@@ -485,3 +485,65 @@ def test_a_path_that_cannot_print_losslessly_asks_to_repeat_the_command(
     assert "then repeat the install command you ran." in named[0], named
     assert "run 'apm install" not in named[0] and "?" not in named[0], named
     assert output.isascii(), evidence(upgraded)
+
+
+def _script_hashes(root: Path) -> dict[str, str]:
+    """The lock's recorded hash of each of the bundle's hook scripts."""
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    lock = LockFile.read(get_lockfile_path(root))
+    assert lock is not None
+    return {k: v for k, v in lock.local_deployed_file_hashes.items() if k.endswith(".sh")}
+
+
+def test_an_edited_script_survives_the_printed_fix_and_a_later_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7324 round 3: an edited claim counts for duplicate detection only. It is never a
+    returned deployment, so its recorded hash is never replaced by the edit's: the edit
+    survives the printed fix and a later install without --force, byte for byte, and
+    the lock still records the original hash (at 56e2d484 the edit's hash was locked
+    and a later install overwrote it)."""
+    world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, "claude", False)
+    assert _install(world, root, v1, False).returncode == 0
+    original = _script_hashes(root)
+    assert original, "the bundle recorded no script"
+    edited = b"#!/bin/sh\necho edited\n"
+    scripts = [config.parent / path for path in _scripts(config)]
+    for script in scripts:
+        script.write_bytes(edited)
+    _break(config.parent / "apm-hooks.json", "missing")
+    upgraded = _install(world, root, v2, False)
+    named = [ln for ln in (upgraded.stdout + upgraded.stderr).splitlines() if _WITHHELD in ln]
+    assert upgraded.returncode == 0 and len(named) == 1, evidence(upgraded)
+    assert _script_hashes(root) == original, evidence(upgraded)
+
+    data = json.loads(config.read_text(encoding="utf-8"))
+    _drop_package_entries(data)
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _printed, fixed = _run_printed(world, root, named[0])
+    later = _install(world, root, v2, False)
+
+    assert fixed.returncode == 0 and later.returncode == 0, evidence(later)
+    assert all(script.read_bytes() == edited for script in scripts), evidence(later)
+    assert _script_hashes(root) == original, evidence(later)
+
+
+@pytest.mark.parametrize("record_state", ["missing", "unreadable"])
+def test_an_unchanged_hook_beside_an_edited_script_stays_one_live_copy(
+    tmp_path: Path, apm_binary_path: Path, record_state: str
+) -> None:
+    """#7324 round 3: reinstalling the same bundle after its one script was edited and
+    its record lost. The unchanged entry is an exact twin, yet only an edited claim
+    could adopt it, so it is withheld rather than doubled: exactly ONE live entry
+    (at 56e2d484: two)."""
+    world, root, config, v1, _v2 = _world(tmp_path, apm_binary_path, "claude", False)
+    assert _install(world, root, v1, False).returncode == 0
+    for path in _scripts(config):
+        (config.parent / path).write_text("#!/bin/sh\necho edited\n", encoding="utf-8")
+    _break(config.parent / "apm-hooks.json", record_state)
+
+    again = _install(world, root, v1, False)
+
+    assert again.returncode == 0, evidence(again)
+    assert len(_package_entries(config)) == 1, evidence(again)
