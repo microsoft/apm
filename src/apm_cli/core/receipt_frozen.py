@@ -8,6 +8,7 @@ run that changed no deployed file therefore leaves the receipt byte-identical.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -33,13 +34,14 @@ def frozen_receipt_rows(
     if _suppressed_writes.get() is None:
         return None
     old_records, old_destinations, old_bindings, history = loaded
-    by_physical = {path: key for key, path in old_destinations.items()}
+    # Destinations recorded before a folder became a link name the same files.
+    by_physical = {os.path.realpath(path): key for key, path in old_destinations.items()}
     kept_records, kept_destinations = dict(old_records), dict(old_destinations)
     kept_bindings = dict(old_bindings)
     changed = False
     for key, record in records.items():
         physical = destinations.get(key)
-        previous = by_physical.get(physical) if physical is not None else None
+        previous = by_physical.get(os.path.realpath(physical)) if physical is not None else None
         if previous is not None and old_records[previous].content_hash == record.content_hash:
             continue  # the same bytes under another key or binding: never persisted
         if previous is not None:

@@ -938,9 +938,13 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
                 _run_phase("post_deps_local", _post_deps_local_phase, ctx)
                 check_before_release(ctx, LockFile.read(get_lockfile_path(ctx.apm_dir)))
             if materialization_session is not None:
+                from .respelled_claims import bind_final_claims
+
                 after_lockfile_commit(
-                    lambda: materialization_session.bind_committed_claims(
-                        LockFile.read(get_lockfile_path(ctx.apm_dir))
+                    lambda: bind_final_claims(
+                        materialization_session,
+                        LockFile.read(get_lockfile_path(ctx.apm_dir)),
+                        ctx.targets,
                     )
                 )
 

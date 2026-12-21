@@ -21,6 +21,17 @@ def respelled_claims(
     user_scope: bool,
 ) -> frozenset[str]:
     """The *dropped* values naming the place a *current* value of the same target names."""
+    return frozenset(respelling_map(dropped, current, targets, project_root, user_scope))
+
+
+def respelling_map(
+    old: Iterable[str],
+    current: Iterable[str],
+    targets: Sequence,
+    project_root: Path,
+    user_scope: bool,
+) -> dict[str, str]:
+    """Each *old* value mapped to the *current* value naming the same place (#7537)."""
     from apm_cli.core.claim_place import claim_place
     from apm_cli.integration.targets import KNOWN_TARGETS
 
@@ -40,11 +51,57 @@ def respelled_claims(
                 found.add((name, place))
         return found
 
-    dropped = [value for value in dropped if value]
-    if not dropped:
-        return frozenset()
-    live = set().union(*(places(value) for value in current))
-    return frozenset(value for value in dropped if places(value) & live)
+    old = [value for value in old if value]
+    if not old:
+        return {}
+    live = {place: value for value in current for place in places(value)}
+    mapping = {}
+    for value in old:
+        match = next(
+            (live[place] for place in sorted(places(value), key=str) if place in live), None
+        )
+        if match is not None:
+            mapping[value] = match
+    return mapping
+
+
+def bind_final_claims(session, lockfile, targets: Sequence) -> None:
+    """Bind the receipt to the committed claims, re-keying re-spelled records (#7537).
+
+    A receipt record whose claim the install dropped as the old spelling of a
+    current claim moves to that claim when the file still holds its bytes, so
+    the receipt carries one spelling per file, as the lockfile does.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    session.bind_committed_claims(lockfile)
+    if lockfile is None:
+        return
+    committed = type(session)(session.root, session.scope, lockfile)
+    claimed = set(committed._claims)
+    stale = {
+        DeploymentLedgerCodec.legacy_value(record.locator): key
+        for key, record in committed._records.items()
+        if DeploymentLedgerCodec.legacy_value(record.locator) not in claimed
+    }
+    user_scope = session.scope is InstallScope.USER
+    moved = respelling_map(stale, claimed, targets, session.root, user_scope)
+    for old, new in moved.items():
+        key = stale[old]
+        record = committed._records[key]
+        path = session.root / new
+        if not path.is_file() or compute_file_hash(path) != record.content_hash:
+            continue
+        for table in (committed._records, committed._destinations, committed._bindings):
+            table.pop(key, None)
+        committed._physical_keys = {v: k for k, v in committed._destinations.items()}
+        committed.record(
+            {path: record.content_hash}, targets, record.active_owner, evidence_only=True
+        )
+    if moved:
+        committed.flush()
 
 
 def without_values(ledger, values: frozenset[str]):

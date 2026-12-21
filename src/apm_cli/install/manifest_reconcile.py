@@ -617,7 +617,8 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
         dropped |= (set(prior_files) & prior_owned) - surviving
     # Absence permits only metadata retirement, never a later unlink if a file appears.
     dropped -= verified_absent
-    if dropped and (respelled := respelled_claims(dropped, files, active_targets, project_root, user_scope)):  # fmt: skip
+    carried = (dropped | set(files)) - set(current_files)  # prior values not produced now
+    if carried and (respelled := respelled_claims(carried, current_files, active_targets, project_root, user_scope)):  # fmt: skip
         # The old spelling of a file a current claim names: claim-only, never on disk (#7537).
         dropped -= respelled
         files = [path for path in files if path not in respelled]
