@@ -143,6 +143,7 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -3007,11 +3008,9 @@ def test_marketplace_twin_catalog_is_the_real_one(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX file permissions")
-def test_append_preserves_existing_permissions(lifecycle_world) -> None:
-    """Append sets modes only on newly created entries (#7424)."""
-    run = JourneyRun(world=lifecycle_world, journey={}, index_entry={})
-
-    existing_dir = lifecycle_world.home / "existing"
+def test_append_preserves_existing_permissions(tmp_path: Path) -> None:
+    """Append sets modes only on newly created entries under umask 002 (#7424)."""
+    existing_dir = tmp_path / "existing"
     existing_dir.mkdir()
     existing_dir.chmod(0o700)
 
@@ -3026,7 +3025,27 @@ def test_append_preserves_existing_permissions(lifecycle_world) -> None:
         ]
     }
 
-    assert run._prepare(step) == []
+    # Isolate the umask so the pytest worker remains unaffected.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "from types import SimpleNamespace\n"
+                "from tests.lifecycle.journeys.test_journeys import JourneyRun\n"
+                "world = SimpleNamespace(home=Path(sys.argv[1]))\n"
+                "run = JourneyRun(world=world, journey={}, index_entry={})\n"
+                "assert run._prepare(json.loads(sys.argv[2])) == []\n"
+            ),
+            str(tmp_path),
+            json.dumps(step),
+        ],
+        umask=0o002,
+        check=True,
+        timeout=60,
+    )
 
     new_dir = existing_dir / "new"
     nested_dir = new_dir / "nested"
