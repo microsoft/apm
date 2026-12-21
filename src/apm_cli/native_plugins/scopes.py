@@ -130,6 +130,37 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
     return bool(harnesses) and loads_whole([t.name for t in effective.targets], harnesses)
 
 
+def locked_native_keys(lockfile: Any, modules_dir: Any, targets: Any) -> frozenset[str]:
+    """Lock keys routed whole to a native harness, admitted or parked, from the lock (#7419).
+
+    The same answer install's routing phase records in ``claude_native_keys``,
+    for a command that runs no routing phase (``apm update`` reconciling MCP and
+    LSP): ``native_service_runtimes`` then keeps a parked plugin's servers out
+    of every harness that could load them, exactly as install does. A row with
+    a ``native_plugin`` record is answered by the record and is not listed.
+
+    cost: one plugin-manifest probe per locked row without a native record.
+    """
+    from pathlib import Path
+
+    from apm_cli.install.drift import _build_package_info
+
+    keys = set()
+    for key, dep in (getattr(lockfile, "dependencies", None) or {}).items():
+        if key == "." or getattr(dep, "native_plugin", None) is not None:
+            continue
+        install_path = dep.to_dependency_ref().get_install_path(Path(modules_dir))
+        if not install_path.is_dir():
+            continue
+        try:
+            whole = replays_whole(dep, _build_package_info(dep, install_path), targets, key)
+        except (OSError, ValueError):  # AgentPluginError is a ValueError
+            continue
+        if whole:
+            keys.add(key)
+    return frozenset(keys)
+
+
 def native_skill_selection(skill_subset: Any, skill_pairing: Any, targets: Any) -> Any:
     """The skill selection a whole-plugin load must honor, for install and replay alike.
 
