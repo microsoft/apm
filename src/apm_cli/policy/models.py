@@ -128,6 +128,21 @@ POLICY_FIELD_FIXES: dict[str, tuple[str, str]] = {
 }
 
 
+@dataclass(frozen=True)
+class NotRun:
+    """A part of what a check's name suggests that the check did not examine (#7358).
+
+    Audit names it instead of claiming it: text prints one ``not run`` line and
+    ``-f json`` lists it under the check's ``not_run``, never as passed.
+    """
+
+    subject: str
+    reason: str
+
+    def to_json(self) -> dict[str, str]:
+        return {"subject": self.subject, "reason": self.reason}
+
+
 @dataclass
 class CheckResult:
     """Result of a single CI check."""
@@ -168,6 +183,8 @@ class CheckResult:
     # The policy a refusal names when it is not the selected source: the parent
     # floor that denies (#7091). Not serialized.
     rule_source: str | None = None
+    # What this check did not examine (#7358); serialized as ``not_run``.
+    not_run: tuple[NotRun, ...] = ()
 
     def violation_subjects(self) -> tuple[PolicySubject, ...]:
         """Return one :class:`PolicySubject` per violation to report.
@@ -274,6 +291,7 @@ class CIAuditResult:
                     "message": c.message,
                     "details": c.details,
                     **({"warned": True} if c.warned else {}),
+                    **({"not_run": [item.to_json() for item in c.not_run]} if c.not_run else {}),
                     **(
                         {"content_findings": [finding_to_json(f) for f in c.content_findings]}
                         if c.content_findings

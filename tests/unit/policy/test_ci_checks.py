@@ -1007,6 +1007,42 @@ class TestConfigConsistency:
         result = _check_config_consistency(manifest, lock)
         assert result.passed
 
+    @pytest.mark.parametrize("parked", (False, True))
+    def test_a_pass_claims_only_the_declarations_it_compared(self, tmp_path, parked):
+        """#7358: both passing lines (plain, and with a server parked because its
+        definition changed) say the declarations agree with the lockfile, never that
+        the deployed MCP configs match, and name the deployed files as not run."""
+        _write_apm_yml(tmp_path, mcp=["my-server"])
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies: []
+                mcp_configs:
+                  my-server:
+                    name: my-server
+            """),
+        )
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.policy.models import CIAuditResult
+
+        manifest = APMPackage.from_apm_yml(tmp_path / "apm.yml")
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        if parked:
+            lock.mcp_omissions = {"held": {"reason": "definition-changed", "declaration": "x"}}
+        result = _check_config_consistency(manifest, lock)
+
+        assert result.passed
+        assert result.message.startswith("MCP declarations agree with apm.lock.yaml")
+        assert "MCP configs match" not in result.message
+        assert ("parked" in result.message) is parked
+        (check,) = CIAuditResult(checks=[result]).to_json()["checks"]
+        assert check["not_run"] == [
+            {"subject": "deployed MCP config files", "reason": result.not_run[0].reason}
+        ]
+
     def test_fail_mcp_config_drift(self, tmp_path):
         # Manifest declares server with transport override, lockfile has plain
         _write_apm_yml(

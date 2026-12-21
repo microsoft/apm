@@ -709,6 +709,11 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
         _render_coverage(check.coverage, CommandLogger("audit"))
         for note in check.notes:
             _rich_info(printable_ascii_text(note), symbol="info")
+        for gap in check.not_run:  # never claimed as checked (#7358)
+            _rich_info(
+                printable_ascii_text(f"{check.name}: not run -- {gap.subject}: {gap.reason}"),
+                symbol="info",
+            )
 
     if console:
         try:

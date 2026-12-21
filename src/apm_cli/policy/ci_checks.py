@@ -29,7 +29,7 @@ from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
 from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
-from .models import CheckResult, CIAuditResult
+from .models import CheckResult, CIAuditResult, NotRun
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
 
 if TYPE_CHECKING:
@@ -697,6 +697,15 @@ def audit_mcp_view(
     return view, admission
 
 
+# config-consistency compares declarations with the lockfile only (#7358); the
+# deployed MCP config files are judged, where they are, by the native-mcp-* checks.
+DEPLOYED_MCP_CONFIGS_NOT_READ = NotRun(
+    "deployed MCP config files",
+    "this check compares the MCP servers apm.yml declares with apm.lock.yaml and does "
+    "not read the config files the servers were written to",
+)
+
+
 @pending_mcp_retirements
 def _check_config_consistency(
     manifest: APMPackage,
@@ -708,7 +717,8 @@ def _check_config_consistency(
     no_policy: bool = False,
     claims: Any = None,
 ) -> CheckResult:
-    """Verify MCP server configs match lockfile baseline; kept claims are not judged here."""
+    """Verify MCP declarations agree with the lockfile baseline; kept claims are not judged
+    here, and the deployed config files are not read (reported as not run, #7358)."""
     if prepared_replay_error is not None:
         return replay_failure_check(
             "config-consistency",
@@ -742,10 +752,11 @@ def _check_config_consistency(
             name="config-consistency",
             passed=True,
             message=(
-                f"MCP configs match lockfile baseline; {len(changed)} server(s) parked "
+                f"MCP declarations agree with apm.lock.yaml; {len(changed)} server(s) parked "
                 "because the definition changed since approval: "
                 f"{', '.join(changed)}. Review: apm approve --pending{policy_note}"
             ),
+            not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
         )
         if changed
         else None
@@ -788,7 +799,8 @@ def _check_config_consistency(
         return CheckResult(
             name="config-consistency",
             passed=True,
-            message=f"MCP configs match lockfile baseline{policy_note}",
+            message=f"MCP declarations agree with apm.lock.yaml{policy_note}",
+            not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
         )
     return CheckResult(
         name="config-consistency",
@@ -799,6 +811,7 @@ def _check_config_consistency(
             f"('--only apm' for skills-only) to reconcile{policy_note}"
         ),
         details=details,
+        not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
     )
 
 
