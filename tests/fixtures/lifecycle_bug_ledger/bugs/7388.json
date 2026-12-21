@@ -1,0 +1,18 @@
+{
+  "issue": 7388,
+  "pr": 7396,
+  "fixed_in": "Unreleased",
+  "summary": "With a deployed file's row removed from deployed_files in apm.lock.yaml, install --frozen exited 0 on the fast no-op path (install/diff_apply.try_apply) and 1 on the full pipeline (APM_INSTALL_FAST_PATH=0, the CI path). The fast path never asked the full run's unrecorded-set decision. That decision now lives in DeploymentLedgerCodec.unrecorded_claims; InstallService and diff_apply both ask it, and the fast path declines on any hit so the full pipeline refuses with its own message and remedy.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "why_missed": "the fast-path cells proved a clean no-op equals the full run and that edited or missing deployed files decline, but no cell edited the lockfile's deployed_files under --frozen and compared both paths; the replay trusted the package record matching the lock's hashes and never checked the hashed files were also recorded.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_frozen_refuses_a_lockfile_missing_a_file_row_on_either_path",
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_clean_frozen_reinstall_stays_the_fast_no_op"
+  ],
+  "negative_control": "on main 13d9b108 src the fast-path leg of test_frozen_refuses_a_lockfile_missing_a_file_row_on_either_path fails at `assert fast.returncode == 1` (0 == 1, trace 'install fast path: no-op') while the full-path leg refuses; removing the _refuse_unrecorded_files call from diff_apply.try_apply turns it red again."
+}
