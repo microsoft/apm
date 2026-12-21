@@ -82,17 +82,31 @@ def _allow(manifest_path: Path, key: str) -> None:
     dump_yaml(manifest, manifest_path)
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, scope: str, *, extras: bool, mcp: bool = False):
-    """The world, the bundle, the scope's root, its apm dir and the scope flag."""
+def _world(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    scope: str,
+    *,
+    extras: bool,
+    mcp: bool = False,
+    gate: bool = True,
+):
+    """The world, the bundle, the scope's root, its apm dir and the scope flag.
+
+    *gate* opts the scope into the executables gate with an exact grant; without it
+    no layer opts in, so the gate is off and the install records no approval key.
+    """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     bundle, key = _bundle(world, tmp_path, skill=extras, mcp=extras or mcp)
     if scope == "user":
         apm_dir = world.isolated.home / ".apm"
         write(apm_dir / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [claude]\n")
-        _allow(apm_dir / "apm.yml", key)
+        if gate:
+            _allow(apm_dir / "apm.yml", key)
         return world, bundle, world.isolated.home, apm_dir, ["-g"]
     project = world.consumer("kept-consumer", targets=("claude",))
-    _allow(project / "apm.yml", key)
+    if gate:
+        _allow(project / "apm.yml", key)
     return world, bundle, project, project, []
 
 
@@ -191,15 +205,17 @@ def test_uninstalling_a_hooks_only_bundle_says_nothing_stays(
     assert _without_hooks(load_yaml(apm_dir / "apm.lock.yaml")) == _without_hooks(lock_before)
 
 
+@pytest.mark.parametrize("gate", ["gate-on", "gate-off"])
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_an_aliased_bundle_with_only_an_mcp_server_left_names_it(
-    tmp_path: Path, apm_binary_path: Path, scope: str
+    tmp_path: Path, apm_binary_path: Path, scope: str, gate: str
 ) -> None:
     """Installed under another name (--as), the bundle's MCP server is owned by its
     package id, not its installed name, and no other file stays: the line still names
-    the server, once, and the server's MCP config is untouched."""
+    the server, once, and the server's MCP config is untouched. With the executables
+    gate off the install records no approval key, and the owner is still known."""
     world, bundle, root, apm_dir, flag = _world(
-        tmp_path, apm_binary_path, scope, extras=False, mcp=True
+        tmp_path, apm_binary_path, scope, extras=False, mcp=True, gate=gate == "gate-on"
     )
     _run(world, scope, root, "install", *flag, str(bundle), "--as", "kept-alias")
     lock_before = load_yaml(apm_dir / "apm.lock.yaml")
@@ -208,7 +224,9 @@ def test_an_aliased_bundle_with_only_an_mcp_server_left_names_it(
     mcp_files = [p for p in before if p.endswith((".mcp.json", ".claude.json"))]
     assert mcp_files, sorted(before)
 
-    removed = _run(world, scope, root, "uninstall", *flag, str(bundle))
+    # Gate off: no content identity is recorded, so the bundle is named as installed.
+    target = str(bundle) if gate == "gate-on" else "kept-alias"
+    removed = _run(world, scope, root, "uninstall", *flag, target)
 
     text = output(removed)
     assert removed.returncode == 0, text
