@@ -103,6 +103,20 @@ def _locked_marketplace_rows(dep_entry: object, lockfile: LockFile | None) -> li
     )
 
 
+def _local_key_known(key: str, current_deps: list, lockfile: LockFile | None) -> bool:
+    """Whether the lockfile records *key* or a declared local dependency answers to it."""
+    if lockfile is not None and key in lockfile.dependencies:
+        return True
+    for dep_entry in current_deps:
+        try:
+            dependency = _parse_dependency_entry(dep_entry)
+            if key in (dependency.get_unique_key(), dependency.repo_url):
+                return True
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+    return False
+
+
 def _removal_targets(packages: list, lockfile: LockFile | None) -> list:
     """Map removed manifest declarations to their lock and disk targets."""
     return [_removal_target(package, lockfile) for package in packages]
@@ -720,8 +734,8 @@ def _validate_uninstall_packages(
                 )
         else:
             packages_not_found.append(package)
-            if canonical_for_match.startswith("_local/") and not (
-                lockfile is not None and canonical_for_match in lockfile.dependencies
+            if canonical_for_match.startswith("_local/") and not _local_key_known(
+                canonical_for_match, current_deps, lockfile
             ):
                 from ...core.remediation import bound_user_scope
 
