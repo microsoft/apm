@@ -215,7 +215,16 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
         if not host or is_github_hostname(host):
             continue  # github.com uses API probe with unauth fallback
         org = dependency_repository_owner(dep)
-        key = (host, dep.port, org)
+        from ..deps.transport_selection import initial_transport_scheme
+
+        _pref = getattr(ctx, "protocol_pref", None)
+        # The probe uses the scheme the clone will start with: an explicit scheme
+        # wins on every host (#7253); a shorthand follows the SSH preference
+        # (--ssh, APM_GIT_PROTOCOL=ssh, prefer-ssh) on every host (#7307, #7454)
+        # and otherwise defaults to HTTPS, so tokenless public Gitea/Forgejo
+        # deps keep anonymous HTTPS access. One probe per transport of a group.
+        _use_ssh = initial_transport_scheme(dep, _pref) == "ssh"
+        key = (host, dep.port, org, _use_ssh)
         if key in seen:
             continue
         seen.add(key)
@@ -223,22 +232,13 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
         dep_ctx = auth_resolver.resolve_for_dep(dep)
 
         from ..deps.github_downloader import GitHubPackageDownloader
-        from ..deps.transport_selection import initial_transport_scheme
 
-        _pref = getattr(ctx, "protocol_pref", None)
         _dl = GitHubPackageDownloader(
             auth_resolver=auth_resolver,
             allow_fallback=getattr(ctx, "allow_protocol_fallback", None),
             protocol_pref=_pref,
         )
         _dl.github_host = host
-
-        # The probe uses the scheme the clone will start with: an explicit scheme
-        # wins on every host (#7253); a shorthand follows the SSH preference
-        # (--ssh, APM_GIT_PROTOCOL=ssh, prefer-ssh) on every host (#7307, #7454)
-        # and otherwise defaults to HTTPS, so tokenless public Gitea/Forgejo
-        # deps keep anonymous HTTPS access.
-        _use_ssh = initial_transport_scheme(dep, _pref) == "ssh"
 
         probe_url = _dl._build_repo_url(
             dep.repo_url,

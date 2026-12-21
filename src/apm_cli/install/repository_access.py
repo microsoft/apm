@@ -180,13 +180,17 @@ def preflight_reports_ssh_failure(dep_ref, stderr_text: str) -> bool:
     """Whether an ``--update`` preflight SSH failure is reported there, not deferred.
 
     Azure DevOps Services reports any SSH auth or host-key failure (#7307 B5).
-    Every other host reports only a refused key; an unknown or changed host key,
-    a refused connection or a timeout is left to the download phase, which names
-    its cause (#7454).
+    Every other host reports only a refused key or exhausted authentication
+    (``Permission denied (publickey,password)`` included); an unknown or changed
+    host key, a refused connection or a timeout is left to the download phase,
+    which names its cause (#7454).
     """
     if is_ado_services(dep_ref):
         return is_ssh_auth_failure_signal(stderr_text)
-    return is_ssh_key_failure_signal(stderr_text)
+    host_key = "host key verification failed" in (stderr_text or "").lower()
+    return is_ssh_key_failure_signal(stderr_text) or (
+        is_ssh_auth_failure_signal(stderr_text) and not host_key
+    )
 
 
 def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: str):
