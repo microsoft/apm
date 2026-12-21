@@ -1,0 +1,79 @@
+"""Created and moved events reach the watch rebuild as a modify does (#7557).
+
+PROMISE: an editor's atomic save (a temp file renamed onto the target) or a new file
+rebuilds through the same filter and debounce as an in-place save; a path that is gone
+again (moved away) and editor noise never rebuild.
+OWNER: apm_cli.commands.compile.watcher.APMFileHandler
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from apm_cli.commands.compile.watcher import APMFileHandler
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
+
+
+def _handler() -> tuple[APMFileHandler, list[str]]:
+    logger = SimpleNamespace(
+        progress=MagicMock(), success=MagicMock(), error=MagicMock(), verbose_detail=MagicMock()
+    )
+    handler = APMFileHandler("AGENTS.md", None, False, True, logger)
+    rebuilt: list[str] = []
+    handler._recompile = rebuilt.append  # the rebuild the routing reaches
+    return handler, rebuilt
+
+
+def _event(src: Path, dest: Path | None = None) -> SimpleNamespace:
+    return SimpleNamespace(is_directory=False, src_path=str(src), dest_path=str(dest or ""))
+
+
+def test_a_rename_onto_apm_yml_rebuilds_from_where_it_landed(tmp_path: Path) -> None:
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("name: p\nversion: 1.0.0\n", encoding="ascii")
+    handler, rebuilt = _handler()
+
+    handler.on_moved(_event(tmp_path / ".apm.yml.tmp", manifest))
+
+    assert rebuilt == [str(manifest)]
+
+
+def test_a_created_primitive_rebuilds_once_inside_the_debounce(tmp_path: Path) -> None:
+    rule = tmp_path / "tabs.instructions.md"
+    rule.write_text("rule\n", encoding="ascii")
+    handler, rebuilt = _handler()
+
+    handler.on_created(_event(rule))
+    handler.on_modified(_event(rule))  # the write that follows, inside the window
+
+    assert rebuilt == [str(rule)]
+
+
+@pytest.mark.parametrize(
+    "name", [".style.instructions.md.swp", "style.instructions.md~", "4913", "apm.yml.bak"]
+)
+def test_editor_noise_and_moves_away_never_rebuild(tmp_path: Path, name: str) -> None:
+    landed = tmp_path / name
+    landed.write_text("x", encoding="ascii")
+    handler, rebuilt = _handler()
+
+    handler.on_created(_event(landed))
+    handler.on_moved(_event(tmp_path / "apm.yml", landed))
+
+    assert rebuilt == []
+    assert landed.read_text(encoding="ascii") == "x"
+
+
+def test_an_event_for_a_path_already_gone_never_rebuilds(tmp_path: Path) -> None:
+    handler, rebuilt = _handler()
+
+    handler.on_created(_event(tmp_path / "apm.yml"))
+    handler.on_moved(_event(tmp_path / "x.tmp", tmp_path / "apm.yml"))
+
+    assert rebuilt == []
+    assert not (tmp_path / "apm.yml").exists()

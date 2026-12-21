@@ -1,0 +1,26 @@
+{
+  "issue": 7557,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile --watch handled only modify events, so an editor that saves by writing a temp file and renaming it onto apm.yml or a primitive (vim, JetBrains safe write, atomic writers), or a primitive that arrives by rename, never rebuilt: the watcher kept serving stale output with no line. The watcher now routes created events (their path) and moved events (where the file landed) through the same filter, debounce and rebuild as a modify; a created or moved event for a path already gone again, and editor swap, backup and probe files, never rebuild. The truncate-then-write staleness the leading-edge debounce leaves stays deferred.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_an_atomic_save_of_apm_yml_rebuilds_once_to_the_new_targets",
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_a_new_primitive_saved_atomically_rebuilds_once",
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_a_primitive_and_apm_yml_saved_inside_one_debounce_rebuild_once",
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_an_in_place_save_of_a_primitive_rebuilds_once_as_before",
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_editor_swap_backup_and_probe_files_never_rebuild",
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_moving_apm_yml_away_neither_crashes_nor_rebuilds",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_a_rename_onto_apm_yml_rebuilds_from_where_it_landed",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_a_created_primitive_rebuilds_once_inside_the_debounce",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_editor_noise_and_moves_away_never_rebuild",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_an_event_for_a_path_already_gone_never_rebuilds"
+  ],
+  "why_missed": "Every watch cell saved files in place (one modify event); none saved by renaming a temp file onto the target, the way most editors save, so the event types the watcher ignored had no oracle.",
+  "negative_control": "On main e59e5e08, with a blocking org policy, the three atomic-save watch cells fail (0 'Recompiled to' where 1 is expected) and the in-place, editor-noise and move-away cells pass. On the first head the move-away cell failed on macOS (a created event for the vacated apm.yml rebuilt with defaults) until events for a path already gone were dropped."
+}
