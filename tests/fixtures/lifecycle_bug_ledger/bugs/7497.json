@@ -2,7 +2,7 @@
   "issue": 7497,
   "pr": 7578,
   "fixed_in": "Unreleased",
-  "summary": "Two APM_HOMEs on one HOME reach one harness folder. An install under a home whose targets omit codex treated codex as a dropped target and disabled every APM hook in ~/.codex, including another home's (apm-hooks.json deleted, hooks.json set to {}), so that home's audit reported drift and its frozen install silently rewrote both files; the mirror wiped the other home's Claude hooks. The dropped-target reconcile now touches a hook config only when this home's config-file receipts record writing it, and retires only entries whose marker this home's lockfile records; a home's own target drop still disables its hooks with the same message.",
+  "summary": "Two APM_HOMEs on one HOME reach one harness folder. An install under a home whose targets omit codex treated codex as a dropped target and disabled every APM hook in ~/.codex, including another home's (apm-hooks.json deleted, hooks.json set to {}), so that home's audit reported drift and its frozen install silently rewrote both files; the mirror wiped the other home's Claude hooks. The dropped-target reconcile now touches a hook config only when this home's config-file receipts record writing it, and retires only entries whose marker this home's lockfile records; a home's own target drop still disables its hooks with the same message. Known limit (QL 23:27): an installation that also holds stale entries of its own sees them named once, then the kept line stops; without entry-level per-installation records they cannot be told from another installation's (#7606 tracks per-installation attribution).",
   "failure_modes": [
     "ownership",
     "cleanup"
