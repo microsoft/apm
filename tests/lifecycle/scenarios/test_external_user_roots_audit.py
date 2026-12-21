@@ -18,6 +18,7 @@ import pytest
 
 from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
 from tests.lifecycle import driver, law_c
+from tests.lifecycle.scenarios.test_user_scope import _user_policy_on
 from tests.lifecycle.world import World, use_policy
 
 pytestmark = [
@@ -89,6 +90,7 @@ def _agree(world: World, roots: dict[str, Path]) -> None:
 def test_a_user_root_outside_home_audits_clean(lifecycle_world: World, target: str) -> None:
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     package = _package(world)
     root = _outside(world, target, target)
     _declare(world, package, [target])
@@ -127,6 +129,7 @@ def test_claude_and_copilot_roots_outside_home_agree(lifecycle_world: World, lay
     and after narrowing to Copilot, frozen and audit agree and write nothing."""
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     package = _package(world)
     roots = _roots(world, layout)
     _declare(world, package, ["claude", "copilot"])

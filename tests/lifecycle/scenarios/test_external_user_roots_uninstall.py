@@ -22,6 +22,7 @@ from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.lifecycle import driver, law_c
 from tests.lifecycle.scenarios.test_external_user_roots_audit import _outside, _package, _said
+from tests.lifecycle.scenarios.test_user_scope import _user_policy_on
 from tests.lifecycle.world import World, use_policy
 
 pytestmark = [
@@ -67,6 +68,7 @@ def test_uninstall_removes_what_install_deployed_under_a_user_root(
 ) -> None:
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     package = _package(world)
     root = _root(world, target, where)
     root.mkdir(parents=True, exist_ok=True)  # an XDG root names a subfolder
@@ -117,6 +119,7 @@ def test_a_lock_row_apm_never_deploys_under_a_user_root_is_still_refused(
     stop changes no byte."""
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     package = _package(world)
     root = _root(world, "codex", "outside")
     stray = root / "notes" / "stray.md"
