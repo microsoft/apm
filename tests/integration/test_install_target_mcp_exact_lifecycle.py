@@ -87,7 +87,8 @@ class _World:
     """A git project declaring ``targets: [claude, copilot]`` and one local dependency
     that ships an MCP server: a packed hooked bundle or a plain package."""
 
-    def __init__(self, tmp_path: Path, binary: Path, source: str) -> None:
+    def __init__(self, tmp_path: Path, binary: Path, source: str, *, sse: bool = False) -> None:
+        self.sse = sse
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
         self.env = self.isolated.subprocess_env()
         self.env["APM_NON_INTERACTIVE"] = "1"
@@ -139,6 +140,13 @@ class _World:
             "command": "node",
             "args": [f"{_VAR}/skills/s/server.js"],
         }
+        if self.sse:  # a remote SSE server, which Codex CLI cannot run
+            server = {
+                "name": self.server,
+                "registry": False,
+                "transport": "sse",
+                "url": "https://mcp.example.invalid/sse",
+            }
         _write(
             src / "apm.yml",
             "name: nb-hooked\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
@@ -337,6 +345,8 @@ def test_an_lsp_server_goes_to_no_personal_target_and_the_install_succeeds(
         if rel not in before and ("lsp" in rel.lower() or rel.endswith("opencode.json"))
     ]
     assert lsp_files == [], _evidence(result)
+    assert result.returncode == 0, _evidence(result)
+    assert not (world.project / ".github" / "lsp.json").exists(), _evidence(result)
     assert not (world.lock().get("lsp_target_servers") or {}), _evidence(result)
     _named_once(result, "codex")
 
@@ -344,10 +354,10 @@ def test_an_lsp_server_goes_to_no_personal_target_and_the_install_succeeds(
 def test_codex_skips_a_bundle_server_it_cannot_run_with_one_warning(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Codex as a team target: the bundle's server needs ${CLAUDE_PLUGIN_ROOT}, which
-    Codex cannot resolve, so the server is skipped with one [!] line and no MCP config
-    names it; Claude Code's .mcp.json is not touched."""
-    world = _World(tmp_path, apm_binary_path, "bundle")
+    """Codex as a team target: the bundle ships a remote SSE server, which Codex CLI
+    cannot run, so it is skipped with one [!] line and no Codex config names it; Claude
+    Code's .mcp.json is not touched."""
+    world = _World(tmp_path, apm_binary_path, "bundle", sse=True)
     world.apm("targets", "add", "codex")
     mcp_before = (world.project / ".mcp.json").read_bytes()
 

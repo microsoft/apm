@@ -2,7 +2,7 @@
   "issue": 7278,
   "pr": 7301,
   "fixed_in": "Unreleased",
-  "summary": "With an explicit target list naming only harnesses outside the project's targets (for example `apm install --target codex` in a project declaring claude and copilot), the MCP and LSP services fell back to the team's whole set (install/overlay_services.py team_service_decision, #6608), so a declared local bundle's or a regular dependency's MCP server was written into the team targets' configuration (.mcp.json for Claude Code and Copilot CLI) although they were not listed. The services now get exactly the stated targets that are the team's: an all-personal list writes no MCP or LSP configuration anywhere, a mixed list writes its team harnesses only, and one [i] line names each listed harness left out with `apm targets add <name>` (install/service_integration.py via overlay_services.name_personal_service_targets).",
+  "summary": "With an explicit target list naming only harnesses outside the project's targets (for example `apm install --target codex` in a project declaring claude and copilot), the MCP and LSP services fell back to the team's whole set (install/overlay_services.py team_service_decision, #6608), so a declared local bundle's or a regular dependency's MCP server was written into the team targets' configuration (.mcp.json for Claude Code and Copilot CLI) although they were not listed. The services now get exactly the stated targets that are the team's: an all-personal list writes no MCP or LSP configuration anywhere, a mixed list writes its team harnesses only, and one [i] line names each listed harness left out with `apm targets add <name>` (install/service_integration.py via overlay_services.name_personal_service_targets). An empty projection of a personal-only list is not an unsupported LSP selection: the LSP gates skip it (overlay_services.personal_only_projection) and leave every recorded LSP config as it is.",
   "failure_modes": [
     "routing",
     "outcome"
@@ -36,7 +36,12 @@
     "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_a_team_target_writes_mcp_configuration_for_itself_only[claude]",
     "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_a_team_target_writes_mcp_configuration_for_itself_only[copilot]",
     "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_without_target_the_team_targets_get_the_server_as_before[bundle]",
-    "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_without_target_the_team_targets_get_the_server_as_before[package]"
+    "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_without_target_the_team_targets_get_the_server_as_before[package]",
+    "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_an_lsp_server_goes_to_no_personal_target_and_the_install_succeeds",
+    "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_codex_skips_a_bundle_server_it_cannot_run_with_one_warning",
+    "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_list_json_still_flags_the_personal_harness_copies",
+    "tests/integration/test_install_policy_fields_lifecycle.py::test_unmanaged_files_deny_has_no_lsp_config_to_refuse_for_a_personal_target",
+    "tests/integration/test_harness_overlay.py::test_a_service_decision_of_only_personal_harnesses_gets_no_personal_services"
   ],
   "why_missed": "The #6608 personal-harness cells asserted that a personal harness never gets a server in a shared file, and accepted the fallback to the team set as the safe outcome; no cell compared every other target's MCP configuration byte for byte after an explicit --target list that names only harnesses outside targets: (install.md: explicit MCP target lists are exact), for a bundle's server or a regular dependency's.",
   "negative_control": "On main bb21d378, 21 of the 25 cells are red: every personal-harness cell (9 MCP-capable KNOWN_TARGETS harnesses outside the team, bundle and package) finds the server in .mcp.json and a team row in mcp_target_servers; the hint cell prints no hint; the two mixed-list cells name no left-out harness. The team-harness and no --target cells pass on main and on the fix. Isolating mutant: main's install/overlay_services.py team_service_decision alone (the [i] helper kept) turns exactly the 18 personal-harness cells and the hint cell red."
