@@ -286,9 +286,9 @@ def test_a_deny_for_the_declared_name_holds_when_replace_redirects_it(
 def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
     tmp_path: Path, apm_binary_path: Path, store: str
 ) -> None:
-    """Two declared names a replace: table points at one source are one package to
-    trust: a deny for either holds for both, explain names it, and the printed
-    approve lifts it."""
+    """Two declared names a replace: table points at one source never install (#7450):
+    the install refuses before it writes anything, whichever store holds the deny, so
+    the denied hooks never deploy under the other name."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     _hook_package(isolated.work_root / "local-hooky", _REPLACEMENT_COMMAND)
     project = isolated.work_root / "consumer"
@@ -318,24 +318,15 @@ def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
     def apm(*args: str):
         return runner.run(args, cwd=project, env=env)
 
+    stores = (project / "apm.yml", isolated.home / ".apm" / "config.json")
+    before = {path: path.read_bytes() for path in stores if path.is_file()}
     installed = apm("install")
     out = " ".join((installed.stdout + installed.stderr).split())
-    assert installed.returncode == 0, out
+    assert installed.returncode == 1, out
+    assert "replace: rules for acme/hooky and acme/other both select ../local-hooky" in out
     assert _claude_hook_commands(project) == [], out
-    assert "acme/hooky: hooks skipped (denied)" in out, out
-    explained = apm("policy", "explain", "acme/other")
-    text = " ".join((explained.stdout + explained.stderr).split())
-    assert explained.returncode == 0, text
-    assert f"layer: {store}-deny" in text and "entry for acme/other" in text, text
-    # The printed approve names the installed package; it lifts the deny on either name.
-    lift = f"apm approve {'--user ' if store == 'user' else ''}{_ORIGINAL}"
-    assert f"remove that entry, or run: {lift}" in text, text
-    lifted = apm(*shlex.split(lift)[1:])
-    assert lifted.returncode == 0, lifted.stdout + lifted.stderr
-    again = apm("install")
-    assert again.returncode == 0, again.stdout + again.stderr
-    # Which hooks run, not how often: the duplicate registration is #7450.
-    assert set(_claude_hook_commands(project)) == {_REPLACEMENT_COMMAND}, again.stdout
+    assert not (project / "apm.lock.yaml").exists(), out
+    assert {path: path.read_bytes() for path in stores if path.is_file()} == before, out
 
 
 @pytest.mark.parametrize("store", ["project", "user"])

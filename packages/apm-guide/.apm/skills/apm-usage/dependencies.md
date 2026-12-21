@@ -406,6 +406,8 @@ Local `with.path` is anchored to the consumer manifest, not a transitive parent.
 The complete source/ref is substituted; original refs remain provenance.
 No chaining, wildcards, single-file selectors or dependency-owned overrides.
 Unknown fields, duplicate selectors, collisions and cycles fail.
+Two rules selecting one source fail before any write; keep one declared name
+for it (`apm uninstall <name>`).
 
 Original identity and selections still own one installed slot. Auth, policy,
 integrity and executable approval evaluate the selected source; upstream consent

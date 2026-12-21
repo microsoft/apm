@@ -1,0 +1,26 @@
+{
+  "issue": 7450,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "Two dependencies apm.yml declares, redirected by replace: to the same local source, installed that source once per declared name: its package block printed twice and its hooks registered twice. A source now binds to one declared name: the replacement owner (ReplacementIndex.bind) refuses a second rule selecting a source another rule selected, at resolution time before anything is written. apm install, --dry-run and --frozen print the same refusal naming both rules, apm audit --ci fails a replace-one-source check with the same line (and skips the drift replay), and the printed 'apm uninstall <second name>' converges. Unused rules and rules selecting different sources behave as before.",
+  "failure_modes": [
+    "outcome",
+    "reference"
+  ],
+  "properties": [
+    "reference.distinct_declarations_distinct_slots",
+    "outcome.diagnostics_once",
+    "outcome.printed_remedy_converges",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_two_names_replaced_to_one_source_refuse_before_any_write",
+    "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_a_v1_0_0_lock_with_both_rows_gets_one_answer_from_frozen_and_audit",
+    "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_names_that_select_different_sources_install_as_before[one-name]",
+    "tests/integration/test_replace_one_source_one_name_lifecycle.py::test_names_that_select_different_sources_install_as_before[two-sources]",
+    "tests/integration/test_executable_approval_replacement_lifecycle.py::test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share[project]",
+    "tests/integration/test_executable_approval_replacement_lifecycle.py::test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share[user]"
+  ],
+  "why_missed": "replace: cells declared one name per source; the only world with two names on one source (#7439's deny cell) asserted which hooks ran, not how often, and the duplicate package block was registered as a known output cell pending this fix.",
+  "negative_control": "On #7439's head b140c45b src (main plus #7439): test_two_names_replaced_to_one_source_refuse_before_any_write and test_a_v1_0_0_lock_with_both_rows_gets_one_answer_from_frozen_and_audit are red (install exits 0 and prints '[+] ../local-hooky (local)' twice); both controls are green on that src and on this head."
+}

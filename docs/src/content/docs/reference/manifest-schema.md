@@ -480,6 +480,9 @@ skill/target subset and dev-selection semantics are preserved. Rules bind
 original requirements before graph selection; selected sources are not chained
 through other rules. Their own dependency declarations are new requirements.
 Cycles and ambiguous materialization slots fail rather than selecting a winner.
+Two rules whose requirements select one source fail before anything is written
+(`apm install`, `--dry-run`, `--frozen` and `apm audit --ci` alike): a source
+installs under one declared name, so keep one, for example with `apm uninstall <name>`.
 An unused rule warns without reading its source, but remains part of frozen
 comparison.
 
