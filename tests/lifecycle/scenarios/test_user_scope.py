@@ -443,9 +443,13 @@ def _spelling(world, form: str) -> Path:
         alias = world.root.parent / f"{world.root.name}-alias"
         alias.symlink_to(world.root, target_is_directory=True)
         return alias / world.home.relative_to(world.root)
-    if world.home.resolve() == world.home.absolute():
-        pytest.skip("no system symbolic link above this world (macOS /var holds one)")
-    return world.home.resolve()
+    home = world.home.absolute()
+    if home.resolve() != home:
+        return home.resolve()
+    for real, alias in (("/private/var", "/var"), ("/private/tmp", "/tmp")):
+        if home.is_relative_to(real) and Path(alias).resolve() == Path(real):
+            return Path(alias) / home.relative_to(real)
+    pytest.skip("no system symbolic link above this world (macOS /var holds one)")
 
 
 @pytest.mark.parametrize("first", ("link-first", "real-first"))
