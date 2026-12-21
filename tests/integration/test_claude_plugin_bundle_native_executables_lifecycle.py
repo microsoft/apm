@@ -23,6 +23,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -383,3 +384,140 @@ def test_a_declared_bundle_dry_run_names_the_linked_plugins_folder_refusal(
     assert real.count(cause) == 1 and "Errno" not in real, real
     assert _regular_files(*roots) == before, real
     assert link.is_symlink() and os.readlink(link) == str(target)
+
+
+def _bundle_bytes(bundle: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(bundle).as_posix(): p.read_bytes() for p in bundle.rglob("*") if p.is_file()
+    }
+
+
+def _git_checkout(source: Path) -> None:
+    """Make the producer a clean git checkout of one commit (APM's own outputs ignored)."""
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "c")):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=source,
+            check=True,
+            capture_output=True,
+            env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(source.parent)},
+        )
+
+
+@pytest.mark.parametrize("source_kind", ["clean-git-checkout", "source-date-epoch"])
+def test_an_unchanged_source_packs_identical_bytes_and_stays_frozen(
+    tmp_path: Path, apm_binary_path: Path, source_kind: str
+) -> None:
+    """#7375: packing the same commit of a clean checkout (or with SOURCE_DATE_EPOCH)
+    writes identical bytes, so the consumer's install --frozen and audit --ci pass and a
+    plain install changes nothing."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    scope = _Scope(world, "project")
+    bundle = world.pack()[0]
+    source = world.work / "source"
+    if source_kind == "source-date-epoch":
+        world.env["SOURCE_DATE_EPOCH"] = "1700000000"
+    else:
+        _git_checkout(source)
+    first = world.apm(source, "pack", "--format", "claude-plugin", "-o", "dist")
+    assert first.returncode == 0, _evidence(first)
+    packed = _bundle_bytes(bundle)
+    scope.manifest.write_text("name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n", "utf-8")
+    installed = scope.apm("install", "--no-policy", str(bundle))
+    assert installed.returncode == 0, _evidence(installed)
+    again = world.apm(source, "pack", "--format", "claude-plugin", "-o", "dist")
+    assert again.returncode == 0, _evidence(again)
+
+    assert _bundle_bytes(bundle) == packed  # byte-identical, packed_at included
+    if source_kind == "source-date-epoch":
+        stamp = "packed_at: '2023-11-14T22:13:20+00:00'"
+        assert stamp in (bundle / "apm.lock.yaml").read_text(encoding="utf-8")
+    before = _regular_files(scope.root)
+    frozen = scope.apm("install", "--frozen")
+    audit = scope.apm("audit", "--ci")
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert audit.returncode == 0, _evidence(audit)
+    assert scope.apm("install").returncode == 0
+    assert _regular_files(scope.root) == before
+
+
+@pytest.mark.parametrize("repack", ["identical", "changed"])
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_repacked_bundle_is_refused_honestly_and_its_remedy_converges(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, repack: str
+) -> None:
+    """#7375: a source that is not a clean checkout packs with the wall clock, so a pack of
+    the same content (or of a changed byte) differs from the lock: install --frozen and
+    audit --ci refuse naming the bundle, audit with one finding, both with one remedy,
+    scoped; that remedy run verbatim converges, and a rerun changes no byte."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    scope = _Scope(world, scope_name)
+    bundle = world.pack()[0]
+    scope.manifest.write_text("name: c\nversion: 1.0.0\ntargets: [claude, copilot]\n", "utf-8")
+    installed = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+    assert installed.returncode == 0, _evidence(installed)
+    source = world.work / "source"
+    if repack == "changed":
+        skill = source / ".apm" / "skills" / "s" / "SKILL.md"
+        skill.write_text(skill.read_text(encoding="utf-8") + "More.\n", encoding="utf-8")
+    packed = world.apm(source, "pack", "--format", "claude-plugin", "-o", "dist")
+    assert packed.returncode == 0, _evidence(packed)
+    before = _regular_files(scope.root)
+
+    frozen = scope.apm("install", *scope.flags, "--frozen")
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    assert frozen.returncode == 1, said
+    assert str(bundle) in said, said
+    (remedy,) = set(re.findall(r"run '(apm install[^']*)'", said))
+    assert ("-g" in remedy.split()) is scope.user, remedy
+    if not scope.user:  # audit --ci audits a project
+        audit = scope.apm("audit", "--ci", "--format", "json")
+        assert audit.returncode == 1, _evidence(audit)
+        failed = [c for c in json.loads(audit.stdout)["checks"] if not c["passed"]]
+        assert [c["name"] for c in failed] == ["content-integrity"], failed  # one finding
+        assert str(bundle) in failed[0]["message"], failed
+        assert f"run '{remedy}'" in " ".join(failed[0]["message"].split()), failed
+    assert _regular_files(scope.root) == before
+
+    converged = scope.apm(*remedy.split()[1:])
+    assert converged.returncode == 0, _evidence(converged)
+    assert scope.apm("install", *scope.flags, "--frozen").returncode == 0
+    if not scope.user:
+        assert scope.apm("audit", "--ci").returncode == 0
+    settled = _regular_files(scope.root)
+    rerun = scope.apm("install", *scope.flags)
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert _regular_files(scope.root) == settled
+
+
+@pytest.mark.parametrize("selector", ["installed-name", "path"])
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_natively_installed_bundle_is_uninstalled_by_its_name_or_path(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str, selector: str
+) -> None:
+    """uninstall.md: a bundle installed with `apm install <bundle>` is removed by its path or
+    its installed name, on the native route too (#7186): the dry run exits as the uninstall
+    and writes nothing; the uninstall removes the plugin copy, its declaration and its lock
+    row, and the next install keeps it gone."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle = scope.world.pack()[0]
+    installed = scope.apm("install", *scope.flags, "--no-policy", str(bundle))
+    assert installed.returncode == 0, _evidence(installed)
+    plugin = scope.root / ".agents" / "plugins" / "rh-pack"
+    assert (plugin / ".claude-plugin" / "plugin.json").is_file(), _evidence(installed)
+    target = "rh-pack" if selector == "installed-name" else str(bundle)
+    before = _regular_files(scope.root, scope.world.home)
+
+    planned = scope.apm("uninstall", *scope.flags, target, "--dry-run")
+    assert planned.returncode == 0, _evidence(planned)
+    assert _regular_files(scope.root, scope.world.home) == before, _evidence(planned)
+    removed = scope.apm("uninstall", *scope.flags, target)
+
+    assert removed.returncode == 0, _evidence(removed)
+    assert not plugin.exists(), _evidence(removed)
+    assert '"rh-pack@' not in scope.settings.read_text(encoding="utf-8"), _evidence(removed)
+    lock = (scope.world.home / ".apm" if scope.user else scope.root) / "apm.lock.yaml"
+    assert "rh-pack" not in lock.read_text(encoding="utf-8"), _evidence(removed)
+    again = scope.apm("install", *scope.flags)
+    assert again.returncode == 0, _evidence(again)
+    assert not plugin.exists(), _evidence(again)

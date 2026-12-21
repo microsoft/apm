@@ -1207,10 +1207,9 @@ def _check_content_integrity(
     if local_drift:
         # install --frozen refuses the same local dependencies (#4447).
         parts.extend(local_drift)
-        remedies.append(
-            "restore the locked local content, or "
-            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.for_scope(user_scope=user_scope).clause()
-        )
+        from ..install.local_content_verdict import local_content_remedy
+
+        remedies.append(local_content_remedy(user_scope=user_scope))
     if staged_drift:
         parts.append(f"{len(staged_drift)} staged file(s) with hash drift")
         remedies.append(remediation.STAGED_BUNDLE_DRIFT.for_scope(user_scope=user_scope).clause())
@@ -1403,6 +1402,11 @@ def _check_drift(
         try:
             scratch = run_replay(config, logger)
         except (AgentPluginDeploymentBoundaryError, CodexNativeError) as exc:
+            if getattr(exc, "stale_source", False) and _local_content_drift(
+                project_root, lockfile, user_scope
+            ):  # content-integrity names the changed local source and its remedy (#7375)
+                message = f"{DRIFT_SKIP_PREFIX}: a local dependency changed (see content-integrity)"
+                return CheckResult(name="drift", passed=True, message=message), []
             return (
                 CheckResult(
                     name="drift",

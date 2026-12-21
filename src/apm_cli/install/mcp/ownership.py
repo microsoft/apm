@@ -985,7 +985,7 @@ def refuse_mcp_owner_conflicts(
         for name, evidence in (lockfile.mcp_omissions or {}).items():
             declaration = evidence.get("declaration") if isinstance(evidence, dict) else None
             if name not in held and declaration not in own_parked:
-                held[name] = "parked:"  # a dependency's unapproved server owns its name
+                held[name] = f"parked:{declaration}"  # an unapproved server owns its name
     conflicts = {
         name
         for name in names
@@ -996,5 +996,5 @@ def refuse_mcp_owner_conflicts(
 
         raise ValueError(
             "Bundle MCP server name conflicts with another owner: "
-            + mcp_conflict_details({name: held[name] for name in conflicts}, owner_token)
+            + mcp_conflict_details(held, conflicts, owner_token, lockfile, own_parked)
         )

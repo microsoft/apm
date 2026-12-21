@@ -230,6 +230,7 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
 
     from ..bundle.formats import BundleFormat
     from ..core.scope import is_user_scope
+    from ..native_plugins.scopes import CLAUDE
 
     base = getattr(apm_package, "package_path", None)
     if base is None:
@@ -245,14 +246,15 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
     if not declared:
         return
     reached = _reaches_claude(scope, apm_package, cli_target)
-    if not reached:
+    global_ = is_user_scope(scope)
+    # The named route's home preflight on every target, in the preview too (#7186).
+    _refuse_unusable_harness_homes(reached, global_)
+    if CLAUDE not in reached:
         return
     bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]
-    global_ = is_user_scope(scope)
     if bundles:
-        # The named route's preflights, in the preview too: the dry run refuses alike.
+        # The named route's linked-state preflight, in the preview too: refused alike.
         _refuse_linked_native_state(scope)
-        _refuse_unusable_harness_homes(reached, global_)
     for path in bundles:
         info = _declared_bundle(path)
         if info is None:
@@ -281,10 +283,10 @@ def _refuse_linked_native_state(scope: Any) -> None:
 
 
 def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> frozenset[str]:
-    """The run's deploy target names (with Claude) when it deploys to Claude or its MCP
-    services write Claude's servers, else empty: the deploy targets, and the MCP write set
-    its one owner resolves (team_service_decision, which may fall back to the team set for a
-    personal --target)."""
+    """The run's deploy target names, with Claude when it deploys to Claude or its MCP
+    services write Claude's servers (the MCP write set its one owner resolves,
+    team_service_decision, which may fall back to the team set for a personal --target);
+    empty for a manifest the pipeline reports as unreadable."""
     from types import SimpleNamespace
 
     from ..core.scope import get_deploy_root, is_user_scope
@@ -310,10 +312,9 @@ def _reaches_claude(scope: Any, apm_package: Any, cli_target: Any) -> frozenset[
         raise  # an unusable harness home (a relative CODEX_HOME): the install's own refusal
     except Exception:
         return frozenset()  # the pipeline names an unreadable manifest
-    names = {getattr(target, "name", None) for target in deploys}
-    if CLAUDE in names or CLAUDE in _decision_names(writes):
-        return frozenset({*names, CLAUDE} - {None})
-    return frozenset()
+    names = {getattr(target, "name", None) for target in deploys} - {None}
+    claude = {CLAUDE} if CLAUDE in _decision_names(writes) else set()
+    return frozenset({*names, *claude})
 
 
 def _decision_names(decision: Any) -> set[str]:
