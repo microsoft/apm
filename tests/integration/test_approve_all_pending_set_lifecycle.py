@@ -14,13 +14,19 @@ OWNER: commands/approve.py ``_pending_set``.
 from __future__ import annotations
 
 import json
+import os
+import pty
 import re
+import select
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.env_prompt import CI_ENV_MARKERS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
@@ -231,3 +237,81 @@ def test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest(
         assert "approving cannot lift it" in output(named), output(named)
         assert "Run: apm approve" not in output(named), output(named)
         assert (consumer / "apm.yml").read_bytes() == after, output(named)
+
+
+def _decline_on_pty(
+    world: MarketplacePackWorld, binary: Path, cwd: Path, *args: str
+) -> tuple[int, str]:
+    """Run ``apm *args`` on a pseudo-terminal, answer N to its question; ``(rc, output)``."""
+    env = dict(world.env)
+    for name in (*CI_ENV_MARKERS, "APM_NON_INTERACTIVE"):
+        env.pop(name, None)
+    controller, worker = pty.openpty()
+    proc = subprocess.Popen(
+        (str(binary), *args),
+        cwd=cwd,
+        env=env,
+        stdin=worker,
+        stdout=worker,
+        stderr=worker,
+        close_fds=True,
+    )
+    os.close(worker)
+    output, answered, deadline = bytearray(), False, time.monotonic() + 120
+    try:
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([controller], [], [], 0.1)
+            if ready:
+                try:
+                    chunk = os.read(controller, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            if not answered and b"Continue?" in output:
+                os.write(controller, b"n\n")
+                answered = True
+            if not ready and proc.poll() is not None:
+                break
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=30)
+        os.close(controller)
+    return proc.returncode, output.decode("utf-8", "replace").replace("\r", "")
+
+
+def test_approve_all_asks_once_before_its_first_approval_turns_the_gate_on(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """approve.md (the gate opt-in): the first project approval warns which installed
+    packages the gate will park and asks before writing. '--all' judges that over its
+    whole set: with a pending bundle, a pinnable package and one it cannot pin, the
+    warning names the unpinnable one and N writes nothing (main: the bundle grant turned
+    the gate on first, so no warning and apm.yml written)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, _key = _packed_bundle(world, tmp_path)
+    for name, matcher in (("gitpkg", "Read"), ("driftpkg", "Write")):
+        source = _hooked_package(world.isolated.work_root / f"{name}-src", name, matcher, name)
+        world.publish(name, source)
+    consumer = world.consumer(
+        "approve-all-impact-consumer",
+        targets=("claude",),
+        deps=[{"git": remote_url("gitpkg")}, {"git": remote_url("driftpkg")}],
+    )
+    world.apm(consumer, "install")
+    world.apm(consumer, "install", str(bundle))
+    # The installed hook no longer matches apm.lock.yaml: approve cannot pin it.
+    for script in (consumer / "apm_modules").rglob("x.sh"):
+        if "driftpkg" in script.as_posix():
+            script.write_text("#!/bin/sh\necho drifted\n", encoding="utf-8")
+    assert "executables" not in load_yaml(consumer / "apm.yml")  # no layer gates yet
+    before = tree_bytes(consumer)
+
+    rc, text = _decline_on_pty(world, apm_binary_path, consumer, "approve", "--all")
+
+    assert text.count("This approval turns on the executable gate.") == 1, text
+    assert "driftpkg (hooks)" in text, text
+    assert rc == 1 and "Nothing written." in text, text
+    assert tree_bytes(consumer) == before, text

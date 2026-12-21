@@ -848,11 +848,12 @@ def _approve_all_pending(
     if bundles:
         bundles = _without_policy_denied_bundles(manifest, bundles, logger=logger)
         bundles = _without_denied_bundles(manifest, user_scope, deny, bundles, logger=logger)
-    if bundles:
-        _approve_bundles(manifest, user_scope, allow, deny, bundles, logger=logger)
     pending = _without_policy_denied(manifest, pending, logger=logger) if pending else []
-    if pending:
-        _record_and_save(manifest, user_scope, allow, deny, pending, logger=logger, bulk=True)
+    if pending or bundles:
+        # One store write for the whole set, after one first-approval impact check.
+        _record_and_save(
+            manifest, user_scope, allow, deny, pending, logger=logger, bulk=True, bundles=bundles
+        )
 
 
 def _select_packages(
@@ -940,16 +941,28 @@ def _approve_bundles(
                 )
         _rich_info("Nothing written.", symbol="info")
         sys.exit(1)
-    for bundle in bundles:
-        entry = allow.get(bundle.approval_key)
-        grant = dict(entry) if isinstance(entry, dict) else {}
-        grant.update(dict.fromkeys(bundle.exec_types, True))
-        allow[bundle.approval_key] = grant
+    _grant_bundles(allow, bundles)
     for key in cleared:
         deny.pop(key)
     _save_store(manifest, user_scope, allow, deny)
     for key in cleared:
         _rich_info(f"Cleared deny for {key} in {_store_label(user_scope)}.", symbol="info")
+    _report_bundle_grants(manifest, user_scope, bundles)
+
+
+def _grant_bundles(allow: dict, bundles: Sequence[PendingBundle]) -> None:
+    """Record each bundle's parked executables under its exact key, in memory."""
+    for bundle in bundles:
+        entry = allow.get(bundle.approval_key)
+        grant = dict(entry) if isinstance(entry, dict) else {}
+        grant.update(dict.fromkeys(bundle.exec_types, True))
+        allow[bundle.approval_key] = grant
+
+
+def _report_bundle_grants(
+    manifest: Path, user_scope: bool, bundles: Sequence[PendingBundle]
+) -> None:
+    """The lines a saved bundle grant prints."""
     for bundle in bundles:
         _rich_success(
             f"Approved local bundle '{bundle.slug}': {', '.join(bundle.exec_types)}",
@@ -1334,8 +1347,10 @@ def _record_and_save(
     *,
     logger: CommandLogger,
     bulk: bool = False,
+    bundles: Sequence[PendingBundle] = (),
 ) -> None:
-    """Record pinned approvals for *declarations* and persist the store once.
+    """Record pinned approvals for *declarations* (and *bundles*' exact-key grants) and
+    persist the store once, after one first-approval impact check over all of them.
 
     Naming a package clears its deny in the same store, mirroring how
     ``apm deny`` drops the matching allow; ``--all`` and ``--recommended``
@@ -1388,13 +1403,17 @@ def _record_and_save(
             successes.append(line)
             recorded.append(decl)
     _echo_abbreviation_footer(abbreviated)
-    if successes and not user_scope:
+    _grant_bundles(allow, bundles)
+    if (successes or bundles) and not user_scope:
         parked = _first_approval_parks(manifest, recorded, allow, deny, logger=logger)
         if parked and not _confirm_first_approval(parked):
             _rich_info("Nothing written.", symbol="info")
             sys.exit(1)
-    if successes:
+    if successes or bundles:
         _save_store(manifest, user_scope, allow, deny)
+    if bundles:
+        _report_bundle_grants(manifest, user_scope, bundles)
+    if successes:
         for key in cleared:
             _rich_info(f"Cleared deny for {key} in {_store_label(user_scope)}.", symbol="info")
         for line in successes:
