@@ -1121,3 +1121,114 @@ def test_two_links_spelling_one_root_both_name_their_config_and_variable(
     found = _ROOT_PLACED.search(said)
     assert found, said
     assert set(found.group(8).split(" and ")) == {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}, said
+
+
+def test_a_default_root_another_harness_links_to_names_its_config_too(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372: Claude uses its default ~/.claude (CLAUDE_CONFIG_DIR unset) and CODEX_HOME
+    is a link to it. Once that folder is a package, the refusal names Claude's
+    settings.json and the shared records, and CODEX_HOME as the variable to point
+    elsewhere. Run as printed, no hook stays live without its ownership record."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, codex]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    real = home / ".claude"
+    real.mkdir()
+    world.env.pop("CLAUDE_CONFIG_DIR", None)
+    link = home / "codex-link"
+    link.symlink_to(real)
+    world.env["CODEX_HOME"] = str(link)
+    bundle = _hooks_bundle(world, tmp_path, _NAME, {"SessionStart": [{"hooks": [_COMMON]}]})
+    world.apm("install", "-g", "--target", "claude,codex", str(bundle))
+    assert "echo common" in (real / "settings.json").read_text(encoding="utf-8")
+    write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", _NAME, expect=1)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(said)
+    assert found, said
+    edits = _REMOVE.findall(found.group(7))
+    assert real / "settings.json" in [Path(config) for config, _p in edits], said
+    assert found.group(6) == str(real / "apm-hooks.json") and found.group(8) == "CODEX_HOME", said
+    for config, named in edits:
+        _drop_handlers(Path(config), named)
+    _drop_recorded(Path(found.group(6)), _NAME)
+    for name in ("settings.json", "hooks.json"):
+        text = (real / name).read_text(encoding="utf-8") if (real / name).exists() else ""
+        assert "echo common" not in text, (name, text)
+
+
+def test_two_edited_entries_never_name_another_bundles_handler(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372: alpha records [common] and zeta [common, zeta-only] under one event; the user
+    added a handler to each merged entry. Refusing `uninstall -g alpha` never names zeta's
+    handlers: an entry no record proves alone is kept and said to be unproven."""
+    zeta_only = {"type": "command", "command": "echo zeta-only"}
+    world, home, _root, real = _claude_root(
+        tmp_path,
+        apm_binary_path,
+        ("alpha", {"SessionStart": [{"hooks": [_COMMON]}]}),
+        ("zeta", {"SessionStart": [{"hooks": [_COMMON, zeta_only]}]}),
+    )
+    settings = real / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    alpha = next(e for e in data["hooks"]["SessionStart"] if e["hooks"] == [_COMMON])
+    zeta = next(e for e in data["hooks"]["SessionStart"] if e["hooks"] == [_COMMON, zeta_only])
+    edited = [
+        {**zeta, "hooks": [*zeta["hooks"], _USER_HANDLER]},
+        {**alpha, "hooks": [*alpha["hooks"], _USER_HANDLER]},
+    ]
+    data["hooks"]["SessionStart"] = edited
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", "alpha", expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    found = _ROOT_PLACED.search(" ".join(said.split()))
+    assert found, said
+    places = [h for _c, p in _REMOVE.findall(found.group(7)) for h in _HANDLER.findall(p)]
+    assert ("SessionStart", "1", "1") not in places and ("SessionStart", "1", "2") not in places
+    for config, named in _REMOVE.findall(found.group(7)):
+        _drop_handlers(Path(config), named)
+    left = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    assert left[0] == edited[0], "zeta's entry changed"
+
+
+def test_an_entry_no_record_proves_alone_is_kept_and_named_unproven(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7372, fail closed: alpha and beta record the same entry; the user merged both into
+    one entry beside a handler of their own. Neither record proves it alone, so refusing
+    `uninstall -g alpha` names no handler of it, says once that its owner cannot be
+    proven, and the entry stays byte for byte through the printed steps."""
+    same = {"SessionStart": [{"hooks": [_COMMON]}]}
+    world, home, _root, real = _claude_root(
+        tmp_path, apm_binary_path, ("alpha", same), ("beta", same)
+    )
+    settings = real / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    first = data["hooks"]["SessionStart"][0]
+    merged = {**first, "hooks": [*first["hooks"], _USER_HANDLER]}
+    data["hooks"]["SessionStart"] = [merged]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    before = _snapshot(home, real)
+
+    refused = world.apm("uninstall", "-g", "alpha", expect=1)
+
+    said = refused.stdout + refused.stderr
+    assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
+    unproven = [line for line in said.splitlines() if "cannot prove which local bundle" in line]
+    assert len(unproven) == 1 and "SessionStart entry 1" in unproven[0], said
+    found = _ROOT_PLACED.search(" ".join(said.split()))
+    assert found and _REMOVE.findall(found.group(7)) == [], said
+    if found.group(6):
+        _drop_recorded(Path(found.group(6)), "alpha")
+    assert json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"] == [merged]
