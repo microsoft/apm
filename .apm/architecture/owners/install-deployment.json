@@ -371,7 +371,11 @@
       "id": "install-command-scope-selection",
       "decision": "Install command scope selection",
       "owner": "commands/install.py (install computes scope once; its pure argv checks, run before any write, are commands/install_argv.py check_install_argv, #6736)",
-      "selectors": ["src/apm_cli/commands/install.py", "src/apm_cli/commands/install_argv.py"],
+      "selectors": [
+        "src/apm_cli/commands/install.py",
+        "src/apm_cli/commands/install_argv.py",
+        "src/apm_cli/install/cli_options.py"
+      ],
       "guards": ["install-deployment-install-scope-selection"]
     },
     {
