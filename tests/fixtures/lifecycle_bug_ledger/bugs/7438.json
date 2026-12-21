@@ -1,5 +1,6 @@
 {
   "issue": 7438,
+  "pr": 7458,
   "fixed_in": "Unreleased",
   "summary": "apm compile did not apply the org policy's compilation.target rules: under enforcement: block, apm compile -t claude with allow: [copilot] wrote CLAUDE.md and exited 0, while apm install -t claude refused. compile now judges allow and enforce through policy/compilation_target._check_compilation_target, the check install runs, on the same target decision (commands/compile/target_policy), before any write: block exits 1 with install's violation line, --dry-run alike; warn prints one warning and compiles.",
   "failure_modes": [
