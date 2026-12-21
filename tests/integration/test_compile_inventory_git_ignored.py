@@ -212,3 +212,39 @@ def test_an_untracked_folder_costs_a_second_listing_only_when_it_holds_sources(
 
     assert len([argv for argv in spawns if "ls-files" in argv]) == listings, spawns
     assert not (root / folder / "public" / "AGENTS.md").exists()
+
+
+def test_an_ignored_primitive_in_an_untracked_apm_folder_never_compiles(
+    tmp_path, monkeypatch
+) -> None:
+    """A fresh project before its first commit: .apm/ is untracked and git ignores one
+    instruction in it. That folder holds sources, so it is asked (exactly 2 listings),
+    and the ignored instruction is not compiled; the other one is."""
+    root = tmp_path
+    _git(root, "init", "-q")
+    _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
+    _write(root, ".gitignore", ".apm/instructions/private.instructions.md\n")
+    _git(root, "add", ".gitignore", "apm.yml")
+    _git(root, "commit", "-q", "-m", "team")
+    for name, body in (("team", "Team rule."), ("private", "Private rule.")):
+        _write(
+            root,
+            f".apm/instructions/{name}.instructions.md",
+            f"---\ndescription: {name}\napplyTo: '**'\n---\n\n{body}\n",
+        )
+    spawns: list[list[str]] = []
+    real_run = subprocess.run
+
+    def counted(argv, *args, **kwargs):
+        spawns.append([str(part) for part in argv])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counted)
+    with invocation_scope():
+        share_checkout_listing()
+        _compile(root)
+
+    agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Team rule." in agents
+    assert "Private rule." not in agents
+    assert len([argv for argv in spawns if "ls-files" in argv]) == 2, spawns
