@@ -54,7 +54,7 @@ import posixpath
 import re
 import subprocess
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -194,8 +194,21 @@ def _walk(project: Path, skipped: frozenset[str] = _SKIPPED_TOP) -> dict[str, by
     return files
 
 
+def _apm_home_roots() -> frozenset[str]:
+    """HOME's APM-managed top-level names: ``.apm`` and every target's root, from
+    KNOWN_TARGETS (the same set whatever the lock claims, so two observations agree)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    names = {".apm"}
+    for profile in KNOWN_TARGETS.values():
+        for root in (profile.root_dir, getattr(profile, "user_root_dir", None)):
+            if root:
+                names.add(root.split("/", 1)[0])
+    return frozenset(names)
+
+
 def _through_home_links(
-    root: Path, files: dict[str, bytes], skipped: frozenset[str], managed: Iterable[str] = ()
+    root: Path, files: dict[str, bytes], skipped: frozenset[str]
 ) -> dict[str, bytes]:
     """*files* with each one reached through an APM-managed link in HOME spelled by that
     link (#7523, #7410).
@@ -203,12 +216,14 @@ def _through_home_links(
     A dotfiles folder inside HOME (``~/.apm -> ~/dots/apm``) holds the very files the
     lock and receipts claim as ``.apm/...`` or ``.agents/...``; the walk, which never
     follows a link, sees them only by their physical spelling. A link is APM-managed
-    when it is ``.apm`` or a root a *managed* (claimed) path lies under; only its files
-    are judged by their HOME spelling, and APM's own state (``.apm``) stays out of
-    view, as it does when the folder is not linked. Every other file under a linked
-    dotfiles folder keeps its own spelling and stays user content.
+    when it is ``.apm`` or a target root (:func:`_apm_home_roots`), never decided by
+    what the lock claims, so a user's file keeps one spelling as the first claim
+    arrives or the last one goes. Its files are judged by their HOME spelling (a user's
+    file there stays the user's), and APM's own state (``.apm``) stays out of view, as
+    it does when the folder is not linked. Every file under a linked dotfiles folder
+    that no APM-managed link reaches keeps its own spelling and stays user content.
     """
-    roots = {".apm"} | {path.split("/", 1)[0] for path in managed}
+    roots = _apm_home_roots()
     respell: list[tuple[str, str]] = []
     for entry in root.iterdir():
         if entry.name not in roots or not entry.is_symlink() or not entry.is_dir():
@@ -581,7 +596,7 @@ def observe(world, since: Ownership | None = None, scope: str = "project") -> Ow
     files = _walk(root, skipped)
     team, dirs = _lock_claims(lock_dir)
     if scope == "user" and home and apm_home:
-        files = _through_home_links(root, files, skipped, (*team, *dirs))
+        files = _through_home_links(root, files, skipped)
     manifest = _read(lock_dir / "apm.yml")
     git_dir, common = _git_dirs(root)
     mcp, mcp_writes, mcp_configs = _mcp(
