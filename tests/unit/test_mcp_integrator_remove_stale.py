@@ -886,3 +886,24 @@ class TestRemoveStaleIntelliJObsoleteConfig:
         canonical, _, _ = self._remove(tmp_path, written, written)
         assert "srv" not in canonical
         assert '"srv"' not in (tmp_path / "legacy" / "mcp.json").read_text(encoding="utf-8")
+
+
+def test_clean_json_removal_names_config_file_not_harness_label(tmp_path, monkeypatch):
+    """#6986: cleanup messages name the file changed, not the harness label."""
+    import json
+
+    from apm_cli.integration.mcp_integrator import _clean_json_mcp_config
+
+    config_path = tmp_path / ".cursor" / "mcp.json"
+    config_path.parent.mkdir()
+    config_path.write_text(
+        json.dumps({"mcpServers": {"stale": {"command": "old"}}}), encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    logger = MagicMock()
+
+    removed = _clean_json_mcp_config(config_path, {"stale"}, logger, "Cursor MCP config")
+
+    assert removed == 1
+    messages = [call.args[0] for call in logger.progress.call_args_list]
+    assert messages == ["Removed stale MCP server 'stale' from .cursor/mcp.json"]

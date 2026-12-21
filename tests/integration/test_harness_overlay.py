@@ -849,6 +849,8 @@ def test_targets_add_local_never_touches_apm_yml(
 
     assert result.exit_code == 0, result.output
     assert "Your harnesses in this clone: cursor" in result.output
+    assert "the next install deploys to it" in result.output
+    assert "deploys to them" not in result.output
     assert manifest.read_bytes() == before
     assert overlay.read_saved_choice(project) == ("cursor",)
 

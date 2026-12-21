@@ -217,8 +217,8 @@ class CommandLogger:
         _rich_error(message, symbol="error", err=True)
 
     def error_detail(self, message: str):
-        """Log supporting error context that must remain visible by default."""
-        _rich_echo(message)
+        """Log supporting error context on stderr, with the error it belongs to."""
+        _rich_echo(message, err=True)
 
     def exception(self, message: str):
         """Log an unexpected error and own the verbose recovery hint."""
@@ -1518,7 +1518,7 @@ class InstallLogger(CommandLogger):
 
     def install_interrupted(self, elapsed_seconds: float):
         """Log a minimal elapsed-time line when the normal summary did
-        not render (errors, KeyboardInterrupt, click.UsageError).
+        not render (errors, KeyboardInterrupt).
 
         Emitted from the outer ``finally`` in ``commands.install.install``
         so users always see how long the failed/interrupted command ran
@@ -1528,6 +1528,13 @@ class InstallLogger(CommandLogger):
         _rich_warning(
             f"Install interrupted after {elapsed_seconds:.1f}s.",
             symbol="warning",
+        )
+
+    def install_refused(self, elapsed_seconds: float) -> None:
+        """Render a usage refusal (exit 2); it is not an interruption (#6986)."""
+        _rich_error(
+            f"Install refused after {elapsed_seconds:.1f}s.",
+            symbol="error",
         )
 
     def install_failed(self, elapsed_seconds: float) -> None:

@@ -84,7 +84,7 @@ class TestCommandLogger:
     def test_error_detail_is_always_visible(self, mock_echo):
         logger = CommandLogger("test")
         logger.error_detail("Try: az login")
-        mock_echo.assert_called_once_with("Try: az login")
+        mock_echo.assert_called_once_with("Try: az login", err=True)
 
     @patch("apm_cli.core.command_logger._rich_info")
     @patch("apm_cli.core.command_logger._rich_error")

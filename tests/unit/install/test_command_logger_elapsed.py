@@ -57,6 +57,16 @@ def test_install_interrupted_emits_minimal_line(mock_warning):
     assert "0.7s" in msg
 
 
+@patch("apm_cli.core.command_logger._rich_error")
+def test_install_refused_emits_refusal_line(mock_error):
+    logger = InstallLogger()
+    logger.install_refused(elapsed_seconds=0.7)
+    msg = mock_error.call_args[0][0]
+    assert "Install refused" in msg
+    assert "interrupted" not in msg
+    assert "0.7s" in msg
+
+
 @patch("apm_cli.core.command_logger._rich_warning")
 def test_install_summary_with_errors_includes_elapsed(mock_warning):
     logger = InstallLogger()

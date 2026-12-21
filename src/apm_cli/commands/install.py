@@ -1178,6 +1178,7 @@ def install(  # noqa: PLR0913
     # even if logger init itself raised.
     install_started_at = time.perf_counter()
     summary_rendered = False
+    usage_refusal = False
     logger = dry_run_manifest_tmp = None
     command_result: InstallResult | None = None
     transaction: InstallTransaction | None = None
@@ -1706,6 +1707,8 @@ def install(  # noqa: PLR0913
     except click.UsageError:
         # Conflict matrix / argv parser raises UsageError -- let Click
         # render with exit code 2 and the standard "Usage: ..." prefix.
+        # A refusal is not an interruption (#6986).
+        usage_refusal = True
         raise
     except Exception as e:
         failure_logger = logger or InstallLogger(verbose=verbose, dry_run=dry_run)
@@ -1731,6 +1734,8 @@ def install(  # noqa: PLR0913
                     and command_result.disposition is InstallDisposition.FAILED
                 ):
                     logger.install_failed(elapsed_seconds=elapsed)
+                elif usage_refusal:
+                    logger.install_refused(elapsed_seconds=elapsed)
                 else:
                     logger.install_interrupted(elapsed_seconds=elapsed)
         # HACK(#852) cleanup: restore APM_VERBOSE so it stays scoped to this call.
