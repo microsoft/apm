@@ -731,7 +731,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         _echo_abbreviation_footer(abbreviated)
         _rich_info(EXECUTABLES_UNAPPROVED.sentence(), symbol="info")
     if bundles:
-        _show_pending_bundles(manifest, bundles)
+        _show_pending_bundles(manifest, bundles, logger=logger)
 
 
 def _pending_set(manifest: Path, *, logger: CommandLogger) -> tuple:
@@ -762,12 +762,20 @@ def _pending_bundles(manifest: Path, ctx) -> list:
     )
 
 
-def _show_pending_bundles(manifest: Path, bundles: list) -> None:
+def _show_pending_bundles(manifest: Path, bundles: list, *, logger: CommandLogger) -> None:
     from ..security.trust import approve_command
 
     user_scope = _install_command(manifest).endswith("-g")
     _rich_warning(f"{len(bundles)} local bundle(s) with parked executables:")
+    approvable = 0
     for bundle in bundles:
+        # The org policy owner --all skips through: a denied bundle gets no approve command.
+        denied = _policy_denials(manifest, [], logger=logger, bundles=(bundle,))
+        if denied:
+            reason = denied[min(denied)]
+            _rich_echo(f"  local bundle '{bundle.slug}': {', '.join(bundle.exec_types)} {reason}")
+            continue
+        approvable += 1
         _rich_echo(
             f"  local bundle '{bundle.slug}': {', '.join(bundle.exec_types)} not approved; "
             "approval key:"
@@ -778,6 +786,8 @@ def _show_pending_bundles(manifest: Path, bundles: list) -> None:
             f"    {approve_command(bundle.approval_key, user_scope=user_scope)}", soft_wrap=True
         )
     _rich_echo("")
+    if not approvable:
+        return
     _rich_info(
         BUNDLE_EXECUTABLES_ALLOW.bind(manifest=manifest.name)
         .with_command(f"{_install_command(manifest)} <bundle>")
@@ -1043,16 +1053,19 @@ def _reject_quoted_specs(
 
 def _local_bundle_keys(manifest: Path, pkg: str) -> list[str]:
     """Exact-content keys of the installed local bundles *pkg* (or ``_local/<pkg>``) names."""
+    return sorted(bundle.approval_key for bundle in _local_bundles_named(manifest, pkg))
+
+
+def _local_bundles_named(manifest: Path, pkg: str) -> list:
+    """The installed local bundles *pkg* (or ``_local/<pkg>``) names."""
     from ..install.local_bundle_pending import pending_bundles
 
     name = pkg.split("#", 1)[0].removeprefix("_local/")
     # Treating nothing as approved lists every bundle an install recorded.
     recorded = pending_bundles(manifest.parent, lambda _key, _type: False)
-    return sorted(
-        bundle.approval_key
-        for bundle in recorded
-        if name in (bundle.slug, bundle.approval_key.split("#", 1)[0])
-    )
+    return [
+        bundle for bundle in recorded if name in (bundle.slug, bundle.approval_key.split("#", 1)[0])
+    ]
 
 
 def _report_not_found(declarations, pkg: str, manifest: Path, *, verb: str = "approve") -> None:
@@ -1066,6 +1079,14 @@ def _report_not_found(declarations, pkg: str, manifest: Path, *, verb: str = "ap
         command = approve_command(_identity(decl), user_scope=user_scope)
         _rich_error(f"{pkg}: approve the installed package by identity, not a ref: {command}")
         return
+    if verb == "approve":
+        denied = _policy_denials(
+            manifest, [], logger=None, bundles=_local_bundles_named(manifest, pkg)
+        )
+        if denied:  # its key would only be refused: say why instead (#7371)
+            for identity, reason in sorted(denied.items()):
+                _rich_error(f"{identity} is {reason}")
+            return
     bundle_keys = _local_bundle_keys(manifest, pkg)
     if bundle_keys:
         # A bundle grant binds its exact content, so name the key rather than guess.
@@ -1515,7 +1536,24 @@ def _report_policy_denied(
     bulk: bool = False,
     bundles: Sequence[PendingBundle] = (),
 ) -> set[str]:
-    """Name each of *declarations* a blocking org dependency policy denies; return them.
+    """Name each of *declarations* and *bundles* org policy denies; return them."""
+    denied = _policy_denials(manifest, declarations, logger=logger, bundles=bundles)
+    for identity, reason in sorted(denied.items()):
+        if bulk:
+            logger.progress(f"Skipped: {identity} is {reason}", symbol="info")
+        else:
+            _rich_error(f"{identity} is {reason}")
+    return set(denied)
+
+
+def _policy_denials(
+    manifest: Path,
+    declarations: list[ExecutableDeclaration],
+    *,
+    logger: CommandLogger | None,
+    bundles: Sequence[PendingBundle] = (),
+) -> dict[str, str]:
+    """``{identity: reason}`` for each of *declarations* a blocking org dependency policy denies.
 
     A dependency the deny list matches, or one outside a configured allow list,
     is named with that check. The same dependency check install, compile and
@@ -1525,18 +1563,18 @@ def _report_policy_denied(
     otherwise restrictions fail closed because the source cannot be verified.
     """
     if not declarations and not bundles:
-        return set()
+        return {}
     from ..deps.lockfile import LockFile, get_lockfile_path
     from ..install.exec_gate import policy_denied_dependencies
 
     policy = _load_org_policy(manifest.parent, logger=logger)
     if getattr(policy, "enforcement", "block") != "block":
-        return set()
+        return {}
     dependency_policy = getattr(policy, "dependencies", None)
     allow = getattr(dependency_policy, "allow", None)
     deny = getattr(dependency_policy, "deny", ()) or ()
     if allow is None and not deny:
-        return set()
+        return {}
 
     keyed = [decl for decl in declarations if decl.lock_key]
     lockfile = LockFile.read(get_lockfile_path(manifest.parent)) if keyed else None
@@ -1600,7 +1638,8 @@ def _report_policy_denied(
         )
     for identity in bundles_without_packages:
         denied[identity] = "org policy: bundle records no packages for dependencies.allow to match"
-    for identity, reason in sorted(denied.items()):
+    reasons = {}
+    for identity, reason in denied.items():
         detail = reason.removeprefix("org policy: ")
         check = (
             "dependency-denylist"
@@ -1612,12 +1651,10 @@ def _report_policy_denied(
             if "no authoritative dependency references" in detail
             else "ask its owner to change apm-policy.yml"
         )
-        reason = f"denied by org policy ({check}: {detail}); approving cannot lift it: {remedy}"
-        if bulk:
-            logger.progress(f"Skipped: {identity} is {reason}", symbol="info")
-        else:
-            _rich_error(f"{identity} is {reason}")
-    return set(denied)
+        reasons[identity] = (
+            f"denied by org policy ({check}: {detail}); approving cannot lift it: {remedy}"
+        )
+    return reasons
 
 
 def _still_denied(

@@ -179,7 +179,9 @@ def test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest(
     """approve.md: '--all' skips what any layer denies, org policy included, says why and
     approves the rest. Org policy starts denying an installed bundle: '--all' names it
     once and approves the permitted bundle and the git package (main: exit 1, nothing
-    approved); a named approval of the denied bundle stays fatal and writes nothing."""
+    approved). '--pending' names it as denied with no approve command, and each command
+    it prints runs; a named approval (its key or '_local/<bundle>') stays fatal, prints
+    the denial and writes nothing."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     other, other_key = _other_bundle(world, tmp_path)
@@ -199,21 +201,33 @@ def test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest(
     world.apm(consumer, "install", str(other))
     write(policy, rules + "    - contoso/forbidden\n    - " + _DENIED_SUBJECT + "\n")
 
+    # --pending lists what --all approves: the denied bundle is named, with no command.
+    pending = world.apm(consumer, "approve", "--pending")
+    listed = output(pending)
+    assert listed.count("local bundle 'hookpkg': hooks denied by org policy") == 1, listed
+    commands = re.findall(r"apm approve '([^']+)'", pending.stdout)
+    assert commands == [other_key], pending.stdout
+    for command in commands:  # every printed command, run verbatim, succeeds
+        assert world.apm(consumer, "approve", command).returncode == 0
+
     approved = world.apm(consumer, "approve", "--all", expect=None)
 
     text = output(approved)
     assert approved.returncode == 0, text
     skipped = [ln for ln in text.splitlines() if "denied by org policy" in ln]
     assert len(skipped) == 1 and "Skipped:" in skipped[0], text
-    assert text.count("[+] Approved local bundle 'otherpkg': hooks") == 1, text
+    assert "local bundle 'otherpkg'" not in text, text  # approved by its printed command
     allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
     assert key not in allow and allow[other_key] == {"hooks": True}, allow
     assert any("gitpkg" in name for name in allow), allow
     assert text.isascii(), text
     after = (consumer / "apm.yml").read_bytes()
 
-    named = world.apm(consumer, "approve", key, expect=None)
+    for name in (key, _DENIED_SUBJECT):  # the key and the _local/<bundle> form alike
+        named = world.apm(consumer, "approve", name, expect=None)
 
-    assert named.returncode == 1, output(named)
-    assert "approving cannot lift it" in output(named), output(named)
-    assert (consumer / "apm.yml").read_bytes() == after, output(named)
+        assert named.returncode == 1, output(named)
+        assert f"{_DENIED_SUBJECT} is denied by org policy" in output(named), output(named)
+        assert "approving cannot lift it" in output(named), output(named)
+        assert "Run: apm approve" not in output(named), output(named)
+        assert (consumer / "apm.yml").read_bytes() == after, output(named)
