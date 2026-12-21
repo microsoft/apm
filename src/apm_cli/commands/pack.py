@@ -27,7 +27,7 @@ from ..core.build_orchestrator import (
 from ..core.command_logger import CommandLogger
 from ..core.deprecations import deprecation_message
 from ..core.plugin_manifest import plugin_manifest_notes_once
-from ..core.target_detection import TargetParamType
+from ..core.target_detection import TargetParamType, merge_repeated_target_option
 from ..deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ..install.locking import serialized_lifecycle_unless
 from ..utils.json_output import with_schema_version
@@ -203,7 +203,9 @@ def _parse_marketplace_filter(
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help="[Deprecated] Target platform filter. Bundles are now target-agnostic; the consumer's project decides where files land at install time. Value is recorded in pack.target as informational metadata only and is ignored by 'apm install'. The flag will be removed in a future release.",
 )
