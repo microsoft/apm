@@ -392,17 +392,20 @@ def test_a_deployed_file_reaching_another_locked_file_is_refused(
         os.symlink(first.parent, second.parent)
 
     before = _tree(base)
+    refusals = []
     for _ in range(2):
         refused = driver.run(world, ["install", "--frozen"], scope=scope)
         output = _text(refused)
         assert refused.returncode == 1, output
         assert _VERIFIED not in output, output
         assert _tree(base) == before, output
+        refusals.append(output)
     audit = driver.run(world, ["audit", "--ci"], scope=_audit_scope(scope))
     output = _text(audit)
     assert audit.returncode == 1, output
     if shape == "hard-link":
-        refusal = _text(refused)
+        refusal = refusals[0]
+        assert os.path.samefile(first, second)  # still one file: nothing rewrote it
         assert _REFUSAL in refusal, refusal
         # Judged before the pipeline: nothing deployed, nothing to restore.
         assert "Tip: nothing was deployed." in refusal, refusal
