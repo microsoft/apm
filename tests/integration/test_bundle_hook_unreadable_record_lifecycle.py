@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import shutil
 from pathlib import Path
 
 import pytest
@@ -374,3 +375,113 @@ def test_an_aliased_bundles_printed_fix_keeps_its_alias(
     again = world.apm(root, "install", str(v2), "--as", alias, expect=None)
     assert again.returncode == 0, evidence(again)
     assert (config.read_bytes(), record.read_bytes()) == settled  # I2
+
+
+def _break(record: Path, state: str) -> None:
+    if state == "unreadable":
+        record.write_text("{ not json", encoding="utf-8")
+    else:
+        record.unlink()
+
+
+@pytest.mark.parametrize("record_state", ["unreadable", "missing"])
+def test_an_edited_script_with_an_unproven_record_keeps_one_live_hook(
+    tmp_path: Path, apm_binary_path: Path, record_state: str
+) -> None:
+    """#7324 review: the user edited the bundle's one hook script and the record is
+    gone. The edit takes the script out of what a reinstall may overwrite, yet the
+    upgrade (changed hook arguments) is still withheld: duplicate detection reads every
+    recorded claim, so exactly one live hook remains (at 08e5c2a3: two)."""
+    world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, "claude", False)
+    assert _install(world, root, v1, False).returncode == 0
+    old = _package_entries(config)
+    assert len(old) == 1, old
+    for path in _scripts(config):
+        (config.parent / path).write_text("#!/bin/sh\necho edited\n", encoding="utf-8")
+    _break(config.parent / "apm-hooks.json", record_state)
+
+    upgraded = _install(world, root, v2, False)
+
+    output = upgraded.stdout + upgraded.stderr
+    assert upgraded.returncode == 0, evidence(upgraded)
+    assert sum(_WITHHELD in line for line in output.splitlines()) == 1, evidence(upgraded)
+    assert _package_entries(config) == old, evidence(upgraded)  # one live hook, the kept one
+
+
+def _converges_from_print(world, cwd: Path, line: str, config: Path) -> list[str]:
+    """Remove the old entries, run the printed fix verbatim; return its argv."""
+    data = json.loads(config.read_text(encoding="utf-8"))
+    _drop_package_entries(data)
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    printed, fixed = _run_printed(world, cwd, line)
+    assert fixed.returncode == 0, evidence(fixed)
+    assert _WITHHELD not in fixed.stdout + fixed.stderr, evidence(fixed)
+    assert len(_package_entries(config)) == 1, evidence(fixed)  # v2, exactly once
+    assert all(b"echo v2" in data for data in _scripts(config).values()), evidence(fixed)
+    return printed
+
+
+def test_the_printed_fix_repeats_the_install_target(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#7324 review: '--target gemini' over a Claude manifest; the withheld upgrade's
+    printed fix repeats '--target gemini', so run verbatim it converges in Gemini's
+    config (at 08e5c2a3 it named no target: the repair selected Claude)."""
+    world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, "gemini", False)
+    write(
+        root / "apm.yml",
+        (root / "apm.yml").read_text(encoding="utf-8").replace("[gemini]", "[claude]"),
+    )
+    (root / ".claude").mkdir(exist_ok=True)
+    first = world.apm(root, "install", str(v1), "--target", "gemini", expect=None)
+    assert first.returncode == 0, evidence(first)
+    assert len(_package_entries(config)) == 1, evidence(first)
+    _break(config.parent / "apm-hooks.json", "missing")
+    upgraded = world.apm(root, "install", str(v2), "--target", "gemini", expect=None)
+    named = [ln for ln in (upgraded.stdout + upgraded.stderr).splitlines() if _WITHHELD in ln]
+    assert upgraded.returncode == 0 and len(named) == 1, evidence(upgraded)
+
+    printed = _converges_from_print(world, root, named[0], config)
+
+    assert printed == ["apm", "install", str(v2), "--target", "gemini"], printed
+
+
+def test_the_printed_fix_repeats_the_install_root(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#7324 review: an install redirected with '--root'; the printed fix repeats
+    '--root <dir>', so run verbatim it converges in that directory (at 08e5c2a3 it
+    dropped '--root': the repair deployed into the current directory)."""
+    world, root, _config, v1, v2 = _world(tmp_path, apm_binary_path, "claude", False)
+    elsewhere = world.isolated.work_root / "elsewhere"
+    (elsewhere / ".claude").mkdir(parents=True)
+    config = elsewhere / ".claude" / _MERGE_HOOK_TARGETS["claude"].config_filename
+    first = world.apm(root, "install", "--root", str(elsewhere), str(v1), expect=None)
+    assert first.returncode == 0 and len(_package_entries(config)) == 1, evidence(first)
+    _break(config.parent / "apm-hooks.json", "missing")
+    upgraded = world.apm(root, "install", "--root", str(elsewhere), str(v2), expect=None)
+    named = [ln for ln in (upgraded.stdout + upgraded.stderr).splitlines() if _WITHHELD in ln]
+    assert upgraded.returncode == 0 and len(named) == 1, evidence(upgraded)
+
+    printed = _converges_from_print(world, root, named[0], config)
+
+    assert printed == ["apm", "install", str(v2), "--root", str(elsewhere.resolve())], printed
+    assert not (root / ".claude" / "hooks").exists(), "the fix deployed into the wrong root"
+
+
+def test_a_path_that_cannot_print_losslessly_asks_to_repeat_the_command(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7324 review: a bundle under an accented directory cannot be printed in ASCII
+    without changing it, so the line asks the user to repeat the install they ran
+    instead of printing a lossy path (at 08e5c2a3: '?' in the printed path)."""
+    world, root, config, v1, v2 = _world(tmp_path, apm_binary_path, "claude", False)
+    accented = tmp_path / "b\u00fcndle" / v2.name
+    shutil.copytree(v2, accented)
+    assert _install(world, root, v1, False).returncode == 0
+    _break(config.parent / "apm-hooks.json", "missing")
+
+    upgraded = _install(world, root, accented, False)
+
+    output = upgraded.stdout + upgraded.stderr
+    named = [ln for ln in output.splitlines() if _WITHHELD in ln]
+    assert upgraded.returncode == 0 and len(named) == 1, evidence(upgraded)
+    assert "repeat the apm install command you ran" in named[0], named
+    assert "run 'apm install" not in named[0] and "?" not in named[0], named
+    assert output.isascii(), evidence(upgraded)
