@@ -40,7 +40,8 @@ class MovedWorktreeError(CheckoutError):
 
 class ForeignGitDirError(MovedWorktreeError):
     """A ``.git`` file naming a Git directory that is not this checkout's: another
-    repository's, a copied submodule's, or a folder that is no Git directory."""
+    checkout's ``.git``, a copied submodule's, a bare repository, or a folder that is
+    no Git directory."""
 
     @property
     def reason(self) -> str:
@@ -121,10 +122,11 @@ def _config_value(text: str, at: int) -> tuple[str | None, int]:
             value += char
 
 
-def _core_worktree(text: str) -> str | None:
-    """The last ``core.worktree`` a Git config file sets, or ``None`` (unset, unparsable)."""
+def _core_settings(text: str) -> dict[str, str | None] | None:
+    """The last value each ``core.<key>`` of a Git config file sets (``None`` for a key
+    written without ``=``, which Git reads as true), or ``None`` when it is unparsable."""
     text = text.replace("\r\n", "\n")
-    section, found, at = "", None, 0
+    section, found, at = "", {}, 0
     while at < len(text):
         char = text[at]
         if char.isspace():
@@ -143,25 +145,42 @@ def _core_worktree(text: str) -> str | None:
             at = key.end()
             while text[at : at + 1] in (" ", "\t"):
                 at += 1
-            if text[at : at + 1] in ("", "\n"):
-                continue
-            if text[at] != "=":
-                return None
-            value, at = _config_value(text, at + 1)
-            if value is None:
-                return None
-            if section == "core" and key.group().lower() == "worktree":
-                found = value
+            value: str | None = None
+            if text[at : at + 1] not in ("", "\n"):
+                if text[at] != "=":
+                    return None
+                value, at = _config_value(text, at + 1)
+                if value is None:
+                    return None
+            if section == "core":
+                found[key.group().lower()] = value
     return found
 
 
-def _names_this_worktree(git_dir: Path, root: Path) -> bool:
-    """Whether *git_dir*'s ``config`` sets ``core.worktree`` to *root*, as ``git submodule
-    add`` writes it; a relative value resolves against *git_dir*, as Git does."""
+_GIT_FALSE = frozenset({"false", "no", "off", "0", ""})
+
+
+def _is_own_git_dir(git_dir: Path, root: Path) -> bool:
+    """Whether *git_dir* (no ``commondir``) is *root*'s own Git directory: a submodule's,
+    whose ``core.worktree`` resolves to *root* (relative to *git_dir*, as Git reads it),
+    or one ``--separate-git-dir`` made, which sets no ``core.worktree``, holds ``HEAD``
+    and ``objects/``, is not named ``.git`` (another checkout's) and is not bare."""
     try:
-        value = _core_worktree(read_small(git_dir / "config"))
+        core = _core_settings(read_small(git_dir / "config"))
     except OSError:
         return False
+    if core is None:
+        return False
+    if "worktree" not in core:
+        bare = core.get("bare", "false")
+        return (
+            (git_dir / "HEAD").is_file()
+            and (git_dir / "objects").is_dir()
+            and os.path.normcase(Path(os.path.realpath(git_dir)).name) != ".git"
+            and bare is not None
+            and bare.lower() in _GIT_FALSE
+        )
+    value = core["worktree"]
     if not value:
         return False
     try:
@@ -171,10 +190,10 @@ def _names_this_worktree(git_dir: Path, root: Path) -> bool:
 
 
 def _linked_worktree(candidate: Path, marker: Path) -> Path:
-    """The Git directory a ``.git`` file names: a submodule's (no ``commondir``, its
-    ``core.worktree`` naming *candidate*) taken as it is, any other (a linked
-    worktree's) proven to point back at *marker*; one with neither proof and no
-    ``commondir`` is not this checkout's (:class:`ForeignGitDirError`)."""
+    """The Git directory a ``.git`` file names: one without ``commondir`` that is
+    *candidate*'s own (a submodule's or a ``--separate-git-dir`` one) taken as it is,
+    any other (a linked worktree's) proven to point back at *marker*; one with neither
+    proof and no ``commondir`` is not this checkout's (:class:`ForeignGitDirError`)."""
     try:
         text = read_small(marker)
     except OSError as exc:
@@ -188,13 +207,13 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
     if _linked_marker(target) or not target.is_dir():
         raise CheckoutError(f"The Git directory {target} of this checkout is a link or missing.")
     linked = os.path.lexists(target / "commondir")
-    if not linked and _names_this_worktree(target, candidate):
+    if not linked and _is_own_git_dir(target, candidate):
         return Path(os.path.realpath(target))
     try:
-        back = Path(read_small(target / "gitdir").strip())
-    except OSError:
+        back = norm_path(Path(read_small(target / "gitdir").strip()))
+    except (OSError, ValueError):
         back = None
-    if back is not None and norm_path(back) == norm_path(marker):
+    if back == norm_path(marker):
         return Path(os.path.realpath(target))
     if not linked:
         raise ForeignGitDirError(
@@ -236,7 +255,8 @@ def _walk_to_checkout(project: Path) -> GitCheckout | None:
 
     A ``.git`` directory is the main worktree's Git directory; a ``.git`` file
     (``gitdir: <path>``) points a linked worktree at its own one, which must
-    point back at it, or a submodule at one whose ``core.worktree`` names it. A
+    point back at it, a submodule at one whose ``core.worktree`` names it, or a
+    ``--separate-git-dir`` checkout at its own non-bare Git directory. A
     ``.git`` that is a link is refused before anything is resolved, so no
     checkout can reach another checkout's state.
     """

@@ -751,14 +751,25 @@ def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_check
     assert (git_dir / "apm" / "harness-overlay.json").is_file()
 
 
-@pytest.mark.parametrize("target", ["other-repository", "plain-folder", "copied-submodule"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "other-repository",
+        "plain-folder",
+        "no-head-objects",
+        "copied-submodule",
+        "bare-repository",
+        "bare-key-only",
+    ],
+)
 def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal(
     tmp_path: Path, home: Path, target: str
 ) -> None:
-    """#7510: a ``.git`` file naming another repository's Git directory, a folder that is
-    no Git directory, or a copy of a submodule still reaching the original's, proves no
-    ``core.worktree`` back to this checkout; it stays refused with the step that fixes
-    that ``.git`` file, and nothing is written anywhere (the original's record included)."""
+    """#7510: a ``.git`` file naming another checkout's ``.git``, a folder that is no Git
+    directory, a copy of a submodule still reaching the original's (its ``core.worktree``
+    names the original) or a bare repository (``core.bare`` true, a bare ``bare`` key
+    included) is not this checkout's; it stays refused with the step that fixes that
+    ``.git`` file, and nothing is written anywhere (the original's record included)."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_state_file import (
         OverlayStateUnreadable,
@@ -770,15 +781,25 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
         sub = _submodule(tmp_path)
         with invocation_scope():
             overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
-        project = sub.parent / "copy"
+        project = sub.parent / "sub2"
         shutil.copytree(sub, project)
         named = project / "../.git/modules/sub"
     else:
         if target == "other-repository":
             named = _repo(tmp_path / "other") / ".git"
+        elif target.startswith("bare"):
+            named = tmp_path / "bare-store"
+            subprocess.run(["git", "init", "--quiet", "--bare", str(named)], check=True)
+            if target == "bare-key-only":
+                config = named / "config"
+                text = config.read_text(encoding="utf-8")
+                assert "\tbare = true\n" in text
+                config.write_text(text.replace("\tbare = true\n", "\tbare\n"), encoding="utf-8")
         else:
             named = tmp_path / "plain"
             named.mkdir()
+            if target == "no-head-objects":
+                (named / "config").write_text("[core]\n\tbare = false\n", encoding="utf-8")
         project = tmp_path / "project"
         project.mkdir()
         (project / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")

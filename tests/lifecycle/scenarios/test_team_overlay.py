@@ -2552,6 +2552,47 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     assert not personal.exists() and cursor_files == [], (cursor_files, args)
 
 
+@pytest.mark.parametrize("made_by", ["init", "clone"])
+def test_a_separate_git_dir_checkout_deploys_personal_targets_as_any_checkout(
+    tmp_path: Path, made_by: str
+) -> None:
+    # #7581: `git init --separate-git-dir` (run in Bob's clone) and `git clone
+    # --separate-git-dir` leave a .git file naming a Git directory with no commondir,
+    # core.worktree or gitdir back-file. As on main, --target cursor is written as
+    # personal, its exclude block lands in that Git directory's info/exclude, git status
+    # stays clean and a repeat run writes nothing.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    git_dir = tmp_path / "bob-git"
+    if made_by == "init":
+        bob.git("init", "--quiet", f"--separate-git-dir={git_dir}")
+    else:
+        bob.project = tmp_path / "checkout"
+        remote, separate = str(world.remote), f"--separate-git-dir={git_dir}"
+        bob.git_in(tmp_path, "clone", "--quiet", "--template=", separate, remote, str(bob.project))
+    assert (bob.project / ".git").is_file() and not (git_dir / "commondir").exists()
+    _policy(world, bob, "claude-cursor", ("claude", "cursor"))
+    lock = (bob.project / "apm.lock.yaml").read_bytes()
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    said = result.stdout + result.stderr
+    assert result.returncode == 0 and said.isascii() and ".git file" not in said, args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert _BLOCK_START in (git_dir / "info" / "exclude").read_text(encoding="utf-8"), args
+    assert "/.agents/skills/review/SKILL.md" in (_exclude_block(bob) or []), args
+    assert bob.status() == [], args
+    files = (_tree_bytes(bob.project), _tree_bytes(git_dir))
+
+    again = bob.apm("install", "--target", "cursor")
+
+    assert again.returncode == 0, _args(bob, again)
+    assert (_tree_bytes(bob.project), _tree_bytes(git_dir)) == files, _args(bob, again)
+
+
 # Kills the install at its first post-commit state write (the saved choice), after
 # the personal files are written and before the publish settles the exclude block.
 _CRASH_BEFORE_SETTLE = """
