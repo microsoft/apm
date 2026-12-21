@@ -547,6 +547,7 @@ def test_a_moved_binding_remedy_names_only_the_steps_that_apply_here(
     assert steps["kept"] == "~/.apm/apm.lock.yaml.moved"
     expected = (
         f"remove extraKnownMarketplaces.{_NAME} and every enabledPlugins key ending in "
-        f"@{_NAME} from ~/.claude/settings.json, delete ~/.agents/plugins/p, "
+        f"@{_NAME} from ~/.claude/settings.json, move ~/.agents/plugins/p aside to "
+        "~/.agents/plugins/p.moved, "
     )
     assert steps["cleanup"] == (expected if declared else "")

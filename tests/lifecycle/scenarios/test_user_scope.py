@@ -345,21 +345,25 @@ def _said(result) -> str:
     return " ".join((result.stdout + result.stderr).split())
 
 
-_MOVED_REMEDY = re.compile(
-    r"(?:(?:Remove|remove) extraKnownMarketplaces\.(\S+) and every enabledPlugins key ending in"
-    r" @\S+ from (.+?), )?(?:(?:Delete|delete) (.+?), )?[Mm]ove (\S+) aside to (\S+)"
-    r" \(its pins re-resolve\), then run '(apm [^']+)'"
+_MOVED_REMEDY = re.compile(r"APM changed nothing\. (.*?then run '(apm [^']+)'[^.]*\.)")
+_REMOVE_KEYS = re.compile(
+    r"[Rr]emove extraKnownMarketplaces\.(\S+) and every enabledPlugins key ending in @\S+"
+    r" from (.+?), "
 )
+_MOVE_ASIDE = re.compile(r"[Mm]ove (\S+) aside to ([^\s,]+)")
 
 
 def _home_path(home: Path, shown: str) -> Path:
     return Path(shown.replace("~", str(home), 1))
 
 
-def _run_cleanup(home: Path, old: str, files: str, paths: str) -> None:
-    """The remedy's printed first steps, as written: drop the named settings keys from
-    the named files, then delete the named paths."""
-    for shown in filter(None, files.split(" and ")):
+def _run_remedy(home: Path, sentence: str) -> tuple[str, Path, Path]:
+    """The remedy's steps before its command, as printed: drop the named settings keys
+    from the named files, then move each named path aside where it says. Returns
+    (old marketplace or "", the lock moved, where it went)."""
+    named = _REMOVE_KEYS.search(sentence)
+    old = named.group(1) if named else ""
+    for shown in named.group(2).split(" and ") if named else ():
         settings = _home_path(home, shown)
         document = json.loads(settings.read_text(encoding="utf-8"))
         document.get("extraKnownMarketplaces", {}).pop(old, None)
@@ -367,9 +371,11 @@ def _run_cleanup(home: Path, old: str, files: str, paths: str) -> None:
         for key in [key for key in enabled if key.endswith(f"@{old}")]:
             del enabled[key]
         settings.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-    for shown in filter(None, paths.split(" and ")):
-        path = _home_path(home, shown)
-        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+    moves = _MOVE_ASIDE.findall(sentence)
+    for shown, aside in moves:
+        _home_path(home, shown).rename(_home_path(home, aside))
+    lock, kept = moves[-1]
+    return old, _home_path(home, lock), _home_path(home, kept)
 
 
 @pytest.mark.parametrize("settings", ("left-behind", "carried", "whole-home"))
@@ -379,8 +385,9 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
     """#7408: a user-scope lock holding a Claude native plugin, carried to another HOME
     and APM_HOME (dotfiles), is refused by install and by --frozen alike: nothing is
     written, and both print one remedy that, run as printed, lets --frozen pass there.
-    Old settings entries are named only when the carried settings still declare them.
-    On the machine that wrote it the same lock still verifies byte for byte."""
+    Old settings entries are named only when the carried settings still declare them;
+    paths are moved aside, never deleted, so a user's edit there survives. On the
+    machine that wrote it the same lock still verifies byte for byte."""
     world = lifecycle_world
     scenario, name = from_source(world, "native-plugin", scope="user")  # policy on (allow)
     scenario.run(f"install {name}")
@@ -390,6 +397,10 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
     other = world.root / "elsewhere" / "home"
     if settings == "whole-home":
         shutil.copytree(world.home, other, symlinks=True)
+        # The user's own edit in the carried plugin root must survive the remedy.
+        mine_file = other / ".agents/plugins" / name / "skills" / name / "SKILL.md"
+        mine_file.write_text(mine_file.read_text(encoding="ascii") + "My note.\n", "ascii")
+        mine_bytes = mine_file.read_bytes()
     else:
         (other / ".apm").mkdir(parents=True)
         seed_home_harnesses_once(other)
@@ -415,13 +426,13 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
             assert not [write for write in writes if write[1].startswith(".agents/")], said
             remedies.update(_MOVED_REMEDY.findall(said))
         assert len(remedies) == 1, remedies
-        ((named, files, paths, lockfile, kept, command),) = remedies
-        assert bool(named) == (settings != "left-behind"), remedies
-        assert bool(paths) == (settings == "whole-home"), remedies
-        _run_cleanup(other, named, files, paths)
-        lock = _home_path(other, lockfile)
-        aside = _home_path(other, kept)
-        lock.rename(aside)
+        ((sentence, command),) = remedies
+        assert "(its pins re-resolve)" in sentence, sentence
+        assert "delete" not in sentence.lower(), sentence
+        named = _REMOVE_KEYS.search(sentence)
+        assert bool(named) == (settings != "left-behind"), sentence
+        assert (len(_MOVE_ASIDE.findall(sentence)) > 1) == (settings == "whole-home"), sentence
+        named, lock, aside = _run_remedy(other, sentence)
         repaired = driver.run(world, tuple(command.split()[1:]), scope="user")
         assert repaired.returncode == 0, _said(repaired)
         rewritten = lock.read_bytes()
@@ -435,6 +446,9 @@ def test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home(
         )
     assert lock.read_bytes() == rewritten != written
     assert aside.read_bytes() == written, "the moved lock is kept as it was"
+    if settings == "whole-home":
+        moved = other / ".agents/plugins" / f"{name}.moved" / "skills" / name / "SKILL.md"
+        assert moved.read_bytes() == mine_bytes, "the user's edit survives, moved aside"
     assert (other / ".agents/plugins" / name / ".claude-plugin/plugin.json").is_file()
     declared = json.loads((other / ".claude/settings.json").read_text(encoding="utf-8"))
     enabled = declared.get("enabledPlugins") or {}

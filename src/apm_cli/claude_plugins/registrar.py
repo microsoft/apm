@@ -1040,8 +1040,9 @@ def _binding_moved_steps(
 ) -> dict[str, str]:
     """The moved-binding remedy's steps that apply on this machine, naming exact keys
     and paths (#7408): the settings entries a file here still declares under a previous
-    marketplace, the previous plugin roots and catalog present here. A lock written
-    under another home names a marketplace nothing here declares, so only the lock moves.
+    marketplace, then the previous plugin roots and catalog present here, moved aside
+    (never deleted: existence does not prove APM wrote them). A lock written under
+    another home names a marketplace nothing here declares, so only the lock moves.
     """
     lockfile = Path(modules_dir).parent / "apm.lock.yaml"
     shown = _display_path(lockfile, Path.home(), True) if user_scope else lockfile.name
@@ -1057,11 +1058,11 @@ def _binding_moved_steps(
             )
     stale = [root / name for name in sorted({own.record.name for own in prior.values()})]
     stale += [root / CATALOG_RELATIVE]
-    present = [path for path in stale if path.exists() or path.is_symlink()]
-    if present:
-        steps.append(
-            "delete " + " and ".join(_display_path(path, base, user_scope) for path in present)
-        )
+    for path in stale:
+        if path.exists() or path.is_symlink():
+            # Existence is not ownership: move aside, never delete (a carried home may hold edits).
+            shown_path = _display_path(path, base, user_scope)
+            steps.append(f"move {shown_path} aside to {shown_path}.moved")
     cleanup = "".join(f"{step}, " for step in steps)
     return {"cleanup": cleanup, "lockfile": shown, "kept": f"{shown}.moved"}
 
