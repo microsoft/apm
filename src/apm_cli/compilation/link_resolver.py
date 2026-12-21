@@ -897,33 +897,44 @@ class UnifiedLinkResolver:
 def canonical_link_relpath(source: Path, target: Path) -> str | None:
     """Link text from *target* to *source*, the one rule install and audit's replay use (#7410).
 
-    The target is taken at its real location, so a linked HOME, ancestor or harness root
-    (macOS /var too) still yields a link that reaches the file. The source is real too,
-    except that APM_HOME keeps its own name below its real parent: the logical
-    ``.apm/...`` text survives re-pointing a dotfiles-linked ``~/.apm``. Where neither
-    path crosses a link the text is unchanged.
+    The scope is the source's root. A user-scope source (under APM_HOME) links from
+    the target's real location, the source real too except that APM_HOME keeps its own
+    name below its real parent: a linked HOME, ancestor or harness root (macOS /var too)
+    writes one link that reaches the file, and a dotfiles-linked ``~/.apm`` keeps the
+    logical ``.apm/...`` text. A project-scope source keeps the spelling it had before
+    (project bytes are unchanged). Where neither path crosses a link the text is unchanged.
     """
     try:
-        return portable_link_relpath(_logical_source(Path(source)), Path(target).resolve())
+        user_source = _user_scope_source(Path(source))
+        if user_source is None:
+            return portable_link_relpath(source, target)
+        return portable_link_relpath(user_source, Path(target).resolve())
     except (OSError, RuntimeError):
         return portable_link_relpath(source, target)
 
 
-def _logical_source(source: Path) -> Path:
-    real = source.resolve()
+def _user_scope_source(source: Path) -> Path | None:
+    """*source* as the user-scope rule spells it, or None for a source outside APM_HOME."""
     from apm_cli.core.scope import get_apm_home
 
+    real = source.resolve()
     physical, logical = _apm_home_spellings(str(get_apm_home()))
     if real == physical or real.is_relative_to(physical):
         return logical / real.relative_to(physical)
-    return real
+    return None
 
 
 @functools.lru_cache(maxsize=8)
 def _apm_home_spellings(apm_home: str) -> tuple[Path, Path]:
-    """``(real APM_HOME, APM_HOME by its own name below its real parent)``, once per run."""
+    """``(real APM_HOME, APM_HOME by its own name below its real parent)``, once per run.
+
+    An APM_HOME that is HOME itself keeps no name: its name would be a linked HOME's.
+    """
     home = Path(apm_home)
-    return home.resolve(), home.parent.resolve() / home.name
+    real = home.resolve()
+    if real == Path.home().resolve():
+        return real, real
+    return real, home.parent.resolve() / home.name
 
 
 def instruction_link_inliner(
