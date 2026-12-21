@@ -923,17 +923,18 @@ def _placed_runner(placed: list[str], root: Path):
     and resolved to the same file, the file's root-relative path in its text, or any word
     (or ``--opt=`` value) whose last path component is a placed file's name, as
     ``find -execdir`` or a ``--chdir`` runner reaches it, or that resolves to a folder
-    holding one below *root*, as ``run-parts`` or ``make -C`` reaches it (#7372)."""
+    holding one at or below *root*, as ``run-parts`` or ``make -C`` reaches it; a word
+    without a ``/`` is read from the config folder and from *root* too (#7372)."""
     import shlex
 
     real = {os.path.realpath(path) for path in placed}
     top = os.path.realpath(root)
-    # Each folder below the root that holds a placed file, computed once.
+    # Each folder at or below the root that holds a placed file, computed once.
     folders = {
         str(parent)
         for path in real
         for parent in Path(path).parents
-        if str(parent) != top and str(parent).startswith(top + os.sep)
+        if str(parent) == top or str(parent).startswith(top + os.sep)
     }
     reached = real | folders
     tails = [Path(path).relative_to(root).as_posix() for path in placed]
@@ -959,7 +960,10 @@ def _placed_runner(placed: list[str], root: Path):
                 for part in (word, word.split("=", 1)[-1]):
                     spelled = part.replace("${HOME}", home).replace("$HOME", home)
                     spelled = home + spelled[1:] if spelled.startswith("~/") else spelled
-                    if "/" in spelled and os.path.realpath(folder / spelled) in reached:
+                    bases = (folder,) if "/" in spelled else (folder, Path(top))
+                    if spelled and any(
+                        os.path.realpath(base / spelled) in reached for base in bases
+                    ):
                         return True
         return False
 

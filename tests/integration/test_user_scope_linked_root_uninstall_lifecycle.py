@@ -1610,6 +1610,7 @@ _USERS_OWN_RUNNER = [
     "env bash -e -c 'cd ~/hk && ./{name}/scripts/start.sh'",
     "find {home}/hk/{name}/scripts -name start.sh -execdir ./start.sh +",
     "run-parts {home}/.claude/hooks/{name}/scripts",
+    "run-parts hooks",
 ]
 
 
