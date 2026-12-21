@@ -1055,13 +1055,17 @@ def build_clone_failure_message(
     if (
         strict_ssh
         and not ssh_remedy
-        and ssh_failure_names_cause(dep_host or default_host_fn())
+        and ssh_failure_names_cause(
+            dep_host or default_host_fn(), dep_ref.host_type if dep_ref is not None else None
+        )
         and not is_ssh_repository_not_found(_git_failure_text(last_error))
     ):
         headline = ssh_connection_failure(
             dep_host or default_host_fn(),
             _git_failure_text(last_error),
-            ssh_attempt_port(dep_ref),
+            ssh_attempt_port(
+                dep_ref, next((a for a in reversed(plan.attempts) if a.scheme == "ssh"), None)
+            ),
         )
         ssh_remedy = f"\n    {headline}; no HTTPS request was made."
     effective_scheme = last_attempt_scheme

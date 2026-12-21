@@ -149,11 +149,13 @@ def raise_if_managed_auth_failure(
                 ),
             )
         # Any other strict SSH failure names its cause: no HTTPS step applies (#7307 B5).
-        if ssh_failure_names_cause(host):
+        if ssh_failure_names_cause(host, dep_ref.host_type):
             from apm_cli.deps.host_backends import ssh_attempt_port  # lazy: import budget
 
             raise AuthenticationError(
-                ssh_connection_failure(host, stderr_text, ssh_attempt_port(dep_ref)),
+                ssh_connection_failure(
+                    host, stderr_text, ssh_attempt_port(dep_ref, failed_attempt)
+                ),
                 diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
             )
     outcome = classify_auth_outcome(
@@ -206,12 +208,13 @@ def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: st
         "    No files were modified.\n    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
     )
     key_failure = is_ssh_key_failure_signal(stderr_text, strict=True)
-    if not key_failure and ssh_failure_names_cause(host):
+    if not key_failure and ssh_failure_names_cause(host, dep_ref.host_type):
         from apm_cli.deps.host_backends import ssh_attempt_port  # lazy: import budget
 
         return AuthenticationError(
             ssh_connection_failure(host, stderr_text, ssh_attempt_port(dep_ref)),
-            diagnostic_context=f"    No HTTPS request was made.\n\n{git_output}{unchanged}",
+            # An --update may probe an HTTPS sibling first: the claim is this probe's.
+            diagnostic_context=f"    This SSH probe made no HTTPS request.\n\n{git_output}{unchanged}",
         )
     step = (
         f"    {SSH_KEY_REMEDY}\n"

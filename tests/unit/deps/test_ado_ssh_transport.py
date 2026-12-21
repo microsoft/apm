@@ -345,3 +345,57 @@ def test_ssh_attempt_port_is_the_port_the_ssh_url_builder_uses(spec: str, port: 
     from apm_cli.models.dependency.reference import DependencyReference
 
     assert ssh_attempt_port(DependencyReference.parse(spec)) == port
+
+
+def test_ssh_attempt_port_follows_the_failed_attempt_url_then_the_builder() -> None:
+    """The keyscan port is the one the SSH attempt used: a same-host insteadOf rewrite
+    to another port wins; an scp-like or port-22 URL is the default; Azure DevOps
+    Services never takes a declared port, which its URL builder drops (#7448)."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from apm_cli.deps.host_backends import ssh_attempt_port
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    gitlab = DependencyReference.parse("gitlab.com/acme/tools")
+    rewritten = SimpleNamespace(effective_url="ssh://git@gitlab.com:2222/acme/tools.git")
+    assert ssh_attempt_port(gitlab, rewritten) == 2222
+    assert ssh_attempt_port(gitlab, SimpleNamespace(effective_url="git@gitlab.com:a/t.git")) is None
+    assert ssh_attempt_port(gitlab, SimpleNamespace(requested_url="ssh://git@x:22/a/t")) is None
+    services = DependencyReference.parse("dev.azure.com/acmeorg/proj/_git/tools")
+    assert ssh_attempt_port(replace(services, host="ssh.dev.azure.com", port=2222)) is None
+
+
+def test_a_changed_host_key_names_replacing_the_old_entry_after_verifying() -> None:
+    """A changed key is verified first, then its old entry replaced; on a nondefault
+    port both steps name the [host]:port entry (#7448)."""
+    from apm_cli.utils.github_host import ssh_failure_cause
+
+    changed = (
+        "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed."
+    )
+    cause = ssh_failure_cause(changed, "gitlab.com", 2222)
+    assert cause.startswith("the host key for gitlab.com changed; verify the new key"), cause
+    assert "'ssh-keygen -R \"[gitlab.com]:2222\"', then 'ssh-keyscan -p 2222 gitlab.com'" in cause
+    assert "not trusted" in ssh_failure_cause("Host key verification failed.", "gitlab.com")
+
+
+@pytest.mark.parametrize(
+    ("host", "host_type", "named"),
+    [
+        ("github.com", None, True),
+        ("gitlab.com", None, True),
+        ("dev.azure.com", None, True),
+        ("git.corp.example", "gitlab", True),
+        ("git.corp.example", None, False),
+        ("bitbucket.example.com", None, False),
+        ("", None, False),
+    ],
+)
+def test_the_cause_headline_follows_the_provider_registry(
+    host: str, host_type: str | None, named: bool
+) -> None:
+    """A dependency's type: gitlab names the cause on a self-managed host (#7448)."""
+    from apm_cli.utils.github_host import ssh_failure_names_cause
+
+    assert ssh_failure_names_cause(host, host_type) is named

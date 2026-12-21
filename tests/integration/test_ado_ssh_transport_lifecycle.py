@@ -469,11 +469,17 @@ _HOST_KEY_HEADLINE = (
     "trusted; verify it and add it to ~/.ssh/known_hosts (for example with 'ssh-keyscan "
     "ssh.dev.azure.com', checked against the provider's published fingerprints)"
 )
+_HOST_KEY_CHANGED_HEADLINE = (
+    "SSH connection for dev.azure.com failed: the host key for ssh.dev.azure.com changed; "
+    "verify the new key against the provider's published fingerprints, then replace the old "
+    "entry in ~/.ssh/known_hosts (for example with 'ssh-keygen -R ssh.dev.azure.com', then "
+    "'ssh-keyscan ssh.dev.azure.com')"
+)
 _SSH_CAUSES = {
     "host-key-unknown": ("Host key verification failed.", _HOST_KEY_HEADLINE),
     "host-key-changed": (
         "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.",
-        _HOST_KEY_HEADLINE,
+        _HOST_KEY_CHANGED_HEADLINE,
     ),
     "refused": (
         "ssh: connect to host ssh.dev.azure.com port 22: Connection refused",
@@ -516,7 +522,13 @@ def test_ado_strict_ssh_failure_of_any_cause_names_it_and_no_https_step(
     assert named in output, output
     assert stderr_line.splitlines()[-1] in output, output
     assert "SSH authentication failed" not in output, output
-    assert "no https request was made" in output.lower(), output
+    # The --update preflight scopes the claim to its probe; the clone states it as made.
+    no_https = (
+        "this ssh probe made no https request"
+        if declared == "update"
+        else ("no https request was made")
+    )
+    assert no_https in output.lower(), output
     assert "ssh-add" not in output, output
     for https_step in _HTTPS_CREDENTIAL_STEPS:
         assert https_step not in output, (https_step, output)
@@ -832,11 +844,19 @@ def _host_key_headline(host: str) -> str:
     )
 
 
+def _host_key_changed_headline(host: str) -> str:
+    return (
+        f"SSH connection for {host} failed: the host key for {host} changed; verify the new "
+        "key against the provider's published fingerprints, then replace the old entry in "
+        f"~/.ssh/known_hosts (for example with 'ssh-keygen -R {host}', then 'ssh-keyscan {host}')"
+    )
+
+
 _NON_ADO_CAUSES = {
     "host-key-unknown": ("Host key verification failed.", _host_key_headline),
     "host-key-changed": (
         "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.",
-        _host_key_headline,
+        _host_key_changed_headline,
     ),
     "refused": (
         "ssh: connect to host {host} port 22: Connection refused",
@@ -1163,3 +1183,114 @@ def test_ado_services_shorthand_port_under_ssh_scans_the_default_ssh_port(
     assert _HOST_KEY_HEADLINE in output, output
     assert "ssh-keyscan -p" not in output, output
     assert w.ssh_targets() == {"git@ssh.dev.azure.com"}, output
+
+
+def test_a_type_gitlab_self_managed_host_key_failure_names_its_cause(
+    failure_world: _FailureWorld,
+) -> None:
+    """A self-managed GitLab declared with type: gitlab (no host-wide setting) gets the
+    host-key cause and step on a strict SSH failure, not the generic host advice."""
+    w = failure_world
+    env = _failing_env(w, "type-gitlab-hk", "Host key verification failed.")
+    deps = [{"git": "ssh://git@git.corp.example/acme/tools.git", "type": "gitlab"}]
+    project = _project(w.isolated, "type-gitlab-hk", deps)
+
+    result = w.run(("install",), project, env, "type-gitlab-hk")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _host_key_headline("git.corp.example") in output, output
+    assert "For private repositories on" not in output, output
+    assert "ssh-add" not in output, output
+
+
+_CHANGED_KEY_SSH = """import json, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+if '-G' in args:
+    sys.exit(0)
+port = args[args.index('-p') + 1] if '-p' in args else '22'
+target, remote_cmd = args[-2], args[-1]
+host = target.split('@')[-1]
+with Path(LOG).open('a', encoding='utf-8') as stream:
+    stream.write(json.dumps({'target': target, 'cmd': remote_cmd, 'port': port}) + '\\\\n')
+name = host if port == '22' else f'[{host}]:{port}'
+known = Path(HOME) / '.ssh' / 'known_hosts'
+keys = [line.split(' ')[2] for line in (known.read_text(encoding='ascii').splitlines() if known.exists() else []) if line.split(' ', 1)[0] == name]
+if keys and SERVER_KEY not in keys:
+    sys.stderr.write('@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\\\\nHost key verification failed.\\\\n')
+    sys.exit(255)
+if not keys:
+    sys.stderr.write('Host key verification failed.\\\\n')
+    sys.exit(255)
+sys.exit(subprocess.run([GIT, 'upload-pack', ORIGIN]).returncode)
+"""
+_SERVER_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIFakeLifecycleHostKeyForKnownHostsOnly0000"
+# ssh-keygen -R NAME against $HOME/.ssh/known_hosts only (never the user's real file).
+_KEYGEN = """#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[0] == '-R' and len(args) == 2, args
+known = Path(os.environ['HOME']) / '.ssh' / 'known_hosts'
+lines = known.read_text(encoding='ascii').splitlines(True) if known.exists() else []
+known.write_text(''.join(l for l in lines if l.split(' ', 1)[0] != args[1]), encoding='ascii')
+"""
+
+
+@pytest.mark.parametrize("declared", ["argument", "manifest"], ids=["validation", "download"])
+def test_a_changed_host_key_on_a_nondefault_port_prints_replace_steps_that_converge(
+    failure_world: _FailureWorld, declared: str
+) -> None:
+    """A changed host key on ssh://git@gitlab.com:2222 prints the verify-then-replace
+    steps for [gitlab.com]:2222. Run as printed (the old entry removed, the new key
+    scanned and appended), the same install converges over SSH on port 2222."""
+    w = failure_world
+    home = Path(w.refusing["HOME"])
+    known = home / ".ssh" / "known_hosts"
+    known.parent.mkdir(parents=True, exist_ok=True)
+    known.write_text("[gitlab.com]:2222 ssh-ed25519 OLDKEYsuperseded\n", encoding="ascii")
+    git = shutil.which("git")
+    assert git is not None
+    log = w.isolated.root / f"ssh_changed_{declared}.jsonl"
+    helper = w.isolated.root / f"ssh_changed_{declared}.py"
+    helper.write_text(
+        f"LOG = {str(log)!r}\nHOME = {str(home)!r}\nGIT = {git!r}\nORIGIN = {str(w.origin)!r}\n"
+        f"SERVER_KEY = {_SERVER_KEY!r}\n" + _CHANGED_KEY_SSH,
+        encoding="ascii",
+    )
+    bin_dir = w.isolated.root / f"changed-bin-{declared}"
+    bin_dir.mkdir()
+    for name, text in (("ssh-keyscan", _KEYSCAN), ("ssh-keygen", _KEYGEN)):
+        (bin_dir / name).write_text(text, encoding="ascii")
+        (bin_dir / name).chmod(0o755)
+    env = {
+        **w.refusing,
+        "GIT_SSH_COMMAND": _ssh_command(helper),
+        "PATH": f"{bin_dir}{os.pathsep}{w.refusing['PATH']}",
+    }
+    spec = "ssh://git@gitlab.com:2222/acme/tools.git"
+    project = _project(
+        w.isolated, f"changed-hk-{declared}", [spec] if declared == "manifest" else None
+    )
+    argv = ("install",) if declared == "manifest" else ("install", spec)
+
+    refused = w.run(argv, project, env, f"changed-hk-{declared}")
+
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert "the host key for gitlab.com changed; verify the new key" in output, output
+    steps = re.findall(r"'(ssh-keygen -R [^']+)', then '(ssh-keyscan [^']+)'", output)
+    assert steps and set(steps) == {
+        ('ssh-keygen -R "[gitlab.com]:2222"', "ssh-keyscan -p 2222 gitlab.com")
+    }, output
+    remove, scan = steps[0]
+    subprocess.run(shlex.split(remove), env=env, check=True)
+    scanned = subprocess.run(shlex.split(scan), env=env, capture_output=True, text=True, check=True)
+    with known.open("a", encoding="ascii") as stream:
+        stream.write(scanned.stdout)
+    assert "OLDKEY" not in known.read_text(encoding="ascii")
+
+    converged = w.run(argv, project, env, f"changed-hk-{declared}-ok")
+
+    assert converged.returncode == 0, converged.stdout + converged.stderr

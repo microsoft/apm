@@ -817,9 +817,15 @@ _HOST_KEY_UNTRUSTED = (
     "~/.ssh/known_hosts (for example with '{keyscan}', checked against "
     "the provider's published fingerprints)"
 )
+# A changed key: the old entry must go once the new key is verified, or it stays trusted.
+_HOST_KEY_CHANGED = (
+    "the host key for {host} changed; verify the new key against the provider's "
+    "published fingerprints, then replace the old entry in ~/.ssh/known_hosts "
+    "(for example with 'ssh-keygen -R {known_host}', then '{keyscan}')"
+)
 _SSH_FAILURE_CAUSES = (
+    ("remote host identification has changed", _HOST_KEY_CHANGED),
     ("host key verification failed", _HOST_KEY_UNTRUSTED),
-    ("remote host identification has changed", _HOST_KEY_UNTRUSTED),
     ("connection refused", "connection refused"),
     ("timed out", "connection timed out"),
     ("could not resolve hostname", "host name not resolved"),
@@ -866,22 +872,25 @@ def ssh_failure_cause(text: str | None, ssh_host: str, port: int | None = None) 
     *port*: the SSH port attempted; known_hosts keys a nondefault one as ``[host]:port``.
     """
     lowered = (text or "").lower()
-    keyscan = (
-        f"ssh-keyscan -p {port} {ssh_host}" if port and port != 22 else f"ssh-keyscan {ssh_host}"
-    )
+    nondefault = bool(port and port != 22)
+    keyscan = f"ssh-keyscan -p {port} {ssh_host}" if nondefault else f"ssh-keyscan {ssh_host}"
+    known_host = f'"[{ssh_host}]:{port}"' if nondefault else ssh_host
     for marker, cause in _SSH_FAILURE_CAUSES:
         if marker in lowered:
-            return cause.format(host=ssh_host, keyscan=keyscan)
+            return cause.format(host=ssh_host, keyscan=keyscan, known_host=known_host)
     return "the SSH connection failed"
 
 
-def ssh_failure_names_cause(host: str | None) -> bool:
+def ssh_failure_names_cause(host: str | None, host_type: str | None = None) -> bool:
     """Whether a strict SSH failure on *host* that is not a key failure names its cause.
 
-    GitHub, GitLab and Azure DevOps (#7307 B5, #7448); any other Git host keeps its
-    generic message, host and port included (record v3, G5).
+    GitHub, GitLab (a host setting or a dependency's ``type: gitlab``) and Azure
+    DevOps, as the provider registry classifies them (#7307 B5, #7448); any other
+    Git host keeps its generic message, host and port included (record v3, G5).
     """
-    return is_github_hostname(host) or is_gitlab_hostname(host) or is_azure_devops_hostname(host)
+    from apm_cli.core.host_providers import classify_host_provider
+
+    return bool(host) and classify_host_provider(host, host_type=host_type).kind != "generic"
 
 
 def ssh_connection_failure(host: str, text: str | None, port: int | None = None) -> str:
