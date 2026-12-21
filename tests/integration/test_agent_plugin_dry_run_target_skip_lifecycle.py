@@ -1,5 +1,9 @@
 """APMLifecycle: --dry-run reports the req-tg-011 skip of an excluded Agent Plugin (#5781).
 
+PROMISE: P-INV-I3 -- ``apm install --frozen`` and ``apm audit --ci`` agree with
+``apm install`` on that skip: frozen exits 0 with the same single skip line and
+writes nothing, with or without a ``skills:`` selection (#7512).
+
 PROMISE: P-INV-I7 -- ``apm install --dry-run`` reports the same per-dependency
 deployment decision a real install makes, without mutating state: an Agent
 Plugins dependency the selected targets exclude is shown as skipped with the
@@ -27,7 +31,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
-    pytest.mark.promise("P-INV-I7"),
+    pytest.mark.promise("P-INV-I7", "P-INV-I3"),
 ]
 
 _SKIP = "No selected target received this package"
@@ -49,7 +53,7 @@ def _skill(name: str) -> str:
     return f"---\nname: {name}\ndescription: Skill {name}.\n---\n# {name}\n"
 
 
-def _world(project: Path, target: str) -> None:
+def _world(project: Path, target: str, selected: bool = False) -> None:
     """The #5781 reporter's batch: one Agent Plugins kit and one ordinary package."""
     kit = project / "vendor" / "ap-kit"
     _write(kit / "skills" / "kit-skill" / "SKILL.md", _skill("kit-skill"))
@@ -66,7 +70,13 @@ def _world(project: Path, target: str) -> None:
     _write(
         project / "apm.yml",
         f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\n"
-        "dependencies:\n  apm:\n    - ./vendor/ap-kit\n    - ./vendor/plain\n",
+        "dependencies:\n  apm:\n"
+        + (
+            "    - path: ./vendor/ap-kit\n      skills: [kit-skill]\n"
+            if selected
+            else "    - ./vendor/ap-kit\n"
+        )
+        + "    - ./vendor/plain\n",
     )
 
 
@@ -111,3 +121,40 @@ def test_dry_run_reports_the_agent_plugin_skip_a_real_install_makes(
     skills = project / KNOWN_TARGETS[target].skills_rel_root
     assert (skills / "plain-skill" / "SKILL.md").is_file()
     assert not (skills / "kit-skill").exists()
+
+
+@pytest.mark.parametrize("selected", [False, True], ids=["whole-plugin", "skills-selected"])
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_frozen_install_and_audit_agree_with_the_install_that_skipped_the_plugin(
+    tmp_path: Path, apm_binary_path: Path, target: str, selected: bool
+) -> None:
+    """After an install that skips the Agent Plugin for its targets, ``install --frozen``
+    on the same lockfile exits 0 with the same skip line and writes nothing, and
+    ``audit --ci`` passes (#7512)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    _world(project, target, selected)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=project, env=env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    frozen = apm("install", "--frozen")
+
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert _lines(frozen, _SKIP) == _lines(installed, _SKIP), _evidence(frozen)
+    assert "Installation failed" not in frozen.stdout + frozen.stderr, _evidence(frozen)
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+    audit = apm("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
