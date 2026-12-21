@@ -4247,16 +4247,20 @@ def test_a_linked_apm_home_is_followed_and_a_deeper_link_is_kept_with_its_cause(
     ids=["link-parent", "link-repointed", "link-and-io", "io", "retained-only"],
 )
 def test_the_restore_headline_names_a_link_only_when_a_link_kept_a_path(
-    tmp_path: Path, reasons: list[str], linked: bool
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], reasons: list[str], linked: bool
 ) -> None:
     """#7473: the link headline and its kept-journal step need at least one path a
     link kept, and nothing else; any other cause keeps the I/O headline."""
-    from apm_cli.install.deploy_replay_state import restore_headline
+    from apm_cli.core.command_logger import InstallLogger
+    from apm_cli.install.deploy_replay_state import report_deploy_restore
     from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
 
     issues = [(tmp_path / f"f{n}", why) for n, why in enumerate(reasons)]
-    headline = restore_headline([*issues, (tmp_path / "retained-x", RETAINED_COPIES_REASON)])
+    retained = tmp_path / "retained-x"
+    logger = InstallLogger(verbose=False, dry_run=False, partial=False)
+    report_deploy_restore(logger, [*issues, (retained, RETAINED_COPIES_REASON)])
 
-    assert headline.startswith("Some deployed files were kept as they are") is linked, headline
-    assert ("Close programs using them" in headline) is not linked, headline
-    assert (str(tmp_path / "retained-x") in headline) is linked, headline
+    said = " ".join(capsys.readouterr().out.split())
+    assert ("Some deployed files were kept as they are" in said) is linked, said
+    assert ("Close programs using them" in said) is not linked, said
+    assert said.count(str(retained)) == (3 if linked else 1), said  # step + detail
