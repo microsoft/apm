@@ -10,6 +10,7 @@ promises and the printed-step convergence live in the lifecycle module.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from tests.integration.test_user_scope_linked_root_uninstall_lifecycle import (
     _claude_root,
     _default_claude_root_codex_links_to,
     _hooked_bundle,
+    _recorded,
     _snapshot,
 )
 
@@ -183,3 +185,41 @@ def test_a_proven_bundle_names_its_files_for_removal(
     assert f"Remove the entries recorded for local bundle 'alpha' from {real}" in " ".join(
         result.output.split()
     )
+
+
+@pytest.mark.parametrize(
+    ("claude_name", "copilot_name"), [("a-much-longer-root", "cp"), ("zz", "cp")]
+)
+def test_a_script_two_roots_reach_through_one_hooks_folder_stays_its_bundles(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    claude_name: str,
+    copilot_name: str,
+) -> None:
+    """#7562: uninstalling Claude bundle 'scripts' keeps Copilot bundle 'other''s script
+    and its lock row, whatever the two roots are named."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    _write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(_write(tmp_path / "org-policy.yml", _POLICY)))
+    shared = home / "dotfiles/hooks"
+    shared.mkdir(parents=True)
+    claude_root, copilot_root = tmp_path / claude_name, tmp_path / copilot_name
+    for root in (claude_root, copilot_root):
+        root.mkdir(parents=True)
+        os.symlink(shared, root / "hooks", target_is_directory=True)
+    world.env["CLAUDE_CONFIG_DIR"], world.env["COPILOT_HOME"] = str(claude_root), str(copilot_root)
+    claude = _hooked_bundle(world, tmp_path, name="scripts", script_dir="bin")
+    world.apm("install", "-g", "--target", "claude", str(claude))
+    other = _hooked_bundle(world, tmp_path, name="other")
+    world.apm("install", "-g", "--target", "copilot", str(other))
+    kept = shared / "scripts/other/scripts/start.sh"
+    kept_bytes = kept.read_bytes()
+
+    result = _uninstall_here(world, monkeypatch, "scripts")
+
+    assert result.exit_code == 0, result.output
+    assert not (shared / "scripts/bin/start.sh").exists()
+    assert kept.read_bytes() == kept_bytes
+    assert any(p.name == "start.sh" and "other" in p.parts for p in map(Path, _recorded(home)))
