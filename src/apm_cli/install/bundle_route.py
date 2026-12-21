@@ -247,8 +247,8 @@ def _refuse_declared_bundle_servers(scope: Any, apm_package: Any, cli_target: An
         return
     reached = _reaches_claude(scope, apm_package, cli_target)
     global_ = is_user_scope(scope)
-    # The named route's home preflight on every target, in the preview too (#7186).
-    _refuse_unusable_harness_homes(reached, global_)
+    if reached:  # the named route's home preflight on every target, in the preview too
+        _refuse_unusable_harness_homes(reached, global_)
     if CLAUDE not in reached:
         return
     bundles = [path.resolve() for path in declared if declared_bundle_shape(path)]

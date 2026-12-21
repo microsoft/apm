@@ -902,7 +902,11 @@ def mcp_conflict_details(
     selectors = sorted(
         {s for owner in owners.values() if (s := _uninstall_selector(lockfile, owner)) is not None}
     )
-    removal = "".join(f", or run 'apm uninstall {selector}'" for selector in selectors)
+    from apm_cli.core.remediation import MCP_SERVER_OWNER_UNINSTALL as uninstall
+    from apm_cli.core.scope import invocation_user_scope
+
+    flag = "-g " if invocation_user_scope() else ""
+    removal = "".join(f", or {uninstall.bind(selector=f'{flag}{s}').clause()}" for s in selectors)
     return (
         f"{details}, declared again by {_mcp_owner_label(declaring)}. Rename the server in "
         f"the bundle{removal}; --force does not transfer ownership."

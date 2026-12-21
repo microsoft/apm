@@ -1,6 +1,5 @@
 """Lockfile enrichment for pack-time metadata."""
 
-import os
 import posixpath
 from datetime import UTC, datetime
 from pathlib import Path
@@ -320,18 +319,16 @@ def enrich_lockfile_for_pack(
 def pack_timestamp(project_root: Path, output_dir: Path) -> str | None:
     """The ``packed_at`` a pack of *project_root* records, or None for the wall clock (#7375).
 
-    ``SOURCE_DATE_EPOCH`` when set; else the HEAD commit time of a git checkout whose
+    ``SOURCE_DATE_EPOCH`` when set and valid; else the HEAD commit time of a git checkout whose
     tree (outside the pack's own *output_dir*) is clean, so packing the same commit
     again writes the same bytes; else None: a changed or non-git source keeps the time
     it was packed.
     """
-    epoch = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
-    if epoch:
-        try:
-            return datetime.fromtimestamp(int(epoch), tz=UTC).isoformat()
-        except (ValueError, OverflowError, OSError):
-            return None
+    from ..deps.lockfile import source_date_epoch_timestamp
     from ..utils.git_env import run_git_text
+
+    if (stamp := source_date_epoch_timestamp()) is not None:
+        return stamp
 
     root = Path(project_root).absolute()
     spec = ["."]

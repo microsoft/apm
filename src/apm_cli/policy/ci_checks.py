@@ -1343,6 +1343,19 @@ def _lockless_receipt_drift(
     ]
 
 
+def _deferred_drift(
+    exc: Exception, project_root: Path, lockfile: LockFile, user_scope: bool
+) -> CheckResult | None:
+    """A passed drift skip when the replay refused a changed local source that
+    content-integrity already names with its remedy (#7375), else None."""
+    if getattr(exc, "stale_source", False) and _local_content_drift(
+        project_root, lockfile, user_scope
+    ):
+        message = f"{DRIFT_SKIP_PREFIX}: a local dependency changed (see content-integrity)"
+        return CheckResult(name="drift", passed=True, message=message)
+    return None
+
+
 def _check_drift(
     project_root: Path,
     lockfile: LockFile,
@@ -1402,20 +1415,13 @@ def _check_drift(
         try:
             scratch = run_replay(config, logger)
         except (AgentPluginDeploymentBoundaryError, CodexNativeError) as exc:
-            if getattr(exc, "stale_source", False) and _local_content_drift(
-                project_root, lockfile, user_scope
-            ):  # content-integrity names the changed local source and its remedy (#7375)
-                message = f"{DRIFT_SKIP_PREFIX}: a local dependency changed (see content-integrity)"
-                return CheckResult(name="drift", passed=True, message=message), []
-            return (
-                CheckResult(
-                    name="drift",
-                    passed=False,
-                    message=f"drift replay blocked: {exc}",
-                    details=[str(exc)],
-                ),
-                [],
+            failed = CheckResult(
+                name="drift",
+                passed=False,
+                message=f"drift replay blocked: {exc}",
+                details=[str(exc)],
             )
+            return _deferred_drift(exc, project_root, lockfile, user_scope) or failed, []
         except (PolicyViolationError, ServedChanged) as exc:
             # Org policy asked to block, or a served destination changed (#6693).
             return (

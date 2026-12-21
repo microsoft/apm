@@ -636,6 +636,10 @@ UNINSTALL_EVIDENCE_REMOVE = _entry(
     "finish the uninstall",
     before="if the source is unreachable, move each listed file aside or delete it",
 )
+# A bundle's MCP server name a locked package or bundle owns: uninstalling it frees it (#7186).
+MCP_SERVER_OWNER_UNINSTALL = _entry(
+    "mcp-server-owner-uninstall", "apm uninstall {selector}", "free the server name"
+)
 UNINSTALL_EVIDENCE_TRUST_LOCKFILE = _entry(
     "uninstall-evidence-trust-lockfile",
     "apm uninstall {packages} --trust-lockfile",

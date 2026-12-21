@@ -543,10 +543,6 @@ _REJECTED_ARGV = {
 }
 
 
-def test_the_rejected_flag_cells_cover_the_owner_flag_set() -> None:
-    assert list(_REJECTED_ARGV) == list(local_bundle_rejected_flags({}))
-
-
 @pytest.mark.parametrize("flag", list(local_bundle_rejected_flags({})))
 def test_a_flag_a_local_bundle_install_rejects_is_refused_on_every_route(
     tmp_path: Path, apm_binary_path: Path, flag: str
@@ -554,6 +550,7 @@ def test_a_flag_a_local_bundle_install_rejects_is_refused_on_every_route(
     """1.0.0's contract (#7186 F6): `apm install <bundle>` with a resolver-only flag exits
     2 naming the flag, on the native and the loose route, at project and user scope, and
     its dry run alike, before anything is written."""
+    assert list(_REJECTED_ARGV) == list(local_bundle_rejected_flags({}))  # closed world
     world = _World(tmp_path / "world", apm_binary_path)
     bundle = world.pack()[0]
     native, user = _Scope(world, "project"), _Scope(world, "user")
