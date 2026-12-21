@@ -51,6 +51,10 @@ _USER_WIDE = {
     "windsurf": (".codeium/windsurf/mcp_config.json", "mcpServers"),
     "hermes": (".hermes/config.yaml", "mcp_servers"),
 }
+_REFUSED_SUMMARY = (
+    "Dry run completed: policy would refuse this install, so nothing would be "
+    "installed or configured"
+)
 _NOTICE_RE = re.compile(re.escape(_LEAD) + r" (\S+) \((\w+): srv\)\.")
 
 
@@ -279,7 +283,8 @@ def test_a_dry_run_names_no_mcp_write_a_block_policy_refuses(
     tmp_path: Path, apm_binary_path: Path, route: str, scope: str
 ) -> None:
     """#7353: under a block-mode ``mcp.deny`` the real install writes nothing, so its
-    dry run lists neither the user-wide config nor a server to configure."""
+    dry run lists neither the user-wide config nor a server to configure. #7426: its
+    summary says the install would be refused and counts nothing."""
     world = _World(tmp_path, apm_binary_path)
     self_config, original = world.seed_user_config("windsurf")
     args = (*_windsurf_install(world, route, scope), *_deny_srv(world, "block", scope))
@@ -293,6 +298,10 @@ def test_a_dry_run_names_no_mcp_write_a_block_policy_refuses(
     assert output.count("Would be blocked by policy: srv") == 1, _evidence(dry)
     assert "user-wide MCP config" not in output, _evidence(dry)
     assert "Would configure MCP server" not in output, _evidence(dry)
+    # The summary matches the real outcome below: refused, nothing written.
+    assert output.count(_REFUSED_SUMMARY) == 1, _evidence(dry)
+    assert "Dry run completed: would" not in output, _evidence(dry)
+    assert "Would deploy" not in output, _evidence(dry)
     assert self_config.read_bytes() == original
     assert _tree(world.consumer) == before
 
@@ -319,6 +328,9 @@ def test_a_warn_policy_dry_run_plans_the_user_wide_write_the_real_run_makes(
     assert dry.returncode == 0, _evidence(dry)
     output = _words(dry)
     assert output.count("Policy warning: srv") == 1, _evidence(dry)
+    assert _REFUSED_SUMMARY not in output, _evidence(dry)
+    planned = "Would deploy" if route == "bundle" else "Dry run completed: would"
+    assert planned in output, _evidence(dry)
     if route == "bundle":
         assert "Would configure MCP server srv for: windsurf" in output, _evidence(dry)
     else:

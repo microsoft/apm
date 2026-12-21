@@ -717,20 +717,27 @@ def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> 
     )
 
 
-def list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp=()) -> None:
+def list_dry_run(
+    logger, paths, *, deploys: int, home: Path, rendered, user_reach: bool, mcp=()
+) -> None:
     """IM5 file list, in default mode too; -g legacy skills (#6254); user-wide MCP (#7323);
     the targets each bundle MCP server would be configured for (#7332).
 
-    *mcp* is ``(deps, targets, user_scope)``.
+    *deploys* counts the files the bundle would deploy; *mcp* is
+    ``(deps, targets, user_scope)``. A dry run whose policy verdict refuses the real
+    run lists nothing and says so, as the refused run writes nothing (#7426).
     """
     from .skill_path_migration import preview_bundle_legacy_skills
 
+    if not mcp_writes_admitted():
+        logger.dry_run_refused_summary()
+        return
+    logger.dry_run_notice(f"Would deploy {deploys} file(s) from local bundle")
     deps, targets, user_scope = mcp or ((), (), True)
     for path in dict.fromkeys(paths):
         logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
-    # One gate for every MCP write the dry run names: a refused install writes none.
-    if not deps or not mcp_writes_admitted():
+    if not deps:
         return
     runtimes = bundle_mcp_runtimes(targets, home, user_scope=user_scope)
     if not user_scope:
