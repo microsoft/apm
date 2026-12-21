@@ -4178,3 +4178,52 @@ def test_an_abandoned_bundle_install_puts_a_raising_deploy_back_once(
     assert skill.read_text(encoding="utf-8") == "v1\n"
     assert "Could not put" not in again.out + again.err, again
     assert "Could not put" not in restored.out + restored.err, restored
+
+
+def test_a_linked_apm_home_is_followed_and_a_deeper_link_is_kept_with_its_cause(
+    tmp_path: Path,
+) -> None:
+    """#7473: at -g, APM home (~/.apm) sits inside the deploy root (HOME). A user's
+    dotfiles link at ~/.apm is followed, so the receipt written through it is restored;
+    a link deeper in the deploy root (~/.agents) still keeps its path, and the headline
+    names that cause with one step, which, run as printed, leaves no retained copies."""
+    import shlex
+    import shutil
+
+    from apm_cli.install.deploy_replay_state import restore_headline
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON, DeployJournal
+
+    home, dotfiles = tmp_path / "home", tmp_path / "dotfiles"
+    for name in ("apm/deployment-receipts", "agents/skills/s"):
+        (dotfiles / name).mkdir(parents=True)
+    home.mkdir()
+    (home / ".apm").symlink_to(dotfiles / "apm")
+    (home / ".agents").symlink_to(dotfiles / "agents")
+    receipt = home / ".apm" / "deployment-receipts" / "r.json"
+    skill = home / ".agents" / "skills" / "s" / "SKILL.md"
+    for path in (receipt, skill):
+        path.write_bytes(b"before\n")
+    journal = DeployJournal(home / ".apm" / "install-snapshots")
+    journal.contain = home
+    for path in (receipt, skill):
+        journal.record(path)
+        path.write_bytes(b"after\n")
+
+    issues = journal.restore()
+
+    assert receipt.read_bytes() == b"before\n"
+    assert [why for path, why in issues if path == receipt] == []
+    retained = [path for path, why in issues if why == RETAINED_COPIES_REASON]
+    assert (skill, "kept: a parent directory is a symbolic link") in issues, issues
+    assert len(retained) == 1, issues
+    headline = restore_headline(issues)
+    assert headline.startswith("Some deployed files were kept as they are: a symbolic link"), (
+        headline
+    )
+    assert "Close programs" not in headline and headline.isascii(), headline
+    step = re.search(r'run "(rm -r [^"]+)"', headline)
+    assert step is not None, headline
+    shutil.rmtree(shlex.split(step.group(1))[2])
+    assert not list((home / ".apm" / "install-snapshots").iterdir())
+    generic = restore_headline([(skill, "could not restore: busy"), *issues[-1:]])
+    assert "Close programs using them" in generic, generic
