@@ -1032,9 +1032,11 @@ def test_a_dependency_owned_entry_is_never_named_for_a_bundles_missing_entry(
     )
     settings = real / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8"))
+    (mine,) = data["hooks"]["SessionStart"]  # zeta's merged entry, as install shaped it
     dependency = {
+        **mine,
         "_apm_source": "acme/dependency",
-        "hooks": [_COMMON, {"type": "command", "command": "echo dependency"}],
+        "hooks": [*mine["hooks"], {"type": "command", "command": "echo dependency"}],
     }
     data["hooks"]["SessionStart"] = [dependency]
     settings.write_text(json.dumps(data), encoding="utf-8")
