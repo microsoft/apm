@@ -12,7 +12,9 @@ still creates its config.
 CELL. OP {install --dry-run, install -g --dry-run, install} x TGT {windsurf,
 cursor, codex, claude} SCOPE {project, user} PRIM=mcp(stdio) SRC=apm.yml.
 HOME is the world's; cases run the installed CLI through the lifecycle
-harness, following test_user_wide_mcp_notice_lifecycle.py.
+harness, following test_user_wide_mcp_notice_lifecycle.py, with policy
+enforcement on (a block-mode policy file; ``apm config set policy-source``
+for ``-g``) and ASCII output asserted on each run.
 """
 
 from __future__ import annotations
@@ -42,6 +44,11 @@ dependencies:
   mcp:
 {mcp}"""
 
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
+
 _MCP = """\
     - name: my-server
       registry: false
@@ -55,6 +62,11 @@ def _evidence(result: CommandResult) -> str:
         f"command={result.command!r}\nexit={result.returncode}\n"
         f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
     )
+
+
+def _assert_ascii(result: CommandResult) -> None:
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.isascii(), _evidence(result)
 
 
 def _snapshot(root: Path) -> dict[str, str]:
@@ -84,6 +96,8 @@ class _World:
         self.home = isolated.home
         self.env = isolated.subprocess_env()
         self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+        self.policy = isolated.work_root / "org-policy.yml"
+        self.policy.write_text(_POLICY, encoding="ascii")
         self.project = isolated.work_root / "project"
         self.project.mkdir()
 
@@ -110,9 +124,10 @@ def test_dry_run_with_mcp_server_creates_no_target_directory(
     world.manifest(world.project, target)
     before = world.snapshot()
 
-    result = world.run("install", "--dry-run")
+    result = world.run("install", "--dry-run", "--policy", str(world.policy))
 
     assert result.returncode == 0, _evidence(result)
+    _assert_ascii(result)
     assert world.snapshot() == before
 
 
@@ -122,9 +137,10 @@ def test_dry_run_without_mcp_server_creates_nothing(tmp_path: Path, apm_binary_p
     world.manifest(world.project, "cursor", mcp="    []\n")
     before = world.snapshot()
 
-    result = world.run("install", "--dry-run")
+    result = world.run("install", "--dry-run", "--policy", str(world.policy))
 
     assert result.returncode == 0, _evidence(result)
+    _assert_ascii(result)
     assert world.snapshot() == before
 
 
@@ -135,11 +151,15 @@ def test_user_scope_dry_run_with_mcp_server_creates_nothing(
     world = _World(tmp_path, apm_binary_path)
     apm_home = world.home / ".apm"
     world.manifest(apm_home, target)
+    configured = world.run("config", "set", "policy-source", str(world.policy))
+    assert configured.returncode == 0, _evidence(configured)
+    _assert_ascii(configured)
     before = world.snapshot()
 
     result = world.run("install", "-g", "--dry-run")
 
     assert result.returncode == 0, _evidence(result)
+    _assert_ascii(result)
     assert world.snapshot() == before
 
 
@@ -148,7 +168,8 @@ def test_real_install_still_creates_its_config(tmp_path: Path, apm_binary_path: 
     world = _World(tmp_path, apm_binary_path)
     world.manifest(world.project, "cursor")
 
-    result = world.run("install")
+    result = world.run("install", "--policy", str(world.policy))
 
     assert result.returncode == 0, _evidence(result)
+    _assert_ascii(result)
     assert (world.project / ".cursor" / "mcp.json").is_file()
