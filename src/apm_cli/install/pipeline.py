@@ -184,7 +184,7 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
     would use, mirroring :meth:`TransportSelector.select`: SSH only when
     the dep carries an explicit ``ssh://`` scheme; otherwise HTTPS (token
     embedded when available, plain HTTPS for anonymous public deps).
-    SSH failures are detected via :func:`is_ssh_auth_failure_signal`;
+    SSH failures are judged by :func:`repository_access.preflight_reports_ssh_failure`;
     HTTPS failures via :func:`apm_cli.core.auth_outcome.classify_auth_outcome`.
 
     Raises :class:`AuthenticationError` (with ``build_error_context``
@@ -195,10 +195,7 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
     from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog
     from ..core.auth_outcome import AuthAttemptFailed, classify_auth_outcome
     from ..models.dependency.host_virtual import dependency_repository_owner
-    from ..utils.github_host import (
-        is_github_hostname,
-        is_ssh_auth_failure_signal,
-    )
+    from ..utils.github_host import is_github_hostname
 
     logger = getattr(ctx, "logger", None)
 
@@ -326,16 +323,15 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
         if result.returncode != 0:
             stderr_text = result.stderr or ""
             if _use_ssh:
-                # SSH transport: check SSH-specific failure signals.
-                if not is_ssh_auth_failure_signal(stderr_text):
-                    continue  # non-auth SSH failure (network, unknown host key) -- defer
+                from .repository_access import preflight_reports_ssh_failure, preflight_ssh_failure
+
+                if not preflight_reports_ssh_failure(dep, stderr_text):
+                    continue  # any other SSH failure: the download phase names it
                 if _dl._allow_fallback:
                     # The install plan retries over HTTPS: anonymously on an ssh:// port
                     # (#7253); a shorthand through its host's credentials.
                     continue
                 _trace(f"Preflight: {host_display} -- SSH auth rejected")
-                from .repository_access import preflight_ssh_failure
-
                 raise preflight_ssh_failure(dep, host, host_display, stderr_text)
             else:
                 if not classify_auth_outcome(

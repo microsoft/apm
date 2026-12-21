@@ -52,7 +52,6 @@ from ..utils.github_host import (
 )
 from .errors import AuthenticationError
 from .phases.local_content import LocalPackageError, read_local_package_source
-from .virtual_validation import _validate_virtual_package
 
 # ---------------------------------------------------------------------------
 # TLS failure helpers
@@ -881,6 +880,9 @@ def _validate_package_exists(
         # to SSH. Those validate the clone root with git, preserving
         # SSH/credential-helper flows.
         if dep_ref.is_virtual and not virtual_subdir_repo_probe:
+            # Imported on use: install's import budget (test_cli_lazy_dispatch).
+            from .virtual_validation import _validate_virtual_package
+
             return _validate_virtual_package(
                 dep_ref,
                 auth_resolver,
