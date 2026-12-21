@@ -114,8 +114,9 @@ def check_approve_command(provider: FactsProvider) -> tuple[Violation, ...]:
                     _summary(
                         RULE,
                         APPROVE,
-                        f"{name} must read the one pending set (_pending_set) and approve its "
-                        "undenied local bundles through _approve_bundles (#7371)",
+                        f"{name} must read the one pending set (_pending_set) and grant its "
+                        "undenied local bundles through _grant_bundles, saved once with its "
+                        "packages by _record_and_save (#7371)",
                     )
                 )
     return tuple(findings)
@@ -123,7 +124,9 @@ def check_approve_command(provider: FactsProvider) -> tuple[Violation, ...]:
 
 _PENDING_SET_USERS = (
     ("_show_pending", ("_pending_set",)),
-    ("_approve_all_pending", ("_pending_set", "_without_denied_bundles", "_approve_bundles")),
+    ("_approve_all_pending", ("_pending_set", "_without_denied_bundles", "_record_and_save")),
+    ("_record_and_save", ("_grant_bundles",)),
+    ("_approve_bundles", ("_grant_bundles",)),
 )
 
 

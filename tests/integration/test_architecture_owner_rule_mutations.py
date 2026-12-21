@@ -2611,9 +2611,8 @@ def test_overwrite_evidence_guard_is_closed_world(path: str, old: str, new: str)
     ("old", "new"),
     [
         (
-            "    if bundles:\n"
-            "        _approve_bundles(manifest, user_scope, allow, deny, bundles, logger=logger)\n",
-            "    if bundles:\n        pass\n",
+            "    _grant_bundles(allow, bundles)\n    if (successes or bundles) and not user_scope:\n",
+            "    if (successes or bundles) and not user_scope:\n",
         ),
         (
             "    pending, bundles, effective, ctx = _pending_set(manifest, logger=logger)\n",
