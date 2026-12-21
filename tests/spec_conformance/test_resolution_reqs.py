@@ -233,14 +233,18 @@ def test_an_unverified_locked_replay_fails_closed_and_keeps_the_lockfile(
 
 
 @pytest.mark.req("req-rs-002")
-def test_save_exact_selects_highest_matching_stable_git_tag():
+def test_save_exact_selects_highest_matching_stable_git_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from unittest.mock import Mock
 
-    from apm_cli.install.helpers.ref_reuse import maybe_resolve_git_semver
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.package_resolution import dependency_reference_to_yaml_entry
+    from apm_cli.install.save_exact import bind_release, select_release
     from apm_cli.marketplace.ref_resolver import RemoteRef as GitRemoteRef
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml_str
 
-    cache = Mock()
-    cache.get.return_value.list_remote_refs.return_value = [
+    refs = [
         GitRemoteRef(name=f"refs/tags/{tag}", sha=digit * 40)
         for tag, digit in [
             ("v1.5.12", "a"),
@@ -249,15 +253,33 @@ def test_save_exact_selects_highest_matching_stable_git_tag():
             ("v2.0.0", "d"),
         ]
     ]
-    release = maybe_resolve_git_semver(
-        dep_ref=DependencyReference.parse("acme/widget#^1.5.12"),
-        existing_lockfile=None,
-        update_refs=True,
-        save_exact=True,
-        ref_resolver_cache=cache,
+    resolver = Mock()
+    resolver.list_remote_refs.return_value = refs
+    monkeypatch.setattr(
+        "apm_cli.install.helpers.ref_reuse.get_shared_ref_resolver", Mock(return_value=resolver)
     )
-    assert release.resolved_tag == "v1.6.0"
-    assert release.resolved_sha == "b" * 40
+    dep = DependencyReference.parse("acme/widget#^1.5.12")
+    releases = {}
+    saved = select_release(dep, [], releases, None, None, None, Mock(), None)
+    manifest = tmp_path / "apm.yml"
+    entry = dependency_reference_to_yaml_entry(saved)
+    dump_yaml({"dependencies": {"apm": [entry]}}, manifest)
+
+    resolution = bind_release(saved, releases)
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency.from_dependency_ref(
+            saved, saved.fetch_commit, depth=1, resolved_by=None, git_semver_resolution=resolution
+        )
+    )
+    lock_path = tmp_path / "apm.lock.yaml"
+    lock.write(lock_path)
+
+    (declared,) = load_yaml_str(manifest.read_text(encoding="utf-8"))["dependencies"]["apm"]
+    (locked,) = load_yaml_str(lock_path.read_text(encoding="utf-8"))["dependencies"]
+    assert declared["ref"] == "v1.6.0"
+    assert locked["resolved_ref"] == declared["ref"]
+    assert locked["resolved_commit"] == "b" * 40
 
 
 @pytest.mark.req("req-rs-002")
