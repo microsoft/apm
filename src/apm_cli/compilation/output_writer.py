@@ -46,6 +46,7 @@ from ..utils.path_security import (
     symlinked_deploy_refusal,
 )
 from ..utils.paths import portable_relpath
+from ..utils.special_files import special_file_refusal as special_file_refusal
 from .build_id import stabilize_build_id
 from .constants import BUILD_ID_PLACEHOLDER
 
@@ -97,14 +98,6 @@ def refuse_unsafe_output(path: Path, base_dir: Path, *, managed: bool) -> None:
         parent = portable_relpath(path.parent, base_dir)
         shown = printable_ascii_text(path.name if parent == "." else f"{parent}/{path.name}")
         raise CompiledOutputSpecialFileError(special_file_refusal(shown))
-
-
-def special_file_refusal(shown: str) -> str:
-    """The refusal every compiled output path that is not a regular file shows (#5187)."""
-    return (
-        f"Refusing to compile: {shown} is not a regular file "
-        "(a FIFO, socket, device or directory), so it was not read."
-    )
 
 
 def output_error_message(action: str, path: Path, exc: Exception) -> str:

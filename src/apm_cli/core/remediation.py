@@ -347,6 +347,12 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+DEPLOYED_PATH_NOT_REGULAR = _entry(  # a FIFO, socket or device where APM deploys (#7338)
+    "deployed-path-not-regular",
+    "apm install",
+    "redeploy it",
+    before="replace it with a regular file or remove it",
+)
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
 )

@@ -7,7 +7,9 @@ writer that never comes (#5328 guards the bundle route; this is the package rout
 
 CELL. OP in {audit --ci, install, update, uninstall} x SRC=local package with hooks
 on the team's Claude route (merged ``.claude/settings.json`` beside the sidecar)
-x the sidecar replaced by a FIFO. The FIFO itself is left as it was.
+x the sidecar replaced by a FIFO. The FIFO itself is left as it was. #7338 adds the
+printed chain (audit, install refusal, remedy, install, audit) for the sidecar and the
+MCP config ``.mcp.json``, policy on, plus a regular-file control.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import os
 import re
 import stat
 import time
+from pathlib import Path
 
 import pytest
 import yaml
@@ -137,3 +140,90 @@ def test_audit_judges_a_hook_sidecar_link_as_before_and_never_waits_behind_one(
     assert result.returncode == 1, _evidence(result)
     assert _UNREADABLE in text, _evidence(result)
     assert _DRIFT_FINDING in text, _evidence(result)
+
+
+# #7338: the deploy snapshot refuses a FIFO every writer is about to replace. The hook
+# sidecar prints the hook-config remedy; another writer (the MCP config) names the cause.
+_HOOK_REFUSAL = (
+    "Refusing to merge hooks into a config that is not a regular file: .claude/apm-hooks.json."
+    " Replace it with a regular file or remove it, then run 'apm install' to merge the"
+    " package's hooks into it."
+)
+_MCP_REFUSAL = (
+    "Refusing to write: .mcp.json is not a regular file (a FIFO, socket, device or"
+    " directory), so it was not replaced. Replace it with a regular file or remove it, then"
+    " run 'apm install' to redeploy it."
+)
+_RESYNC = "Run 'apm install' to re-sync deployed files with the lockfile."
+
+
+def _lstat_tree(root: Path) -> dict[str, tuple[str, object]]:
+    """Every path below *root* by lstat; a FIFO by its type, never opened."""
+    state: dict[str, tuple[str, object]] = {}
+    for directory, dirnames, filenames in os.walk(root):
+        for name in sorted([*dirnames, *filenames]):
+            path = Path(directory) / name
+            if ".apm-local" in path.parts or path.name == ".apm-lifecycle.lock":
+                continue  # per-run lock files, never durable state
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                state[path.as_posix()] = ("link", os.readlink(path))
+            elif stat.S_ISREG(mode):
+                state[path.as_posix()] = ("file", path.read_bytes())
+            else:
+                state[path.as_posix()] = ("other", stat.S_IFMT(mode))
+    return state
+
+
+@pytest.mark.parametrize(
+    ("rel", "refusal"),
+    [(".claude/apm-hooks.json", _HOOK_REFUSAL), (".mcp.json", _MCP_REFUSAL), (".mcp.json", None)],
+    ids=["hook-sidecar", "mcp-config", "regular-control"],
+)
+def test_the_printed_chain_converges_past_a_fifo_where_apm_deploys(
+    lifecycle_world: World,  # noqa: F811
+    rel: str,
+    refusal: str | None,
+) -> None:
+    """#7338: install refuses the FIFO by name within bounded time, writes nothing and
+    prints a remedy; the remedy, then `apm install`, verbatim, ends at `audit --ci` rc 0."""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("named pipes are unavailable")
+    world = lifecycle_world
+    _claude_package_world(world)
+    path = world.project / rel
+    assert path.is_file(), f"{rel} was not deployed"
+    if refusal is None:  # control: a regular file reinstalls byte for byte, no refusal
+        before = _lstat_tree(world.project)
+        result = _apm(world, "install")
+        assert result.returncode == 0, _evidence(result)
+        assert "Refusing to" not in result.stdout + result.stderr, _evidence(result)
+        assert _lstat_tree(world.project) == before
+        return
+    path.unlink()
+    os.mkfifo(path)
+    if rel.endswith("apm-hooks.json"):  # audit --ci at a FIFO .mcp.json is out of scope
+        audited = _apm(world, "audit", "--ci")
+        assert audited.returncode == 1, _evidence(audited)
+        assert _RESYNC in " ".join((audited.stdout + audited.stderr).split()), _evidence(audited)
+    before = _lstat_tree(world.project)
+
+    started = time.monotonic()
+    refused = _apm(world, "install")
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 60, elapsed
+    assert refused.returncode == 1, _evidence(refused)
+    assert " ".join((refused.stdout + refused.stderr).split()).count(refusal) == 1, _evidence(
+        refused
+    )
+    assert _lstat_tree(world.project) == before, "the refused install wrote"
+    assert stat.S_ISFIFO(path.lstat().st_mode)
+
+    # The printed remedy, verbatim: remove the named pipe, then run 'apm install'.
+    path.unlink()
+    installed = _apm(world, "install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert path.is_file(), _evidence(installed)
+    audited = _apm(world, "audit", "--ci")
+    assert audited.returncode == 0, _evidence(audited)

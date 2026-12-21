@@ -4178,3 +4178,37 @@ def test_an_abandoned_bundle_install_puts_a_raising_deploy_back_once(
     assert skill.read_text(encoding="utf-8") == "v1\n"
     assert "Could not put" not in again.out + again.err, again
     assert "Could not put" not in restored.out + restored.err, restored
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are unavailable")
+def test_record_refuses_a_fifo_after_one_lstat_and_journals_nothing(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7338: the one file-type test of a recorded path refuses a FIFO by name before any
+    copy (which would block); the FIFO stays and nothing is journaled for it."""
+    import stat
+
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.utils.special_files import SpecialDeployPathError
+
+    project = tmp_path / "project"
+    project.mkdir()
+    fifo = project / ".mcp.json"
+    os.mkfifo(fifo)
+    journal = DeployJournal(apm_home / "install-snapshots", root=project)
+    seen: list[str] = []
+    real_lstat = os.lstat
+
+    def counting_lstat(path, *args, **kwargs):
+        seen.append(os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", counting_lstat)
+    with pytest.raises(SpecialDeployPathError, match=r"^Refusing to write: \.mcp\.json is not"):
+        journal.record(fifo)
+    monkeypatch.undo()
+
+    assert seen.count(str(fifo)) == 1
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+    store = apm_home / "install-snapshots"
+    assert not store.exists() or not any(store.rglob("0")), sorted(store.rglob("*"))

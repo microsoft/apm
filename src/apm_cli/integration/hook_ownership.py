@@ -1173,9 +1173,16 @@ def write_hook_sidecar(
         if project_root is not None
         else provenance.recorded_config_write(path)
     )
+    from apm_cli.utils.special_files import SpecialDeployPathError
+
     _forget_sidecar(path)
     with record:
-        write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+        try:
+            write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+        except SpecialDeployPathError as exc:  # the snapshot refused it; the hook remedy names it
+            root = project_root if project_root is not None else path.parent
+            refusal = special_hook_config_refusal(exc.path, root, user_scope=user_scope)
+            raise PathTraversalError(refusal) from None
 
 
 def remove_hook_sidecar(path: Path) -> None:

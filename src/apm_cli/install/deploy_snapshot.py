@@ -58,6 +58,7 @@ from apm_cli.utils.path_security import (
     has_symlink_component,
 )
 from apm_cli.utils.realpath_win import release_held
+from apm_cli.utils.special_files import deploy_path_kind
 
 _Kind = Literal["absent", "file", "dir", "symlink"]
 _STORE_PREFIX = "deploy-"
@@ -210,8 +211,7 @@ class DeployJournal:
         With ``contents=False`` (a directory about to be created) only an absent path is recorded:
         creating an existing directory changes nothing. *expected* is the content hash the write
         will leave (``"absent"``, ``"dir"``, or ``None`` when the writer cannot know it); a write
-        killed before its seal is restored only over those bytes. *size* is their byte length when
-        the writer knows it (#5411).
+        killed before its seal is restored only over those bytes; *size* is their length (#5411).
         """
         path = Path(os.path.abspath(path))
         with self._lock:
@@ -221,17 +221,17 @@ class DeployJournal:
                 # A later write to a journaled path: APM is about to change it.
                 self._event("pending", path, expected, size)
                 return
-            exists = os.path.lexists(path)
-            if exists and not contents:
+            kind = deploy_path_kind(path, self.root)  # one lstat; a FIFO is refused (#7338)
+            if kind != "absent" and not contents:
                 return
             ancestors = _absent_ancestors(path)
-            if not exists:
+            if kind == "absent":
                 unit = _Unit(path, "absent", None, None, ancestors)
-            elif path.is_symlink():
+            elif kind == "symlink":
                 unit = _Unit(path, "symlink", None, os.readlink(path), ancestors)
             else:
                 copy = self._store() / str(len(self._units))
-                if path.is_dir():
+                if kind == "dir":
                     shutil.copytree(path, copy, symlinks=True)
                     unit = _Unit(path, "dir", copy, None, ancestors)
                 else:
