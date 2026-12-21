@@ -152,15 +152,27 @@ def _roots_to_materialize(ctx: Any, targets: list[TargetProfile]) -> list[Target
     if not InstallService.frozen_disposition(ctx).replay:
         return targets
     lockfile = InstallService.frozen_replay_lockfile(ctx)
-    from pathlib import PurePosixPath
-
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 
     claims = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile) if lockfile else ()
-    recorded = {
-        PurePosixPath(claim.replace("\\", "/").removeprefix("~/")).parts[:1] for claim in claims
-    }
-    return [t for t in targets if PurePosixPath(t.root_dir).parts[:1] in recorded]
+    return [
+        t for t in targets if lock_records_under(str(t.managed_deploy_root or t.root_dir), claims)
+    ]
+
+
+def lock_records_under(root: str, claims: Iterable[str]) -> bool:
+    """Whether a recorded claim is *root* itself or a path below it.
+
+    Matched on the whole root with a segment boundary: a claim under ``.gemini``
+    is not under ``.gemini/config``, and a relocated (absolute) root matches only
+    claims below that path. ``~/`` and ``\\`` spellings are normalized.
+    """
+    base = root.replace("\\", "/").removeprefix("~/").rstrip("/")
+    for claim in claims:
+        path = claim.replace("\\", "/").removeprefix("~/")
+        if path.rstrip("/") == base or path.startswith(f"{base}/"):
+            return True
+    return False
 
 
 def target_roots_to_create(
