@@ -182,13 +182,10 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
     checkout = _checkout(project_root)
     moved = None if checkout is not None else _moved_worktree(project_root)
     if moved is not None:
-        from apm_cli.core.git_checkout import ForeignGitDirError
         from apm_cli.utils.paths import nearest_git_entry
 
         found = nearest_git_entry(Path(project_root).resolve()) or Path(project_root)
-        if isinstance(moved, ForeignGitDirError):
-            raise OverlayStateUnreadable(found / ".git", str(moved), remedy=_FIX_GIT_FILE)
-        raise OverlayStateUnreadable(found / ".git", _MOVED, remedy=_REPAIR)
+        raise OverlayStateUnreadable(found / ".git", moved.reason, remedy=moved.remedy)
     if checkout is None:
         return None
     try:
@@ -224,11 +221,6 @@ def _checkout(project_root: Path):
         return find_checkout(project_root)
     except ProfileError:
         return None
-
-
-_MOVED = "this worktree was moved without git, so its link to the repository is broken"
-_REPAIR = "run 'git worktree repair' (or move it back and use 'git worktree move'), then rerun"
-_FIX_GIT_FILE = "correct or remove that .git file, then rerun"
 
 
 def _moved_worktree(project_root: Path) -> MovedWorktreeError | None:

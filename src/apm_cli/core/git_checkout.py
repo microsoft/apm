@@ -29,10 +29,26 @@ class MovedWorktreeError(CheckoutError):
     """A linked worktree whose Git directory no longer points back at it: moved without
     git (``git worktree repair`` or ``git worktree move`` is git's fix)."""
 
+    @property
+    def reason(self) -> str:
+        return "this worktree was moved without git, so its link to the repository is broken"
+
+    @property
+    def remedy(self) -> str:
+        return "run 'git worktree repair' (or move it back and use 'git worktree move'), then rerun"
+
 
 class ForeignGitDirError(MovedWorktreeError):
     """A ``.git`` file naming a Git directory that is not this checkout's: another
     repository's, a copied submodule's, or a folder that is no Git directory."""
+
+    @property
+    def reason(self) -> str:
+        return str(self)
+
+    @property
+    def remedy(self) -> str:
+        return "correct or remove that .git file, then rerun"
 
 
 @dataclass(frozen=True)
@@ -66,24 +82,86 @@ def read_small(path: Path, limit: int = 1 << 16) -> str:
         return handle.read(limit).decode("utf-8", errors="replace")
 
 
+_CONFIG_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+_CONFIG_ESCAPES = {'"': '"', "\\": "\\", "n": "\n", "t": "\t", "b": "\b"}
+
+
+def _config_value(text: str, at: int) -> tuple[str | None, int]:
+    """The Git config value starting at *at*, decoded as Git does, and where it ends:
+    whitespace outside quotes trimmed at both ends, ``#`` or ``;`` outside quotes
+    starting a comment, double quotes removed, Git's five escapes decoded and a final
+    backslash continuing the line. ``None`` where Git rejects it (an unknown escape,
+    an unclosed quote)."""
+    value, quoted, comment, space = "", False, False, 0
+    while True:
+        char = text[at] if at < len(text) else "\n"
+        at += 1
+        if char == "\n":
+            return (None if quoted else value), at
+        if comment:
+            continue
+        if char.isspace() and not quoted:
+            space += 1 if value else 0
+            continue
+        if char in "#;" and not quoted:
+            comment = True
+            continue
+        value, space = value + " " * space, 0
+        if char == "\\":
+            char = text[at] if at < len(text) else "\n"
+            at += 1
+            if char == "\n":
+                continue
+            if char not in _CONFIG_ESCAPES:
+                return None, at
+            value += _CONFIG_ESCAPES[char]
+        elif char == '"':
+            quoted = not quoted
+        else:
+            value += char
+
+
+def _core_worktree(text: str) -> str | None:
+    """The last ``core.worktree`` a Git config file sets, or ``None`` (unset, unparsable)."""
+    text = text.replace("\r\n", "\n")
+    section, found, at = "", None, 0
+    while at < len(text):
+        char = text[at]
+        if char.isspace():
+            at += 1
+        elif char in "#;":
+            end = text.find("\n", at)
+            at = len(text) if end < 0 else end
+        elif char == "[":
+            end = text.find("]", at)
+            if end < 0:
+                return None
+            section, at = text[at + 1 : end].lower(), end + 1
+        elif (key := _CONFIG_KEY.match(text, at)) is None:
+            return None
+        else:
+            at = key.end()
+            while text[at : at + 1] in (" ", "\t"):
+                at += 1
+            if text[at : at + 1] in ("", "\n"):
+                continue
+            if text[at] != "=":
+                return None
+            value, at = _config_value(text, at + 1)
+            if value is None:
+                return None
+            if section == "core" and key.group().lower() == "worktree":
+                found = value
+    return found
+
+
 def _names_this_worktree(git_dir: Path, root: Path) -> bool:
     """Whether *git_dir*'s ``config`` sets ``core.worktree`` to *root*, as ``git submodule
     add`` writes it; a relative value resolves against *git_dir*, as Git does."""
     try:
-        text = read_small(git_dir / "config")
+        value = _core_worktree(read_small(git_dir / "config"))
     except OSError:
         return False
-    section, value = "", None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line.startswith("["):
-            section = line[1 : line.find("]")].strip().lower() if "]" in line else ""
-            continue
-        key, sep, rest = line.partition("=")
-        if section == "core" and sep and key.strip().lower() == "worktree":
-            value = rest.strip()
-            if len(value) > 1 and value[0] == value[-1] == '"':
-                value = value[1:-1]
     if not value:
         return False
     try:

@@ -659,8 +659,9 @@ def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repa
     assert "git worktree repair" not in said, said
 
 
-def _submodule(tmp_path: Path) -> Path:
-    """A real submodule ``parent/sub``: its ``.git`` file names ``parent/.git/modules/sub``."""
+def _submodule(tmp_path: Path, name: str = "sub") -> Path:
+    """A real submodule ``parent/<name>``: its ``.git`` file names
+    ``parent/.git/modules/<name>``."""
     env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "a",
@@ -683,12 +684,12 @@ def _submodule(tmp_path: Path) -> Path:
             "add",
             "--quiet",
             str(child),
-            "sub",
+            name,
         ],
         check=True,
         env=env,
     )
-    sub = parent / "sub"
+    sub = parent / name
     assert (sub / ".git").is_file()
     return sub
 
@@ -709,6 +710,45 @@ def test_a_git_submodule_is_a_normal_checkout_with_its_own_personal_record(
         overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
         assert set(overlay.load_receipt(sub)) == {".cursor/mine.mdc"}
     assert (sub.parent / ".git" / "modules" / "sub" / "apm" / "harness-overlay.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "commented",
+        pytest.param(
+            "quoted",
+            marks=pytest.mark.skipif(os.name == "nt", reason='a " cannot name a Windows folder'),
+        ),
+    ],
+)
+def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_checkout(
+    tmp_path: Path, home: Path, written: str
+) -> None:
+    """#7581: ``core.worktree`` is read as Git reads it: a trailing ``# comment`` ends
+    the value, and a quoted value (Git quotes a path holding ``#``) has its quotes
+    removed and ``\\"`` decoded, so the submodule keeps its personal record."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import unreadable_state
+
+    sub = _submodule(tmp_path, 'su"b #1' if written == "quoted" else "sub")
+    git_dir = sub.parent / ".git" / "modules" / sub.name
+    config = git_dir / "config"
+    text = config.read_text(encoding="utf-8")
+    if written == "commented":
+        assert "\tworktree = ../../../sub\n" in text
+        config.write_text(
+            text.replace("worktree = ../../../sub", "worktree = ../../../sub # location"),
+            encoding="utf-8",
+        )
+    else:
+        assert '\tworktree = "../../../su\\"b #1"\n' in text
+
+    with invocation_scope():
+        assert unreadable_state(sub) is None
+        overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
+        assert set(overlay.load_receipt(sub)) == {".cursor/mine.mdc"}
+    assert (git_dir / "apm" / "harness-overlay.json").is_file()
 
 
 @pytest.mark.parametrize("target", ["other-repository", "plain-folder", "copied-submodule"])
