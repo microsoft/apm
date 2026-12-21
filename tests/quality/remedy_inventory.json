@@ -6337,6 +6337,13 @@
       "outcome": "apm.yml targets: gains cursor"
     },
     {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target {names}",
+      "command": "apm compile --target {names}",
+      "placeholders": [
+        "{names}"
+      ]
+    },
+    {
       "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm install -g --target <harness>",
       "command": "apm install -g --target <harness>",
       "placeholders": [

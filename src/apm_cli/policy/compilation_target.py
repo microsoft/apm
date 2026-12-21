@@ -164,7 +164,10 @@ def run_selection_enforce_failure(
     names = ",".join([*selected, *(name for name in missing if name not in selected)])
     scope = " -g" if user_scope else ""
     # The command that was refused, so the remedy run verbatim is what converges (#7468).
-    remedy = USER_TARGETS_SELECT.with_command(f"apm {command}{scope} --target {names}")
+    if command == "compile":
+        remedy = USER_TARGETS_SELECT.with_command(f"apm compile --target {names}")
+    else:
+        remedy = USER_TARGETS_SELECT.with_command(f"apm install{scope} --target {names}")
     kept = tuple(r for r in check.remediations if r.id != _DECLARE_ID)
     return replace(check, remediations=(remedy, *kept), next_step=remedy.sentence())
 
