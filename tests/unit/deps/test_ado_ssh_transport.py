@@ -97,3 +97,17 @@ def test_ado_ssh_probe_failure_reason_names_ssh() -> None:
     )
     assert "git ls-remote over SSH failed" in reason
     assert "ADO_APM_PAT" not in reason
+
+
+def test_cache_remote_returns_ssh_for_ado_when_ssh_selected() -> None:
+    from apm_cli.deps.cache_remote import cache_remote
+
+    dep_ref = DependencyReference.parse("dev.azure.com/acmeorg/proj/_git/tools")
+    assert (
+        cache_remote(dep_ref, AuthResolver(), ProtocolPreference.SSH)
+        == "git@ssh.dev.azure.com:v3/acmeorg/proj/tools"
+    )
+    assert (
+        cache_remote(dep_ref, AuthResolver(), ProtocolPreference.HTTPS)
+        == dep_ref.to_github_url()
+    )

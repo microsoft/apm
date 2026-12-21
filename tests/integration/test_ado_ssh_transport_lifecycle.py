@@ -170,9 +170,10 @@ def test_ado_shorthand_ssh_modes_clone_and_never_hit_https(
         environment.update(
             GIT_SSH_COMMAND=ssh_cmd,
             GIT_SSH_VARIANT="ssh",
-            GIT_ALLOW_PROTOCOL="file:ssh",
+            GIT_ALLOW_PROTOCOL="file:https:ssh",
             HTTPS_PROXY=proxy_url,
             https_proxy=proxy_url,
+            APM_TEST_LOOPBACK_PORTS=str(server.server_address[1]),
             APM_PROGRESS="never",
             APM_DISABLE_UPDATE_CHECK="1",
         )
@@ -275,6 +276,7 @@ def test_ado_ssh_failure_names_ssh_and_fallback_and_controls(
             GIT_ALLOW_PROTOCOL="file:https:ssh",
             HTTPS_PROXY=proxy_url,
             https_proxy=proxy_url,
+            APM_TEST_LOOPBACK_PORTS=str(server.server_address[1]),
             APM_NO_CACHE="1",
             APM_PROGRESS="never",
             APM_DISABLE_UPDATE_CHECK="1",

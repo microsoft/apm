@@ -303,22 +303,12 @@ class GitHubPackageDownloader:
         """Return the remote the persistent Git cache keys and contacts for ``dep_ref``.
 
         One owner for every cache reader and writer (``deps/cache_remote.py``).
-        An SSH-declared dependency on a non-GitHub host keeps its
-        declared SSH transport so a cold cache never tries HTTPS first (#3513, #7307).
         """
         from .cache_remote import cache_remote
-        from .host_backends import backend_for
-        from .transport_selection import initial_transport_scheme
 
         remote = cache_remote(dep_ref, self.auth_resolver, getattr(self, "_protocol_pref", None))
         if remote != dep_ref.to_github_url():
             return remote
-        if (
-            not dep_ref.artifactory_prefix
-            and initial_transport_scheme(dep_ref, getattr(self, "_protocol_pref", None)) == "ssh"
-            and not backend_for(dep_ref, self.auth_resolver).is_github_family
-        ):
-            return self._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
         return repository_url
 
     def _cache_git_env(

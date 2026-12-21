@@ -76,15 +76,21 @@ def _cache_remote(
     dep_ref = noted_ssh_reference(dep_ref)
     canonical = dep_ref.to_github_url()
     # Only a shorthand whose port --ssh moves keys the SSH remote; every other --ssh
-    # dependency keeps main's canonical cache key and remote (#7304).
+    # dependency keeps main's canonical cache key and remote (#7304), except Azure DevOps
+    # which must key and contact its SSH remote when SSH is selected (#7307).
     prefer_ssh = ssh_flag_moves_port(dep_ref, prefer_ssh=cli_pref == ProtocolPreference.SSH)
+    scheme = initial_transport_scheme(dep_ref, cli_pref)
     if dep_ref.artifactory_prefix or (
-        initial_transport_scheme(dep_ref) != "ssh" and not prefer_ssh
+        initial_transport_scheme(dep_ref) != "ssh" and not prefer_ssh and scheme != "ssh"
     ):
         return canonical
     backend = backend_for(dep_ref, resolver_of(), fallback_host=dep_ref.host or default_host())
+    if backend.kind == "ado" and scheme == "ssh":
+        return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=prefer_ssh))
+    if initial_transport_scheme(dep_ref) != "ssh" and not prefer_ssh:
+        return canonical
     if (
-        (backend.is_github_family or backend.kind == "ado")
+        backend.is_github_family
         and not ssh_derived_https_port(dep_ref)
         and not prefer_ssh
     ):
