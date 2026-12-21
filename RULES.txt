@@ -23,3 +23,8 @@ OPS 20:58 DO-NOT-TOUCH: ~/.local/state/{advisor-platform,alsace-invest,saverne-d
 S140 (Regent, 2026-12-20 ~23:5xZ): a finding may be called "verified in vX" (v1.0.0, main, a head) ONLY with a black-box
 repro on that version's binary, carrying the exact command and its output. A finding from reading code or tests is
 labelled "suspected". Applies to every report from now on.
+
+S141 (Regent, 2026-12-21 ~10:0xZ): long-lived worlds live under the session files/ dir or /opt/ver (owner-marked), never
+$TMPDIR. This harness: per-cell worlds are short-lived (created and removed within a cell via safe_rm under /tmp);
+anything kept across cells/runs goes under /opt/ver. Push WIP every ~30 min. After any gap run ./wake.sh before acting.
+Main control from 2026-12-21: 6f0a7b476a9a04305b549735497e41c4612ef66f (T5a landed).

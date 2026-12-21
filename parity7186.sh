@@ -2,7 +2,7 @@
 # parity7186.sh <composed-full-sha> [main-control-full-sha]  -- #7186 EXIT GATE native-vs-loose parity matrix (VER 23:46).
 # Non-root (S138). Builds both (prep.sh), runs the matrix with the main control as the pre-existing reference.
 set -e
-S=$1; S8=${S:0:8}; M=${2:-c398a101d271fa783a0707f39a6db8a81dcd5b8b}; M8=${M:0:8}; E=/opt/ver/evidence; TS=$(date +%H%M)
+S=$1; S8=${S:0:8}; M=${2:-6f0a7b476a9a04305b549735497e41c4612ef66f}; M8=${M:0:8}; E=/opt/ver/evidence; TS=$(date +%H%M)
 [ "$(id -u)" != 0 ] || { echo "S138: run as the test user"; exit 2; }
 OUT=$E/parity7186-$S8-vs-$M8-$TS.tsv; export VER_LEDGER=$E/worlds-parity7186-$S8-$TS.log; : > $VER_LEDGER
 /opt/ver/prep.sh $M | head -1; /opt/ver/prep.sh $S | head -1
