@@ -1154,25 +1154,35 @@ def _live_hooks_keep_their_records_and_scripts(real: Path, home: Path) -> None:
         for entry in hooks.get("SessionStart", []):
             for command in (h["command"] for h in entry["hooks"]):
                 for word in command.split():
+                    word = str(home) + word[1:] if word.startswith("~/") else word
+                    word = word.replace("$HOME", str(home))
                     if word.startswith((str(real), str(home))):
                         assert Path(word).is_file(), (name, word)
                 if "start.sh" in command or command == _COMMON["command"]:
                     assert ours, (name, command, recorded)  # the bundle's hook keeps its record
 
 
-@pytest.mark.parametrize("script", [False, True], ids=["inline", "script"])
+@pytest.mark.parametrize("hook", ["inline", "script", "script-via-a-user-link"])
 def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
-    tmp_path: Path, apm_binary_path: Path, script: bool
+    tmp_path: Path, apm_binary_path: Path, hook: str
 ) -> None:
     """#7372: Claude uses its default ~/.claude and CODEX_HOME is a link to it. Once that
     folder is a package, the refusal reads Claude's settings.json too: Codex's entry and
     the shared records are named, CODEX_HOME is the variable to point elsewhere, and
     Claude's entry, which no record proves (its matcher is spelled "*"), is kept and said
-    to be unproven (fail closed) with the records it may belong to: run as printed, no
-    live hook is left without its record."""
+    to be unproven (fail closed) with the records and placed files it may use: run as
+    printed, no live hook is left without its record or its script, however it spells
+    the script (here also through ~ and a link the user made)."""
+    script = hook != "inline"
     world, home, real = _default_claude_root_codex_links_to(tmp_path, apm_binary_path, script)
     settings = real / "settings.json"
     assert ("start.sh" if script else "echo common") in settings.read_text(encoding="utf-8")
+    if hook == "script-via-a-user-link":
+        (home / "hk").symlink_to(real / "hooks")
+        text = settings.read_text(encoding="utf-8")
+        spelled = text.replace("$HOME/.claude/hooks/", "~/hk/")
+        assert spelled != text, text
+        settings.write_text(spelled, encoding="utf-8")
     write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
     before = _snapshot(home, real)
     kept = settings.read_bytes()
@@ -1191,6 +1201,8 @@ def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
     sidecar = real / "apm-hooks.json"
     assert not found.group(6) and f"the records in {sidecar} stay" in unproven[0], said
     assert found.group(8) == "CODEX_HOME", said
+    if script:  # every file the bundle placed here stays, listed with the kept entry
+        assert not found.group(3) and "start.sh" in unproven[0], said
     records = sidecar.read_bytes()
     if found.group(3):
         for path in found.group(3).split(", "):
