@@ -57,10 +57,13 @@ def tls_server(w):
     return srv, srv.server_address[1]
 
 
+WROOT = [None]
+
+
 def tree(*roots):
     out = {}
     for p in sorted(x for r in roots for x in r.rglob("*")):
-        rel = str(p)
+        rel = str(p.relative_to(WROOT[0]))
         if p.is_file() and not SKIP.search(rel):
             out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:12]
     return out
@@ -122,6 +125,7 @@ def cells(w, b, lab, port):
     b2 = leg(w, b, lab, "b2-config-raw-credentialed", ["install", "-g", "acme/forbidden"],
              pre=[["config", "set", "policy-source", CRED], ["policy", "status", "-g"], ["install", "-g", lp], ["install", "-g", "-v", lp]])
     out.append(b2)
+    out.append(leg(w, b, lab, "b3-config-readback", ["config"], pre=[["config", "set", "policy-source", CRED], ["config", "get", "policy-source"]]))
     # (c) policy status --policy-source
     out.append(leg(w, b, lab, "c1-status-flag-raw-private", ["policy", "status", "--policy-source", PRIV]))
     out.append(leg(w, b, lab, "c2-status-flag-forge", ["policy", "status", "--policy-source", "acme/policy"]))
@@ -136,7 +140,7 @@ def cells(w, b, lab, port):
 if __name__ == "__main__":
     res = {}
     for spec in sys.argv[2:]:
-        lab, b = spec.split("=", 1); w = World(lab + "-7402")
+        lab, b = spec.split("=", 1); w = World(lab + "-7402"); WROOT[0] = w.root
         try:
             srv, port = tls_server(w)
             res[lab] = cells(w, b, lab, port)
