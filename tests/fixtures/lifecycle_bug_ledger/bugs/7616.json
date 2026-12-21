@@ -1,0 +1,19 @@
+{
+  "issue": 7616,
+  "pr": 7616,
+  "fixed_in": "Unreleased",
+  "summary": "A local bundle installed by path is known to the executables gate only by its exact-content key. apm deny <bundle path> did not resolve to that key and exited 1 'not found in installed packages', so the next install kept the bundle's deployed hooks and MCP servers. Install now records the path in the machine-local bundle record, and deny resolves the path to every key recorded for it (after the bytes there were repacked or removed too); an earlier record without the path is matched by content key or package identity, or the refusal names the keys to deny.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the deny cells named a local bundle only by the content-bound key the install printed; no cell denied it by the path the user installed it from, the spelling the CLI documents for packages.",
+  "regression_tests": [
+    "tests/lifecycle/security/test_local_bundle_deny_retires.py::test_a_deny_retires_an_already_deployed_local_bundle",
+    "tests/lifecycle/security/test_local_bundle_deny_retires.py::test_a_deny_of_a_path_no_install_recorded_is_refused_and_writes_nothing",
+    "tests/lifecycle/security/test_local_bundle_deny_retires.py::test_a_deny_of_a_removed_bundle_an_earlier_install_recorded_names_the_key_to_deny"
+  ],
+  "negative_control": "On main e59e5e08 src: [path], [path-repacked], [path-removed], [legacy-repacked] and the removed-legacy cell fail at assert denied.returncode == 0 ('not found in installed packages'); [key] passes (control). Mutation: _bundle_paths_as_keys keeps every spec as given -> [path] fails the same way."
+}
