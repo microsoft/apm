@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundary
+from apm_cli.compilation.link_resolver import links_for_install_scope
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
 from . import deployed_paths as _paths
@@ -157,6 +158,7 @@ def _check_native_claude_transition(
         )
 
 
+@links_for_install_scope
 def integrate_package_primitives(  # noqa: PLR0913
     package_info: Any,
     project_root: Path,

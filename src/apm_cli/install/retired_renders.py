@@ -307,46 +307,62 @@ def keeps_link_spelling(path: Path, rendered: str) -> bool:
     return True
 
 
-def _reached(folder: str, link: str, *, lexical: bool) -> str | None:
-    """The real file *link* reaches from *folder*: '..' taken as spelled or physically."""
+def _alias_prefixes() -> list[tuple[str, str]]:
+    """``(physical, lexical)`` spellings of HOME, APM_HOME and APM_HOME's parent where
+    they differ, longest physical first: the only re-spellings the proof accepts."""
+    from apm_cli.core.scope import get_apm_home
+
+    apm_home = get_apm_home()
+    pairs = {}
+    for path in (Path.home(), apm_home, apm_home.parent):
+        lexical, physical = os.path.abspath(path), os.path.realpath(path)
+        if lexical != physical:
+            pairs[physical] = lexical
+    return sorted(pairs.items(), key=lambda pair: -len(pair[0]))
+
+
+def _respelled(path: str, prefixes: list[tuple[str, str]]) -> str:
+    """*path* with a HOME or APM_HOME physical prefix in its lexical spelling."""
+    for physical, lexical in prefixes:
+        if path == physical or path.startswith(physical.rstrip(os.sep) + os.sep):
+            return lexical + path[len(physical) :]
+    return path
+
+
+def _target(folder: str, link: str) -> str | None:
+    """The path *link* names from *folder*, its '..' taken as written; never resolved."""
     if "://" in link or link.startswith(("/", "\\", "mailto:")):
         return None
-    joined = os.path.join(folder, link)
-    real = os.path.realpath(os.path.normpath(joined) if lexical else joined)
-    return real if os.path.isfile(real) else None
-
-
-def _home_spelled(real: str) -> str | None:
-    """*real* as this run's HOME spells it, when it lies under HOME."""
-    home = os.path.abspath(Path.home())
-    try:
-        relative = os.path.relpath(real, os.path.realpath(home))
-    except ValueError:  # another drive
-        return None
-    return None if relative.startswith("..") else os.path.join(home, relative)
+    return os.path.normpath(os.path.join(folder, link))
 
 
 def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] | None:
     """``{new: old}`` for each link target *deployed* spells differently from *rendered*,
-    when everything else is equal and each old target reaches the new one's file.
+    when everything else is equal and each old target names the new one's file with
+    only a HOME or APM_HOME prefix re-spelled (lexical vs physical). A target through
+    any other symbolic link is not a re-spelling.
 
-    The new target is followed from the file's real folder; the old one as HOME
-    spelled it then or from the real folder, whichever reaches a file.
+    The new target is followed from the file's real folder; the old one from the
+    folder as HOME spells it, or from the real folder.
     """
     new_parts = _LINK_TARGET.split(rendered)
     old_parts = _LINK_TARGET.split(deployed)
     if len(new_parts) != len(old_parts) or new_parts[::2] != old_parts[::2]:
         return None
+    prefixes = _alias_prefixes()
     real = os.path.realpath(live.parent)
-    spellings = {os.path.abspath(live.parent), _home_spelled(real)} - {None}
+    folders = {os.path.abspath(live.parent), real, _respelled(real, prefixes)}
     links: dict[str, str] = {}
     for new, old in zip(new_parts[1::2], old_parts[1::2], strict=True):
         if new == old:
             continue
-        reached = _reached(real, new, lexical=False)
-        earlier = {_reached(real, old, lexical=False)}
-        earlier |= {_reached(folder, old, lexical=True) for folder in spellings}
-        if reached is None or reached not in earlier or links.setdefault(new, old) != old:
+        named = _target(real, new)
+        if named is None or not os.path.isfile(named):
+            return None
+        earlier = {_target(folder, old) for folder in folders} - {None}
+        if _respelled(named, prefixes) not in {_respelled(path, prefixes) for path in earlier}:
+            return None
+        if links.setdefault(new, old) != old:
             return None
     return links or None
 
