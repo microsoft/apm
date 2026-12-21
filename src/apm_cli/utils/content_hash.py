@@ -408,11 +408,16 @@ def native_plugin_files(plugin_root: Path) -> list[Path]:
     still equals the root ``plugin.json`` it was copied from.
     """
     files = _package_files(plugin_root, native=True, skip_roots=_APM_NORMALIZATION_ROOTS)
-    if PurePosixPath("plugin.json") in files and _MATERIALIZED_MANIFEST in files:
-        root = Path(plugin_root)
-        if _materialized(root):
-            files = [rel for rel in files if PurePosixPath(rel) != _MATERIALIZED_MANIFEST]
+    if _materialized_copy_listed(files) and _materialized(Path(plugin_root)):
+        files = [rel for rel in files if rel.as_posix() != _MATERIALIZED_MANIFEST.as_posix()]
     return files
+
+
+def _materialized_copy_listed(files: list) -> bool:
+    """Whether *files* list a root ``plugin.json`` and the manifest copy beside it, by their
+    POSIX spelling (a Windows path never equals a ``PurePosixPath``)."""
+    spelled = {rel.as_posix() for rel in files}
+    return "plugin.json" in spelled and _MATERIALIZED_MANIFEST.as_posix() in spelled
 
 
 def _materialized(root: Path) -> bool:

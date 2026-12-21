@@ -55,8 +55,9 @@ def route_bundle(
         raise click.ClickException(str(exc)) from exc
     from .bundle_supersede import retire_on_publication
 
-    # A 1.0.0 loose install of this bundle retires once its plugin is registered.
-    retire_on_publication(ctx, bundle_info, targets, global_=global_, logger=logger)
+    if not params.get("dry_run"):  # a preview retires nothing
+        # A 1.0.0 loose install of this bundle retires once its plugin is registered.
+        retire_on_publication(ctx, bundle_info, targets, global_=global_, logger=logger)
     ctx.meta[_SUPERSEDED] = earlier
     return None, True
 
@@ -74,8 +75,27 @@ def drop_superseded_declarations(current_deps: list) -> None:
     """
     earlier = set(_superseded().values())
     for index in reversed(range(len(current_deps))):
-        if isinstance(current_deps[index], str) and current_deps[index] in earlier:
+        if earlier & _declared_spellings(current_deps[index]):
             del current_deps[index]
+
+
+def _declared_spellings(entry: Any) -> set[str]:
+    """The local path a manifest entry declares, as written and as the canonical parser
+    reads it, for the string and the ``{path: ...}`` mapping form alike."""
+    from ..models.dependency.reference import DependencyReference
+
+    try:
+        if isinstance(entry, str):
+            reference = DependencyReference.parse(entry)
+        elif isinstance(entry, dict):
+            reference = DependencyReference.parse_from_dict(entry)
+        else:
+            return set()
+    except Exception:
+        return {entry} if isinstance(entry, str) else set()
+    written = entry if isinstance(entry, str) else entry.get("path")
+    local = reference.local_path if getattr(reference, "is_local", False) else None
+    return {str(spelled) for spelled in (written, local) if spelled}
 
 
 def superseded_bundle_keys() -> frozenset[str]:

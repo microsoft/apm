@@ -208,3 +208,11 @@ def local_content_remedy(*, user_scope: bool) -> str:
     return "restore the locked local content, or " + (
         remediation.FROZEN_LOCAL_CONTENT_CHANGED.for_scope(user_scope=user_scope).clause()
     )
+
+
+def frozen_content_tip(scope: object) -> str:
+    """:func:`local_content_remedy` as the sentence ``install --frozen`` prints in *scope*."""
+    from apm_cli.core.scope import is_user_scope
+
+    tip = local_content_remedy(user_scope=is_user_scope(scope))
+    return f"{tip[0].upper()}{tip[1:]}."

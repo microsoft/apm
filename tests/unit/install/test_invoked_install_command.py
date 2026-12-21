@@ -40,6 +40,13 @@ def test_a_bundle_path_and_the_scope_are_kept() -> None:
     ]
 
 
+@pytest.mark.parametrize("selector", [("-t", "claude"), ("--runtime", "codex")])
+def test_every_spelling_that_selects_the_harness_is_kept(selector: tuple[str, str]) -> None:
+    command = _command("install", "-g", *selector, "./dist/rh-pack-1.0.0")
+
+    assert shlex.split(command) == ["apm", "install", "-g", *selector, "./dist/rh-pack-1.0.0"]
+
+
 def test_headers_env_values_url_credentials_and_a_stdio_command_are_never_echoed() -> None:
     command = _command(
         "--verbose",

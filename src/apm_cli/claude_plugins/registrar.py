@@ -509,6 +509,7 @@ def reconcile_native_plugins(
         rollback.undo(prior_names)  # an interrupt leaves no half declaration (I7)
         raise
     rollback.commit()
+    _note_published(marketplace, declared)
     if legacy is not None:
         with contextlib.suppress(OSError):
             legacy.finish(logger)
@@ -565,6 +566,21 @@ CLAUDE_PROJECT_ROOT_HINT = (
     "them. See https://microsoft.github.io/apm/consumer/install-plugins/"
     "#start-claude-code-at-the-project-root"
 )
+
+
+# ctx.meta key: the plugins this command registered, each with its marketplace name.
+PUBLISHED_NATIVE = "apm_published_native_plugins"
+
+
+def _note_published(marketplace: str, declared: Mapping[str, Any]) -> None:
+    """Record the plugins this command's registration committed: the only proof a later
+    step (the loose-install retirement) may act on, since a failed or rolled-back
+    registration records nothing."""
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None:
+        ctx.meta.setdefault(PUBLISHED_NATIVE, {}).update(dict.fromkeys(declared, marketplace))
 
 
 def _hint_project_root(

@@ -217,9 +217,10 @@ def test_an_edited_loose_file_is_kept_and_named_when_the_plugin_replaces_it(
     assert _loose_hooks(scope) == [], _evidence(upgraded)
 
 
+@pytest.mark.parametrize("foreign", [False, True], ids=["alone", "foreign-same-name"])
 @pytest.mark.parametrize("scope_name", ["project", "user"])
 def test_a_parked_plugin_retires_nothing_of_the_loose_install(
-    tmp_path: Path, scope_name: str
+    tmp_path: Path, scope_name: str, foreign: bool
 ) -> None:
     """QL (3)(e): with the executables policy on the plugin stays unregistered, so
     the loose install stays as 1.0.0 left it (the policy itself withdraws the loose
@@ -234,12 +235,14 @@ def test_a_parked_plugin_retires_nothing_of_the_loose_install(
     skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
     assert skill.is_file()
     rows = [row for row in _loose_rows(scope) if "/skills/" in row]
+    if foreign:  # a same-named plugin another marketplace enabled proves nothing of ours
+        _enable(scope.settings, f"{_PLUGIN}@another-market")
+    before = _bytes(skill.parent)
 
     parked = _candidate(scope, bundle)
 
     assert parked.returncode == 0, _evidence(parked)
-    assert _registered(scope.settings) is None, _evidence(parked)
-    assert skill.is_file(), _evidence(parked)
+    assert skill.is_file() and _bytes(skill.parent) == before, _evidence(parked)
     assert [row for row in _loose_rows(scope) if "/skills/" in row] == rows, _evidence(parked)
     assert not [ln for ln in _lines(parked) if "loose install" in ln], _evidence(parked)
 
@@ -312,14 +315,52 @@ def test_a_failed_registration_retires_nothing_of_the_loose_install(tmp_path: Pa
     skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
     rows = _loose_rows(scope)
     scope.settings.write_text("{not json", encoding="utf-8")
+    before = _bytes(scope.root / ".claude")
 
     failed = _candidate(scope, bundle)
 
     assert failed.returncode == 1, _evidence(failed)
     assert scope.settings.read_text(encoding="utf-8") == "{not json", _evidence(failed)
     assert skill.is_file(), _evidence(failed)
+    assert _bytes(scope.root / ".claude") == before, _evidence(failed)  # byte-equal
     assert _loose_rows(scope) == rows, _evidence(failed)
     assert not [ln for ln in _lines(failed) if "Retired" in ln], _evidence(failed)
+
+
+def _bytes(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _enable(settings: Path, key: str) -> None:
+    data = json.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
+    data.setdefault("enabledPlugins", {})[key] = True
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope_name", ["project", "user"])
+def test_a_dry_run_retires_nothing_after_the_plugin_registered(
+    tmp_path: Path, scope_name: str
+) -> None:
+    """I5 (#7186): a dry run never retires. After the upgrade kept an edited loose file,
+    the user restores its packed bytes; previewing the bundle install then changes no
+    byte, although the native plugin is already registered."""
+    (candidate,) = candidate_engine().command
+    scope = _Scope(_World(tmp_path / "world", Path(candidate)), scope_name)
+    bundle, _key = scope.world.pack()
+    assert _release(scope, bundle).returncode == 0
+    skill = scope.root / ".claude" / "skills" / "s" / "SKILL.md"
+    packed = skill.read_bytes()
+    skill.write_bytes(packed + b"My note.\n")
+    upgraded = _candidate(scope, bundle)
+    assert upgraded.returncode == 0 and skill.is_file(), _evidence(upgraded)
+    skill.write_bytes(packed)  # restored: now the bytes the bundle sealed
+    before = _bytes(scope.root)
+
+    planned = scope.apm(*_install_args(scope, bundle), "--dry-run")
+
+    assert planned.returncode == 0, _evidence(planned)
+    assert _bytes(scope.root) == before, _evidence(planned)
 
 
 def test_a_file_another_loose_bundle_may_share_is_kept_when_the_plugin_replaces_one(
@@ -919,6 +960,17 @@ def test_a_project_without_claude_installs_a_packed_bundle_as_the_previous_relea
             for ln in said_before
             if not _MCP_LINES.match(ln) and "'scripts/start.sh'" not in ln
         ]
+    # Main's sanctioned delta (#7295/#7305): an install creates the selected target's
+    # missing root, so Copilot's root folder may appear, empty, where 1.0.0 left none.
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    created = KNOWN_TARGETS["copilot"].root_dir  # the one target apm.yml selects
+    if created not in previous and state.get(created, "absent") is None:
+        assert not any((scope.root / created).iterdir()), sorted(state)
+        state.pop(created)
+    for name, profile in KNOWN_TARGETS.items():  # no root of a target it does not select
+        if name != "copilot" and profile.root_dir and profile.root_dir not in previous:
+            assert profile.root_dir not in state, (name, sorted(state))
     assert state == previous, _evidence(installed)
     assert _lock(scope.root) == previous_lock, _evidence(installed)
     assert said == said_before, _evidence(installed)

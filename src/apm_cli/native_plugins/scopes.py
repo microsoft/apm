@@ -232,9 +232,11 @@ def harness_user_root(harness: str) -> Path:
     contained by the one owner the bundle route asks, ``hook_containment_root``
     (as ``decide_relocated_hook_folders`` does for the bundle route):
     a home at the filesystem root or holding HOME raises ``PathTraversalError``
-    before anything is written there.
+    before anything is written there. Any other configured home (one no hook
+    deploys to, such as ``PI_CODING_AGENT_DIR``) is its own containment base, as on
+    main: its writes stay contained by their own checks.
     """
-    from apm_cli.integration.hook_bundle import hook_containment_root
+    from apm_cli.integration.hook_bundle import hook_containment_root, relocatable_hook_targets
     from apm_cli.integration.targets import KNOWN_TARGETS, resolve_user_root
     from apm_cli.integration.user_root_paths import configured_user_root
     from apm_cli.utils.path_security import ensure_path_within
@@ -242,6 +244,8 @@ def harness_user_root(harness: str) -> Path:
     root = resolve_user_root(harness)
     if configured_user_root(harness) is None:
         return root  # the default home keeps the user-link policy of every write, as before
+    if harness not in relocatable_hook_targets():
+        return root  # no hook goes there: main never contained it under HOME
     target = KNOWN_TARGETS[harness].for_scope(user_scope=True)
     ensure_path_within(root, hook_containment_root(target, Path.home()))
     return root

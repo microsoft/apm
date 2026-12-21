@@ -730,3 +730,71 @@ def test_an_unreadable_user_file_at_a_hook_script_path_is_planned_as_the_install
     script = profile / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
     assert not {mine, script} & listed, evidence(planned)
     assert listed == written, f"{evidence(planned)}\n{evidence(installed)}"
+
+
+def _plain_package(world) -> Path:
+    """A local APM package with one skill and no hook: nothing the hook containment decides."""
+    package = world.work / "rh-plugin"
+    write(package / "apm.yml", "name: rh-plugin\nversion: 1.0.0\n")
+    write(
+        package / ".apm" / "skills" / "rh-skill" / "SKILL.md",
+        "---\nname: rh-skill\ndescription: d\n---\nReply.\n",
+    )
+    return package
+
+
+def _relocated_home(world, harness: str) -> Path:
+    """*harness*'s home moved by its own variable to a folder outside HOME."""
+    variable = USER_ROOT_VARIABLES[harness]
+    outside = world.home.parent / f"{harness}-home"
+    outside.mkdir()
+    world.env[variable.env_var] = str(outside)
+    return outside / variable.xdg_subdir if variable.xdg_subdir else outside
+
+
+@pytest.mark.parametrize("harness", sorted(USER_ROOT_VARIABLES))
+def test_a_home_its_variable_moves_outside_home_takes_a_plain_package_as_main_does(
+    tmp_path: Path, apm_binary_path: Path, harness: str
+) -> None:
+    """#7186 regression (VER run spi): every harness whose home a variable relocates takes
+    `apm install -g --target <harness> <package>` into that home when it lies outside
+    HOME, as main does. The configured home is its own containment base; only a home a
+    hook deploys to is judged by the hook containment owner, which accepts a plain folder
+    outside HOME. Nothing lands in the default home under HOME."""
+    from tests.integration._claude_plugin_bundle_kit import _World as _KitWorld
+
+    world = _KitWorld(tmp_path / "w", apm_binary_path)
+    package = _plain_package(world)
+    root = _relocated_home(world, harness)
+
+    result = world.apm(world.work, "install", "-g", "--target", harness, str(package))
+
+    said = _said(result)
+    assert result.returncode == 0, said
+    assert "outside the allowed base directory" not in said, said
+    assert [p for p in root.rglob("*") if p.is_file()], said  # deployed into that home
+    assert not (world.home / USER_ROOT_VARIABLES[harness].default_dir).exists(), said
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+def test_a_relocated_home_still_refuses_a_write_through_a_link_into_apm_files(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for the cell above (#7186): a home that is its own containment base still
+    refuses a write the -g link policy refuses: its skills folder linked into APM's own
+    tree is refused, and nothing is written through the link."""
+    from tests.integration._claude_plugin_bundle_kit import _World as _KitWorld
+
+    harness = sorted(set(USER_ROOT_VARIABLES) - relocatable_hook_targets())[0]
+    world = _KitWorld(tmp_path / "w", apm_binary_path)
+    package = _plain_package(world)
+    root = _relocated_home(world, harness)
+    inside_apm = world.home / ".apm" / "linked"
+    inside_apm.mkdir(parents=True)
+    root.mkdir(parents=True, exist_ok=True)
+    os.symlink(inside_apm, root / "skills", target_is_directory=True)
+
+    result = world.apm(world.work, "install", "-g", "--target", harness, str(package))
+
+    assert result.returncode != 0, _said(result)
+    assert list(inside_apm.iterdir()) == [], _said(result)

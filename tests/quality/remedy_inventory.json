@@ -29,7 +29,8 @@
     }
   ],
   "unrendered_catalog": [
-    "frozen-rendering-changed"
+    "frozen-rendering-changed",
+    "mcp-server-owner-uninstall"
   ],
   "rows": [
     {
@@ -3565,6 +3566,13 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/install/argv.py::invoked_install_command | apm install {*kept}",
+      "command": "apm install {*kept}",
+      "placeholders": [
+        "{*kept}"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/audit_replay.py::prepare_ci_audit_replay | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -3981,6 +3989,14 @@
       "id": "src/apm_cli/install/local_bundle_paths.py::bundle_deploy_skip_warning | apm policy explain",
       "command": "apm policy explain",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/install/local_content_verdict.py::local_content_remedy | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-local-content-changed"
+      ]
     },
     {
       "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm export-patch",
@@ -4616,14 +4632,6 @@
       "placeholders": [],
       "catalog": [
         "frozen-target-dropped"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/service.py::InstallService._verify_frozen_local_content | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "catalog": [
-        "frozen-local-content-changed"
       ]
     },
     {
@@ -6189,14 +6197,6 @@
       "catalog": [
         "deployment-ownership-missing",
         "managed-paths-unresolved"
-      ]
-    },
-    {
-      "id": "src/apm_cli/policy/ci_checks.py::_check_content_integrity | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "catalog": [
-        "frozen-local-content-changed"
       ]
     },
     {

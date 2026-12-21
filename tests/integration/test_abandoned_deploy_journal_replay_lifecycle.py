@@ -882,13 +882,20 @@ def test_a_local_bundle_install_killed_mid_deploy_is_replayed(
     _assert_lock_matches_disk(chain.project)
 
 
+@pytest.mark.parametrize("form", ["string", "mapping"])
 def test_a_local_bundle_named_by_a_new_path_replaces_its_earlier_version(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, form: str
 ) -> None:
-    """Version 2 of a local bundle, installed from a new path, replaces version 1."""
+    """Version 2 of a local bundle, installed from a new path, replaces version 1, whether
+    apm.yml declares version 1 as a string or as a ``{path: ...}`` mapping (#7186)."""
     chain = Chain(tmp_path / "bundle", apm_binary_path, dirs=(".claude",))
     v1, v2 = _packed_bundle(chain, "1.0.0"), _packed_bundle(chain, "2.0.0")
     chain.ok("install", str(v1))
+    if form == "mapping":
+        path = chain.project / "apm.yml"
+        manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+        manifest["dependencies"]["apm"] = [{"path": str(v1)}]
+        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
     result = chain.run("install", str(v2))
 

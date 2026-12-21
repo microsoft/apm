@@ -33,7 +33,10 @@ def retire_on_publication(
     after: list = ctx.meta.setdefault(AFTER_RETIRE, [])
 
     def _close() -> None:
-        retire_superseded(bundle_info, targets, root, global_, logger)
+        from apm_cli.claude_plugins.registrar import PUBLISHED_NATIVE
+
+        published = ctx.meta.get(PUBLISHED_NATIVE, {})
+        retire_superseded(bundle_info, targets, root, global_, logger, published=published)
         for report in after:
             report()
 
@@ -41,20 +44,36 @@ def retire_on_publication(
 
 
 def retire_superseded(
-    bundle_info: Any, targets: list[Any], root: Path, user_scope: bool, logger: Any
+    bundle_info: Any,
+    targets: list[Any],
+    root: Path,
+    user_scope: bool,
+    logger: Any,
+    *,
+    published: dict[str, str] | None = None,
 ) -> None:
-    """Retire the loose install of *bundle_info* in *root* if its native plugin is registered."""
+    """Retire the loose install of *bundle_info* in *root* only when this command proved
+    its native plugin registered (fail closed): this command's registration committed it
+    under a marketplace, that exact ``name@marketplace`` is enabled, and this bundle's own
+    lock row records the same binding. A same-named plugin from another marketplace, or a
+    parked, refused, failed or rolled-back registration, retires nothing."""
     from apm_cli.core.scope import InstallScope, get_apm_dir
 
     plugin = str((getattr(bundle_info, "plugin_json", None) or {}).get("name") or "")
     slug = str(bundle_info.package_id)
     from apm_cli.native_plugins.scopes import CLAUDE, settings_path
 
+    name = plugin or slug
+    marketplace = (published or {}).get(name)
+    lock_dir = get_apm_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
     # The settings the registrar wrote: CLAUDE_CONFIG_DIR's at user scope.
     settings = settings_path(CLAUDE, user_scope=user_scope, project_root=root)
-    if not _registered(settings, plugin or slug):
-        return  # parked, refused or failed: the loose install stays
-    lock_dir = get_apm_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
+    if not (
+        marketplace
+        and _registered(settings, name, marketplace)
+        and _locked_binding(lock_dir, name, marketplace)
+    ):
+        return  # parked, refused, failed or another marketplace's: the loose install stays
     hooks = _retire_hooks(root, targets, slug, lock_dir, user_scope, logger)
     others = _another_bundle_stands(root, targets, lock_dir, slug, user_scope)
     removed, kept, shared = _retire_files(bundle_info, root, lock_dir, user_scope, others)
@@ -90,15 +109,28 @@ def retire_superseded(
         )
 
 
-def _registered(settings: Path, name: str) -> bool:
+def _registered(settings: Path, name: str, marketplace: str) -> bool:
     from apm_cli.native_plugins.settings import ENABLED_KEY, NativeSettingsError, read_settings
 
     try:
         enabled = read_settings(settings).get(ENABLED_KEY)
     except NativeSettingsError:
         return False
-    return isinstance(enabled, dict) and any(
-        key.split("@", 1)[0] == name and value is True for key, value in enabled.items()
+    return isinstance(enabled, dict) and enabled.get(f"{name}@{marketplace}") is True
+
+
+def _locked_binding(lock_dir: Path, name: str, marketplace: str) -> bool:
+    """Whether a local row of the scope's lock records the native plugin *name* under
+    *marketplace*: this bundle's own registration, not a same-named one."""
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    return lockfile is not None and any(
+        dep.source == "local"
+        and dep.native_plugin is not None
+        and dep.native_plugin.name == name
+        and dep.native_plugin.marketplace == marketplace
+        for dep in lockfile.dependencies.values()
     )
 
 

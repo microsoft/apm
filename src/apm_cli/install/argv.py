@@ -37,7 +37,10 @@ def _split_argv_at_double_dash(argv):
 # The install options a printed rerun keeps: what to install and where. Every other
 # option (--header, --env, --url, --no-policy, --dry-run, ...) is dropped with its value.
 _RERUN_OPTIONS = frozenset(
-    {"-g", "--global", "--target", "--dev", "--as", "--skill", "--only", "--exclude", "--root"}
+    {
+        *("-g", "--global", "--target", "-t", "--runtime", "--dev", "--as"),
+        *("--skill", "--only", "--exclude", "--root"),
+    }
 )
 
 
