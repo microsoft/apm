@@ -90,7 +90,7 @@ def _tree(root: Path) -> dict[str, tuple[str, object]]:
     return state
 
 
-_HINT = "Replace it with a regular file or remove it, then run 'apm install'"
+_HINT = "Move it aside, then run 'apm install'"
 
 
 def _refused(result, shown: str) -> None:
@@ -163,8 +163,8 @@ def test_install_refuses_a_special_hook_config(
 
     _refused(result, rel)
     assert _full_state(world.project) == before
-    # The printed hint: remove the file, then run apm install.
-    config.unlink() if kind == "fifo" else config.rmdir()
+    # The printed hint, literally: move it aside, then run apm install.
+    config.rename(config.with_name(f"{config.name}.aside"))
     world.apm("install")
     assert "p.sh" in config.read_text(encoding="utf-8")
 

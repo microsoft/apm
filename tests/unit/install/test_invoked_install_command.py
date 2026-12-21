@@ -67,3 +67,42 @@ def test_another_command_keeps_its_own_step() -> None:
 
     with root:
         assert invoked_install_command() is None
+
+
+_CREDENTIALED = ("install", "-g", "https://user:s3cret@example.com/o/r?token=s3cret")
+
+
+def _refusal(render) -> str:
+    root = click.Context(cli, info_name="apm")
+    root.meta["apm_raw_args"] = _CREDENTIALED
+    with root, click.Context(install, parent=root, info_name="install"):
+        return render()
+
+
+def test_the_unreadable_settings_step_never_echoes_a_credential(tmp_path) -> None:
+    from apm_cli.native_plugins.settings import NativeSettingsError, read_settings
+
+    settings = tmp_path / "settings.json"
+    settings.write_bytes(b"")
+
+    def render() -> str:
+        with pytest.raises(NativeSettingsError) as refused:
+            read_settings(settings)
+        return str(refused.value)
+
+    said = _refusal(render)
+
+    assert "s3cret" not in said, said
+    assert "then run 'apm install -g https://example.com/o/r' to declare" in said, said
+
+
+def test_the_not_regular_settings_step_never_echoes_a_credential(tmp_path) -> None:
+    from apm_cli.integration.hook_event_validation import special_hook_config_refusal
+
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.mkdir(parents=True)
+
+    said = _refusal(lambda: special_hook_config_refusal(settings, tmp_path, user_scope=True))
+
+    assert "s3cret" not in said, said
+    assert "then run 'apm install -g https://example.com/o/r' to merge" in said, said

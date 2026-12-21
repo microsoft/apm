@@ -447,7 +447,9 @@ HOOK_CONFIG_NOT_REGULAR = _entry(
     "hook-config-not-regular",
     "apm install",
     "merge the package's hooks into it",
-    before="replace it with a regular file or remove it",
+    # One literal action that converges and keeps what was there (a folder may hold the
+    # user's files); an empty file in its place is no config either.
+    before="move it aside",
 )
 HOOK_PATH_ESCAPES_PACKAGE = _entry(
     "hook-path-escapes-package",
