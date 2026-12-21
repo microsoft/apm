@@ -50,29 +50,30 @@ Options:
                                   disable parallelism)  [default: 4]
   --dev                           Install as development dependency
                                   (devDependencies)
-  -t, --target TARGET             Target harness(es) to deploy to. Use commas or
-                                  repeat the flag for multiple targets. Values:
-                                  agent-skills, agy, all, antigravity, claude,
-                                  codex, copilot, copilot-app, copilot-cowork,
-                                  cursor, gemini, grok-bot, grok-build, grok-
-                                  cloud, hermes, intellij, kiro, openclaw,
-                                  opencode, pi, vscode, windsurf. 'vscode' is a
-                                  deprecated alias of 'copilot'. 'intellij'
-                                  writes JetBrains MCP config once apm.yml
-                                  exists (file primitives use the Copilot
-                                  profile) and is never recorded in apm.yml;
-                                  record 'copilot' for JetBrains. 'all' excludes
-                                  agent-skills, antigravity, grok-bot, hermes,
-                                  experimental targets, and intellij. Combine
-                                  explicit-only targets when needed.
-                                  Experimental targets require their feature
-                                  flags. Target resolution: --runtime/--target
-                                  > apm.yml targets: > apm config set target
-                                  ... > auto-detect (only when no higher-
-                                  priority selection exists). With nothing to
-                                  detect, install exits 2 with a teaching
-                                  message. For 'apm compile', use '--all'; '--
-                                  target all' is deprecated.
+  -t, --target TARGET             Target harness(es) to deploy to. Use commas
+                                  or repeat the flag for multiple targets.
+                                  Values: agent-skills, agy, all, antigravity,
+                                  claude, codex, copilot, copilot-app,
+                                  copilot-cowork, cursor, gemini, grok-bot,
+                                  grok-build, grok-cloud, hermes, intellij,
+                                  kiro, openclaw, opencode, pi, vscode,
+                                  windsurf. 'vscode' is a deprecated alias of
+                                  'copilot'. 'intellij' writes JetBrains MCP
+                                  config once apm.yml exists (file primitives
+                                  use the Copilot profile) and is never
+                                  recorded in apm.yml; record 'copilot' for
+                                  JetBrains. 'all' excludes agent-skills,
+                                  antigravity, grok-bot, hermes, experimental
+                                  targets, and intellij. Combine explicit-only
+                                  targets when needed. Experimental targets
+                                  require their feature flags. Target
+                                  resolution: --runtime/--target > apm.yml
+                                  targets: > apm config set target ... > auto-
+                                  detect (only when no higher-priority
+                                  selection exists). With nothing to detect,
+                                  install exits 2 with a teaching message. For
+                                  'apm compile', use '--all'; '--target all'
+                                  is deprecated.
   --allow-insecure                Allow HTTP (insecure) dependencies. Required
                                   when dependencies use http:// URLs.
   --allow-insecure-host HOSTNAME  Allow transitive HTTP (insecure)
