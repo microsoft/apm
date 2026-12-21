@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import json
 import os
 import re
@@ -289,17 +290,28 @@ def keeps_link_spelling(path: Path, rendered: str) -> bool:
     Only when the file holds the one hash the committed lock records for it and
     differs from *rendered* only in link targets, each reaching the same file.
     """
-    if not frozen_user_scope() or path.is_symlink() or not path.is_file():
+    if not frozen_user_scope():
         return False
-    from apm_cli.utils.paths import portable_relpath
+    from apm_cli.utils.atomic_io import normalize_crlf_to_lf
+    from apm_cli.utils.content_hash import content_hash_of_bytes
 
     scope = _FROZEN[-1]
+    rel = _locked_key(path, scope.deploy_root)
+    if scope.hashes is None:
+        scope.hashes = _locked_hashes(scope.lock)
+    expected = scope.hashes.get(rel, []) if rel is not None else []
+    # The frozen pre-check proved the file holds its locked hash: a render with that
+    # hash is the file itself, so the common case reads and resolves nothing more.
+    if (
+        len(expected) != 1
+        or content_hash_of_bytes(normalize_crlf_to_lf(rendered).encode("utf-8")) == expected[0]
+    ):
+        return False
     try:
+        if path.is_symlink() or not path.is_file():
+            return False
         deployed = path.read_bytes()  # sealed-source-exempt: the deployed file, not a source
-        rel = portable_relpath(path.resolve(), scope.deploy_root)
-        if scope.hashes is None:
-            scope.hashes = _locked_hashes(scope.lock)
-        if not _proves_link_spelling(rendered, deployed, scope.hashes.get(rel, []), path):
+        if not _proves_link_spelling(rendered, deployed, expected, path):
             return False
     except OSError:
         return False
@@ -307,14 +319,39 @@ def keeps_link_spelling(path: Path, rendered: str) -> bool:
     return True
 
 
+def _locked_key(path: Path, deploy_root: Path) -> str | None:
+    """*path*'s lock key under the resolved *deploy_root*: by HOME as spelled when the
+    path is under it (no walk), else by its real path through the integration's memo."""
+    from apm_cli.compilation.link_resolver import real_path
+    from apm_cli.utils.paths import portable_relpath
+
+    home = Path(os.path.abspath(Path.home()))
+    try:
+        if path.is_relative_to(home) and _real_home(str(home)) == deploy_root:
+            return path.relative_to(home).as_posix()
+        return portable_relpath(real_path(path), deploy_root)
+    except (OSError, ValueError):
+        return None
+
+
+@functools.lru_cache(maxsize=8)
+def _real_home(home: str) -> Path:
+    return Path(os.path.realpath(home))
+
+
 def _alias_prefixes() -> list[tuple[str, str]]:
     """``(physical, lexical)`` spellings of HOME, APM_HOME and APM_HOME's parent where
     they differ, longest physical first: the only re-spellings the proof accepts."""
     from apm_cli.core.scope import get_apm_home
 
-    apm_home = get_apm_home()
+    return _alias_prefixes_for(str(Path.home()), str(get_apm_home()))
+
+
+@functools.lru_cache(maxsize=8)
+def _alias_prefixes_for(home: str, apm_home_text: str) -> list[tuple[str, str]]:
+    apm_home = Path(apm_home_text)
     pairs = {}
-    for path in (Path.home(), apm_home, apm_home.parent):
+    for path in (Path(home), apm_home, apm_home.parent):
         lexical, physical = os.path.abspath(path), os.path.realpath(path)
         if lexical != physical:
             pairs[physical] = lexical
