@@ -806,6 +806,9 @@ def _integrate_materialization(
         from apm_cli.install.diff_apply import capture_body
 
         m.package_info.matches_lock_row = _matches_lock_row(ctx, dep_key, dep_ref)
+        from apm_cli.primitives.discovery import note_unread_subfolder_instructions
+
+        note_unread_subfolder_instructions(m.package_info.install_path, dep_key, diagnostics)
         int_result = integrate_package_primitives(
             m.package_info,
             ctx.project_root,

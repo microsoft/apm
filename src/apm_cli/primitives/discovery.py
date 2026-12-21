@@ -502,6 +502,49 @@ def _outside_root_link(
     return False
 
 
+def unread_subfolder_instructions(package_root: Path) -> int:
+    """How many instruction files sit in sub-folders of *package_root*'s
+    ``.apm/instructions``, which dependency discovery does not read (#7574).
+
+    Links are neither followed nor counted; nothing is opened.
+    """
+    root = package_root / ".apm" / "instructions"
+    if root.is_symlink() or not root.is_dir():
+        return 0
+    count = 0
+    for directory, _dirs, names in os.walk(root, followlinks=False):
+        if directory == str(root):
+            continue
+        count += sum(
+            1
+            for name in names
+            if name.endswith(".instructions.md")
+            and not os.path.islink(os.path.join(directory, name))
+        )
+    return count
+
+
+def unread_subfolder_notice(count: int, package: str | None = None) -> str:
+    """The one line naming a dependency's unread sub-folder instructions (#7574).
+
+    *package* leads the line when the renderer does not name it already.
+    """
+    lead = f"{package}: " if package else ""
+    return (
+        f"{lead}{count} instruction file(s) in sub-folders of .apm/instructions were "
+        "not read; a dependency's instructions are read from .apm/instructions/"
+        "*.instructions.md only"
+    )
+
+
+def note_unread_subfolder_instructions(install_path, package: str, diagnostics) -> None:
+    """Install's one warning for a dependency's sub-folder instructions, which no
+    target deploys (#7574); *diagnostics* names the package when it renders."""
+    count = unread_subfolder_instructions(Path(install_path)) if install_path else 0
+    if count:
+        diagnostics.warn(unread_subfolder_notice(count), package=package)
+
+
 def scan_directory_with_source(
     directory: Path,
     collection: PrimitiveCollection,
@@ -517,6 +560,9 @@ def scan_directory_with_source(
     """
     # Scan .apm directory within the dependency
     apm_dir = directory / ".apm"
+    unread = unread_subfolder_instructions(directory)
+    if unread:
+        collection.unread_subfolder_instructions.append((source, unread))
     apm_outside = _outside_root_link(
         apm_dir, DEPENDENCY_PRIMITIVE_PATTERNS, directory, collection, source
     )

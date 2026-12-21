@@ -310,6 +310,13 @@ class AgentsCompiler:
                 f"Skipped {path} from {package}: it is a link that resolves outside "
                 "the package, so it was not compiled",
             )
+        from ..primitives.discovery import unread_subfolder_notice
+
+        for source, count in getattr(primitives, "unread_subfolder_instructions", ()):
+            if (source, count) in warned:
+                continue
+            warned.add((source, count))
+            self._log("warning", unread_subfolder_notice(count, source.removeprefix("dependency:")))
 
     def _log(self, method: str, message: str, **kwargs):
         """Delegate to logger if available, else no-op."""

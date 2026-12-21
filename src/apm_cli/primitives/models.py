@@ -193,6 +193,9 @@ class PrimitiveCollection:
         # (source, package-relative path) of dependency primitive files that are links
         # resolving outside their package: never read, reported by compile (#7535).
         self.outside_package_links: list[tuple[str, str]] = []
+        # (source, count) of instruction files in sub-folders of a dependency's
+        # .apm/instructions, which dependency discovery does not read (#7574).
+        self.unread_subfolder_instructions: list[tuple[str, int]] = []
         # Name->index maps for O(1) conflict lookups (see #171)
         self._chatmode_index: dict[str, int] = {}
         self._instruction_index: dict[str, int] = {}
