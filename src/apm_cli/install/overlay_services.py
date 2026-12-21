@@ -221,7 +221,9 @@ def keep_personal_only_mcp_state(decision, lock_path, logger, recorded) -> bool:
     The list writes no MCP config, so every recorded server, baseline, claim and
     receipt stays as it is (lock == deployed, I1). *recorded* is ``(servers, configs,
     target_servers, provenance, native_hashes, current_view)`` as the run read them;
-    a declared server it skips is noted for :func:`personal_services_skipped`.
+    ``target_servers`` is ``None`` when the lock recorded no ownership, which stays
+    absent so legacy adoption still applies. A declared server it skips is noted for
+    :func:`personal_services_skipped`.
     """
     if not personal_only_projection(decision):
         return False

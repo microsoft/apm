@@ -43,7 +43,8 @@
     "tests/integration/test_install_policy_fields_lifecycle.py::test_unmanaged_files_deny_has_no_lsp_config_to_refuse_for_a_personal_target",
     "tests/integration/test_harness_overlay.py::test_a_service_decision_of_only_personal_harnesses_gets_no_personal_services",
     "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_a_personal_install_after_a_server_edit_keeps_the_lock_at_what_was_deployed",
-    "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_a_personal_mcp_entry_replacement_keeps_the_lock_at_what_was_deployed"
+    "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_a_personal_mcp_entry_replacement_keeps_the_lock_at_what_was_deployed",
+    "tests/integration/test_install_target_mcp_exact_lifecycle.py::test_a_personal_install_keeps_a_legacy_lock_without_mcp_ownership_as_read"
   ],
   "why_missed": "The #6608 personal-harness cells asserted that a personal harness never gets a server in a shared file, and accepted the fallback to the team set as the safe outcome; no cell compared every other target's MCP configuration byte for byte after an explicit --target list that names only harnesses outside targets: (install.md: explicit MCP target lists are exact), for a bundle's server or a regular dependency's.",
   "negative_control": "On main bb21d378, 21 of the 25 cells are red: every personal-harness cell (9 MCP-capable KNOWN_TARGETS harnesses outside the team, bundle and package) finds the server in .mcp.json and a team row in mcp_target_servers; the hint cell prints no hint; the two mixed-list cells name no left-out harness. The team-harness and no --target cells pass on main and on the fix. Isolating mutant: main's install/overlay_services.py team_service_decision alone (the [i] helper kept) turns exactly the 18 personal-harness cells and the hint cell red."

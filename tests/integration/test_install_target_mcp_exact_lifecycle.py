@@ -516,3 +516,35 @@ def test_a_declared_team_still_refuses_an_mcp_entry_outside_it(
     assert refused.returncode != 0, _evidence(refused)
     assert (refused.stdout + refused.stderr).isascii(), _evidence(refused)
     assert world.files() == before, _evidence(refused)
+
+
+def test_a_personal_install_keeps_a_legacy_lock_without_mcp_ownership_as_read(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I1 (Copilot thread overlay_services:242): a legacy lock records no
+    ``mcp_target_servers``; ``--target codex`` writes no MCP config, so the field stays
+    absent (not explicitly empty). Removing the server's declaration then lets the next
+    install adopt and remove the native entry, as on main."""
+    world = _World(tmp_path, apm_binary_path, "package")
+    world.apm("install")
+    lock_path = world.project / "apm.lock.yaml"
+    legacy = world.lock()
+    assert legacy.pop("mcp_target_servers", None), legacy
+    lock_path.write_text(yaml.safe_dump(legacy, sort_keys=False), encoding="utf-8")
+
+    world.apm("install", "--target", "codex")
+
+    assert "mcp_target_servers" not in world.lock(), lock_path.read_text(encoding="utf-8")
+    assert world.server in (world.project / ".mcp.json").read_text(encoding="utf-8")
+    manifest = world.package_root / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").split("  mcp:\n")[0] + "  mcp: []\n",
+        encoding="utf-8",
+    )
+
+    world.apm("install")
+
+    deployed = json.loads((world.project / ".mcp.json").read_text(encoding="utf-8"))
+    assert world.server not in deployed["mcpServers"], deployed
+    assert deployed["mcpServers"]["mine"] == _USER_MCP["mcpServers"]["mine"], deployed
+    assert world.server not in json.dumps(world.lock().get("mcp_configs", {}))

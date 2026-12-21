@@ -104,7 +104,8 @@ def integrate_mcp_entry(
     from apm_cli.install.overlay_services import keep_personal_only_mcp_state
 
     # A personal-only list writes no MCP config: the lock keeps what is deployed (#7278).
-    recorded = (old_servers, old_configs, old_target_servers, old_provenance, old_native_hashes)
+    owned = old_target_servers if target_servers_present else None
+    recorded = (old_servers, old_configs, owned, old_provenance, old_native_hashes)
     if keep_personal_only_mcp_state(
         target_decision, lock_path, logger, (*recorded, SimpleNamespace(configs={name: dep}))
     ):
