@@ -155,7 +155,9 @@ def test_ssh_flag_single_file_resolves_its_ref_over_ssh_then_fetches_at_that_com
     if anonymous == 200:
         assert raw[-1]["status"] == 200 and contents == [], egress
     else:
-        assert [e["status"] for e in contents] == [anonymous, 200], egress
+        # Each fetch (resolve, then download) is anonymous first, then with the token.
+        statuses = [e["status"] for e in contents]
+        assert statuses and statuses == [anonymous, 200] * (len(statuses) // 2), egress
         assert all(f"ref={sha}" in e["query"] for e in contents), egress
     assert _TOKEN not in output, output
     assert _SLUG in (world.project / "apm.lock.yaml").read_text(encoding="utf-8"), output
