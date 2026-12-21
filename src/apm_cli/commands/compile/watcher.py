@@ -179,6 +179,7 @@ class APMFileHandler:
         self.cli_target = cli_target
         self.last_compile = 0.0
         self.debounce_delay = 1.0  # 1 second debounce
+        self.reported_failure: tuple[int, int, int] | None = None
         # The observer thread has no Click context: keep the command's reader gate (#6383).
         self.recheck = lifecycle_recheck()
 
@@ -210,6 +211,7 @@ class APMFileHandler:
 
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
+        read = _save_signature(changed_file)
         try:
             if self.dry_run and self.recheck is not None:
                 self.recheck()  # a dry run takes no lock, but reads only a finished install
@@ -219,10 +221,17 @@ class APMFileHandler:
         except SystemExit:
             return  # an interrupted install: the gate said so; the next change tries again
         except Exception as e:
-            self.logger.error(f"Error during recompilation: {e}")
             # A failed rebuild (apm.yml read mid-save) gives the debounce slot back, so
             # the save's completing event rebuilds instead of being dropped (#7520).
             self.last_compile = 0.0
+            if _save_signature(changed_file) != read:
+                return  # superseded: the file changed again, its own event rebuilds
+            if read is not None and read == self.reported_failure:
+                return  # the same save's second event (a truncate raises two)
+            self.reported_failure = read
+            self.logger.error(f"Error during recompilation: {e}")
+            return
+        self.reported_failure = None
 
     def _recompile_locked(self, changed_file: str) -> None:
         """Run one watch recompilation while holding the lifecycle lock."""
@@ -282,6 +291,15 @@ class APMFileHandler:
         self.logger.error("Recompilation failed")
         for error in result.errors:
             self.logger.error(f"  {error}")
+
+
+def _save_signature(path: str) -> tuple[int, int, int] | None:
+    """Which save of *path* a rebuild reads: its inode, mtime and size, or None if gone."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return (status.st_ino, status.st_mtime_ns, status.st_size)
 
 
 def _watch_mode(

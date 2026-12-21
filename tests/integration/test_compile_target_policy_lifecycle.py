@@ -590,7 +590,7 @@ def test_outside_git_without_a_policy_auto_detection_renders_as_before(
         assert (project / "CLAUDE.md").read_text(encoding="ascii") == "# My notes\n"
 
 
-@pytest.mark.parametrize("gap", [0.05, 0.3], ids=["gap-50ms", "gap-300ms"])
+@pytest.mark.parametrize("gap", [0.01, 0.05, 0.3], ids=["gap-10ms", "gap-50ms", "gap-300ms"])
 @pytest.mark.parametrize("outcome", ["refused", "allowed"])
 def test_a_truncate_then_write_save_ends_fresh_under_watch(
     tmp_path: Path, apm_binary_path: Path, gap: float, outcome: str
@@ -639,3 +639,46 @@ def test_a_truncate_then_write_save_ends_fresh_under_watch(
     else:
         assert "Recompiled to" in after, after
         assert (project / "CLAUDE.md").is_file(), after
+
+
+def test_a_persistently_invalid_apm_yml_prints_one_error_per_save_under_watch(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Two separate saves of an apm.yml that is not a mapping: one error line each, and
+    none while the watcher sits idle on the broken file (no loop)."""
+    import signal
+    import time
+
+    rules = "compilation:\n  target:\n    allow: [copilot]\n"
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=rules)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+    _git(project, scenario.env, "init", "-q")
+    log = tmp_path / "watch.log"
+    marks = []
+    with log.open("w", encoding="ascii") as sink:
+        watch = subprocess.Popen(
+            (str(apm_binary_path), "compile", "--watch"),
+            cwd=project,
+            env=scenario.env,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            time.sleep(8)
+            marks.append(len(log.read_text(encoding="ascii")))
+            for text in ("- one\n", "- one\n- two\n"):
+                (project / "apm.yml").write_text(text, encoding="ascii")  # one in-place save
+                time.sleep(3)
+                marks.append(len(log.read_text(encoding="ascii")))
+            time.sleep(4)  # idle on the broken file
+            alive = watch.poll() is None
+        finally:
+            watch.send_signal(signal.SIGINT)
+            watch.wait(timeout=30)
+
+    text = log.read_text(encoding="ascii")
+    first, second, idle = text[marks[0] : marks[1]], text[marks[1] : marks[2]], text[marks[2] :]
+    assert alive, text
+    assert first.count("[x] Error during recompilation") == 1, first
+    assert second.count("[x] Error during recompilation") == 1, second
+    assert "Error during recompilation" not in idle and "Recompil" not in idle, idle
