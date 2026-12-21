@@ -102,15 +102,16 @@ def _claimed(world: World) -> list[str]:
     )
 
 
-def _frozen_writes_nothing(world: World) -> None:
+def _frozen_writes_nothing(world: World, *, audit: bool = True) -> None:
     """--frozen twice: rc 0, "verified", every byte of HOME unchanged; audit agrees."""
     before = _tree(world.home)
     for _ in range(2):
         output = _ok(world, ["install", "--frozen"])
         assert _VERIFIED in output, output
         assert _tree(world.home) == before, output
-    audit = driver.run(world, ["audit", "--ci"], scope="apm-home")
-    assert audit.returncode == 0, _text(audit)
+    if audit:
+        audited = driver.run(world, ["audit", "--ci"], scope="apm-home")
+        assert audited.returncode == 0, _text(audited)
 
 
 @pytest.mark.parametrize("layout", ["relinked", "unmoved", "no-config-dir"])
@@ -196,3 +197,22 @@ def test_a_first_frozen_deploy_records_what_it_wrote(lifecycle_world: World) -> 
     output = _ok(world, ["install"], "project")
     assert "Kept" not in output, output
     assert skill.read_text(encoding="utf-8") == changed, output
+
+
+def test_a_harness_folder_swapped_for_a_link_to_a_copy_leaves_frozen_nothing_to_write(
+    lifecycle_world: World,
+) -> None:
+    """~/.agents replaced after the install by a link to a byte-identical copy (a
+    dotfiles move): --frozen writes nothing. Red on main 3b47f627: the first frozen
+    run rewrites a deployment receipt. Audit under a linked harness folder is #7481."""
+    world = lifecycle_world
+    _declare(world, ["copilot"], hooked=False)
+    _ok(world, ["install"])
+    agents = world.home / ".agents"
+    copy = world.home / "dots-b" / "agents"
+    copy.parent.mkdir()
+    shutil.copytree(agents, copy, symlinks=True)
+    shutil.rmtree(agents)
+    os.symlink(copy, agents)
+
+    _frozen_writes_nothing(world, audit=False)

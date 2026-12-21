@@ -72,36 +72,22 @@ def bind_final_claims(session, lockfile, targets: Sequence) -> None:
     current claim moves to that claim when the file still holds its bytes, so
     the receipt carries one spelling per file, as the lockfile does.
     """
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.scope import InstallScope
-    from apm_cli.utils.content_hash import compute_file_hash
 
     session.bind_committed_claims(lockfile)
     if lockfile is None:
         return
     committed = type(session)(session.root, session.scope, lockfile)
-    claimed = set(committed._claims)
-    stale = {
-        DeploymentLedgerCodec.legacy_value(record.locator): key
-        for key, record in committed._records.items()
-        if DeploymentLedgerCodec.legacy_value(record.locator) not in claimed
-    }
     user_scope = session.scope is InstallScope.USER
-    moved = respelling_map(stale, claimed, targets, session.root, user_scope)
-    for old, new in moved.items():
-        key = stale[old]
-        record = committed._records[key]
-        path = session.root / new
-        if not path.is_file() or compute_file_hash(path) != record.content_hash:
-            continue
-        for table in (committed._records, committed._destinations, committed._bindings):
-            table.pop(key, None)
-        committed._physical_keys = {v: k for k, v in committed._destinations.items()}
-        committed.record(
-            {path: record.content_hash}, targets, record.active_owner, evidence_only=True
-        )
-    if moved:
-        committed.flush()
+    moves = respelling_map(
+        committed.unclaimed_receipt_values(),
+        committed.claimed_values(),
+        targets,
+        session.root,
+        user_scope,
+    )
+    if moves:
+        committed.rekey_respelled(moves, targets)
 
 
 def without_values(ledger, values: frozenset[str]):

@@ -29,6 +29,7 @@ from apm_cli.core.deployment_state import (
 )
 from apm_cli.core.legacy_lock_evidence import RowProjection, legacy_bytes_owned, legacy_lock_hashes
 from apm_cli.core.receipt_history import ReceiptHistory, canonical_bindings, owner_key
+from apm_cli.core.receipt_rekey import ReceiptRekey
 from apm_cli.core.receipt_root import rebinds, receipt_remedy, unbound_receipt_error
 from apm_cli.core.remediation import DEPLOYMENT_OWNERS_INVALID
 from apm_cli.utils.path_security import (
@@ -209,7 +210,7 @@ def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> Depl
     return replace(record, owners=owners, active_owner=active)
 
 
-class DeploymentMaterializationSession:
+class DeploymentMaterializationSession(ReceiptRekey):
     """Installation-local rendered-write evidence, subordinate to current ownership.
 
     Only live install and uninstall survivor boundaries create writing sessions. The checkout holds
