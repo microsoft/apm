@@ -478,6 +478,30 @@ def _links_outside(file_path: Path, package_root: Path) -> bool:
     return not target.is_relative_to(Path(os.path.realpath(package_root)))
 
 
+def _outside_root_link(
+    base_dir: Path,
+    patterns: dict[str, list[str]],
+    package_root: Path,
+    collection: PrimitiveCollection,
+    source: str,
+) -> bool:
+    """Record each primitive root of *base_dir* that is a link out of the package.
+
+    A root is ``base_dir`` itself or the first directory of a pattern
+    (``instructions``, ``agents``, ...): discovery reads it when it is a real
+    directory. A link out of the package is named once and never entered.
+    Returns whether ``base_dir`` itself is such a link (nothing to scan).
+    """
+    if _links_outside(base_dir, package_root):
+        collection.outside_package_links.append((source, base_dir.name))
+        return True
+    roots = sorted({pattern.split("/", 1)[0] for group in patterns.values() for pattern in group})
+    for root in roots:
+        if _links_outside(base_dir / root, package_root):
+            collection.outside_package_links.append((source, f"{base_dir.name}/{root}"))
+    return False
+
+
 def scan_directory_with_source(
     directory: Path,
     collection: PrimitiveCollection,
@@ -493,7 +517,10 @@ def scan_directory_with_source(
     """
     # Scan .apm directory within the dependency
     apm_dir = directory / ".apm"
-    if apm_dir.exists():
+    apm_outside = _outside_root_link(
+        apm_dir, DEPENDENCY_PRIMITIVE_PATTERNS, directory, collection, source
+    )
+    if apm_dir.exists() and not apm_outside:
         _scan_patterns(
             apm_dir,
             DEPENDENCY_PRIMITIVE_PATTERNS,
@@ -507,7 +534,10 @@ def scan_directory_with_source(
     # in addition to) .apm/.  Without this, dependency instructions in .github/instructions/
     # are silently skipped in the normal compile path (issue #631).
     github_dir = directory / ".github"
-    if github_dir.exists():
+    github_outside = _outside_root_link(
+        github_dir, DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS, directory, collection, source
+    )
+    if github_dir.exists() and not github_outside:
         _scan_patterns(
             github_dir,
             DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS,

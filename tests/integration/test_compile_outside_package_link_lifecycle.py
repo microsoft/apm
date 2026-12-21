@@ -179,3 +179,45 @@ def test_claude_refusal_of_a_package_memory_link_is_unchanged(
     assert "outside the allowed base directory" in output, _evidence(result)
     assert "Skipped " not in output, _evidence(result)
     assert "OUTSIDE-SECRET" not in output, _evidence(result)
+
+
+@pytest.mark.parametrize("target", ["codex", "claude"])
+def test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_link(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A primitive root (here .github/instructions) that links out of the package is
+    named once for Codex and never entered; a sub-directory link under
+    .apm/instructions is not named, since a real sub-directory compiles nothing
+    either. Everything else equals the same compile without the links."""
+    world = _World(tmp_path, apm_binary_path, target)
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    outdir = world.outside / "rules"
+    outdir.mkdir()
+    (outdir / "od.instructions.md").write_text(_OUTSIDE_RULE, encoding="ascii")
+    (world.installed / ".github").mkdir()
+    root_link = world.installed / ".github" / "instructions"
+    root_link.symlink_to(outdir, target_is_directory=True)
+    sub_link = world.installed / ".apm" / "instructions" / "sub"
+    sub_link.symlink_to(outdir, target_is_directory=True)
+
+    linked = world.apm("compile")
+    linked_outputs = world.outputs()
+    root_link.unlink()
+    sub_link.unlink()
+    world.clear_outputs()
+    plain = world.apm("compile")
+
+    output = linked.stdout + linked.stderr
+    assert linked.returncode == plain.returncode == 0, _evidence(linked)
+    assert linked_outputs == world.outputs(), _evidence(linked)
+    for content in linked_outputs.values():
+        assert b"OUTSIDE-SECRET" not in content, _evidence(linked)
+    skipped = [line for line in output.splitlines() if "Skipped " in line]
+    expected = [_warning(".github/instructions")] if target == "codex" else []
+    assert skipped == expected, _evidence(linked)
+    others = [line for line in output.splitlines() if "Skipped " not in line]
+    plain_lines = (plain.stdout + plain.stderr).splitlines()
+    assert [line for line in others if "time:" not in line] == [
+        line for line in plain_lines if "time:" not in line
+    ], _evidence(linked)
