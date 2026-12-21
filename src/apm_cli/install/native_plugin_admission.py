@@ -335,12 +335,12 @@ def verify_native_plugin_cache(
 
     if not candidate.is_dir():
         intact = False
-    elif lock_dep.is_local_source:
+    elif not lock_dep.is_local_source:
+        intact = verify_locked_row(candidate, lock_dep, lockfile)
+    else:
         intact = verify_locked_package(
             candidate, expected_hash, (), framed=lock_dep.content_hash_framed
         )
-    else:
-        intact = verify_locked_row(candidate, lock_dep, lockfile)
     if not intact:
         from apm_cli.core.cache_drift import package_cache_drift
 
