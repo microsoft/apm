@@ -138,16 +138,29 @@ def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     )
 
 
-def _materializes_roots(ctx: Any) -> bool:
-    """Whether a user-scope install may create harness roots: never under ``--frozen``.
+def _roots_to_materialize(ctx: Any, targets: list[TargetProfile]) -> list[TargetProfile]:
+    """The targets whose missing user-scope root this install creates.
 
-    A frozen user-scope install writes nothing the lock does not already record,
-    not even a root it would remove again (#7533). Project scope keeps creating
-    its roots: a fresh clone's frozen install deploys into an ignored root.
+    Every one, except under ``--frozen``: a frozen run writes only what the lock
+    records, so it creates the root of a target the lock records files under
+    (an agents-only package's ``~/.claude`` is restored as before) and never one
+    it records nothing under, not even for a moment (#7533). Project scope keeps
+    creating its roots: a fresh clone's frozen install deploys into an ignored root.
     """
     from apm_cli.install.service import InstallService
 
-    return not InstallService.frozen_disposition(ctx).replay
+    if not InstallService.frozen_disposition(ctx).replay:
+        return targets
+    lockfile = InstallService.frozen_replay_lockfile(ctx)
+    from pathlib import PurePosixPath
+
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    claims = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile) if lockfile else ()
+    recorded = {
+        PurePosixPath(claim.replace("\\", "/").removeprefix("~/")).parts[:1] for claim in claims
+    }
+    return [t for t in targets if PurePosixPath(t.root_dir).parts[:1] in recorded]
 
 
 def target_roots_to_create(
@@ -448,10 +461,13 @@ def _resolve_targets_by_scope(
                     "No global targets resolved -- nothing will be "
                     "deployed. Check 'target:' in apm.yml or use --target."
                 )
-        if _materializes_roots(ctx):
-            _create_target_dirs(
-                targets, ctx.project_root, explicit, ctx.logger, created=ctx.created_target_roots
-            )
+        _create_target_dirs(
+            _roots_to_materialize(ctx, targets),
+            ctx.project_root,
+            explicit,
+            ctx.logger,
+            created=ctx.created_target_roots,
+        )
         return targets
 
     # Project scope: v2 resolution.

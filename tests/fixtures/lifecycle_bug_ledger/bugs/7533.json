@@ -2,7 +2,7 @@
   "issue": 7533,
   "pr": 7532,
   "fixed_in": "Unreleased",
-  "summary": "After a narrowing emptied ~/.claude, cleanup pruned it (a user-scope root APM created goes with its last file, #4132) and apm install -g --frozen re-created the empty root, so a frozen run changed the tree. A user-scope frozen install no longer creates target roots in the targets phase (install/phases/targets.py _materializes_roots), so it creates and changes nothing, not even for a moment. A plain install still re-creates the emptied root as before (an empty ~/.claude is how Claude Code is detected; #7542 tracks it), user-scope runtime selection and held MCP entries are unchanged, and project-scope roots are unchanged.",
+  "summary": "After a narrowing emptied a user-scope harness root, cleanup pruned it (#4132) and apm install -g --frozen re-created it empty, including a folder CLAUDE_CONFIG_DIR and COPILOT_HOME share. Under --frozen the user-scope targets phase now creates only the roots the lock records deployed files under (install/phases/targets.py _roots_to_materialize): a root the lock records nothing under is never created, not even for a moment, and a missing root it records files under (skills, agents, commands, instructions, prompts, Codex MCP) is restored as on main. A plain install keeps main's root behaviour (#7542).",
   "failure_modes": [
     "idempotency"
   ],
@@ -14,8 +14,13 @@
     "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_the_declared_selection_so_install_changes_nothing[user-file]",
     "tests/integration/test_update_records_selection_lifecycle.py::test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go",
     "tests/integration/test_update_records_selection_lifecycle.py::test_a_frozen_install_restores_a_missing_codex_root_as_main_does",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_a_frozen_install_restores_a_single_primitive_claude_root[agent]",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_a_frozen_install_restores_a_single_primitive_claude_root[command]",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_a_frozen_install_restores_a_single_primitive_claude_root[instruction]",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_a_frozen_install_restores_a_single_primitive_claude_root[prompt]",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_a_frozen_install_never_creates_a_shared_claude_copilot_folder",
     "tests/integration/test_cleanup_target_root_lifecycle.py::test_user_scope_removes_the_target_root_it_created"
   ],
   "why_missed": "The #4132 cells proved cleanup at each scope (a project root stays, a user-scope root APM created goes with its last file) but never ran install --frozen after a user-scope root was pruned while its target stayed active, where the targets phase re-created it empty; no cell watched the file system during a frozen run (I3, I5).",
-  "negative_control": "On 5b5bc96e src with this PR's test (main's targets phase), [narrowed] fails at the frozen watch: '~/.claude was created' under install -g --frozen; test_a_root_install_created_keeps_selecting_its_runtime_once_targets_go fails there too (its post-commit root removal dropped ~/.claude, so Claude Code stopped being selected). [user-file], [control] and #4132's cell pass there and on head."
+  "negative_control": "On main 6f0a7b47 src, [narrowed]'s frozen watch and the shared-folder cell fail (the root is created). On 49d000c2..c3c76221 (a blanket user-scope frozen skip) the agent/command/instruction/prompt cells fail: rc 1 '--frozen: files recorded in apm.lock.yaml are missing from disk'. All pass on this head; [user-file], [control], the Codex restore and #4132's cell pass everywhere."
 }
