@@ -152,16 +152,6 @@ def ado_services_ssh(dep_ref: DependencyReference | None, cli_pref=None) -> bool
     return is_ado_services(dep_ref) and contact_scheme(dep_ref, cli_pref) == "ssh"
 
 
-def ado_downloader_options(dep_ref, protocol_pref, allow_fallback) -> dict:
-    """Downloader transport options for an Azure DevOps Services probe (#7307).
-
-    Other hosts keep the downloader's configured defaults, as before.
-    """
-    if not is_ado_services(dep_ref):
-        return {}
-    return {"protocol_pref": protocol_pref, "allow_fallback": allow_fallback}
-
-
 def is_ado_services(dep_ref: DependencyReference | None) -> bool:
     """Whether *dep_ref* names an Azure DevOps Services repository (not a Server)."""
     from ..utils.github_host import is_azure_devops_services_hostname
