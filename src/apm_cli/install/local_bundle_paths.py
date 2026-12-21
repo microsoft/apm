@@ -36,18 +36,44 @@ _BUNDLE_METADATA_FILES = frozenset(
 )
 
 
-def preview_bundle_mcp(
-    deps: list[Any], target_names: list[str], logger: Any, policy: Any = None
-) -> None:
-    """Name each bundle MCP server a dry run would configure and its targets, as the
-    real run narrows them (#7332). A block-mode policy that refuses any of them
-    refuses the whole install, so then none is named."""
-    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
-    from ..policy.policy_checks import mcp_policy_checks
+def mcp_writes_admitted() -> bool:
+    """Whether the real run would write any MCP config at all (#7332, #7353).
 
-    if policy is not None and policy.enforcement == "block" and deps:
-        if not all(check.passed for check in mcp_policy_checks(list(deps), policy)):
-            return
+    The dry run's own policy preview decides: a block-mode verdict refuses the
+    whole install, so then no preview names an MCP write, neither a server nor a
+    config file. Both install routes read this one decision.
+    """
+    from ..policy.install_preflight import dry_run_refused
+
+    return not dry_run_refused()
+
+
+def bundle_mcp_runtimes(targets: Any, project_root: Path, *, user_scope: bool) -> list[str]:
+    """The MCP runtimes a bundle install's MCP stage resolves from its *targets*, read-only.
+
+    The same resolution the real run's wiring does, so a target without an MCP
+    adapter (Grok Build) is left out of the dry run as it is of the write (#7353).
+    """
+    from .config_writes import resolved_mcp_runtimes
+
+    names = [getattr(target, "name", target) for target in targets]
+    return resolved_mcp_runtimes(
+        project_root=project_root,
+        user_scope=user_scope,
+        runtime=None,
+        exclude=None,
+        apm_config={"targets": names, "scripts": {}},
+        explicit_target=names,
+        target_decision=None,
+        scope=None,
+    )
+
+
+def preview_bundle_mcp(deps: list[Any], target_names: list[str], logger: Any) -> None:
+    """Name each bundle MCP server a dry run would configure and its targets, as the
+    real run narrows them (#7332)."""
+    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+
     for dep in deps:
         if runtimes := mcp_dependency_runtimes(dep, target_names):
             logger.dry_run_notice(
@@ -695,15 +721,20 @@ def list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp=(
     """IM5 file list, in default mode too; -g legacy skills (#6254); user-wide MCP (#7323);
     the targets each bundle MCP server would be configured for (#7332).
 
-    *mcp* is ``(deps, targets, policy, user_scope)``.
+    *mcp* is ``(deps, targets, user_scope)``.
     """
-    from .mcp.user_wide_notice import preview_user_wide_mcp
     from .skill_path_migration import preview_bundle_legacy_skills
 
-    deps, targets, policy, user_scope = mcp or ((), (), None, True)
+    deps, targets, user_scope = mcp or ((), (), True)
     for path in dict.fromkeys(paths):
         logger.tree_item(path)
     preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+    # One gate for every MCP write the dry run names: a refused install writes none.
+    if not deps or not mcp_writes_admitted():
+        return
+    runtimes = bundle_mcp_runtimes(targets, home, user_scope=user_scope)
     if not user_scope:
-        preview_user_wide_mcp(logger, deps, targets, home)
-    preview_bundle_mcp(deps, [getattr(t, "name", t) for t in targets], logger, policy)
+        from .mcp.user_wide_notice import preview_user_wide_mcp
+
+        preview_user_wide_mcp(logger, deps, runtimes, home)
+    preview_bundle_mcp(deps, runtimes, logger)

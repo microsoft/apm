@@ -8,5 +8,5 @@ $ apm install
 [!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update
 [x] --frozen: deployed files do not match the hashes recorded in apm.lock.yaml.
   - .agents/skills/triage/SKILL.md: expected sha256:<H>, observed sha256:<H>
-[i] Tip: nothing was deployed. Move the edited files aside, then run 'apm install' to restore the locked content, or 'apm export-patch' to export the local edits as upstream patches.
+[i] Tip: nothing was deployed. Move the edited files aside, then run 'apm install --no-frozen' to restore the locked content, or 'apm export-patch' to export the local edits as upstream patches.
 [x] Install failed after <DUR>.
