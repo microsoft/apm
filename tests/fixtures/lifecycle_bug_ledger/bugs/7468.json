@@ -15,8 +15,12 @@
     "tests/integration/test_compile_target_policy_lifecycle.py::test_a_pre_compile_script_that_adds_a_refused_target_is_refused",
     "tests/integration/test_compile_target_policy_lifecycle.py::test_a_watch_rebuild_that_adds_a_refused_target_is_skipped",
     "tests/integration/test_compile_target_policy_lifecycle.py::test_outside_git_a_saved_target_is_what_compile_renders_and_judges",
-    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_refused_personal_harness_gets_no_claude_local_md"
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_refused_personal_harness_gets_no_claude_local_md",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_personal_harness_is_judged_beside_what_the_run_renders",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_outside_git_auto_detection_is_judged_as_it_renders",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_outside_git_the_enforce_remedy_names_a_compile_that_converges",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_watch_target_removed_then_restored_rebuilds_again"
   ],
   "why_missed": "The #7438 cells compiled once with the targets fixed before the command started; policy_refusal_parity was never crossed with a mid-command target change (pre-compile script, watch rebuild), with the personal-harness writer, or with a saved apm config target outside git, so a render after the entry check had no oracle.",
-  "negative_control": "With #7458 head 59a68ebd's src the pre-compile, watch, outside-git saved copilot and personal block/warn cells fail (5 failed, 2 passed: the saved-claude refusal and the no-policy personal control pass on both); the #7458 cells (allowed, warn, no policy, enforce remedy, unusable policy, inferred team) pass on both."
+  "negative_control": "With #7458 head 59a68ebd's src the pre-compile, watch, outside-git saved copilot and personal block/warn cells fail (5 failed, 2 passed: the saved-claude refusal and the no-policy personal control pass on both); the #7458 cells (allowed, warn, no policy, enforce remedy, unusable policy, inferred team) pass on both. Review folds: on ed6f83d7 the personal-beside-render, outside-git auto-detect (allow) and enforce-remedy cells fail, and the watch remove-then-restore cell fails (the restore never rebuilds); their no-policy control passes on both."
 }

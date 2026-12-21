@@ -226,6 +226,16 @@ def _git(project: Path, env: dict[str, str], *argv: str) -> None:
     subprocess.run(("git", *argv), cwd=project, env=git_env, check=True, capture_output=True)
 
 
+def _on_a_developer_box(scenario: Scenario) -> None:
+    """Scrub the CI markers: compile writes personal files only outside CI (as a
+    developer runs it), so these cells pass the same on a laptop and in CI."""
+    from tests.integration._target_policy_kit import ci_mode_env
+
+    developer = ci_mode_env(scenario.env, "dev")
+    scenario.env.clear()
+    scenario.env.update(developer)
+
+
 def _compiled(project: Path) -> list[str]:
     return sorted(name for name in _COMPILED if (project / name).exists())
 
@@ -365,6 +375,7 @@ def test_a_refused_personal_harness_gets_no_claude_local_md(
         rules=None if rules == "none" else _ALLOW_COPILOT,
         enforcement=enforcement,
     )
+    _on_a_developer_box(scenario)
     write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
     write(project / "CLAUDE.md", "# My notes\n")
     _git(project, scenario.env, "init", "-q")
@@ -397,6 +408,7 @@ def test_a_personal_harness_is_judged_beside_what_the_run_renders(
     so the personal claude beside it is judged by allow and gets no CLAUDE.local.md, with
     exactly one [!] (ed6f83d7 wrote it: the whole team was judged)."""
     scenario, project, _ = _world(tmp_path, apm_binary_path, rules=_ALLOW_COPILOT)
+    _on_a_developer_box(scenario)
     write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot, codex]\n")
     write(project / "CLAUDE.md", "# My notes\n")
     _git(project, scenario.env, "init", "-q")
@@ -475,6 +487,7 @@ def test_a_watch_target_removed_then_restored_rebuilds_again(
 
     rules = "compilation:\n  target:\n    allow: [claude, copilot]\n"
     scenario, project, _ = _world(tmp_path, apm_binary_path, rules=rules)
+    _on_a_developer_box(scenario)
     write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude, copilot]\n")
     _git(project, scenario.env, "init", "-q")
     log = tmp_path / "watch.log"

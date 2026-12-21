@@ -101,7 +101,8 @@ writes nothing and watching continues). A personal harness the rule refuses gets
 no personal instruction file (`CLAUDE.local.md`) and one warning, as with
 `apm install`. Outside a Git repository compile picks its targets as install
 does: `--target`, then `targets:` in `apm.yml`, then a target saved with
-`apm config target`, then auto-detection; the policy then judges that set.
+`apm config set target <name>`, then auto-detection; the policy then judges
+that set.
 
 Discovery and output are bounded to the active Git checkout. Nested Git
 repositories and linked worktrees below it are excluded, including when

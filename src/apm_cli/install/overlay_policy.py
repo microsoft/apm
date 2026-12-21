@@ -257,14 +257,19 @@ def refused_personal(team, rendered, names, policy) -> tuple[str, ...]:
     """Of the personal harnesses *names*, those *policy* refuses beside a run that renders
     *rendered* for *team* (compile, #7468): ``enforce`` reads the team declaration,
     ``allow`` what renders plus each harness."""
+    from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.policy.compilation_target import _check_compilation_target
 
+    judged = EffectiveTargetDecision(None if team is None else list(team), "apm.yml")
     rendered = tuple(rendered or ())
     return tuple(
         name
         for name in names
         if not _check_compilation_target(
-            team, policy.compilation, personal=(name,), deployed=(*rendered, name)
+            judged.canonical_targets,
+            policy.compilation,
+            personal=(name,),
+            deployed=(*rendered, name),
         ).passed
     )
 
