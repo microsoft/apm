@@ -85,6 +85,14 @@ def reconcile_dropped_targets(
         sidecar_path = target_dir / _hi._APM_HOOKS_SIDECAR
         if not retired_hook_target(name) and not _wrote_here(json_path, sidecar_path):
             # Another APM_HOME's hooks in a harness folder both homes reach (#7497).
+            _keep_shape(stats, json_path)
+            continue
+        unproven = own_markers is None and not retired_hook_target(name)
+        if unproven and (json_path.exists() or sidecar_path.exists()):
+            # No readable lockfile proves which entries are this home's: retire none.
+            shown = json_path if json_path.exists() else sidecar_path
+            _note_unproven(shown, project_root, user_scope)
+            _keep_shape(stats, json_path)
             continue
 
         if not json_path.exists():
@@ -96,6 +104,7 @@ def reconcile_dropped_targets(
             continue
         errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
         before = {path: _bytes_or_none(path) for path in (json_path, sidecar_path)}
+        unrecorded: set[str] = set()
         try:
             if retired_hook_target(name):
                 _retire_claimed_bundles(project_root, scoped, sidecar_path, stats)
@@ -110,8 +119,11 @@ def reconcile_dropped_targets(
                 shared=_only_own_entries(
                     other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
                     own_markers,
+                    unrecorded,
                 ),
             )
+            if unrecorded:
+                _note_unrecorded(json_path, sorted(unrecorded), project_root, user_scope)
         except PathTraversalError as exc:
             if not retired_hook_target(name):
                 raise
@@ -159,11 +171,51 @@ def _own_markers(project_root: Path, user_scope: bool) -> frozenset[str] | None:
     return own_hook_markers(get_apm_dir(InstallScope.USER) if user_scope else project_root)
 
 
-def _only_own_entries(shared, own_markers: frozenset[str] | None):
+def _keep_shape(stats: dict, json_path: Path) -> None:
+    """A config this pass leaves in place reports no change, as one it read and kept."""
+    if json_path.exists():
+        stats.setdefault("changed_paths", [])
+
+
+def _note_unproven(path: Path, project_root: Path, user_scope: bool) -> None:
+    from apm_cli.core.remediation import kept_note
+
+    from .hook_config_io import shown_config_path
+
+    _rich_warning(
+        kept_note(
+            f"APM's hooks in {shown_config_path(path, project_root, user_scope=user_scope)}",
+            "no readable apm.lock.yaml proves which of them this installation wrote",
+            "Restore apm.lock.yaml, then run the install again.",
+        )
+    )
+
+
+def _note_unrecorded(path: Path, markers: list[str], project_root: Path, user_scope: bool) -> None:
+    from apm_cli.core.remediation import kept_note
+
+    from .hook_config_io import shown_config_path
+
+    _rich_warning(
+        kept_note(
+            f"APM's hooks of {', '.join(markers)} in "
+            f"{shown_config_path(path, project_root, user_scope=user_scope)}",
+            "this installation's apm.lock.yaml records none of those packages, so APM "
+            "cannot prove they are this installation's",
+            "Remove those entries from that file yourself if no other APM_HOME installs "
+            "those packages.",
+        )
+    )
+
+
+def _only_own_entries(
+    shared, own_markers: frozenset[str] | None, unrecorded: set[str] | None = None
+):
     """*shared* that also keeps every entry whose marker this lockfile does not record.
 
     Two APM_HOMEs can write one harness folder; dropping a target in one of them
-    retires only that home's entries (#7497). Unknown markers keep today's rule.
+    retires only that home's entries (#7497). Only a retired hook target (#6694)
+    reaches here without a readable lockfile; it keeps its own rule.
     """
     from dataclasses import replace
 
@@ -175,7 +227,11 @@ def _only_own_entries(shared, own_markers: frozenset[str] | None):
         if other_keep is not None and other_keep(entry):
             return True
         marker = entry.get("_apm_source") if isinstance(entry, dict) else None
-        return isinstance(marker, str) and marker not in own_markers
+        if not isinstance(marker, str) or marker in own_markers:
+            return False
+        if unrecorded is not None:
+            unrecorded.add(marker)
+        return True
 
     return replace(shared, root_keep=keep)
 

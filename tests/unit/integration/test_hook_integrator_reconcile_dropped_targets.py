@@ -36,6 +36,16 @@ from apm_cli.integration.hook_integrator import HookIntegrator
 pytestmark = pytest.mark.component
 
 
+def write_recorded_hook_lock(root: Path, *names: str) -> None:
+    """A lockfile at *root* recording one ``acme/<name>`` dependency per marker name."""
+    rows = "".join(
+        f"  - repo_url: acme/{name}\n    host: github.com\n    resolved_commit: abc123\n"
+        "    depth: 1\n"
+        for name in names
+    )
+    (root / "apm.lock.yaml").write_text(f"version: 1\ndependencies:\n{rows}", encoding="utf-8")
+
+
 def _write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -62,6 +72,9 @@ def _apm_writes_text(path: Path, text: str) -> None:
 @pytest.fixture(autouse=True)
 def _isolated_apm_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    # The project's lockfile records the packages these fixtures' markers name: a
+    # dropped target retires only entries a readable lockfile proves (#7497).
+    write_recorded_hook_lock(tmp_path, "pkg", "scope-kit", "fixture-claude-codex-hook-narrow")
 
 
 class TestReconcileDroppedTargetsNormalCleanup:
@@ -142,8 +155,7 @@ class TestReconcileDroppedTargetsNormalCleanup:
         first = integrator.reconcile_dropped_targets(tmp_path, ["codex"])
         assert first["files_removed"] >= 1
         second = integrator.reconcile_dropped_targets(tmp_path, ["codex"])
-        assert (second["files_removed"], second["errors"]) == (0, 0)
-        assert not second.get("changed_paths")
+        assert second == {"files_removed": 0, "errors": 0, "changed_paths": []}
 
 
 class TestReconcileDroppedTargetsCursor:

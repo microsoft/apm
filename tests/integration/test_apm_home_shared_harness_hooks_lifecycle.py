@@ -174,6 +174,97 @@ def test_a_home_dropping_codex_retires_only_its_own_entries(
     homes.assert_a_clean()
 
 
+def _both_homes_on_codex(homes: _Homes, tmp_path: Path) -> Path:
+    """A and B both deploy a Codex hook into the one ~/.codex/hooks.json."""
+    write(
+        homes.home / ".apm-b/apm.yml",
+        "name: b\nversion: 1.0.0\ntargets: [codex]\ndependencies:\n  apm:\n"
+        f"    - {tmp_path / 'b-pkg'}\n",
+    )
+    homes.a("install", "-g")
+    homes.b("install", "-g")
+    hooks = homes.home / ".codex/hooks.json"
+    text = hooks.read_text(encoding="utf-8")
+    assert "echo a-guard" in text and "echo b-guard" in text, text
+    return hooks
+
+
+def test_a_home_without_its_lockfile_retires_no_hooks_and_says_so(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A's lockfile is gone when A drops codex: no entry is retired (main: B's go too),
+    one line says why, and its step, run as printed, converges."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    hooks = _both_homes_on_codex(homes, tmp_path)
+    lock = homes.home / ".apm/apm.lock.yaml"
+    saved = lock.read_bytes()
+    lock.unlink()
+    homes.manifest_a("claude")
+
+    narrowed = homes.a("install", "-g")
+    said = narrowed.stdout + narrowed.stderr
+    assert (
+        "Kept APM's hooks in ~/.codex/hooks.json: no readable apm.lock.yaml proves which of "
+        "them this installation wrote. Restore apm.lock.yaml, then run the install again."
+    ) in said, said
+    text = hooks.read_text(encoding="utf-8")
+    assert "echo a-guard" in text and "echo b-guard" in text, text
+    audit_b = homes.b("audit", "--ci", cwd=homes.home / ".apm-b", expect=None)
+    assert audit_b.returncode == 0, audit_b.stdout + audit_b.stderr
+
+    lock.write_bytes(saved)
+    again = homes.a("install", "-g")
+    said = again.stdout + again.stderr
+    assert _DISABLED in said and "Kept APM's hooks" not in said, said
+    text = hooks.read_text(encoding="utf-8")
+    assert "echo a-guard" not in text and "echo b-guard" in text, text
+
+
+def test_a_home_with_a_corrupt_lockfile_refuses_and_touches_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Guard: a corrupt lockfile refuses the install (rc 1) before any hook cleanup."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    _both_homes_on_codex(homes, tmp_path)
+    (homes.home / ".apm/apm.lock.yaml").write_text("version: [broken\n", encoding="utf-8")
+    homes.manifest_a("claude")
+    before = tree_digest(homes.home)
+
+    refused = homes.a("install", "-g", expect=1)
+    assert "Disabled APM's hooks" not in refused.stdout + refused.stderr
+    assert tree_digest(homes.home) == before
+
+
+def test_entries_this_homes_lockfile_no_longer_records_are_kept_and_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A drops codex AND its last dependency: its old Codex entries are kept, never
+    silently, and the printed manual step converges."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    homes.a("install", "-g")
+    hooks = homes.home / ".codex/hooks.json"
+    write(homes.home / ".apm/apm.yml", "name: a\nversion: 1.0.0\ntargets: [claude]\n")
+
+    narrowed = homes.a("install", "-g")
+    said = narrowed.stdout + narrowed.stderr
+    kept = [line for line in said.splitlines() if "Kept APM's hooks of " in line]
+    assert len(kept) == 1, said
+    assert "a-pkg" in kept[0] and "in ~/.codex/hooks.json: " in kept[0], said
+    assert kept[0].endswith(
+        "Remove those entries from that file yourself if no other APM_HOME installs those packages."
+    ), said
+    data = json.loads(hooks.read_text(encoding="utf-8"))
+    assert "echo a-guard" in json.dumps(data), data
+
+    hooks.write_text(json.dumps({"hooks": {}}) + "\n", encoding="utf-8")
+    again = homes.a("install", "-g")
+    assert "Kept APM's hooks" not in again.stdout + again.stderr
+    before = tree_digest(homes.home)
+    repeat = homes.a("install", "-g")
+    assert "Kept APM's hooks" not in repeat.stdout + repeat.stderr
+    assert tree_digest(homes.home) == before
+
+
 def test_one_package_in_both_homes_still_stays_out_of_the_other_homes_codex_folder(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
