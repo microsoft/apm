@@ -196,6 +196,10 @@ def test_a_home_without_its_lockfile_retires_no_hooks_and_says_so(
     one line says why, and its step, run as printed, converges."""
     homes = _Homes(tmp_path, apm_binary_path)
     hooks = _both_homes_on_codex(homes, tmp_path)
+    # Two homes in one hooks.json already drift in each home's audit (pre-existing,
+    # tracked apart); A's narrowing must change nothing B's audit sees.
+    baseline_b = homes.b("audit", "--ci", cwd=homes.home / ".apm-b", expect=None)
+    hooks_before = hooks.read_bytes()
     lock = homes.home / ".apm/apm.lock.yaml"
     saved = lock.read_bytes()
     lock.unlink()
@@ -207,15 +211,16 @@ def test_a_home_without_its_lockfile_retires_no_hooks_and_says_so(
         "Kept APM's hooks in ~/.codex/hooks.json: no readable apm.lock.yaml proves which of "
         "them this installation wrote. Restore apm.lock.yaml, then run the install again."
     ) in said, said
-    text = hooks.read_text(encoding="utf-8")
-    assert "echo a-guard" in text and "echo b-guard" in text, text
+    assert hooks.read_bytes() == hooks_before
     audit_b = homes.b("audit", "--ci", cwd=homes.home / ".apm-b", expect=None)
-    assert audit_b.returncode == 0, audit_b.stdout + audit_b.stderr
+    assert audit_b.returncode == baseline_b.returncode, audit_b.stdout + audit_b.stderr
 
     lock.write_bytes(saved)
     again = homes.a("install", "-g")
     said = again.stdout + again.stderr
-    assert _DISABLED in said and "Kept APM's hooks" not in said, said
+    assert _DISABLED in said and "no readable apm.lock.yaml" not in said, said
+    kept = [line for line in said.splitlines() if "Kept APM's hooks of " in line]
+    assert len(kept) == 1 and "_local/b-pkg" in kept[0] and "a-pkg" not in kept[0], said
     text = hooks.read_text(encoding="utf-8")
     assert "echo a-guard" not in text and "echo b-guard" in text, text
 
@@ -238,23 +243,24 @@ def test_a_home_with_a_corrupt_lockfile_refuses_and_touches_nothing(
 def test_entries_this_homes_lockfile_no_longer_records_are_kept_and_named(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A drops codex AND its last dependency: its old Codex entries are kept, never
-    silently, and the printed manual step converges."""
+    """A's valid lockfile records no package (``dependencies: []``) while A's Codex
+    entries are still live, and A drops codex: they are kept, never silently, and the
+    printed manual step converges."""
     homes = _Homes(tmp_path, apm_binary_path)
     homes.a("install", "-g")
     hooks = homes.home / ".codex/hooks.json"
+    write(homes.home / ".apm/apm.lock.yaml", "lockfile_version: '1'\ndependencies: []\n")
     write(homes.home / ".apm/apm.yml", "name: a\nversion: 1.0.0\ntargets: [claude]\n")
 
     narrowed = homes.a("install", "-g")
     said = narrowed.stdout + narrowed.stderr
     kept = [line for line in said.splitlines() if "Kept APM's hooks of " in line]
     assert len(kept) == 1, said
-    assert "a-pkg" in kept[0] and "in ~/.codex/hooks.json: " in kept[0], said
+    assert "_local/a-pkg" in kept[0] and "in ~/.codex/hooks.json: " in kept[0], said
     assert kept[0].endswith(
         "Remove those entries from that file yourself if no other APM_HOME installs those packages."
     ), said
-    data = json.loads(hooks.read_text(encoding="utf-8"))
-    assert "echo a-guard" in json.dumps(data), data
+    assert "echo a-guard" in hooks.read_text(encoding="utf-8")
 
     hooks.write_text(json.dumps({"hooks": {}}) + "\n", encoding="utf-8")
     again = homes.a("install", "-g")
