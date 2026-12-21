@@ -295,3 +295,124 @@ def test_a_parallel_download_failure_names_the_update_of_its_scope(
     assert ran.returncode == 0, _output(ran)
     again = driver.run(world, ["install"], scope=scope)
     assert again.returncode == 0, _output(again)
+
+
+# #7471: audit --ci prints its lockfile-drift remedies in the form that converges
+# under CI; quoted ('apm ...') or parenthesised ((apm ...)) in the check message.
+_AUDIT_REMEDY = re.compile(r"'(apm [^']*)'|\((apm install[^)]*)\)")
+
+
+def _audit_remedies(result) -> list[str]:
+    found = (quoted or bare for quoted, bare in _AUDIT_REMEDY.findall(_output(result)))
+    return list(dict.fromkeys(found))
+
+
+def _multi_skill_package(world: World) -> Path:
+    root = world.project.parent / "multi"
+    for name in ("first", "second"):
+        folder = root / ".apm" / "skills" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {name} skill.\n---\n{name}\n", encoding="ascii"
+        )
+    (root / "apm.yml").write_text("name: multi\nversion: 1.0.0\n", encoding="ascii")
+    return root
+
+
+def _set_manifest(world: World, scope: str, **updates: object) -> None:
+    manifest = _root(world, scope) / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    for key, value in updates.items():
+        data.setdefault("dependencies", {})[key] = value
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_audit_ci_names_the_install_that_locks_a_new_dependency_under_ci(
+    lifecycle_world: World, scope: str
+) -> None:
+    """A dependency declared after the last install is unlocked: under CI, audit --ci's
+    ref-consistency remedy is the scoped `apm install --no-frozen`; every printed step
+    run verbatim converges and the next audit --ci is clean (#7471). Red on main: it
+    prints `apm install`, which CI runs frozen and refuses."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    world.env["CI"] = "1"
+    _declare(world, scope, "p-skill:git")
+    installed = driver.run(world, ["install"], scope=scope)
+    assert installed.returncode == 0, _output(installed)
+    _declare(world, scope, "p-skill:git", "p-exec:git")
+
+    audited = driver.run(world, ["audit", "--ci"], scope=scope)
+
+    assert audited.returncode == 1, _output(audited)
+    install = "apm install -g" if scope == "user" else "apm install"
+    assert f"run '{install} --no-frozen' to update lockfile" in _output(audited), _output(
+        audited
+    )
+    advised = _audit_remedies(audited)
+    assert advised, _output(audited)
+    for line in advised:
+        assert not line.startswith("apm install") or "--no-frozen" in line, advised
+        ran = _run_verbatim(world, line, scope)
+        assert ran.returncode == 0, (line, _output(ran))
+    clean = driver.run(world, ["audit", "--ci"], scope=scope)
+    assert clean.returncode == 0, _output(clean)
+
+
+def test_audit_ci_names_the_install_that_regenerates_a_skill_subset_under_ci(
+    lifecycle_world: World,
+) -> None:
+    """A local package's declared skills subset grows after the last install: under CI,
+    audit --ci's skill-subset remedy is `apm install --no-frozen`; run verbatim it
+    converges and the next audit --ci is clean (#7471)."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    world.env["CI"] = "1"
+    _multi_skill_package(world)
+    _set_manifest(world, "project", apm=[{"path": "../multi", "skills": ["first"]}])
+    installed = driver.run(world, ["install"], scope="project")
+    assert installed.returncode == 0, _output(installed)
+    _set_manifest(world, "project", apm=[{"path": "../multi", "skills": ["first", "second"]}])
+
+    audited = driver.run(world, ["audit", "--ci"], scope="project")
+
+    assert audited.returncode == 1, _output(audited)
+    assert "regenerate lockfile (apm install --no-frozen)" in _output(audited), _output(audited)
+    advised = _audit_remedies(audited)
+    for line in advised:
+        assert not line.startswith("apm install") or "--no-frozen" in line, advised
+        ran = _run_verbatim(world, line, "project")
+        assert ran.returncode == 0, (line, _output(ran))
+    clean = driver.run(world, ["audit", "--ci"], scope="project")
+    assert clean.returncode == 0, _output(clean)
+
+
+def test_audit_ci_names_the_install_that_reconciles_an_mcp_server_under_ci(
+    lifecycle_world: World,
+) -> None:
+    """An MCP server declared after the last install is not in the lockfile: under CI,
+    audit --ci's config-consistency remedy names `apm install --no-frozen`; run verbatim
+    it converges and the next audit --ci is clean (#7471)."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    world.env["CI"] = "1"
+    _declare(world, "project", "p-skill:git")
+    installed = driver.run(world, ["install"], scope="project")
+    assert installed.returncode == 0, _output(installed)
+    server = {"name": "late-srv", "registry": False, "transport": "stdio", "command": "echo"}
+    _set_manifest(world, "project", mcp=[server])
+
+    audited = driver.run(world, ["audit", "--ci"], scope="project")
+
+    assert audited.returncode == 1, _output(audited)
+    assert "repeat 'apm install --no-frozen' with the intended selection" in _output(
+        audited
+    ), _output(audited)
+    advised = _audit_remedies(audited)
+    for line in advised:
+        assert not line.startswith("apm install") or "--no-frozen" in line, advised
+        ran = _run_verbatim(world, line, "project")
+        assert ran.returncode == 0, (line, _output(ran))
+    clean = driver.run(world, ["audit", "--ci"], scope="project")
+    assert clean.returncode == 0, _output(clean)
