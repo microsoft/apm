@@ -69,6 +69,7 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
     previous = getattr(ctx, "existing_lockfile", None)
     version = get_version()
     root = ctx.project_root
+    stores: dict = {}  # the deploy store, opened on the first lookup this run only
     for dep_key, dep in lockfile.dependencies.items():
         verified = ctx.package_hashes.get(dep_key)
         lock_hashes = dict(getattr(dep, "deployed_file_hashes", None) or {})
@@ -103,9 +104,14 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
                 version,
                 ctx.scope,
             )
-            # Read whether or not this run rendered a body: a run without apm.lock.yaml
-            # adopts the deployed files and renders one, keeping a user's mode as well.
-            earlier = _earlier_record(dep, ctx, version)
+            # Read when a converged re-run needs its body, or when a run without this lock
+            # row kept a deployed file it did not write (it adopts the files and renders a
+            # body, keeping a user's mode as well); never on a run that wrote every file.
+            earlier = (
+                _earlier_record(dep, ctx, version, stores)
+                if body is None or _kept_a_file(ctx, root, files)
+                else None
+            )
             if earlier is not None and set(earlier.get("modes") or ()) - set(modes):
                 # A kept mode change: an earlier full run copied a file executable from its
                 # source, and it is plain now. Keep that record, never one restoring the
@@ -132,12 +138,25 @@ def _file_mode(path: Path) -> int | None:
         return None
 
 
-def _earlier_record(dep: Any, ctx: Any, version: str) -> dict | None:
-    """The record an earlier run of this exact package and setup staged, if any."""
+def _kept_a_file(ctx: Any, root: Path, files: dict) -> bool:
+    """Whether this run left a deployed file of the package as it found it (a write
+    journal lookup, no file system call); True when there is no journal to ask."""
+    transaction = getattr(ctx, "transaction", None)
+    wrote = getattr(transaction, "wrote", None)
+    if wrote is None:
+        return True
+    return any(wrote(root / rel) is not True for rel in files)
+
+
+def _earlier_record(dep: Any, ctx: Any, version: str, stores: dict) -> dict | None:
+    """The record an earlier run of this exact package and setup staged, if any; the
+    store is opened (its root resolved) once per run, on the first lookup only."""
     from apm_cli.cache.deploy_store import DeployStore
 
     try:
-        store = DeployStore.open_default()
+        if "store" not in stores:
+            stores["store"] = DeployStore.open_default()
+        store = stores["store"]
         record = (
             store.package_record(
                 dep.repo_url,
