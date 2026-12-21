@@ -226,6 +226,9 @@ class APMFileHandler:
         self.logger.progress(f"File changed: {changed_file}", symbol="eyes")
         self.logger.progress("Recompiling...", symbol="gear")
         clear_discovery_cache()
+        from ...install.checkout_listing import forget_checkout_listing
+
+        forget_checkout_listing()  # the edit may have added files git lists (#7446)
         if _turned_personal(self.cli_target):
             self.logger.warning(_PERSONAL_TARGET)
             return

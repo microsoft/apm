@@ -1,8 +1,9 @@
 """The git-ignored, untracked paths compile placement skips (#7446).
 
-Runs real git against a throwaway checkout: wholly ignored folders come back
-whole, a tracked file is never ignored, a project outside git keeps every file,
-and placement asks git once per inventory snapshot.
+Runs real git against a throwaway checkout and compiles it in process: an ignored,
+untracked folder never gets an AGENTS.md, a tracked file inside an ignored folder
+still places one, a project outside git keeps every file, and the compile reads
+the checkout through one git listing.
 """
 
 from __future__ import annotations
@@ -12,16 +13,19 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.compilation.context_optimizer import ContextOptimizer
-from apm_cli.compilation.inventory import CompileInventory
+from apm_cli.compilation.agents_compiler import AgentsCompiler, CompilationConfig
+from apm_cli.core.invocation_memo import invocation_scope
+from apm_cli.install.checkout_listing import share_checkout_listing
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-compile-nested-git-boundary")]
 
+_HTML_RULE = "Use semantic HTML."
 
-def _touch(base: Path, relative_path: str) -> None:
-    path = base / relative_path
+
+def _write(root: Path, relative_path: str, text: str = "x\n") -> None:
+    path = root / relative_path
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("x\n", encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
 
 
 def _git(root: Path, *args: str) -> None:
@@ -32,67 +36,88 @@ def _git(root: Path, *args: str) -> None:
     )
 
 
-def _ignored_project(root: Path) -> Path:
-    """A git checkout whose public/ is ignored: one force-added file, one generated."""
-    _git(root, "init", "-q")
-    (root / ".gitignore").write_text("public/\nout/\n*.log\n", encoding="utf-8")
-    _touch(root, "src/app.py")
-    _touch(root, "public/tracked.html")
-    _touch(root, "public/generated.html")
-    _touch(root, "out/deep/page.html")
-    _touch(root, "src/debug.log")
-    _git(root, "add", ".gitignore", "src/app.py")
-    _git(root, "add", "-f", "public/tracked.html")
+def _project(root: Path, *, git: bool = True) -> Path:
+    """A project whose public/ and out/ hold HTML; git ignores both when *git*."""
+    _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
+    for name, applies, body in (
+        ("general", "**", "Be concise."),
+        ("html", "**/*.html", _HTML_RULE),
+    ):
+        _write(
+            root,
+            f".apm/instructions/{name}.instructions.md",
+            f"---\ndescription: {name}\napplyTo: '{applies}'\n---\n\n{body}\n",
+        )
+    _write(root, "src/app.py")
+    _write(root, "public/tracked/index.html", "<html></html>\n")
+    _write(root, "public/generated/index.html", "<html></html>\n")
+    _write(root, "out/deep/page.html", "<html></html>\n")
+    if git:
+        _git(root, "init", "-q")
+        _write(root, ".gitignore", "public/\nout/\n")
+        _git(root, "add", ".gitignore", "apm.yml", "src/app.py")
+        _git(root, "add", "-f", "public/tracked/index.html")
     return root
 
 
-def test_git_ignored_lists_untracked_ignored_paths_and_tracked_wins(tmp_path: Path) -> None:
-    """#7446: wholly ignored folders come back whole; a tracked file is never ignored."""
-    inventory = CompileInventory.collect(_ignored_project(tmp_path))
-
-    ignored = inventory.git_ignored()
-
-    assert ignored.covers_directory(("out",))
-    assert ignored.covers_directory(("out", "deep"))
-    assert ignored.covers_file(("out", "deep", "page.html"))
-    assert ignored.covers_file(("public", "generated.html"))
-    assert ignored.covers_file(("src", "debug.log"))
-    assert not ignored.covers_file(("public", "tracked.html"))
-    assert not ignored.covers_directory(("public",))
-    assert not ignored.covers_file(("src", "app.py"))
+def _compile(root: Path) -> None:
+    config = CompilationConfig.from_apm_yml(root, target=frozenset({"agents"}))
+    result = AgentsCompiler(str(root)).compile(config)
+    assert result.success, result.errors
 
 
-def test_git_ignored_is_empty_outside_git_and_for_an_ignored_root(tmp_path: Path) -> None:
-    """A project that is not a git repository, or sits in an ignored folder, keeps every file."""
-    plain = tmp_path / "plain"
-    _touch(plain, "public/index.html")
-    assert not CompileInventory.collect(plain).git_ignored()
+def test_an_ignored_untracked_folder_never_places_and_a_tracked_file_does(tmp_path) -> None:
+    root = _project(tmp_path)
 
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-q")
-    (repo / ".gitignore").write_text("generated/\n", encoding="utf-8")
-    _touch(repo, "generated/project/public/index.html")
-    assert not CompileInventory.collect(repo / "generated" / "project").git_ignored()
+    _compile(root)
+
+    assert not (root / "out" / "deep" / "AGENTS.md").exists()
+    assert not (root / "public" / "generated" / "AGENTS.md").exists()
+    assert _HTML_RULE in (root / "public" / "tracked" / "AGENTS.md").read_text(encoding="utf-8")
+    assert _HTML_RULE not in (root / "AGENTS.md").read_text(encoding="utf-8")
 
 
-def test_placement_skips_ignored_paths_with_one_git_spawn(tmp_path, monkeypatch) -> None:
-    """Placement never counts an ignored, untracked file; git runs once per snapshot."""
-    root = _ignored_project(tmp_path)
+def test_a_project_outside_git_keeps_every_file(tmp_path) -> None:
+    root = _project(tmp_path / "plain", git=False)
+
+    _compile(root)
+
+    # HTML in three folders: the rule covers them from the root, as on main.
+    assert _HTML_RULE in (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (root / "public" / "tracked" / "AGENTS.md").exists()
+
+
+def test_a_project_inside_an_ignored_folder_keeps_every_file(tmp_path) -> None:
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, ".gitignore", "generated/\n")
+    root = _project(tmp_path / "generated" / "project", git=False)
+
+    _compile(root)
+
+    assert _HTML_RULE in (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (root / "public" / "tracked" / "AGENTS.md").exists()
+
+
+def test_a_shared_compile_lists_the_checkout_once(tmp_path, monkeypatch) -> None:
+    """Placement and the tracked-path questions read one ``git ls-files``."""
+    from apm_cli.install.overlay_state import tracked_paths
+
+    root = _project(tmp_path)
     spawns: list[list[str]] = []
     real_run = subprocess.run
 
     def counted(argv, *args, **kwargs):
-        spawns.append(list(argv))
+        spawns.append([str(part) for part in argv])
         return real_run(argv, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", counted)
-    inventory = CompileInventory.collect(root)
-    optimizer = ContextOptimizer(str(root), inventory=inventory)
+    with invocation_scope():
+        share_checkout_listing()
+        _compile(root)
+        _compile(root)
+        tracked = tracked_paths(root, ["public/tracked", "public/generated", "out"])
 
-    files = {path.relative_to(inventory.root).as_posix() for path in optimizer._get_all_files()}
-    ContextOptimizer(str(root), inventory=inventory)._get_all_files()
-
-    assert files == {"public/tracked.html", "src/app.py"}
-    assert [argv for argv in spawns if "ls-files" in argv] == spawns
-    assert len(spawns) == 1, spawns
+    listings = [argv for argv in spawns if "ls-files" in argv]
+    assert len(listings) == 1, listings
+    assert tracked == frozenset({"public/tracked"})
+    assert not (root / "public" / "generated" / "AGENTS.md").exists()

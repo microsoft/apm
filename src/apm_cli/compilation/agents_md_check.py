@@ -73,8 +73,10 @@ def _planned_agents_md(
     file with only its section replaced. Raises :class:`RuntimeError` when the
     compile fails.
     """
+    from ..install.checkout_listing import share_checkout_listing
     from .agents_compiler import AgentsCompiler, CompilationConfig
 
+    share_checkout_listing()  # both dry runs read one git listing (#7446)
     config = CompilationConfig.from_apm_yml(
         project_root, dry_run=True, target=compile_target, **overrides
     )

@@ -17,7 +17,7 @@
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_tracked_file_inside_an_ignored_folder_still_places",
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_project_that_is_not_a_git_repository_is_unchanged",
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_an_ignore_file_with_no_matches_changes_nothing",
-    "tests/integration/test_compile_inventory_git_ignored.py::test_placement_skips_ignored_paths_with_one_git_spawn"
+    "tests/integration/test_compile_inventory_git_ignored.py::test_a_shared_compile_lists_the_checkout_once"
   ],
   "why_missed": "Every compile and agents-md-current cell built its project in one checkout and judged it in the same checkout, so byte_deterministic was never crossed with a checkout that lacks untracked files; no cell gitignored a folder that matched an applyTo pattern.",
   "negative_control": "With main 6f0a7b47's context_optimizer.py swapped in, the ignored-folder and printed-remedy cells fail (public/AGENTS.md is written; main's CLI exits 1 on audit --ci after rm -rf public/ with 'AGENTS.md is out of date'); the tracked-file, non-git and no-match controls for copilot, claude and codex pass on main and on this fix."

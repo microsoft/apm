@@ -101,7 +101,7 @@ class CompileInventory:
 
         Placement and coverage skip them, so a generated folder present in one
         checkout and absent in another never changes what ``apm compile`` writes.
-        Asked lazily and once per snapshot: one git spawn per compile.
+        Asked lazily and once per snapshot, from the compile's one checkout listing.
         """
         if not self._git_ignored:
             self._git_ignored.append(git_ignored(self.root))

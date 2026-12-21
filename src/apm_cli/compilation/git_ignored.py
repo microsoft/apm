@@ -5,12 +5,12 @@ A generated folder such as ``public/`` exists in one checkout and not in another
 in each, and ``apm audit --ci`` (``agents-md-current``) judged a committed
 AGENTS.md stale. Placement and coverage read these paths through
 :meth:`CompileInventory.git_ignored`, so ``apm compile`` and the audit's dry-run
-compile agree in every checkout. A tracked file is never listed, even inside an
+compile agree in every checkout. A tracked file always counts, even inside an
 ignored-looking folder. Outside git (or when git cannot answer) nothing is
 ignored, so a project that is not a git repository compiles as before.
 
-cost: one ``git ls-files`` spawn per compile that runs placement; wholly ignored
-folders come back as one ``dir/`` entry, never one line per file.
+cost: none of its own; it reads the compile's one checkout listing
+(:mod:`apm_cli.install.checkout_listing`), shared with personal detection.
 """
 
 from __future__ import annotations
@@ -19,50 +19,57 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 
+def _parts(path: str) -> tuple[str, ...]:
+    return PurePosixPath(path).parts
+
+
 @dataclass(frozen=True)
 class GitIgnored:
-    """Ignored, untracked paths relative to the compile root (POSIX parts)."""
+    """What git lists under the compile root (POSIX parts); anything else is ignored."""
 
-    directories: frozenset[tuple[str, ...]] = frozenset()
-    files: frozenset[tuple[str, ...]] = frozenset()
+    kept_files: frozenset[tuple[str, ...]] = frozenset()
+    kept_dirs: frozenset[tuple[str, ...]] = frozenset()
+    other_dirs: frozenset[tuple[str, ...]] = frozenset()
+    listed: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.directories or self.files)
+        return self.listed
+
+    def _in_other_dir(self, parts: tuple[str, ...]) -> bool:
+        return any(parts[:depth] in self.other_dirs for depth in range(1, len(parts) + 1))
 
     def covers_directory(self, parts: tuple[str, ...]) -> bool:
-        """Whether the directory at *parts* is, or lies inside, an ignored folder."""
-        return any(parts[:depth] in self.directories for depth in range(1, len(parts) + 1))
+        """Whether the directory at *parts* holds nothing git tracks or would add."""
+        if not self.listed or not parts:
+            return False
+        return parts not in self.kept_dirs and not self._in_other_dir(parts)
 
     def covers_file(self, parts: tuple[str, ...]) -> bool:
         """Whether the file at *parts* is ignored and untracked."""
-        return parts in self.files or self.covers_directory(parts[:-1])
+        if not self.listed:
+            return False
+        return parts not in self.kept_files and not self._in_other_dir(parts[:-1])
 
 
 NOTHING_IGNORED = GitIgnored()
 
 
 def git_ignored(root: Path) -> GitIgnored:
-    """One batched ``git ls-files --others --ignored --exclude-standard --directory``.
+    """The ignored, untracked paths under *root*, from the compile's checkout listing.
 
-    Paths are relative to *root* (git lists only what lies under it). Returns
-    :data:`NOTHING_IGNORED` outside a git work tree, when git cannot run, or when
-    *root* itself is ignored (a project inside an ignored folder keeps every file).
+    :data:`NOTHING_IGNORED` outside a git work tree, when git cannot answer, or when
+    git lists nothing under *root* (a project inside an ignored folder keeps every file).
     """
-    from apm_cli.install.overlay_state import git_run
+    from apm_cli.install.checkout_listing import ListingUnknownError, checkout_listing
 
-    done = git_run(
-        root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"
-    )
-    if done is None or done.returncode != 0:
+    try:
+        listing = checkout_listing(root)
+    except ListingUnknownError:
         return NOTHING_IGNORED
-    directories: set[tuple[str, ...]] = set()
-    files: set[tuple[str, ...]] = set()
-    for raw in done.stdout.split(b"\0"):
-        if not raw:
-            continue
-        entry = raw.decode("utf-8", "surrogateescape")
-        parts = PurePosixPath(entry).parts
-        if not parts or parts == (".",) or ".." in parts:
-            return NOTHING_IGNORED  # root itself ignored, or not under it: keep main's walk
-        (directories if entry.endswith("/") else files).add(parts)
-    return GitIgnored(frozenset(directories), frozenset(files))
+    if listing is None or not (listing.tracked or listing.other_files or listing.other_dirs):
+        return NOTHING_IGNORED
+    kept_files = frozenset(_parts(path) for path in listing.tracked | listing.other_files)
+    other_dirs = frozenset(_parts(path) for path in listing.other_dirs)
+    kept_dirs = {parts[:depth] for parts in kept_files for depth in range(1, len(parts))}
+    kept_dirs |= {parts[:depth] for parts in other_dirs for depth in range(1, len(parts) + 1)}
+    return GitIgnored(kept_files, frozenset(kept_dirs), other_dirs, listed=True)

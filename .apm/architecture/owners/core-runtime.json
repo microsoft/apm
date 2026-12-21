@@ -125,7 +125,8 @@
       "owner": "compilation/inventory.py (CompileInventory)",
       "selectors": [
         "src/apm_cli/compilation/inventory.py",
-        "src/apm_cli/compilation/git_ignored.py"
+        "src/apm_cli/compilation/git_ignored.py",
+        "src/apm_cli/install/checkout_listing.py"
       ],
       "guards": ["contracts-tooling-compile-inventory"]
     },
