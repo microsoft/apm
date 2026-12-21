@@ -177,6 +177,13 @@ blocked by `project-deny` and `mcp` allowed. Running
 `apm approve ./packages/agent-kit` again clears the deny, so its hooks deploy
 on the next install.
 
+A plugin that APM installs whole as a
+[native plugin](../install-plugins/#native-plugins) has one approval for the
+whole plugin, so a deny of any type parks all of it, its MCP servers and
+skills included. To deny only its hooks, set `skills: ["*"]` on that
+dependency in `apm.yml` so APM deploys it loose, then deny the `hooks` type as
+above.
+
 ## Personal or project approvals
 
 `apm approve` and `apm deny` write the project `apm.yml` by default, so the

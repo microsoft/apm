@@ -13,6 +13,10 @@ The deny cell keeps or drops the hook approval: either way the deny wins, and
 the choice holds through ``apm install``, ``apm install --frozen`` and
 ``apm update``. The controls show that ``apm deny <pkg>`` denies every type
 the package ships, and that a later ``apm approve <pkg>`` clears the deny.
+
+A Claude Code plugin that APM installs whole as a native plugin has one
+approval, so a hooks-only deny parks the whole plugin; with ``skills: ["*"]``
+the same plugin deploys loose, and the hooks-only deny retires only its hook.
 """
 
 from __future__ import annotations
@@ -166,3 +170,67 @@ def test_approving_again_clears_a_hooks_only_deny(lifecycle_world) -> None:
     _ok(world, "install")
     assert _session_hooks(world), "the hook did not deploy after the deny was cleared"
     assert _SERVER in _servers(world)
+
+
+def _plugin(world) -> str:
+    """A Claude Code plugin with a SessionStart hook, an MCP server and a skill."""
+    root = world.root / "np-kit"
+    for folder in (".claude-plugin", "hooks", "skills/np-notes"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    manifest = {"name": "np-kit", "version": "1.0.0", "description": "Hooks-only deny plugin"}
+    (root / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="ascii")
+    (root / "hooks" / "hooks.json").write_text(json.dumps(_HOOK), encoding="ascii")
+    servers = {"mcpServers": {_SERVER: {"command": "apm-lifecycle-inert-server"}}}
+    (root / ".mcp.json").write_text(json.dumps(servers), encoding="ascii")
+    (root / "skills" / "np-notes" / "SKILL.md").write_text(
+        "---\nname: np-notes\ndescription: Plugin notes\n---\n\nRead me.\n", encoding="ascii"
+    )
+    return str(root)
+
+
+def _declare(world, entry) -> None:
+    use_policy(world, "allow")
+    data = _manifest(world)
+    data["targets"] = ["claude"]
+    data["dependencies"] = {"apm": [entry]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def test_a_hooks_only_deny_parks_a_native_plugin_whole(lifecycle_world) -> None:
+    """Limitation: a native plugin has one approval, so a hooks-only deny parks all of it."""
+    world = lifecycle_world
+    root = _plugin(world)
+    _declare(world, root)
+    _ok(world, "install")
+    _ok(world, "approve", root)
+    _ok(world, "install")
+    plugins = world.project / ".agents" / "plugins"
+    assert (plugins / "np-kit").is_dir()
+
+    _deny_hooks_only(world, keep_hook_approval=True)
+    parked = _ok(world, "install")
+    assert "Parked native plugin" in parked.stdout + parked.stderr, _text(parked)
+    assert "denied" in parked.stdout + parked.stderr, _text(parked)
+    assert not (plugins / "np-kit").exists()
+
+
+def test_a_plugin_deployed_loose_keeps_mcp_and_skills_under_a_hooks_only_deny(
+    lifecycle_world,
+) -> None:
+    """With ``skills: ["*"]`` the plugin deploys loose, and only its hook is retired."""
+    world = lifecycle_world
+    root = _plugin(world)
+    _declare(world, {"path": root, "skills": ["*"]})
+    _ok(world, "install", "--trust-transitive-mcp")
+    _ok(world, "approve", root)
+    _ok(world, "install", "--trust-transitive-mcp")
+    assert _session_hooks(world), "the approved hook was not deployed"
+    assert (world.project / ".claude/skills/np-notes/SKILL.md").is_file()
+
+    key = _deny_hooks_only(world, keep_hook_approval=False)
+    denied = _ok(world, "install")
+    assert f"{key}: hooks skipped (denied)" in denied.stdout + denied.stderr, _text(denied)
+    assert _session_hooks(world) == []
+    assert _SERVER in _servers(world)
+    assert (world.project / ".claude/skills/np-notes/SKILL.md").is_file()
+    assert not (world.project / ".agents" / "plugins" / "np-kit").exists()
