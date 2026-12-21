@@ -1,0 +1,13 @@
+{
+  "issue": 7555,
+  "pr": 7573,
+  "fixed_in": "Unreleased",
+  "summary": "Audit repairs retain user scope and project install refuses in APM_HOME before writes.",
+  "failure_modes": ["outcome", "ownership"],
+  "properties": ["outcome.status_matches_state", "filesystem.open_world_observation"],
+  "why_missed": "Checking the audit failure without executing its printed remedy did not expose the scope change from user to project.",
+  "regression_tests": [
+    "tests/integration/test_user_audit_install_remedy_lifecycle.py::test_user_audit_remedy_and_project_install_guard"
+  ],
+  "negative_control": "Remove the early guard to make project install in APM_HOME exit zero and write files. Remove audit's scope binding to make the printed repair omit -g."
+}
