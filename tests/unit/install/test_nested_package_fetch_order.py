@@ -59,3 +59,30 @@ def test_a_nested_package_is_fetched_after_the_package_that_holds_it(tmp_path: P
     assert finished == [parent.get_unique_key(), child.get_unique_key()]
     assert (modules / "acme/repo/plugins/sub/plugin.json").is_file()
     assert ctx.pre_downloaded_keys == set(finished)
+
+
+def test_a_failed_outer_fetch_leaves_its_nested_package_to_the_ordered_retry(
+    tmp_path: Path,
+) -> None:
+    """After a wave with a failed fetch no later wave starts: the nested package is not
+    cached ahead of an outer fetch the sequential loop will run again over it."""
+    modules = tmp_path / "apm_modules"
+    parent = DependencyReference.parse("acme/repo")
+    child = DependencyReference.parse("acme/repo/plugins/sub")
+    fetched: list[str] = []
+
+    class Downloader:
+        def download_package(self, ref, path: Path, **_progress: object) -> object:
+            if not ref.is_virtual:
+                raise RuntimeError("transient fetch failure")
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "plugin.json").write_text("{}\\n", encoding="utf-8")
+            fetched.append(ref.get_unique_key())
+            return SimpleNamespace()
+
+    ctx = _download_ctx(modules, [child, parent], Downloader())
+    download.run(ctx)
+
+    assert fetched == []
+    assert ctx.pre_downloaded_keys == set()
+    assert not (modules / "acme/repo/plugins/sub/plugin.json").exists()

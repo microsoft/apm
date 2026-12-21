@@ -99,11 +99,36 @@ def lock_index(lockfile: LockFile | None) -> NestingIndex | None:
     return index
 
 
-def graph_index(deps: list[Any]) -> NestingIndex:
-    """The :class:`NestingIndex` of this run's resolved graph (what the lock records)."""
+def graph_index(deps: list[Any], retained: Iterable[Any] = ()) -> NestingIndex:
+    """The :class:`NestingIndex` of this run's resolved graph (what the lock records),
+    plus the *retained* lock rows a partial install keeps beside it."""
     from apm_cli.models.dependency.materialization import materialization_parts
 
-    return NestingIndex((dep.get_unique_key(), materialization_parts(dep), True) for dep in deps)
+    rows = [(dep.get_unique_key(), materialization_parts(dep), True) for dep in deps]
+    for row in retained:
+        try:
+            parts = materialization_parts(row.to_dependency_ref())
+        except (ValueError, TypeError, AttributeError):
+            continue
+        rows.append((row.get_unique_key(), parts, bool(row.content_hash)))
+    return NestingIndex(rows)
+
+
+def _retained_rows(ctx: Any, deps: Any) -> list[Any]:
+    """The existing lock rows a partial install (``apm install <pkg>``) keeps, which the
+    final lock records beside this run's graph: every row it does not resolve again,
+    except the selected packages' dropped descendants (``_maybe_merge_partial``)."""
+    existing = getattr(ctx, "existing_lockfile", None)
+    if not getattr(ctx, "only_packages", None) or existing is None:
+        return []
+    resolved = {dep.get_unique_key() for dep in deps}
+    dropped = set(getattr(ctx, "partial_dropped_dep_keys", ()) or ())
+    dropped -= set(getattr(ctx, "partial_pinned_dep_keys", ()) or ())
+    return [
+        row
+        for key, row in existing.dependencies.items()
+        if key not in resolved and key not in dropped
+    ]
 
 
 def locked_nested_dirs(
@@ -143,7 +168,7 @@ def run_index(ctx: Any) -> NestingIndex:
     deps = getattr(ctx, "deps_to_install", None) or ()
     cached = getattr(ctx, "_nesting_index", None)
     if cached is None or cached[0] != len(deps):
-        cached = (len(deps), graph_index(list(deps)))
+        cached = (len(deps), graph_index(list(deps), _retained_rows(ctx, deps)))
         ctx._nesting_index = cached
     return cached[1]
 

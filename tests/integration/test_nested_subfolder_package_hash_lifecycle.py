@@ -560,3 +560,64 @@ def test_a_three_level_lock_written_before_the_fix_still_verifies(
     assert approved.returncode == 0, _result_evidence(approved)
     out = approved.stdout + approved.stderr
     assert "installed files differ from apm.lock.yaml" not in out, out
+
+
+def test_a_named_install_records_the_outer_hash_against_the_final_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``apm install <outer>`` keeps a nested row another package brings: the outer hash it
+    records leaves that row's folder out, as the lock it writes does (I1, I3)."""
+    scenario = _new_scenario(tmp_path / "nested", apm_binary_path)
+    source = scenario.isolated.package_root / _NAME
+    _write(source / ".apm/skills/root-skill/SKILL.md", _skill("root-skill"))
+    plugin = {"name": "sub", "version": "1.0.0", "description": "Nested plugin"}
+    _write(source / "plugins/sub/.claude-plugin/plugin.json", json.dumps(plugin))
+    _write(source / "plugins/sub/skills/sub-skill/SKILL.md", _skill("sub-skill"))
+    dump_yaml({"name": _NAME, "version": "1.0.0"}, source / "apm.yml")
+    catalog = scenario.repositories.create(_NAME, source_tree=source)
+    sha = scenario.repositories.commit(catalog, message="seed").sha
+    other_source = scenario.isolated.package_root / "other-kit"
+    _write(other_source / ".apm/skills/other-skill/SKILL.md", _skill("other-skill"))
+    dump_yaml(
+        {
+            "name": "other-kit",
+            "version": "1.0.0",
+            "dependencies": {"apm": [f"{_KEY}/plugins/sub#{sha}"]},
+        },
+        other_source / "apm.yml",
+    )
+    other = scenario.repositories.create("other-kit", source_tree=other_source)
+    other_sha = scenario.repositories.commit(other, message="seed").sha
+    scenario.environment.update(
+        scenario.repositories.url_rewrite_subprocess_env_many(
+            [
+                (catalog, f"https://github.com/{_OWNER}/{_NAME}"),
+                (other, f"https://github.com/{_OWNER}/other-kit"),
+            ]
+        )
+    )
+    scenario.environment["CLAUDE_CONFIG_DIR"] = str(scenario.isolated.home / ".claude")
+    scenario.environment["APM_POLICY_SOURCE"] = str(_write(tmp_path / "policy.yml", _POLICY))
+    root = scenario.isolated.work_root / "consumer"
+    root.mkdir(parents=True)
+    deps = [f"{_KEY}#{sha}", f"{_OWNER}/other-kit#{other_sha}"]
+    manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
+    dump_yaml({**manifest, "dependencies": {"apm": deps}}, root / "apm.yml")
+    first = _install(scenario, root, user=False, label="install")
+    assert first.returncode == 0, _result_evidence(first)
+    rows = {
+        (r["repo_url"], r.get("virtual_path"))
+        for r in load_yaml(root / "apm.lock.yaml")["dependencies"]
+    }
+    assert (_KEY, "plugins/sub") in rows, rows
+
+    named = _apm(scenario, root, "install", _KEY, "--parallel-downloads", "0", label="named")
+    assert named.returncode == 0, _result_evidence(named)
+    after_named = _state(scenario, root)
+    audited, payload = _audit(scenario, root, label="audit")
+    assert audited.returncode == 0 and payload["passed"] is True, _result_evidence(audited)
+    frozen = _frozen(scenario, root, label="frozen")
+    assert frozen.returncode == 0 and _MISMATCH not in frozen.stdout + frozen.stderr, (
+        _result_evidence(frozen)
+    )
+    _assert_unchanged(after_named, _state(scenario, root))

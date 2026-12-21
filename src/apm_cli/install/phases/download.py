@@ -134,7 +134,10 @@ def run(ctx: InstallContext) -> None:
         _keys = [_pd_ref.get_unique_key() for _pd_ref, _pd_path, _pd_dlref in _need_download]
         for _wave in download_waves(ctx, _keys):
             _batch = [_need_download[i] for i in _wave]
-            _pre_download_results.update(_fetch_wave(ctx, downloader, _batch, _max_workers))
+            _done = _fetch_wave(ctx, downloader, _batch, _max_workers)
+            _pre_download_results.update(_done)
+            if len(_done) < len(_batch):
+                break  # a failed fetch: the sequential loop fetches the rest in order
 
     ctx.pre_download_results = _pre_download_results
     ctx.pre_downloaded_keys = builtins.set(_pre_download_results.keys())
