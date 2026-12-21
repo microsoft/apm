@@ -1702,7 +1702,7 @@ class BaseIntegrator:
         from apm_cli.utils.realpath import resolve_path
 
         self.link_resolver = UnifiedLinkResolver(project_root)
-        self.link_resolver.user_scope = links_at_user_scope() or self.install_user_scope()
+        self.link_resolver.user_scope = links_at_user_scope()
         self._link_scope = (target, skill_pairing, skill_targets) if target is not None else None
         try:
             install_path = Path(package_info.install_path)
