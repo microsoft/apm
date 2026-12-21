@@ -899,15 +899,16 @@ def test_linked_agents_and_apm_homes_install_and_audit_alike(lifecycle_world) ->
     _assert_links_reach(world, [world.home])
 
 
-def _homes_linked_after_install(world) -> None:
+def _homes_linked_after_install(world, *, link: bool = True) -> None:
     """#7523: a user scope installed with plain ~/.agents and ~/.apm, both then moved
-    into a dotfiles folder and linked back."""
+    into a dotfiles folder and linked back (left regular without *link*)."""
     use_policy(world, "allow")
     spec = _publish_linked(world)
     driver.seed_world_homes(world)
+    _user_policy_on(world)
     installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
     assert installed.returncode == 0, _said(installed)
-    for name in (".apm", ".agents"):
+    for name in (".apm", ".agents") if link else ():
         _link_away(world.home / name, world.root / "dotfiles" / name.lstrip("."))
 
 
@@ -966,6 +967,21 @@ def test_linked_homes_moved_after_install_refuse_alike_and_the_tip_converges(
     edited = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert edited.returncode == 1, _said(edited)
     assert _LINKED_SKILL in _said(edited), _said(edited)
+
+
+def test_regular_homes_keep_their_bytes_and_audit_clean(lifecycle_world) -> None:
+    """#7523 control: a regular ~/.apm and ~/.agents install, --frozen and audit --ci
+    exactly as before: no baseline refusal, the logical link text, no byte changed."""
+    world = lifecycle_world
+    _homes_linked_after_install(world, link=False)
+    before = _user_state(world)
+    assert b"](../../../.apm/apm_modules/" in before["skill"], before["skill"]
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    assert frozen.returncode == 0, _said(frozen)
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert audited.returncode == 0, _said(audited)
+    assert "deployment-baseline" not in _said(audited), _said(audited)
+    assert _user_state(world) == before, _said(audited)
 
 
 _CLAUDE_SKILL = f".claude/skills/{_LINKED}/SKILL.md"
