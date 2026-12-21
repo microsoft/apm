@@ -1723,3 +1723,101 @@ def test_an_entry_no_record_proves_alone_is_kept_and_named_unproven(
     if found.group(6):
         _drop_recorded(Path(found.group(6)), "alpha")
     assert json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"] == [merged]
+
+
+def _agent_bundle(world: ReplayWorld, tmp_path: Path, name: str, script_dir: str) -> Path:
+    """A packed claude-plugin bundle with a skill, an agent and a hook running a script."""
+    source = world.sources / name
+    write(source / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: marker\n---\nHi.\n")
+    write(
+        source / f".apm/agents/{name}-agent.agent.md",
+        f"---\nname: {name}-agent\ndescription: {name} agent\n---\nYou help with {name}.\n",
+    )
+    run = f"{script_dir}/start.sh"
+    command = f'"${{CLAUDE_PLUGIN_ROOT}}/{run}"'
+    write(
+        source / ".apm/hooks/start.json",
+        f'{{"hooks": {{"SessionStart": [{{"hooks": [{{"type": "command", "command": {command}}}]}}]}}}}',
+    )
+    write(source / run, "#!/bin/sh\necho hi\n").chmod(0o755)
+    write(
+        source / "apm.yml",
+        f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    world.apm("install", "--no-policy", cwd=source)
+    dist = tmp_path / "dist" / name
+    world.apm("pack", "--format", "claude-plugin", "-o", str(dist), cwd=source)
+    (bundle,) = sorted(dist.iterdir())
+    return bundle
+
+
+def _rows_naming(lock: Path, word: str) -> list[object]:
+    """Every ledger record and compatibility row of *lock* that names *word*, as written."""
+    data = load_yaml(lock)
+    found: list[object] = [
+        row for row in data.get("deployments") or () if word in json.dumps(row, sort_keys=True)
+    ]
+    for key in ("local_deployed_files", "local_deployed_file_hashes"):
+        value = data.get(key) or ()
+        found += [item for item in value if word in str(item)]
+        if isinstance(value, dict):
+            found += [value[item] for item in value if word in str(item)]
+    return found
+
+
+@pytest.mark.parametrize("layout", ["linkhooks", "plain"])
+def test_uninstalling_one_bundle_writes_no_other_bundles_lock_rows(
+    tmp_path: Path, apm_binary_path: Path, layout: str
+) -> None:
+    """#7598: ``uninstall -g <one bundle>`` writes only that bundle's lock rows. A sibling
+    bundle's rows (its agent's target-relative row included) stay byte-equal, with both
+    harness roots outside HOME and their ``hooks/`` linked into ``~/dotfiles`` (plain: no
+    link, the control). Afterwards ``--frozen`` and ``audit --ci`` pass, and the
+    sibling's own uninstall is clean."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    claude_bundle = _agent_bundle(world, tmp_path, "scripts", "bin")
+    copilot_bundle = _agent_bundle(world, tmp_path, "other", "scripts")
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
+    world.apm("config", "set", "policy-source", str(policy))
+    roots = {
+        "claude": tmp_path / "elsewhere/a-much-longer-claude-config-root",
+        "copilot": tmp_path / "elsewhere/cp",
+    }
+    shared = home / "dotfiles/hooks"
+    shared.mkdir(parents=True)
+    for target, root in roots.items():
+        root.mkdir(parents=True)
+        if layout == "linkhooks":
+            (root / "hooks").symlink_to(shared, target_is_directory=True)
+        world.env[_VARIABLE[target]] = str(root)
+
+    installed = world.apm("install", "-g", "--target", "claude", str(claude_bundle))
+    assert "enforcement=block" in installed.stdout + installed.stderr  # policy ON, applied
+    world.apm("install", "-g", "--target", "copilot", str(copilot_bundle))
+    lock = home / ".apm/apm.lock.yaml"
+    sibling = _rows_naming(lock, "other")
+    assert any(
+        row.get("value") == "agents/other-agent.agent.md"
+        for row in sibling
+        if isinstance(row, dict)
+    ), sibling
+    agent = roots["copilot"] / "agents/other-agent.agent.md"
+    agent_bytes = agent.read_bytes()
+
+    world.apm("uninstall", "-g", "scripts")
+    assert _rows_naming(lock, "other") == sibling  # sibling rows byte-equal, never absolute
+    assert agent.read_bytes() == agent_bytes
+    world.apm("install", "-g", "--frozen")
+    world.apm("audit", "--ci", cwd=home / ".apm")
+    state = lock.read_bytes()
+    again = world.apm("uninstall", "-g", "scripts", expect=1)
+    assert "scripts is not installed" in again.stdout + again.stderr
+    assert lock.read_bytes() == state  # a repeat writes 0 bytes
+
+    removed = world.apm("uninstall", "-g", "other")  # the sibling's own uninstall is clean
+    assert "Removed hooks from local bundle 'other'" in removed.stdout + removed.stderr
+    assert "other-hooks.json" not in lock.read_text(encoding="utf-8")
+    assert "start.sh" not in lock.read_text(encoding="utf-8")

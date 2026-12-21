@@ -102,7 +102,27 @@ def rebuild_from_legacy(
         scopes={
             path: scope for path, scope in (bundle_scopes or {}).items() if path in surviving_paths
         },
+        targets=_bundle_targets(codec, prior_ledger, surviving_paths),
     )
+
+
+def _bundle_targets(
+    codec: Any, prior_ledger: DeploymentLedger | None, paths: frozenset[str]
+) -> dict[str, str]:
+    """The target each surviving bundle claim recorded, when its prior claims agree.
+
+    A rebuild of the compatibility rows (dropping another bundle's rows, #7598) keeps
+    a user-scope row's target, so the row is written back in the form install wrote
+    (target-relative), never respelled to an absolute path.
+    """
+    from apm_cli.core.deployment_ledger import _LOCAL_BUNDLE_OWNER
+
+    found: dict[str, set[str]] = {}
+    for record in prior_ledger.records.values() if prior_ledger is not None else ():
+        value = codec.legacy_value(record.locator)
+        if value in paths and record.active_owner == _LOCAL_BUNDLE_OWNER:
+            found.setdefault(value, set()).add(record.locator.target)
+    return {value: next(iter(t)) for value, t in found.items() if len(t) == 1}
 
 
 def apply_mcp_native_hashes(
