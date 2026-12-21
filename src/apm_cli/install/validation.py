@@ -764,26 +764,6 @@ def _validate_parse_failure_fallback(
         return False
 
 
-def _clone_starts_over_ssh(dep_ref, protocol_pref=None) -> bool:
-    """Whether the transport owner starts *dep_ref*'s clone over SSH."""
-    from apm_cli.deps.transport_selection import initial_transport_scheme
-
-    return initial_transport_scheme(dep_ref, protocol_pref) == "ssh"
-
-
-def _github_repository_over_ssh(dep_ref, protocol_pref=None) -> bool:
-    """A github.com repository validated with ``git ls-remote`` over SSH (#7486).
-
-    The REST API cannot see a private repository through an SSH key, so its
-    answer never decides whether the repository exists.
-    """
-    return (
-        not dep_ref.is_virtual
-        and (dep_ref.host or default_host()) == "github.com"
-        and _clone_starts_over_ssh(dep_ref, protocol_pref)
-    )
-
-
 def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     """Return True when a virtual subdirectory is validated with ``git ls-remote``.
 
@@ -795,7 +775,7 @@ def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     and on Azure DevOps Services when SSH is selected (#7307): the downloader
     probes are HTTPS-only, while the download step uses SSH.
     """
-    from apm_cli.deps.transport_selection import ado_services_ssh
+    from apm_cli.deps.transport_selection import ado_services_ssh, initial_transport_scheme
     from apm_cli.utils.github_host import is_github_hostname
 
     return bool(
@@ -806,11 +786,26 @@ def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
             or (
                 (
                     not is_github_hostname(dep_ref.host or default_host())
-                    or _clone_starts_over_ssh(dep_ref, protocol_pref)
+                    or initial_transport_scheme(dep_ref, protocol_pref) == "ssh"
                 )
                 and not dep_ref.is_azure_devops()
             )
         )
+    )
+
+
+def _github_repository_over_ssh(dep_ref, protocol_pref=None) -> bool:
+    """A github.com repository validated with ``git ls-remote`` over SSH (#7486).
+
+    The REST API cannot see a private repository through an SSH key, so its
+    answer never decides whether the repository exists.
+    """
+    from apm_cli.deps.transport_selection import initial_transport_scheme
+
+    return (
+        not dep_ref.is_virtual
+        and (dep_ref.host or default_host()) == "github.com"
+        and initial_transport_scheme(dep_ref, protocol_pref) == "ssh"
     )
 
 

@@ -441,6 +441,7 @@ def test_private_github_repository_installs_over_ssh_under_every_spelling(
     as --ssh does (#7486)."""
     installed = _install_with(private_world, spelling, _SLUG)
 
+    assert installed.result.returncode == 0, installed.output
     _ok(installed)
     assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
     assert installed.remote_https_execs == 0, installed.git_calls
