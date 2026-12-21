@@ -121,3 +121,25 @@ def test_a_shared_compile_lists_the_checkout_once(tmp_path, monkeypatch) -> None
     assert len(listings) == 1, listings
     assert tracked == frozenset({"public/tracked"})
     assert not (root / "public" / "generated" / "AGENTS.md").exists()
+
+
+def test_a_project_not_yet_committed_inside_a_repository_keeps_every_file(tmp_path) -> None:
+    """git lists such a project as ``? ./``: nothing in it is ignored, so placement is
+    main's (red at 754ff0d8: every file read as ignored, all rules in the root file)."""
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, "README.md", "seed\n")
+    _git(tmp_path, "add", "README.md")
+    _git(tmp_path, "commit", "-q", "-m", "seed")
+    root = tmp_path / "newproject"
+    _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
+    _write(
+        root,
+        ".apm/instructions/html.instructions.md",
+        f"---\ndescription: html\napplyTo: '**/*.html'\n---\n\n{_HTML_RULE}\n",
+    )
+    _write(root, "src/app.py")
+    _write(root, "src/pages/index.html", "<html></html>\n")
+
+    _compile(root)
+
+    assert _HTML_RULE in (root / "src" / "pages" / "AGENTS.md").read_text(encoding="utf-8")

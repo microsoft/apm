@@ -57,8 +57,9 @@ NOTHING_IGNORED = GitIgnored()
 def git_ignored(root: Path) -> GitIgnored:
     """The ignored, untracked paths under *root*, from the compile's checkout listing.
 
-    :data:`NOTHING_IGNORED` outside a git work tree, when git cannot answer, or when
-    git lists nothing under *root* (a project inside an ignored folder keeps every file).
+    :data:`NOTHING_IGNORED` outside a git work tree, when git cannot answer, when git
+    lists nothing under *root* (a project inside an ignored folder keeps every file), or
+    when the project folder itself is untracked (``? ./``, not committed yet).
     """
     from apm_cli.install.checkout_listing import ListingUnknownError, checkout_listing
 
@@ -68,8 +69,10 @@ def git_ignored(root: Path) -> GitIgnored:
         return NOTHING_IGNORED
     if listing is None or not (listing.tracked or listing.other_files or listing.other_dirs):
         return NOTHING_IGNORED
-    kept_files = frozenset(_parts(path) for path in listing.tracked | listing.other_files)
     other_dirs = frozenset(_parts(path) for path in listing.other_dirs)
+    if () in other_dirs:
+        return NOTHING_IGNORED  # `? ./`: the project folder itself is not committed yet
+    kept_files = frozenset(_parts(path) for path in listing.tracked | listing.other_files)
     kept_dirs = {parts[:depth] for parts in kept_files for depth in range(1, len(parts))}
     kept_dirs |= {parts[:depth] for parts in other_dirs for depth in range(1, len(parts) + 1)}
     return GitIgnored(kept_files, frozenset(kept_dirs), other_dirs, listed=True)
