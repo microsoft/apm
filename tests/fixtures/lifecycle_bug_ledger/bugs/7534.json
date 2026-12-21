@@ -1,0 +1,18 @@
+{
+  "issue": 7534,
+  "pr": 7608,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall _local/<name>-<version> for a key neither apm.yml nor apm.lock.yaml records said it could not be mapped to a declared local dependency and suggested apm install (without -g at user scope), which changes nothing. It now prints one line saying the key is not installed in this project or in the user scope, exits 1, suggests no action and writes nothing (commands/uninstall/engine._validate_uninstall_packages; scope from remediation.bound_user_scope).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_absent_local_key_lifecycle.py::test_an_absent_local_key_is_not_installed_and_changes_nothing[project]",
+    "tests/integration/test_uninstall_absent_local_key_lifecycle.py::test_an_absent_local_key_is_not_installed_and_changes_nothing[user]"
+  ],
+  "why_missed": "Uninstall cells covered declared, ambiguous and installed local keys, never a _local/ key absent from both apm.yml and the lockfile, so no cell executed the printed apm install hint for that branch (Step 9: every printed hint is a test case).",
+  "negative_control": "On main e59e5e08 src both cases fail: the output is '_local/ghost-pkg-1.0.0 could not be mapped to one declared local dependency. Run 'apm install' ...'. The bare-name control and the installed-key uninstall pass on main and on head."
+}
