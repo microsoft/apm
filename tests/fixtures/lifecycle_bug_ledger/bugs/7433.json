@@ -12,7 +12,8 @@
   "regression_tests": [
     "tests/integration/test_install_mcp_status_line_lifecycle.py::test_install_speaks_only_for_the_mcp_servers_it_writes[parked-plugin-user]",
     "tests/integration/test_install_mcp_status_line_lifecycle.py::test_install_speaks_only_for_the_mcp_servers_it_writes[admitted-native-project]",
-    "tests/integration/test_install_mcp_status_line_lifecycle.py::test_install_speaks_only_for_the_mcp_servers_it_writes[loose-control-project]"
+    "tests/integration/test_install_mcp_status_line_lifecycle.py::test_install_speaks_only_for_the_mcp_servers_it_writes[loose-control-project]",
+    "tests/integration/test_install_mcp_status_line_lifecycle.py::test_a_rerun_speaks_once_for_the_written_server_and_once_for_the_parked_plugin"
   ],
   "why_missed": "Native-plugin install cells asserted the plugin's deployment and the absence of a loose MCP entry, never the MCP panel's closing line, so a status claimed for a server APM did not write went unobserved (law: diagnostics truthfully describe the durable outcome).",
   "negative_control": "On main 6f0a7b47 src with this PR's test, [parked-plugin-user] and [admitted-native-project] fail: the panel ends with '[*] All servers up to date' (assert [..., '[*] All servers up to date'] == ['+- MCP Servers (1)']); [loose-control-project] passes on main and on head."

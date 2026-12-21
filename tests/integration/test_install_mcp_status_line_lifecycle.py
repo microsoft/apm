@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -72,6 +73,11 @@ def _write_producer(root: Path) -> None:
 
 
 _UP_TO_DATE = "[*] All servers up to date"
+# The .mcp.json main writes for the loose control, byte for byte.
+_MAIN_LOOSE_CONFIG = (
+    b'{\n  "mcpServers": {\n    "echo-srv": {\n      "type": "stdio",\n'
+    b'      "command": "echo",\n      "args": [\n        "hi"\n      ]\n    }\n  }\n}\n'
+)
 
 
 def _mcp_lines(result: CommandResult) -> list[str]:
@@ -185,6 +191,7 @@ def test_install_speaks_only_for_the_mcp_servers_it_writes(
         assert not target.exists(), _evidence(first)  # no config written for the server
     else:
         assert set(json.loads(target.read_text(encoding="utf-8"))["mcpServers"]) == servers
+        assert target.read_bytes() == _MAIN_LOOSE_CONFIG, _evidence(first)
 
     # The converged rerun: only a server APM wrote is reported up to date.
     second = apm(cwd, *args)
@@ -193,3 +200,56 @@ def test_install_speaks_only_for_the_mcp_servers_it_writes(
     assert (_UP_TO_DATE in first.stdout) is False, _evidence(first)
     if servers is None:
         assert not target.exists(), _evidence(second)
+
+
+def test_a_rerun_speaks_once_for_the_written_server_and_once_for_the_parked_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Mixed shape: a loose server and a parked plugin's server in one user scope."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.home
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=home, env=env)
+        _assert_output_oracles(result)
+        assert result.returncode == 0, _evidence(result)
+        return result
+
+    producer = isolated.work_root / "producer"
+    _write_producer(producer)
+    runner.run(("pack",), cwd=producer, env=env)
+    loose = isolated.work_root / "loose"
+    loose.mkdir()
+    (loose / "apm.yml").write_text(
+        _PRODUCER_MANIFEST.replace("producer", "loose").replace("echo-srv", "loose-srv"),
+        encoding="utf-8",
+    )
+    for harness in (".claude", ".apm"):
+        (home / harness).mkdir(parents=True, exist_ok=True)
+    policy = isolated.work_root / "org-policy.yml"
+    policy.write_text(
+        "name: org-policy\nversion: 1.0.0\nenforcement: block\n"
+        "dependencies:\n  deny: ['blocked-org/**']\n",
+        encoding="utf-8",
+    )
+    apm("config", "set", "policy-source", str(policy))
+    bundle = producer / "build" / "producer-1.0.0"
+    (home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        f"    - path: {bundle.as_posix()}\n      skills: ['*']\n"
+        f"    - path: {loose.as_posix()}\n",
+        encoding="utf-8",
+    )
+    apm("install", "-g")
+    before = ArtifactSnapshotSet.capture({"home": home})
+
+    rerun = apm("install", "-g")
+
+    output = rerun.stdout + rerun.stderr
+    assert output.count(_UP_TO_DATE) == 1, _evidence(rerun)
+    assert output.count("Parked native plugin") == 1, _evidence(rerun)
+    servers = set(json.loads((home / ".claude.json").read_text("utf-8"))["mcpServers"])
+    assert servers == {"loose-srv"}, _evidence(rerun)
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture({"home": home}))
