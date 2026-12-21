@@ -81,6 +81,9 @@ ENTRYPOINT_JOURNEYS = (
 # choice adds cursor: the repeat install replays the overlay, proving each receipted
 # personal file live (#6616).
 OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
+# A codex project whose gitignored public/ holds generated HTML: apm compile asks git
+# for its ignored, untracked paths in one batched ls-files, never one per file (#7446).
+COMPILE_JOURNEYS = ("compile-gitignored-public",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
@@ -92,6 +95,7 @@ JOURNEYS = (
     + NATIVE_JOURNEYS
     + ENTRYPOINT_JOURNEYS
     + OVERLAY_JOURNEYS
+    + COMPILE_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",

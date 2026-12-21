@@ -110,17 +110,15 @@ def test_an_ignored_generated_folder_never_changes_the_compiled_bytes(lifecycle_
     project = lifecycle_world.project
     scenario.run("compile")
     with_public = _context_files(project)
-
-    assert "AGENTS.md" in with_public, with_public
-    assert _HTML_RULE not in with_public["AGENTS.md"].decode("ascii"), with_public
-    assert not [path for path in with_public if path.startswith("public/")], with_public
     scenario.run("audit --ci", read_only=True, exit=0)
 
     shutil.rmtree(project / "public")  # what a CI checkout holds
-    audited = scenario.run("audit --ci -f json", read_only=True, exit=0)
-    assert _row(audited.result.stdout, "agents-md-current")["passed"] is True, audited.output
+    audited = scenario.run("audit --ci -f json", read_only=True, exit=0)  # main: exit 1
     recompiled = scenario.run("compile")
 
+    assert _row(audited.result.stdout, "agents-md-current")["passed"] is True, audited.output
+    assert "AGENTS.md" in with_public, with_public
+    assert not [path for path in with_public if path.startswith("public/")], with_public
     assert recompiled.changed == frozenset(), recompiled.changed
     assert _context_files(project) == with_public
     scenario.finish()

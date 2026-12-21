@@ -42,6 +42,7 @@ import functools
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -55,6 +56,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
+    COMPILE_JOURNEYS,
     FLOOR_TABLE_PATH,
     IMPORT_MODULES,
     JOURNAL_JOURNEYS,
@@ -844,6 +846,68 @@ def _run_overlay_journey(work: Path, apm: list[str]) -> dict[str, tuple]:
         )
         replayed = "install fast path: no-op" in result.stderr
         return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.fixture(scope="module")
+def compile_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """A codex git checkout with a gitignored public/ of generated HTML, compiled."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_compile_journey(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_compile_journey(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """``apm compile`` reads the ignored, untracked paths in ONE git call (#7446)."""
+    journey = COMPILE_JOURNEYS[0]
+
+    def _write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_lf(path, text)
+
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / f"{journey}-package")
+        project = isolated.work_root / journey
+        rules = project / ".apm" / "instructions"
+        rules.mkdir(parents=True)
+        for name, applies in (("general", "**"), ("python", "**/*.py"), ("html", "**/*.html")):
+            _write(
+                rules / f"{name}.instructions.md",
+                f"---\ndescription: {name}\napplyTo: '{applies}'\n---\n\nRule {name}.\n",
+            )
+        _write(project / "src" / "app.py", "x = 1\n")
+        _write(project / ".gitignore", "public/\n")
+        for i in range(50):
+            _write(project / "public" / f"p{i:02d}" / "index.html", "<html></html>\n")
+        manifest = {
+            "name": f"{journey}-project",
+            "version": "1.0.0",
+            "targets": ["codex"],
+            "dependencies": {"apm": [str(package)]},
+        }
+        dump_yaml(manifest, project / "apm.yml")
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        subprocess.run(["git", "init", "-q", str(project)], env=env, check=True)
+        first, _ = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl", fs=False
+        )
+        assert first.returncode == 0, first.stdout[-2000:] + first.stderr[-2000:]
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "compile"], cwd=project, env=env, log=work / f"{journey}.jsonl"
+        )
+        placed = (project / "AGENTS.md").is_file() and not (
+            project / "public" / "AGENTS.md"
+        ).exists()
+        return {journey: (result, placed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.mark.parametrize("journey", COMPILE_JOURNEYS)
+def test_compile_journey_stays_within_its_count_budget(journey: str, compile_runs) -> None:
+    """#7446: compile asks git for ignored paths once, whatever public/ holds."""
+    _assert_within_budget(journey, *compile_runs[journey])
 
 
 @pytest.mark.parametrize("journey", OVERLAY_JOURNEYS)
