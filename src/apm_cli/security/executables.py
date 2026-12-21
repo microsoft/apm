@@ -446,7 +446,7 @@ def _org_denies(ctx: ExecTrustContext, name: str, exec_type: str) -> tuple[bool,
         canonical_exec_identity(name), ctx.org_deny
     ):
         return True, LAYER_ORG_DENY
-    if exec_type == EXEC_TYPE_BIN:
+    if exec_type == EXEC_TYPE_BIN and ctx.org_bin_deny:
         normalized_name = normalize_bin_deploy_deny_key(name)
         if _deny_glob_match(normalized_name, ctx.org_bin_deny):
             return True, LAYER_ORG_DENY

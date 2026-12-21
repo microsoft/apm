@@ -267,7 +267,9 @@ def test_legacy_warning_is_emitted_once_with_the_remedy(monkeypatch) -> None:
     trust.warn_content_blind_grants_once(ctx, logger)
     trust.warn_content_blind_grants_once(ctx, logger)
     assert len(messages) == 1
-    assert "apm approve --list" in messages[0] and "apm approve <package>" in messages[0]
+    assert (
+        "apm approve --list" in messages[0] and "Pin: apm approve acme/search-core" in messages[0]
+    )
 
 
 # -- Hooks (rows 15, 16) ------------------------------------------------------------

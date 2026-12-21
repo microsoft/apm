@@ -640,11 +640,13 @@ def unliftable_deny(
 
     from .executables import canonical_exec_identity
 
-    names = {canonical_exec_identity(_strip_version(key)) for key in keys}
+    keys = list(keys)
     store = "user_deny" if user_store else "project_deny"
+    denies = getattr(ctx, store)
+    names = {canonical_exec_identity(_strip_version(key)) for key in keys} if denies else set()
     kept = {
         key: value
-        for key, value in getattr(ctx, store).items()
+        for key, value in denies.items()
         if _is_content_bound_key(key) or canonical_exec_identity(_strip_version(key)) not in names
     }
     lifted = replace(ctx, gate_enabled=True, **{store: kept})

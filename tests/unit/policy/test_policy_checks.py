@@ -291,7 +291,7 @@ class TestRequiredExecutableUntrusted:
             deps, lock, ExecutablesPolicy(require=("org/pkg",))
         )
         assert not result.passed
-        assert "apm approve <package>" in result.message
+        assert "`apm approve org/pkg`" in result.message
         assert "--recommended" not in result.message
 
     def test_require_and_recommend_message_offers_bulk(self):
