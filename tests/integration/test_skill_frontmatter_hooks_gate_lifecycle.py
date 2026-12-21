@@ -367,3 +367,166 @@ def test_an_internal_hooked_skill_named_in_the_selection_can_be_approved(
     world.apm("approve", str(collection))
     approved = world.apm("install")
     assert deployed.is_file(), approved
+
+
+def _locked_native_row(lock_text: str) -> dict:
+    """The lock row of the native plugin ``plug`` (one row) in the lock *lock_text*."""
+    import yaml
+
+    lock = yaml.safe_load(lock_text) or {}
+    rows = [
+        d for d in lock.get("dependencies") or [] if str(d.get("local_path", "")).endswith("plug")
+    ]
+    assert len(rows) == 1, lock.get("dependencies")
+    return rows[0]
+
+
+def _plugin(world: _World, executable: str) -> Path:
+    """A Claude plugin folder ``plug``: skills ``hooked`` and ``plain``, plus *executable*.
+
+    ``skill-hook``: the hooked skill's frontmatter is its only executable.
+    ``hooks-file``: a ``hooks/hooks.json`` and no hooked skill. ``none``: no executable.
+    """
+    plugin = world.package.parent / "plug"
+    hooked = _HOOKED if executable == "skill-hook" else _HOOKED.split("hooks:", 1)[0] + "---\n"
+    for name, text in (("hooked", hooked), ("plain", _PLAIN)):
+        (plugin / "skills" / name).mkdir(parents=True)
+        (plugin / "skills" / name / "SKILL.md").write_text(text, encoding="ascii")
+    if executable == "hooks-file":
+        (plugin / "hooks").mkdir()
+        (plugin / "hooks" / "hooks.json").write_text(
+            '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": '
+            '[{"type": "command", "command": "echo plugin-hook-ran"}]}]}}\n',
+            encoding="ascii",
+        )
+    (plugin / ".claude-plugin").mkdir()
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "plug"}\n', encoding="ascii")
+    world.manifest["dependencies"] = {"apm": [str(plugin)]}
+    dump_yaml(world.manifest, world.manifest_path)
+    return plugin
+
+
+def _declared(world: _World) -> dict[str, object]:
+    """Each settings file's ``enabledPlugins`` entries for ``plug`` (Claude and Copilot)."""
+    import json
+
+    found: dict[str, object] = {}
+    for settings in (".claude/settings.json", ".github/copilot/settings.json"):
+        path = world.cwd / settings
+        if path.is_file():
+            enabled = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins") or {}
+            found.update(
+                {f"{settings}:{k}": v for k, v in enabled.items() if k.startswith("plug@")}
+            )
+    return found
+
+
+def _claude_enables(world: _World) -> bool:
+    """Whether Claude's project settings enable ``plug`` (it is registered and loads)."""
+    return any(
+        on is True and key.startswith(".claude/settings.json:")
+        for key, on in _declared(world).items()
+    )
+
+
+def _live_hooks(world: _World) -> list[str]:
+    """Deployed files outside apm_modules/ that carry the plugin's hook command."""
+    return sorted(
+        path.relative_to(world.cwd).as_posix()
+        for path in world.cwd.rglob("*")
+        if path.is_file() and "apm_modules" not in path.parts and b"hook-ran" in path.read_bytes()
+    )
+
+
+def _state(world: _World) -> dict[str, bytes]:
+    return {
+        path.relative_to(world.cwd).as_posix(): path.read_bytes()
+        for path in sorted(world.cwd.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _printed_approve(output: str) -> tuple[str, ...]:
+    """The ``apm approve`` command the install printed, as argv (one, verbatim)."""
+    import shlex
+
+    commands = [part for part in output.split("Trust one: apm ")[1:]]
+    assert len(commands) == 1, output
+    return tuple(shlex.split(commands[0].split(" | ", 1)[0]))
+
+
+@pytest.mark.parametrize("first", ["gate-off", "gate-on"])
+def test_a_native_plugin_hooked_only_by_a_skill_waits_for_approval(
+    tmp_path: Path, apm_binary_path: Path, first: str
+) -> None:
+    """A Claude plugin whose only executable is a skill's frontmatter hook installs
+    natively, so it is judged whole: with the gate on it is parked (declared in no
+    settings file, its hook not live) until approved, ``apm approve --pending`` lists
+    it, and the printed approve plus an install registers it. Installed with the gate
+    off, it is judged again once the gate turns on: audit and ``--frozen`` refuse alike
+    with nothing written, and the next install withdraws it (I4). Main registered it
+    live with the gate on and listed nothing pending."""
+    world = _World(tmp_path, apm_binary_path, "project", gate=None if first == "gate-off" else {})
+    plugin = _plugin(world, "skill-hook")
+    lock_path = world.manifest_path.parent / "apm.lock.yaml"
+
+    installed = world.apm("install")
+    if first == "gate-off":  # control: with the gate off it deploys as on 1.0.0
+        assert _claude_enables(world), installed
+        assert _live_hooks(world) == [".agents/plugins/plug/skills/hooked/SKILL.md"], installed
+        assert _locked_native_row(lock_path.read_text(encoding="utf-8")).get("exec_status") is None
+
+        world.manifest["executables"] = {}
+        dump_yaml(world.manifest, world.manifest_path)
+        before = _state(world)
+        stale = world.apm("audit", "--ci", expect=1)
+        assert "records an executables decision the gate no longer makes" in stale, stale
+        frozen = world.apm("install", "--frozen", expect=1)
+        assert "now gated_pending_approval" in frozen, frozen
+        assert _state(world) == before, frozen  # refused: not one byte written
+        installed = world.apm("install")
+
+    assert _declared(world) == {}, installed
+    assert _live_hooks(world) == [], installed
+    row = _locked_native_row(lock_path.read_text(encoding="utf-8"))
+    assert row.get("exec_status") == "gated_pending_approval", (row, installed)
+    assert not row.get("exec_allowed_types"), (row, installed)
+    pending = world.apm("approve", "--pending")
+    assert str(plugin) in pending, pending
+    world.apm("audit", "--ci")  # parked is the recorded decision; never ungated
+    world.apm("install", "--frozen")
+    assert _declared(world) == {}
+
+    approve = _printed_approve(installed)
+    assert approve == ("approve", str(plugin)), installed
+    world.apm(*approve)
+    approved = world.apm("install")
+    assert _claude_enables(world), approved
+    assert _live_hooks(world) == [".agents/plugins/plug/skills/hooked/SKILL.md"], approved
+    assert "Trust one:" not in approved, approved
+    world.apm("audit", "--ci")
+    world.apm("install", "--frozen")
+    assert "All packages with executables are approved." in world.apm("approve", "--pending")
+
+
+@pytest.mark.parametrize("executable", ["hooks-file", "none"])
+def test_the_gate_judges_a_native_plugin_as_before_without_a_skill_hook(
+    tmp_path: Path, apm_binary_path: Path, executable: str
+) -> None:
+    """Controls (== main): with the gate on, a plugin with a hook file is parked and
+    listed pending; a plugin with no executable registers with no approval."""
+    world = _World(tmp_path, apm_binary_path, "project", gate={})
+    plugin = _plugin(world, executable)
+
+    installed = world.apm("install")
+    pending = world.apm("approve", "--pending")
+    if executable == "hooks-file":
+        assert _declared(world) == {}, installed
+        assert _live_hooks(world) == [], installed
+        assert str(plugin) in pending, pending
+    else:
+        assert _claude_enables(world), installed
+        assert (world.cwd / ".agents/plugins/plug/skills/hooked/SKILL.md").is_file(), installed
+        assert "Trust one:" not in installed, installed
+        assert "All packages with executables are approved." in pending, pending
+    world.apm("audit", "--ci")
