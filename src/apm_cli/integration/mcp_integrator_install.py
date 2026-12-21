@@ -1367,6 +1367,7 @@ def _install_self_defined_deps(
     """
     from apm_cli.adapters.client.base import MCPClientAdapter
     from apm_cli.install.mcp.native_runtimes import (
+        loaded_from_plugin,
         native_runtimes_of,
         retire_native_runtime_claims,
     )
@@ -1397,7 +1398,7 @@ def _install_self_defined_deps(
     )
     # Runtimes that load a server natively from its plugin never get APM's copy.
     self_defined_deps = [
-        dep for dep in self_defined_deps if not set(target_runtimes) <= native_runtimes_of(dep)
+        dep for dep in self_defined_deps if not loaded_from_plugin(dep, target_runtimes)
     ]
     protected_clients = native_comparison_clients(
         target_runtimes, project_root=project_root, user_scope=user_scope

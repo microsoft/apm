@@ -12,21 +12,22 @@ import builtins
 from typing import Any
 
 from apm_cli.install import verdict_record
-from apm_cli.install.mcp.native_runtimes import native_runtimes_of
+from apm_cli.install.mcp.native_runtimes import loaded_from_plugin
 from apm_cli.utils.console import STATUS_SYMBOLS
 
 
 def apm_written_servers(mcp_deps: list, dep_runtimes: dict[int, Any]) -> int:
     """How many of *mcp_deps* APM writes or checks on at least one runtime.
 
-    A server whose every resolved runtime loads it natively is not one of them;
-    a server with no resolved runtime (scoped out) still counts, as before.
+    A self-defined server every resolved runtime loads from its plugin is not
+    one of them (the writer's own ``loaded_from_plugin`` decision); a registry
+    server and a server with no resolved runtime (scoped out) still count.
     """
     return sum(
         1
         for dep in mcp_deps
         if not (runtimes := set(dep_runtimes.get(id(dep)) or ()))
-        or not runtimes <= native_runtimes_of(dep)
+        or not loaded_from_plugin(dep, runtimes)
     )
 
 
