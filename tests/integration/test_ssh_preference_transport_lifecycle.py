@@ -1,0 +1,500 @@
+"""Real-binary lifecycle contract: an SSH preference reaches every transport decision.
+
+``--ssh``, ``APM_GIT_PROTOCOL=ssh`` and ``prefer-ssh`` are three spellings of one
+preference, and the transport owner (``deps/transport_selection.py``,
+``initial_transport_scheme``) decides each probe from it:
+
+* the ``--update`` preflight probes a GitLab, generic or Azure DevOps Server
+  shorthand over SSH, with no HTTPS Git request (#7454);
+* a virtual file or subdirectory dependency resolves alike under all three
+  spellings (#7469);
+* a private github.com repository given as a CLI argument is validated over
+  SSH, so an inconclusive REST answer never decides that it does not exist
+  (#7486).
+
+Egress oracles: every git child runs with ``GIT_TRACE`` written to a file, and
+the cells count ``git-remote-https`` execs (an HTTPS Git request) and read the
+URL of every ``ls-remote``; HTTPS from APM itself goes through a recording
+proxy that serves ``api.github.com`` and ``raw.githubusercontent.com`` from
+local repositories and refuses every other host. SSH goes to a shim that logs
+the target and serves the local repository. Every install runs with org policy
+enforced (a block-mode ``--policy`` file).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import sys
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_github_https_fixture import (
+    local_github_https_fixture,
+    openssl_executable,
+)
+from tests.utils.local_package import LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise(
+        "P-LAW-outcome.transport_parity",
+        "P-LAW-outcome.status_matches_state",
+    ),
+    pytest.mark.skipif(openssl_executable() is None, reason="openssl mints the fixture CA"),
+]
+
+_SLUG = "acme/tools"
+_SKILL = "tools-skill"
+_SKILL_TEXT = f"---\nname: {_SKILL}\ndescription: Tools skill\n---\nHello.\n"
+_PROMPT = "prompts/hello.prompt.md"
+_PROMPT_TEXT = "---\ndescription: Hello prompt\n---\nSay hello.\n"
+_ADO_SERVER = "ado.corp.example.com"
+_REJECTED_TOKEN = "LifecycleRejectedToken".ljust(40, "0")
+_FOREIGN_TOKEN = "LifecycleForeignToken".ljust(40, "0")
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
+# APM's own release check, once per home; not a dependency request.
+_APM_RELEASE_CHECK = "/repos/microsoft/apm/"
+_GIT_BUILTIN = re.compile(r"trace: built-in: git (\S+) (.*)$")
+_REMOTE_HTTPS = re.compile(r"(exec|run_command): git-remote-https ")
+
+
+def _ssh_shim(helper: Path, *, log: Path, origin: Path, git: str) -> None:
+    """Write an ``ssh`` stand-in that logs the target and serves *origin*.
+
+    It refuses the key when ``APM_TEST_SSH_REFUSE`` is set in its environment.
+    """
+    helper.write_text(
+        "import json, os, shlex, subprocess, sys\n"
+        "args = sys.argv[1:]\n"
+        "if '-G' in args:\n"
+        "    sys.exit(0)\n"
+        "remote_cmd, target = args[-1], args[-2]\n"
+        f"with open({str(log)!r}, 'a', encoding='utf-8') as stream:\n"
+        "    stream.write(json.dumps({'target': target, 'cmd': remote_cmd}) + '\\n')\n"
+        "if os.environ.get('APM_TEST_SSH_REFUSE'):\n"
+        "    sys.stderr.write(f'{target}: Permission denied (publickey).\\n')\n"
+        "    sys.exit(128)\n"
+        "assert shlex.split(remote_cmd)[0] == 'git-upload-pack', args\n"
+        f"sys.exit(subprocess.run([{git!r}, 'upload-pack', {str(origin)!r}]).returncode)\n",
+        encoding="ascii",
+    )
+
+
+@dataclass(frozen=True)
+class _Egress:
+    """What one command sent: SSH targets, git network calls and HTTPS requests."""
+
+    result: CommandResult
+    ssh_targets: tuple[str, ...]
+    git_calls: tuple[tuple[str, str], ...]
+    remote_https_execs: int
+    https: tuple[tuple[str, str, int], ...]
+
+    @property
+    def output(self) -> str:
+        return self.result.stdout + self.result.stderr
+
+    def git_urls(self, subcommand: str) -> list[str]:
+        return [url for sub, url in self.git_calls if sub == subcommand]
+
+    def connects_to(self, host: str) -> list[tuple[str, str, int]]:
+        return [row for row in self.https if row[0] == host or row[1].startswith(f"{host}:")]
+
+
+def _network_url(args: str) -> str | None:
+    for token in shlex.split(args):
+        if "://" in token or re.match(r"^[\w.-]+@[\w.-]+:", token):
+            return token
+    return None
+
+
+class _World:
+    """A local ``acme/tools`` repository behind an SSH shim and a recording HTTPS proxy."""
+
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, *, private: bool = False) -> None:
+        self._stack = ExitStack()
+        self.isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+        env = self.isolated.subprocess_env()
+        repos = LocalGitRepositoryFactory(self.isolated.repository_root, env=env)
+        repository = repos.create("tools")
+        packages = LocalPackageFactory(repository.worktree / "p")
+        package = packages.create("tools")
+        packages.add_skill(package, _SKILL, _SKILL_TEXT)
+        shutil.copytree(package.root, repository.worktree, dirs_exist_ok=True)
+        shutil.rmtree(repository.worktree / "p")
+        (repository.worktree / "skills" / _SKILL).mkdir(parents=True, exist_ok=True)
+        (repository.worktree / "skills" / _SKILL / "SKILL.md").write_text(
+            _SKILL_TEXT, encoding="utf-8"
+        )
+        (repository.worktree / "prompts").mkdir()
+        (repository.worktree / _PROMPT).write_text(_PROMPT_TEXT, encoding="utf-8")
+        self.commit = repos.commit(repository, message="Seed SSH preference fixture")
+        git = shutil.which("git")
+        assert git is not None
+        self.ssh_log = self.isolated.root / "ssh.jsonl"
+        self.trace = self.isolated.root / "git-trace.log"
+        helper = self.isolated.root / "ssh_shim.py"
+        _ssh_shim(helper, log=self.ssh_log, origin=repository.origin, git=git)
+        az_dir = self.isolated.root / "az-shim"
+        az_dir.mkdir()
+        az = az_dir / "az"
+        az.write_text("#!/bin/sh\necho \"ERROR: Please run 'az login'.\" >&2\nexit 1\n")
+        az.chmod(0o755)
+        self.policy = self.isolated.root / "org-policy.yml"
+        self.policy.write_text(_POLICY, encoding="ascii")
+        self.proxy = self._stack.enter_context(
+            local_github_https_fixture(
+                self.isolated.root / "tls",
+                {_SLUG: repository},
+                private=(_SLUG,) if private else (),
+                rejected_tokens=(_REJECTED_TOKEN,),
+            )
+        )
+        env = self.proxy.child_environment(env)
+        env.update(
+            PATH=f"{az_dir}{os.pathsep}{env['PATH']}",
+            GIT_SSH_COMMAND=f'"{Path(sys.executable).as_posix()}" "{helper.as_posix()}"',
+            GIT_SSH_VARIANT="ssh",
+            GIT_ALLOW_PROTOCOL="file:https:ssh",
+            GIT_TRACE=str(self.trace),
+            APM_NO_CACHE="1",
+            APM_PROGRESS="never",
+            APM_DISABLE_UPDATE_CHECK="1",
+            ADO_HOST=_ADO_SERVER,
+        )
+        self.env = env
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def project(self, name: str, deps: list[str] | None = None) -> Path:
+        project = self.isolated.work_root / name
+        project.mkdir()
+        (project / ".github").mkdir()
+        manifest: dict[str, object] = {"name": name, "version": "1.0.0", "targets": ["copilot"]}
+        if deps:
+            manifest["dependencies"] = {"apm": deps}
+        dump_yaml(manifest, project / "apm.yml")
+        return project
+
+    def run(self, argv: tuple[str, ...], project: Path, **extra_env: str) -> _Egress:
+        self.proxy.clear()
+        self.ssh_log.unlink(missing_ok=True)
+        self.trace.unlink(missing_ok=True)
+        result = self.runner.run(
+            argv,
+            cwd=project,
+            env={**self.env, **extra_env},
+            scenario_id="ssh-pref-" + "-".join(a for a in argv if not a.startswith("/"))[:60],
+        )
+        lines = self.trace.read_text(encoding="utf-8").splitlines() if self.trace.exists() else []
+        calls = []
+        for line in lines:
+            match = _GIT_BUILTIN.search(line)
+            if match and match.group(1) in ("ls-remote", "clone", "fetch"):
+                url = _network_url(match.group(2))
+                if url is not None:
+                    calls.append((match.group(1), url))
+        ssh = ()
+        if self.ssh_log.exists():
+            ssh = tuple(
+                json.loads(row)["target"]
+                for row in self.ssh_log.read_text(encoding="utf-8").splitlines()
+                if row.strip()
+            )
+        return _Egress(
+            result=result,
+            ssh_targets=ssh,
+            git_calls=tuple(calls),
+            remote_https_execs=sum(1 for line in lines if _REMOTE_HTTPS.search(line)),
+            https=tuple(
+                (o.host, o.path, o.status)
+                for o in self.proxy.observations
+                if not o.path.startswith(_APM_RELEASE_CHECK)
+            ),
+        )
+
+    def close(self) -> None:
+        self._stack.close()
+
+
+@pytest.fixture
+def world(tmp_path: Path, apm_binary_path: Path):
+    w = _World(tmp_path, apm_binary_path)
+    try:
+        yield w
+    finally:
+        w.close()
+
+
+@pytest.fixture
+def private_world(tmp_path: Path, apm_binary_path: Path):
+    w = _World(tmp_path, apm_binary_path, private=True)
+    try:
+        yield w
+    finally:
+        w.close()
+
+
+def _ok(egress: _Egress) -> None:
+    assert egress.result.returncode == 0, egress.output
+    assert "enforcement=block" in egress.result.stdout, egress.output
+    assert egress.output.isascii(), egress.output
+
+
+@pytest.mark.parametrize(
+    ("spec", "ssh_target", "preflight_url"),
+    [
+        ("gitlab.com/acme/tools", "git@gitlab.com", "git@gitlab.com:acme/tools.git"),
+        (
+            "gitea.example.org/acme/tools",
+            "git@gitea.example.org",
+            "git@gitea.example.org:acme/tools.git",
+        ),
+        (
+            f"{_ADO_SERVER}/org/proj/_git/tools",
+            f"git@{_ADO_SERVER}",
+            f"ssh://git@{_ADO_SERVER}/org/proj/_git/tools",
+        ),
+        ("github.com/acme/tools", "git@github.com", None),
+    ],
+    ids=["gitlab", "generic", "ado-server", "github-control"],
+)
+def test_ssh_update_preflight_probes_over_ssh(
+    world: _World, spec: str, ssh_target: str, preflight_url: str | None
+) -> None:
+    """``install --ssh --update`` probes the dependency host over SSH and sends no
+    HTTPS Git request (#7454); github.com has no preflight probe (control)."""
+    project = world.project(spec.split("/", 1)[0].split(".")[0], [spec])
+    _ok(world.run(("install", "--ssh", "--policy", str(world.policy)), project))
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    updated = world.run(("install", "--ssh", "--update", "--policy", str(world.policy)), project)
+
+    _ok(updated)
+    preflight = [u for s, u in updated.git_calls if s == "ls-remote" and "--symref" not in u]
+    heads = [u for u in updated.git_urls("ls-remote")]
+    assert updated.remote_https_execs == 0, updated.git_calls
+    assert not updated.connects_to(spec.split("/", 1)[0]), updated.https
+    assert set(updated.ssh_targets) == {ssh_target}, updated.output
+    if preflight_url is None:
+        assert heads.count(heads[0]) == len(heads), updated.git_calls
+    else:
+        assert preflight_url in heads, updated.git_calls
+    assert all(not url.startswith("https://") for url in heads), updated.git_calls
+    assert preflight == heads
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["resolved_commit"] for row in locked] == [world.commit.sha], locked
+
+
+def test_update_without_ssh_preference_keeps_the_https_preflight(world: _World) -> None:
+    """Control, as on #7430's head: with no SSH preference the GitLab preflight probe
+    is HTTPS, and with HTTPS refused the update fails and changes nothing."""
+    spec = "gitlab.com/acme/tools"
+    project = world.project("gitlab-default", [spec])
+    _ok(world.run(("install", "--ssh", "--policy", str(world.policy)), project))
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    updated = world.run(("install", "--update", "--policy", str(world.policy)), project)
+
+    assert updated.result.returncode == 1, updated.output
+    assert "https://gitlab.com/acme/tools.git" in updated.git_urls("ls-remote"), updated.git_calls
+    assert updated.ssh_targets == (), updated.output
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+_SPELLINGS = ("flag", "env", "config")
+
+
+def _install_with(world: _World, spelling: str, spec: str) -> _Egress:
+    project = world.project(f"{spelling}-{abs(hash(spec)) % 10_000}")
+    argv = ("install", "--policy", str(world.policy))
+    if spelling == "flag":
+        return world.run((*argv, "--ssh", spec), project)
+    if spelling == "env":
+        return world.run((*argv, spec), project, APM_GIT_PROTOCOL="ssh")
+    configured = world.run(("config", "set", "prefer-ssh", "true"), project)
+    assert configured.result.returncode == 0, configured.output
+    try:
+        return world.run((*argv, spec), project)
+    finally:
+        world.run(("config", "set", "prefer-ssh", "false"), project)
+
+
+def _final_lines(egress: _Egress) -> list[str]:
+    return [
+        line.strip()
+        for line in egress.output.splitlines()
+        if line.lstrip().startswith(("[+]", "[x]"))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("spec", "expect_rc", "ssh_resolution"),
+    [
+        (f"{_SLUG}/{_PROMPT}", 0, True),
+        (f"{_SLUG}/skills/{_SKILL}", 0, True),
+        (f"dev.azure.com/acmeorg/proj/_git/tools/{_PROMPT}", 1, False),
+    ],
+    ids=["github-file", "github-subdir", "ado-file-control"],
+)
+def test_virtual_dependency_resolves_alike_under_every_ssh_spelling(
+    world: _World, spec: str, expect_rc: int, ssh_resolution: bool
+) -> None:
+    """--ssh, APM_GIT_PROTOCOL=ssh and prefer-ssh send the same transport sequence
+    and print the same result for a virtual dependency (#7469). On GitHub the ref
+    resolves over SSH under every spelling; the Azure DevOps file is a control."""
+    runs = {spelling: _install_with(world, spelling, spec) for spelling in _SPELLINGS}
+
+    flag = runs["flag"]
+    assert flag.result.returncode == expect_rc, flag.output
+    for spelling in ("env", "config"):
+        other = runs[spelling]
+        assert other.result.returncode == flag.result.returncode, (spelling, other.output)
+        assert other.ssh_targets == flag.ssh_targets, (spelling, other.ssh_targets)
+        assert other.git_calls == flag.git_calls, (spelling, other.git_calls)
+        assert other.https == flag.https, (spelling, other.https)
+        assert _final_lines(other) == _final_lines(flag), (spelling, other.output)
+    assert flag.remote_https_execs == 0, flag.git_calls
+    if ssh_resolution:
+        assert flag.ssh_targets, flag.output
+        assert set(flag.ssh_targets) == {"git@github.com"}, flag.output
+        assert not flag.connects_to("github.com"), flag.https
+
+
+# Credential advice the REST probe prints; none applies to an SSH install.
+_CREDENTIAL_ADVICE = ("GITHUB_APM_PAT", "GITHUB_TOKEN", "gh auth", "credential helper")
+
+
+@pytest.mark.parametrize(
+    ("scope", "form", "token"),
+    [
+        ("project", _SLUG, None),
+        ("project", f"github.com/{_SLUG}", None),
+        ("user", _SLUG, None),
+        ("user", f"github.com/{_SLUG}", None),
+        ("project", _SLUG, _REJECTED_TOKEN),
+        ("project", _SLUG, _FOREIGN_TOKEN),
+    ],
+    ids=[
+        "owner-repo-404",
+        "github-com-404",
+        "user-owner-repo-404",
+        "user-github-com-404",
+        "owner-repo-401-bad-token",
+        "owner-repo-404-token-without-access",
+    ],
+)
+def test_private_github_repository_installs_over_ssh_from_a_cli_argument(
+    private_world: _World, scope: str, form: str, token: str | None
+) -> None:
+    """``apm install --ssh <owner>/<repo>`` (or ``github.com/<owner>/<repo>``, project or
+    ``-g``) for a private repository whose REST API answers 404 or 401 validates and
+    installs over SSH, prints no credential advice and never calls the API (#7486).
+    The command is the SSH route #7435 prints, so it converges."""
+    w = private_world
+    project = w.project(f"private-{scope}")
+    # --policy is a project-scope flag; -g has no per-command policy file.
+    argv = ("install", "-g", "--ssh", form)
+    if scope == "project":
+        argv = ("install", "--ssh", "--policy", str(w.policy), form)
+    extra = {"GITHUB_APM_PAT": token} if token else {}
+
+    installed = w.run(argv, project, **extra)
+
+    assert installed.result.returncode == 0, installed.output
+    assert installed.output.isascii(), installed.output
+    assert scope == "user" or "enforcement=block" in installed.result.stdout, installed.output
+    assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
+    assert installed.git_urls("ls-remote")[0] == "git@github.com:acme/tools.git"
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert not [row for row in installed.https if row[0] == "api.github.com"], installed.https
+    for advice in _CREDENTIAL_ADVICE:
+        assert advice not in installed.output, (advice, installed.output)
+    root = w.isolated.home / ".apm" if scope == "user" else project
+    locked = load_yaml(root / "apm.lock.yaml")["dependencies"]
+    assert [row["resolved_commit"] for row in locked] == [w.commit.sha], locked
+
+
+@pytest.mark.parametrize("spelling", ["env", "config"])
+def test_private_github_repository_installs_over_ssh_under_every_spelling(
+    private_world: _World, spelling: str
+) -> None:
+    """APM_GIT_PROTOCOL=ssh and prefer-ssh validate a private repository over SSH,
+    as --ssh does (#7486)."""
+    installed = _install_with(private_world, spelling, _SLUG)
+
+    assert installed.result.returncode == 0, installed.output
+    _ok(installed)
+    assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert not [row for row in installed.https if row[0] == "api.github.com"], installed.https
+
+
+def test_private_github_repository_with_the_key_refused_names_ssh(
+    private_world: _World,
+) -> None:
+    """--ssh with the key refused: the install fails naming the SSH failure, never
+    "doesn't exist", sends no HTTPS Git request and changes nothing (#7486)."""
+    w = private_world
+    project = w.project("refused")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    refused = w.run(
+        ("install", "--ssh", "--policy", str(w.policy), _SLUG), project, APM_TEST_SSH_REFUSE="1"
+    )
+
+    assert refused.result.returncode == 1, refused.output
+    assert "doesn't exist" not in refused.output, refused.output
+    assert "git ls-remote over SSH failed" in refused.output, refused.output
+    for advice in _CREDENTIAL_ADVICE:
+        assert advice not in refused.output, (advice, refused.output)
+    assert refused.remote_https_execs == 0, refused.git_calls
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+    # The printed hint: run with --verbose for the git output.
+    verbose = w.run(
+        ("install", "--ssh", "--verbose", "--policy", str(w.policy), _SLUG),
+        project,
+        APM_TEST_SSH_REFUSE="1",
+    )
+
+    assert verbose.result.returncode == 1, verbose.output
+    assert "Permission denied (publickey)" in verbose.output, verbose.output
+    assert verbose.remote_https_execs == 0, verbose.git_calls
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_private_github_repository_without_ssh_preference_still_fails_the_api_probe(
+    private_world: _World,
+) -> None:
+    """Control, as on #7430's head: with no SSH preference a private repository with
+    no token fails the REST probe, never tries SSH and changes nothing."""
+    w = private_world
+    project = w.project("default")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = w.run(("install", "--policy", str(w.policy), _SLUG), project)
+
+    assert result.result.returncode == 1, result.output
+    assert "not accessible or doesn't exist" in result.output, result.output
+    assert result.ssh_targets == (), result.output
+    assert ("api.github.com", f"/repos/{_SLUG}", 404) in result.https, result.https
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
