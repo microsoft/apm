@@ -4,7 +4,9 @@ PROMISE: install and update reach one outcome for the same state; a parked
 plugin contributes nothing, its MCP server included (source: issue #7419,
 claude_plugins/admission.native_service_runtimes).
 CELL: OP=install-g,update-g-y SRC=local(packed bundle) PRIM=skill+hook+mcp
-SCOPE=user TGT=claude ROUTE=native-parked(skills selection) | loose control
+SCOPE=user TGT=claude|claude+copilot|--target copilot POLICY=enforcing(block)
+ROUTE=native-parked(skills selection) | added | re-keyed | legacy row | unparked
+| loose control; plus a project-scope control
 
 Before the fix ``install -g`` withheld the parked plugin's ``echo-srv`` while
 ``update -g -y`` wrote it into ``~/.claude.json``.
@@ -14,10 +16,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
+from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -78,11 +83,25 @@ def _write_producer(root: Path) -> None:
     script.chmod(0o755)
 
 
-def _claude_servers(home: Path) -> set[str]:
-    config = home / ".claude.json"
+_POLICY = (
+    "name: org-policy\nversion: 1.0.0\nenforcement: block\n"
+    "dependencies:\n  deny: ['blocked-org/**']\n"
+)
+_PARKED = "Parked native plugin"
+
+
+def _servers(config: Path, key: str = "mcpServers") -> set[str]:
     if not config.exists():
         return set()
-    return set(json.loads(config.read_text(encoding="utf-8")).get("mcpServers") or {})
+    return set(json.loads(config.read_text(encoding="utf-8")).get(key) or {})
+
+
+def _claude_servers(home: Path) -> set[str]:
+    return _servers(home / ".claude.json")
+
+
+def _copilot_servers(home: Path) -> set[str]:
+    return _servers(home / ".copilot" / "mcp-config.json")
 
 
 def _changed(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> set[str]:
@@ -90,58 +109,218 @@ def _changed(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> set[str
     return set(diff.added | diff.removed | diff.changed)
 
 
+class _UserWorld:
+    """A user-scope world: a packed producer bundle and an enforcing org policy."""
+
+    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+        isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+        self.env = isolated.subprocess_env()
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+        self.home = isolated.home
+        self.work = isolated.work_root
+        self.producer = self.work / "producer"
+        _write_producer(self.producer)
+        packed = self.apm(self.producer, "pack")
+        assert packed.returncode == 0, _evidence(packed)
+        self.bundle = self.producer / "build" / "producer-1.0.0"
+        for harness in (".claude", ".copilot", ".apm"):
+            (self.home / harness).mkdir(parents=True, exist_ok=True)
+        policy = self.work / "org-policy.yml"
+        policy.write_text(_POLICY, encoding="utf-8")
+        configured = self.apm(self.home, "config", "set", "policy-source", str(policy))
+        assert configured.returncode == 0, _evidence(configured)
+
+    def apm(self, cwd: Path, *args: str) -> CommandResult:
+        result = self.runner.run(args, cwd=cwd, env=self.env)
+        _assert_output_oracles(result)
+        return result
+
+    def run(self, *args: str) -> CommandResult:
+        result = self.apm(self.home, *args)
+        assert result.returncode == 0, _evidence(result)
+        return result
+
+    def declare(self, *sources: Path, targets: str = "[claude]", skills: bool = True) -> None:
+        selection = "\n      skills: ['*']" if skills else ""
+        deps = "".join(f"\n    - path: {source.as_posix()}{selection}" for source in sources)
+        (self.home / ".apm" / "apm.yml").write_text(
+            f"name: user\nversion: 1.0.0\ntargets: {targets}\n"
+            + (f"dependencies:\n  apm:{deps}\n" if deps else "dependencies:\n  apm: []\n"),
+            encoding="utf-8",
+        )
+
+    def snapshot(self) -> ArtifactSnapshotSet:
+        return ArtifactSnapshotSet.capture({"home": self.home})
+
+
+def test_user_scope_cells_run_under_an_enforcing_policy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    status = world.run("policy", "status", "-g")
+    assert "found" in status.stdout and "block" in status.stdout, _evidence(status)
+
+
 @pytest.mark.parametrize("parked", [True, False], ids=["parked-plugin", "loose-control"])
 def test_update_reaches_the_outcome_install_reached_for_the_plugin_mcp_server(
     tmp_path: Path, apm_binary_path: Path, parked: bool
 ) -> None:
-    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
-    env = isolated.subprocess_env()
-    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
-    home = isolated.home
-
-    def apm(cwd: Path, *args: str) -> CommandResult:
-        result = runner.run(args, cwd=cwd, env=env)
-        _assert_output_oracles(result)
-        return result
-
-    producer = isolated.work_root / "producer"
-    _write_producer(producer)
-    packed = apm(producer, "pack")
-    assert packed.returncode == 0, _evidence(packed)
+    world = _UserWorld(tmp_path, apm_binary_path)
+    home = world.home
     # Parked: the packed plugin with a skills selection Claude cannot honour.
     # Control: the same package from source, deployed loose.
-    source = producer / "build" / "producer-1.0.0" if parked else producer
-    (home / ".claude").mkdir(parents=True, exist_ok=True)
-    (home / ".apm").mkdir(parents=True, exist_ok=True)
-    (home / ".apm" / "apm.yml").write_text(
-        "name: user\nversion: 1.0.0\ntargets: [claude]\n"
-        f"dependencies:\n  apm:\n    - path: {source.as_posix()}\n      skills: ['*']\n",
-        encoding="utf-8",
-    )
+    world.declare(world.bundle if parked else world.producer)
 
-    # GIVEN: install -g, run until converged; policy stays on (no --no-policy).
-    installed = apm(home, "install", "-g")
-    assert installed.returncode == 0, _evidence(installed)
-    assert ("Parked native plugin" in installed.stdout + installed.stderr) is parked, _evidence(
-        installed
-    )
-    again = apm(home, "install", "-g")
-    assert again.returncode == 0, _evidence(again)
-    after_install = ArtifactSnapshotSet.capture({"home": home})
+    # GIVEN: install -g, run until converged, under the enforcing policy.
+    installed = world.run("install", "-g")
+    assert (_PARKED in installed.stdout + installed.stderr) is parked, _evidence(installed)
+    world.run("install", "-g")
+    after_install = world.snapshot()
     expected = set() if parked else {_SERVER}
     assert _claude_servers(home) == expected, _evidence(installed)
 
     # WHEN: update -g -y with nothing upstream to change.
-    updated = apm(home, "update", "-g", "-y")
-    assert updated.returncode == 0, _evidence(updated)
-    after_update = ArtifactSnapshotSet.capture({"home": home})
+    updated = world.run("update", "-g", "-y")
+    after_update = world.snapshot()
 
-    # THEN: update reached install's outcome: the parked server is still not written,
-    # the control's is still written, and nothing outside update's bookkeeping changed.
+    # THEN: update reached install's outcome, and nothing outside update's
+    # bookkeeping changed.
     assert _claude_servers(home) == expected, _evidence(updated)
     if parked:
         assert not (home / ".claude.json").exists(), _evidence(updated)
     assert _changed(after_install, after_update) <= set(_UPDATE_BOOKKEEPING), _evidence(updated)
+
+
+def test_update_leaves_an_added_parked_plugin_server_unwritten(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare()
+    world.run("install", "-g")
+    # GIVEN: the plugin is declared after the last install, so the lock has no row.
+    world.declare(world.bundle)
+
+    updated = world.run("update", "-g", "-y")
+
+    assert _PARKED in updated.stdout + updated.stderr, _evidence(updated)
+    assert _claude_servers(world.home) == set(), _evidence(updated)
+
+
+def test_update_leaves_a_re_keyed_parked_plugin_server_unwritten(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle)
+    world.run("install", "-g")
+    # GIVEN: the same plugin now declared from another path: a new lock key.
+    moved = world.work / "moved" / "producer-1.0.0"
+    shutil.copytree(world.bundle, moved)
+    world.declare(moved)
+
+    updated = world.run("update", "-g", "-y")
+
+    assert not (world.home / ".claude.json").exists(), _evidence(updated)
+
+
+def test_update_leaves_a_legacy_parked_row_server_unwritten(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle)
+    world.run("install", "-g")
+    # GIVEN: a lock row written before package_type was recorded.
+    lock_path = world.home / ".apm" / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (row,) = lock["dependencies"]
+    assert row.pop("package_type") == "marketplace_plugin", row
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+    updated = world.run("update", "-g", "-y")
+
+    assert _claude_servers(world.home) == set(), _evidence(updated)
+
+
+def test_update_with_target_classifies_on_the_targets_it_deploys_to(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle)
+    # GIVEN: --target copilot leaves Claude out, so nothing parks: the server is loose.
+    installed = world.run("install", "-g", "--target", "copilot")
+    assert _PARKED not in installed.stdout + installed.stderr, _evidence(installed)
+    written = _copilot_servers(world.home)
+    assert written == {_SERVER}, _evidence(installed)
+    before = (world.home / ".copilot" / "mcp-config.json").read_bytes()
+
+    updated = world.run("update", "-g", "-y", "--target", "copilot")
+
+    assert (world.home / ".copilot" / "mcp-config.json").read_bytes() == before, _evidence(updated)
+    assert _claude_servers(world.home) == set(), _evidence(updated)
+
+
+_MIXED_TARGETS = "[claude, copilot]"
+_COPILOT_LEG = KnownFailure(
+    "#7465",
+    "a parked plugin's MCP server is withheld from Copilot, where it deploys loose",
+    r"copilot leg",
+)
+
+
+def test_mixed_targets_update_matches_install_on_every_harness(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle, targets=_MIXED_TARGETS)
+    installed = world.run("install", "-g")
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
+    world.run("install", "-g")
+    after_install = (_claude_servers(world.home), _copilot_servers(world.home))
+
+    updated = world.run("update", "-g", "-y")
+
+    assert (_claude_servers(world.home), _copilot_servers(world.home)) == after_install, _evidence(
+        updated
+    )
+    assert _SERVER not in _claude_servers(world.home), _evidence(updated)
+
+
+@_COPILOT_LEG.mark()
+def test_mixed_targets_configure_the_server_for_the_harness_it_deploys_to_loose(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle, targets=_MIXED_TARGETS)
+    installed = world.run("install", "-g")
+    config = world.home / ".copilot" / "mcp-config.json"
+    assert config.exists(), f"copilot leg: {_evidence(installed)}"
+    assert _copilot_servers(world.home) == {_SERVER}, f"copilot leg: {_evidence(installed)}"
+    updated = world.run("update", "-g", "-y")
+    assert _copilot_servers(world.home) == {_SERVER}, f"copilot leg: {_evidence(updated)}"
+
+
+def test_the_printed_unpark_step_lets_install_and_update_load_the_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle)
+    installed = world.run("install", "-g")
+    step = "Remove the skills: selection to install the complete plugin"
+    assert step in installed.stdout + installed.stderr, _evidence(installed)
+
+    # WHEN: the printed step, as printed: the skills selection is removed.
+    world.declare(world.bundle, skills=False)
+    unparked = world.run("install", "-g")
+    assert _PARKED not in unparked.stdout + unparked.stderr, _evidence(unparked)
+    updated = world.run("update", "-g", "-y")
+
+    # THEN: Claude loads the whole plugin, its server included, after both.
+    settings = json.loads((world.home / ".claude" / "settings.json").read_text("utf-8"))
+    assert [key for key, on in settings["enabledPlugins"].items() if on] == [
+        next(iter(settings["enabledPlugins"]))
+    ], settings
+    plugin_mcp = world.home / ".agents" / "plugins" / "producer" / ".mcp.json"
+    assert _servers(plugin_mcp) == {_SERVER}, _evidence(updated)
+    assert _claude_servers(world.home) == set(), _evidence(updated)  # never also loose
 
 
 def test_project_update_keeps_the_loose_plugin_server_install_wrote(
