@@ -2360,6 +2360,14 @@
         "reason": "#7128: the repeat no-op replays the verified-state record (the attested replay, no full install); measured on the tree it lands on, T2 a8fe1e7e + #7128 87d838b2: CI Lifecycle Smoke Shard 4 job 155694177580 (run 50459060123), Linux; 0.42.0 has no comparable replay (its counted third install runs the full no-op: 792 modules on the Linux release PyPI lane, run 50363613551), so no excess; re-adding the eager discovery_support import in policy/admin_source.py raises it by 30 (290 -> 320, macOS harness), past this budget",
         "pr": "#7128"
       }
+    },
+    "compile-gitignored-public": {
+      "git.ls-files": {
+        "budget": 1,
+        "measured": 1,
+        "reason": "#7446: compile reads git's ignored, untracked paths in one batched ls-files, never one per file (50 ignored folders)",
+        "pr": "#7478"
+      }
     }
   },
   "imports": {
