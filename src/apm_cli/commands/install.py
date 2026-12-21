@@ -129,7 +129,7 @@ from apm_cli.install.phases.local_content import (
 from apm_cli.install.phases.lockfile import compute_deployed_hashes as _hash_deployed  # noqa: F401
 from apm_cli.install.pipeline_entry import install_pipeline_options, pipeline_preview
 from apm_cli.install.reference_support import _reject, _scoped_lockfile
-from apm_cli.install.repository_access import probe_failure_reason
+from apm_cli.install.repository_access import https_file_api_reason, probe_failure_reason
 
 # Re-export DI-seam helpers from the install services module so that test
 # patches against ``apm_cli.commands.install._integrate_*`` keep working.
@@ -477,7 +477,11 @@ def _resolve_package_references(
                 # Keyed like the lock and the policy gate (host-qualified on GHE).
                 _marketplace_provenance[dep_ref.get_unique_key()] = marketplace_provenance
         else:
-            reason = _local_path_failure_reason(dep_ref) or _ambiguous_subpath_hint(dep_ref)
+            reason = (
+                _local_path_failure_reason(dep_ref)
+                or _ambiguous_subpath_hint(dep_ref)
+                or https_file_api_reason(dep_ref, protocol_pref, scope=scope)
+            )
             if not reason:
                 reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, scope=scope)
             _reject(invalid_outcomes, logger, package, reason)

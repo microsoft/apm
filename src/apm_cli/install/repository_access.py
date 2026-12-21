@@ -17,6 +17,32 @@ from apm_cli.models.dependency.host_virtual import dependency_repository_owner
 from apm_cli.utils.github_host import default_host
 
 
+def https_file_api_reason(dep_ref, protocol_pref=None, *, scope=None) -> str | None:
+    """Name the HTTPS file fetch of a single-file dependency under an SSH preference.
+
+    GitHub and Azure DevOps serve one file through their HTTPS file API even when
+    SSH is selected (#7435); the repository declared as a package installs over SSH.
+    """
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.deps.transport_selection import ProtocolPreference
+    from apm_cli.utils.github_host import is_github_hostname
+
+    if not (getattr(dep_ref, "is_virtual", False) and dep_ref.is_virtual_file()):
+        return None
+    host = dep_ref.host or default_host()
+    if dep_ref.is_artifactory() or not (dep_ref.is_azure_devops() or is_github_hostname(host)):
+        return None
+    if _initial_scheme(dep_ref, protocol_pref or ProtocolPreference.NONE) != "ssh":
+        return None
+    origin = f"{host}:{dep_ref.port}" if dep_ref.port else host
+    route = f"apm install {'-g ' if is_user_scope(scope) else ''}--ssh {origin}/{dep_ref.repo_url}"
+    return (
+        f"{host}'s HTTPS file API did not serve this file: a single-file dependency is "
+        "downloaded over HTTPS even when SSH is selected. To install over SSH, declare "
+        f"its repository as a package, which installs every primitive it ships: '{route}'"
+    )
+
+
 def inaccessible_package_reason(
     dep_ref, package: str, auth_resolver, verbose: bool, *, user_scope: bool = False
 ) -> str:
