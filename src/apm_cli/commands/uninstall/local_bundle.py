@@ -811,7 +811,8 @@ def _root_link_items(
         if handlers := _apm_hook_handlers(root / name, sidecar, slug, doubtful, runs_placed)[1]:
             merged.append((str(root / name), handlers))
         unproven += [f"{root / name} {place}" for place in doubtful]
-        if handlers or doubtful:
+        # Held: APM recorded writing it (its receipt), or it holds the bundle's entries.
+        if handlers or doubtful or _apm_wrote(root / name):
             held.append(root / name)
     # A record of the bundle no entry on disk is (edited, respelled or removed) leaves the
     # root unproven, however a live hook spells its script (#7372); so does one that a
@@ -869,22 +870,38 @@ def _unmatched_records(
     return missing
 
 
+def _apm_wrote(config: Path) -> bool:
+    """Whether a config-file receipt records APM writing *config* (#7372)."""
+    from ...integration.config_file_provenance import config_file_origin
+
+    return config.is_file() and config_file_origin(config) is not None
+
+
 def _moves_or_hides(commands: list[str]) -> bool:
     """Whether a hook command changes directory or hides what it runs (``cd``, ``pushd``,
-    a subshell or command substitution, unparsable quoting): no fixed path is read from
-    it, so it may run any placed file (#7372). The shell is never emulated."""
+    a subshell or command substitution, an expansion other than ``$HOME`` or ``~``, a
+    shell's ``-c``, ``eval``, ``source`` or ``.``, unparsable quoting): no fixed path is
+    read from it, so it may run any placed file (#7372). The shell is never emulated."""
     import re
     import shlex
 
+    shells = {"sh", "bash", "dash", "ksh", "zsh"}
     for command in commands:
         if "$(" in command or "`" in command:
+            return True
+        if re.search(r"\$(?!HOME\b|\{HOME\})", command):
             return True
         if re.search(r"(?:^|[\s;&|(])(?:cd|pushd|popd)(?:\s|$|;)", command):
             return True
         try:
-            shlex.split(command)
+            words = shlex.split(command)
         except ValueError:
             return True
+        for before, word in zip(["", *words], words, strict=False):
+            if word in {"eval", "source", "."}:
+                return True
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word) and Path(before).name in shells:
+                return True
     return False
 
 

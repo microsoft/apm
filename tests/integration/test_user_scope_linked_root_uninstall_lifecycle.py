@@ -1423,7 +1423,7 @@ def _live_hooks_keep_their_records_and_scripts(real: Path, home: Path) -> None:
                 ]
                 base = Path(words[1]) if words[:1] == ["cd"] else real
                 for word in words[2:] if words[:1] == ["cd"] else words:
-                    if word.startswith("./"):
+                    if word.startswith("./") and words[:1] == ["cd"]:
                         assert (base / word).is_file(), (name, command)
                     elif word.startswith((str(real), str(home))):
                         assert Path(word).is_file(), (name, word)
@@ -1431,9 +1431,16 @@ def _live_hooks_keep_their_records_and_scripts(real: Path, home: Path) -> None:
                     assert ours, (name, command, recorded)  # the bundle's hook keeps its record
 
 
-@pytest.mark.parametrize(
-    "hook", ["inline", "script", "script-via-a-user-link", "script-via-cd-into-a-user-link"]
-)
+_REWRITTEN = {
+    "script-via-cd-into-a-user-link": "cd {home}/hk && ./{name}/scripts/start.sh",
+    "script-via-a-wrapper": "{home}/bin/wrap.sh",
+    "script-via-a-variable": "$DIR/{name}/scripts/start.sh",
+    "script-via-sh-c": "sh -c ./hk/{name}/scripts/start.sh",
+    "script-via-source": "source ./hk/{name}/scripts/start.sh",
+}
+
+
+@pytest.mark.parametrize("hook", ["inline", "script", "script-via-a-user-link", *_REWRITTEN])
 def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
     tmp_path: Path, apm_binary_path: Path, hook: str
 ) -> None:
@@ -1454,9 +1461,13 @@ def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
         if hook == "script-via-a-user-link":
             spelled = text.replace("$HOME/.claude/hooks/", "~/hk/")
         else:  # only Claude's handler is rewritten; Codex's hooks.json still matches
+            wrap = write(
+                home / "bin/wrap.sh", f"#!/bin/sh\nexec {home}/hk/{_NAME}/scripts/start.sh\n"
+            )
+            wrap.chmod(0o755)
             data = json.loads(text)
-            data["hooks"]["SessionStart"][0]["hooks"][0]["command"] = (
-                f"cd {home}/hk && ./{_NAME}/scripts/start.sh"
+            data["hooks"]["SessionStart"][0]["hooks"][0]["command"] = _REWRITTEN[hook].format(
+                home=home, name=_NAME
             )
             spelled = json.dumps(data)
         assert spelled != text, text
@@ -1470,7 +1481,12 @@ def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
     said = refused.stdout + refused.stderr
     assert _snapshot(home, real) == before, "a refused uninstall changed bytes"
     unproven = [line for line in said.splitlines() if "cannot prove which local bundle" in line]
-    assert len(unproven) == 1 and f"{settings} SessionStart entry 1" in unproven[0], said
+    # Claude's entry is unproven, or (a wrapper names no placed file) its record is missing
+    # from settings.json, a config APM's receipt says it wrote.
+    assert len(unproven) == 1, said
+    assert f"{settings} SessionStart entry 1" in unproven[0] or (
+        hook == "script-via-a-wrapper" and f"SessionStart record 1 in {settings}" in unproven[0]
+    ), said
     found = _ROOT_PLACED.search(" ".join(said.split()))
     assert found, said
     edits = _REMOVE.findall(found.group(7))
@@ -1492,6 +1508,8 @@ def test_a_default_root_another_harness_links_to_is_judged_as_one_root(
     # Run as printed, every live hook entry still has its ownership record and its script.
     assert settings.read_bytes() == kept and sidecar.read_bytes() == records
     _live_hooks_keep_their_records_and_scripts(real, home)
+    if script:  # however the live hook reaches it, the placed script is still there
+        assert (real / "hooks" / _NAME / "scripts" / "start.sh").is_file()
 
 
 @pytest.mark.parametrize("bundle_entry", ["gone", "beside", "mixed"])
