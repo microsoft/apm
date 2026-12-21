@@ -18,7 +18,7 @@ import pytest
 
 from apm_cli.commands.compile.watcher import APMFileHandler
 
-pytestmark = pytest.mark.component
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I9", "P-INV-I7")]
 
 _ERROR = "Error during recompilation: apm.yml must contain a YAML object"
 
