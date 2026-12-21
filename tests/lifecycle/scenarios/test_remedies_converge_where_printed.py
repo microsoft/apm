@@ -11,9 +11,11 @@ download) names the ``-g`` command, and run as printed from HOME it converges.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -216,18 +218,53 @@ admission._record_tip = _admit_then_force_push
 """
 
 
+def _run_answering_yes(world: World, line: str, scope: str) -> subprocess.CompletedProcess:
+    """Run a printed command as printed on a terminal whose user answers its prompt."""
+    import pty
+
+    args = shlex.split(line)
+    if scope == "user":
+        driver.seed_world_homes(world)
+    master, slave = pty.openpty()
+    try:
+        os.write(master, b"y\n")
+        return subprocess.run(
+            [*driver.driver_command(), *args[1:]],
+            cwd=driver.command_cwd(world, scope),
+            env=driver.driver_env(world.env),
+            stdin=slave,
+            capture_output=True,
+            text=True,
+            timeout=driver.TIMEOUT_SECONDS,
+            check=False,
+        )
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(
+            "terminal", marks=pytest.mark.skipif(os.name == "nt", reason="needs a POSIX pty")
+        ),
+        "no-tty",
+    ],
+)
 @pytest.mark.parametrize(
     ("scope", "printed"), [("user", "apm update -g"), ("project", "apm update")]
 )
 def test_a_parallel_download_failure_names_the_update_of_its_scope(
-    lifecycle_world: World, tmp_path: Path, scope: str, printed: str
+    lifecycle_world: World, tmp_path: Path, scope: str, printed: str, answer: str
 ) -> None:
     """Two git dependencies load in the resolver's worker threads; p-skill's origin is
     rewritten between its admission and its fetch, so its admitted commit is gone. The
-    failure names the update of the command's scope, and run as printed from that
-    scope's folder it admits the current commit and the install then passes. Red on
-    main 6f0a7b47 at user scope: the worker renders `apm update`, which fails outside a
-    project. The project twin prints and converges as before."""
+    failure names the update of the command's scope. Run as printed from that scope's
+    folder on a terminal whose user confirms, it admits the current commit; without a
+    terminal it refuses and names its --yes route, which run as printed does the same.
+    The install then passes. Red on main 6f0a7b47 at user scope: the worker renders
+    `apm update`, which fails outside a project. The project twin is the control."""
     world = lifecycle_world
     # A private origin for p-skill: the rewrite never touches the world's shared one.
     private = tmp_path / "p-skill-origin"
@@ -248,7 +285,13 @@ def test_a_parallel_download_failure_names_the_update_of_its_scope(
     assert "can no longer be fetched from the origin" in output, output
     updates = re.findall(r"'(apm update[^']*)'", output)
     assert updates == [printed], output
-    ran = _run_verbatim(world, updates[0], scope)
+    if answer == "terminal":
+        ran = _run_answering_yes(world, printed, scope)
+    else:
+        refused = _run_verbatim(world, printed, scope)
+        assert refused.returncode == 1, _output(refused)
+        assert "Re-run with --yes to apply" in _output(refused), _output(refused)
+        ran = _run_verbatim(world, f"{printed} --yes", scope)
     assert ran.returncode == 0, _output(ran)
     again = driver.run(world, ["install"], scope=scope)
     assert again.returncode == 0, _output(again)
