@@ -50,6 +50,15 @@ def _apm_creates_json(path: Path, data: dict) -> None:
         path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def _apm_writes_text(path: Path, text: str) -> None:
+    """APM recorded writing *path* (its sidecars always are), whatever the bytes."""
+    from apm_cli.integration.config_file_provenance import recorded_config_write
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with recorded_config_write(path, manifest_root=path.parent):
+        path.write_text(text, encoding="utf-8")
+
+
 @pytest.fixture(autouse=True)
 def _isolated_apm_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
@@ -117,7 +126,7 @@ class TestReconcileDroppedTargetsNormalCleanup:
                 }
             },
         )
-        _write_json(
+        _apm_creates_json(
             codex_dir / "apm-hooks.json",
             {
                 "PreToolUse": [
@@ -133,7 +142,8 @@ class TestReconcileDroppedTargetsNormalCleanup:
         first = integrator.reconcile_dropped_targets(tmp_path, ["codex"])
         assert first["files_removed"] >= 1
         second = integrator.reconcile_dropped_targets(tmp_path, ["codex"])
-        assert second == {"files_removed": 0, "errors": 0, "changed_paths": []}
+        assert (second["files_removed"], second["errors"]) == (0, 0)
+        assert not second.get("changed_paths")
 
 
 class TestReconcileDroppedTargetsCursor:
@@ -170,7 +180,7 @@ class TestReconcileDroppedTargetsCursor:
                 },
             },
         )
-        _write_json(
+        _apm_creates_json(
             cursor_dir / "apm-hooks.json",
             {
                 "PreToolUse": [
@@ -249,7 +259,7 @@ class TestReconcileDroppedTargetsSidecarOnlyOrphan:
         cannot see (its own first line returns before ever inspecting a
         sidecar when the native path does not exist)."""
         sidecar = tmp_path / ".codex" / "apm-hooks.json"
-        _write_json(sidecar, {"PreToolUse": [{"_apm_source": "pkg"}]})
+        _apm_creates_json(sidecar, {"PreToolUse": [{"_apm_source": "pkg"}]})
 
         stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])
 
@@ -258,8 +268,7 @@ class TestReconcileDroppedTargetsSidecarOnlyOrphan:
 
     def test_malformed_sidecar_only_orphan_fails_closed(self, tmp_path: Path, caplog) -> None:
         sidecar = tmp_path / ".codex" / "apm-hooks.json"
-        sidecar.parent.mkdir(parents=True)
-        sidecar.write_text("{not valid json", encoding="utf-8")
+        _apm_writes_text(sidecar, "{not valid json")
         before = sidecar.read_text(encoding="utf-8")
 
         with caplog.at_level("DEBUG"):
@@ -288,7 +297,7 @@ class TestReconcileDroppedTargetsMalformedNative:
         native.write_text("{not valid json", encoding="utf-8")
         before = native.read_text(encoding="utf-8")
         sidecar = codex_dir / "apm-hooks.json"
-        _write_json(sidecar, {"PreToolUse": [{"_apm_source": "pkg"}]})
+        _apm_creates_json(sidecar, {"PreToolUse": [{"_apm_source": "pkg"}]})
 
         with caplog.at_level("DEBUG"):
             stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])

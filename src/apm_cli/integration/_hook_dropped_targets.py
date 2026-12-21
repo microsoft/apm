@@ -69,6 +69,7 @@ def reconcile_dropped_targets(
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
+    own_markers = _own_markers(project_root, user_scope)
     for name in dropped_target_names:
         config = retirement_hook_config(name)
         if config is None:
@@ -82,6 +83,9 @@ def reconcile_dropped_targets(
         target_dir = scoped.deploy_path(project_root)
         json_path = target_dir / config.config_filename
         sidecar_path = target_dir / _hi._APM_HOOKS_SIDECAR
+        if not retired_hook_target(name) and not _wrote_here(json_path, sidecar_path):
+            # Another APM_HOME's hooks in a harness folder both homes reach (#7497).
+            continue
 
         if not json_path.exists():
             if sidecar_path.exists():
@@ -103,7 +107,10 @@ def reconcile_dropped_targets(
                 defaults=config.top_level_defaults,
                 root=project_root,
                 user_scope=target_user_scope(scoped),
-                shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+                shared=_only_own_entries(
+                    other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+                    own_markers,
+                ),
             )
         except PathTraversalError as exc:
             if not retired_hook_target(name):
@@ -134,6 +141,43 @@ def reconcile_dropped_targets(
                 json_path,
             )
     return stats
+
+
+def _wrote_here(json_path: Path, sidecar_path: Path) -> bool:
+    """Whether this APM_HOME's config-file receipts record writing either hook file."""
+    from .config_file_provenance import config_file_origin
+
+    return any(config_file_origin(path) is not None for path in (json_path, sidecar_path))
+
+
+def _own_markers(project_root: Path, user_scope: bool) -> frozenset[str] | None:
+    """The hook markers this installation's lockfile records (``None`` when unknown)."""
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+
+    from .hook_shared_scope import own_hook_markers
+
+    return own_hook_markers(get_apm_dir(InstallScope.USER) if user_scope else project_root)
+
+
+def _only_own_entries(shared, own_markers: frozenset[str] | None):
+    """*shared* that also keeps every entry whose marker this lockfile does not record.
+
+    Two APM_HOMEs can write one harness folder; dropping a target in one of them
+    retires only that home's entries (#7497). Unknown markers keep today's rule.
+    """
+    from dataclasses import replace
+
+    if own_markers is None:
+        return shared
+    other_keep = shared.root_keep
+
+    def keep(entry: object) -> bool:
+        if other_keep is not None and other_keep(entry):
+            return True
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        return isinstance(marker, str) and marker not in own_markers
+
+    return replace(shared, root_keep=keep)
 
 
 def _bytes_or_none(path: Path) -> bytes | None:
