@@ -115,6 +115,10 @@ def test_warn_policy_warns_once_and_compiles(tmp_path: Path, apm_binary_path: Pa
         result
     )
     assert (project / "CLAUDE.md").is_file(), _text(result)
+    # It writes what the same compile writes with no policy.
+    bare, bare_project, _ = _world(tmp_path / "bare", apm_binary_path, rules=None)
+    bare.run("compile", "-t", "claude", cwd=bare_project)
+    assert tree_digest(project) == tree_digest(bare_project), _text(result)
 
 
 def test_block_policy_enforce_refuses_then_its_remedy_converges(
@@ -149,4 +153,26 @@ def test_without_a_policy_compile_is_unchanged(tmp_path: Path, apm_binary_path: 
 
     assert result.returncode == 0, _text(result)
     assert "olicy" not in _text(result), _text(result)
+    assert (project / "CLAUDE.md").is_file(), _text(result)
+
+
+def test_an_unusable_policy_says_its_target_rules_were_not_enforced(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I7: a policy compile cannot resolve is not refused (exit 0 as on main) but never
+    passes silently: one [!] line says compilation.target was not enforced."""
+    scenario, project, policy = _world(tmp_path, apm_binary_path, rules=_ALLOW_COPILOT)
+    assert policy is not None
+    write(policy, "name: org\nversion: '1.0'\nenforcement: block\ncompilation: [\n")
+
+    result = scenario.run("compile", "-t", "claude", cwd=project, expect=None)
+
+    assert result.returncode == 0, _text(result)
+    notice = (
+        "[!] Org policy could not be resolved; its compilation.target rules were not "
+        "enforced for this compile."
+    )
+    lines = [line.strip() for line in _text(result).splitlines()]
+    assert lines.count(notice) == 1, _text(result)
+    assert _text(result).isascii(), _text(result)
     assert (project / "CLAUDE.md").is_file(), _text(result)
