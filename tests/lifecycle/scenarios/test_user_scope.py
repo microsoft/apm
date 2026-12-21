@@ -1000,7 +1000,7 @@ def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecyc
 _AGENT = "---\nname: x\ndescription: A linked agent.\n---\n\nAct.\n"
 
 
-@pytest.mark.parametrize("agents", ("absent", "linked"))
+@pytest.mark.parametrize("agents", ("absent", "linked", "skills-root-linked"))
 def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) -> None:
     """I9 (#7490): with ~/.apm a dotfiles link, installing a package with no agents
     prints no symlinked-agent-source warning; the link at ~/.apm is the user's APM home.
@@ -1012,6 +1012,14 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) 
     dotfiles.parent.mkdir()
     shutil.move(str(world.apm_home), dotfiles)
     world.apm_home.symlink_to(dotfiles, target_is_directory=True)
+    if agents == "skills-root-linked":  # #7523: ~/.agents in dotfiles too
+        driver.seed_world_homes(world)
+        skills_root = world.root / "dotfiles" / "agents"
+        if (world.home / ".agents").exists():
+            shutil.move(str(world.home / ".agents"), skills_root)
+        else:
+            skills_root.mkdir()
+        (world.home / ".agents").symlink_to(skills_root, target_is_directory=True)
     if agents == "linked":
         elsewhere = world.root / "agents-elsewhere"
         elsewhere.mkdir()

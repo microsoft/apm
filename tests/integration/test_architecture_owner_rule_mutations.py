@@ -222,8 +222,8 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
         ),
         pytest.param(
             "src/apm_cli/compilation/link_resolver.py",
-            "target_location = live_root / target_location.relative_to(replay_root)",
-            "target_location = target_location",
+            "return _to_live(ctx.deployment_frame, target_location) or target_location",
+            "return target_location",
             id="resolver-live-link-frame",
         ),
         pytest.param(

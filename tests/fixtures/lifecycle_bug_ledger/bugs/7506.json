@@ -1,0 +1,21 @@
+{
+  "issue": 7506,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "In a project whose apm_modules is a symbolic link, apm install --frozen and apm audit --ci disagreed on a skill whose links leave its folder. Install renders dependency asset links from apm_modules' real location; the audit replay used the spelled project/apm_modules path. Linked before install, --frozen passed and audit reported drift; linked after install, --frozen refused and audit passed. install/audit_target_roots.replay_deployment_frame now gives the project-scope replay apm_modules' real location, as install uses it; project deployed bytes are unchanged. The AGENTS.md check of audit --ci still fails for an apm_modules linked outside the project, a compile refusal tracked as #7508.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_linked_apm_modules_frozen_audit_agree.py::test_frozen_and_audit_agree_on_a_linked_apm_modules[before-install-inside]",
+    "tests/lifecycle/scenarios/test_linked_apm_modules_frozen_audit_agree.py::test_frozen_and_audit_agree_on_a_linked_apm_modules[before-install-outside]",
+    "tests/lifecycle/scenarios/test_linked_apm_modules_frozen_audit_agree.py::test_frozen_and_audit_agree_on_a_linked_apm_modules[after-install-inside]",
+    "tests/lifecycle/scenarios/test_linked_apm_modules_frozen_audit_agree.py::test_frozen_and_audit_agree_on_a_linked_apm_modules[after-install-outside]",
+    "tests/lifecycle/scenarios/test_linked_apm_modules_frozen_audit_agree.py::test_frozen_and_audit_agree_on_a_linked_apm_modules[plain-inside]"
+  ],
+  "why_missed": "No cell linked a project's apm_modules and asked --frozen and audit --ci the same question (I3); the replay's modules path was only exercised unlinked, where the spelled and the real path agree.",
+  "negative_control": "On main 6f0a7b47 the four linked shapes fail at the I3 assertion (before install: --frozen rc 0 while audit's drift check reports 2 modified files; after install: --frozen rc 1 while the drift check passes); [plain-inside] passes on main and on the fix. Under every shape a real SKILL.md edit is drift to both commands, and the printed --frozen remedy, run as printed, converges."
+}

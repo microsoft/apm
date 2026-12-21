@@ -1,0 +1,18 @@
+{
+  "issue": 7490,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "With ~/.apm a dotfiles link, apm install -g printed '[!] [_local] Skipped symlinked agent source: .apm/agents' although the package ships no agents. The user scope's local package is rooted at HOME, so install/deployable_source_plan._is_safe_source_path saw the user's ~/.apm link as a link above every source it reads. A link component that is exactly the user's APM home (the documented alias, #7284) is now followed and containment is judged below it; a real link at or below ~/.apm/agents still warns once and deploys nothing.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "docs.output_matches_cli"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_linked_apm_home_warns_about_no_agent_source[absent]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_linked_apm_home_warns_about_no_agent_source[linked]"
+  ],
+  "why_missed": "The linked APM home cells (#7284) asserted exit codes and bytes, not that every printed warning is true; no cell checked the output of install -g under a linked ~/.apm for warnings about sources that do not exist (I9).",
+  "negative_control": "On main 6f0a7b47 and #7449 ee423619 test_a_linked_apm_home_warns_about_no_agent_source[absent] fails ('install -g warned about a symlinked agent source 1 time(s)'); [linked] (a real link at ~/.apm/agents: one true warning, nothing deployed) passes on main and on the fix."
+}
