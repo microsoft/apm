@@ -206,6 +206,10 @@ def _plan_files(
                 if receipted(path) != digest:
                     raise Decline("deployed file without a receipt")
             else:
+                from apm_cli.cache.deploy_store import replay_restores_files
+
+                if not replay_restores_files():
+                    raise Decline("restored mode not reproducible")
                 hexd, raw = records[owner]["files"][rel]
                 data = deploy.get(hexd, raw_sha256=raw)
                 if data is None:
