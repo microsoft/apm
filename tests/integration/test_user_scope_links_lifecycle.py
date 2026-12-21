@@ -1676,3 +1676,98 @@ def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
     assert folder.is_dir(), said
     assert link.is_symlink() and Path(os.readlink(link)) == folder, said
     _assert_logical_lock_rows(world)
+
+
+def _skill_package(root: Path) -> None:
+    write(root / "apm.yml", "name: pl\nversion: 1.0.0\n")
+    write(
+        root / ".apm" / "skills" / "pl" / "SKILL.md",
+        "---\nname: pl\ndescription: sample skill\n---\n\n# pl\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("target", "symlink_home", "link_dotfiles"),
+    [
+        ("claude", True, True),
+        ("copilot", True, True),
+        ("claude", False, True),
+        ("claude", True, False),
+    ],
+    ids=[
+        "claude-symhome-dotfiles",
+        "agents-symhome-dotfiles",
+        "claude-realhome-dotfiles",
+        "claude-symhome-plain",
+    ],
+)
+def test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    symlink_home: bool,
+    link_dotfiles: bool,
+) -> None:
+    """#7477: symlinked HOME plus dotfiles-linked ~/.claude or ~/.agents deploys skills cleanly."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    real_home = world.isolated.home
+    package = world.isolated.package_root / "pl"
+    _skill_package(package)
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": [target]},
+        world.isolated.config_root / "apm.yml",
+    )
+
+    if symlink_home:
+        sym_home = tmp_path / "sym-home"
+        sym_home.symlink_to(real_home)
+        effective_home = sym_home
+        real_str = str(real_home)
+        sym_str = str(sym_home)
+        for key, value in list(world.env.items()):
+            if isinstance(value, str) and value.startswith(real_str):
+                world.env[key] = sym_str + value[len(real_str) :]
+        world.env["HOME"] = sym_str
+        world.env["USERPROFILE"] = sym_str
+    else:
+        effective_home = real_home
+
+    root_rel = ".claude" if target == "claude" else ".agents"
+    link = real_home / root_rel
+    dotfiles_dir = tmp_path / f"dotfiles-{root_rel.lstrip('.')}"
+    keep_file = dotfiles_dir / "keep.txt"
+    pointer: str | None = None
+    if link_dotfiles:
+        dotfiles_dir.mkdir(parents=True)
+        keep_file.write_bytes(b"keep-me\n")
+        os.symlink(dotfiles_dir, link, target_is_directory=True)
+        pointer = os.readlink(link)
+
+    first = world.apm("install", "-g", str(package), cwd=effective_home)
+    out = first.stdout + first.stderr
+    assert out.isascii(), out
+
+    skill_root = dotfiles_dir if link_dotfiles else link
+    deployed_skill = skill_root / "skills" / "pl" / "SKILL.md"
+    assert deployed_skill.is_file(), out
+    if link_dotfiles:
+        assert link.is_symlink() and os.readlink(link) == pointer, out
+        assert keep_file.read_bytes() == b"keep-me\n", out
+        _assert_logical_lock_rows(world)
+
+    before_state = _home_state(real_home)
+    before_skill = deployed_skill.read_bytes()
+    world.apm("install", "-g", str(package), cwd=effective_home)
+    assert deployed_skill.read_bytes() == before_skill
+    assert _home_state(real_home) == before_state
+
+    world.apm("install", "-g", "--frozen", cwd=effective_home)
+    config_cwd = (
+        effective_home / world.isolated.config_root.relative_to(real_home)
+        if symlink_home
+        else world.isolated.config_root
+    )
+    world.audit_clean(cwd=config_cwd)
+    if link_dotfiles:
+        assert link.is_symlink() and os.readlink(link) == pointer
+        assert keep_file.read_bytes() == b"keep-me\n"

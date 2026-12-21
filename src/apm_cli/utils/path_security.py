@@ -53,6 +53,16 @@ class PathTraversalError(ValueError):
 _USER_LINK_ROOTS = USER_LINK_ROOTS
 
 
+def _root_spellings(root: Path) -> tuple[str, ...]:
+    """Return lexical and resolved-parent spellings of a user-link root."""
+    lexical = os.path.abspath(root)
+    parent, name = os.path.split(lexical)
+    if not name or not os.path.isdir(parent):
+        return (lexical,)
+    physical = os.path.join(os.path.realpath(parent), name)
+    return (lexical,) if physical == lexical else (lexical, physical)
+
+
 @contextlib.contextmanager
 def following_user_links(roots: Iterable[Path]) -> Iterator[None]:
     """Write through the links the user owns under *roots* for one user-scope command.
@@ -61,7 +71,11 @@ def following_user_links(roots: Iterable[Path]) -> Iterator[None]:
     root, is followed by the link walk and containment checks; the link is
     never replaced or deleted. Windows keeps the existing refusal.
     """
-    active = () if os.name == "nt" else tuple(os.path.abspath(root) for root in roots)
+    active = (
+        ()
+        if os.name == "nt"
+        else tuple(dict.fromkeys(spelling for root in roots for spelling in _root_spellings(root)))
+    )
     token = _USER_LINK_ROOTS.set(active)
     try:
         yield
