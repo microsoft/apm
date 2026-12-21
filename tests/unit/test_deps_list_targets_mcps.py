@@ -841,48 +841,81 @@ def test_plugin_root_inventory_failure_leaves_mcp_count_unknown(tmp_path, monkey
     assert format_mcps(package_mcp_count(root)) == "?"
 
 
-def test_scope_mcp_rows_are_credited_only_to_a_uniquely_named_declarer() -> None:
-    from apm_cli.commands.deps._inventory import scope_mcp_targets
-
-    lock = LockFile.from_yaml(
+def _scope_lock(names: list[str], rows: list[tuple[str, str]], provenance: dict) -> LockFile:
+    return LockFile.from_yaml(
         yaml.safe_dump(
             {
                 "lockfile_version": "4",
                 "dependencies": [
                     {
-                        "repo_url": "_local/one",
-                        "name": "one",
+                        "repo_url": f"_local/d{i}",
+                        "name": name,
                         "source": "local",
-                        "local_path": "../one",
-                    },
-                    {
-                        "repo_url": "_local/twin-a",
-                        "name": "twin",
-                        "source": "local",
-                        "local_path": "../a",
-                    },
-                    {
-                        "repo_url": "_local/twin-b",
-                        "name": "twin",
-                        "source": "local",
-                        "local_path": "../b",
-                    },
+                        "local_path": f"../d{i}",
+                    }
+                    for i, name in enumerate(names)
                 ],
                 "deployments": [
                     {
                         "kind": "uri",
                         "target": "mcp",
-                        "value": name,
+                        "value": server,
                         "runtime": runtime,
                         "scope": "project",
                         "owners": ["."],
                         "active_owner": ".",
                     }
-                    for name, runtime in (("srv", "claude"), ("srv", "cursor"), ("dup", "claude"))
+                    for server, runtime in rows
                 ],
-                "mcp_config_provenance": {"srv": "one", "dup": "twin", "unwritten": "one"},
+                "mcp_config_provenance": provenance,
             }
         )
     )
+
+
+SCOPE_MCP_CASES = [
+    pytest.param(
+        ["one", "twin", "twin"],
+        [("srv", "claude"), ("srv", "cursor"), ("dup", "claude")],
+        {"srv": "one", "dup": "twin", "unwritten": "one"},
+        {"../d0": (("claude", "cursor"), 1)},
+        id="credited only to a uniquely named declarer, for the runtimes written",
+    ),
+    pytest.param(
+        ["bundle:evil"],
+        [("srv", "claude")],
+        {"srv": "package:bundle:evil"},
+        {"../d0": (("claude",), 1)},
+        id="a package named like a bundle is credited through its package token",
+    ),
+    pytest.param(
+        ["bundle:evil"],
+        [("srv", "claude")],
+        {"srv": "bundle:evil"},
+        {},
+        id="a local bundle's provenance is never credited to a package",
+    ),
+    pytest.param(
+        ["ide"],
+        [("srv", "intellij")],
+        {"srv": "ide"},
+        {"../d0": (("intellij",), 1)},
+        id="an MCP-only destination is kept",
+    ),
+]
+
+
+@pytest.mark.parametrize(("names", "rows", "provenance", "expected"), SCOPE_MCP_CASES)
+def test_scope_mcp_rows_follow_the_provenance_owner_token(
+    names: list[str], rows: list[tuple[str, str]], provenance: dict, expected: dict
+) -> None:
+    from apm_cli.commands.deps._inventory import scope_mcp_targets
+
+    lock = _scope_lock(names, rows, provenance)
     index = DeploymentLedgerCodec.recorded_owner_index(lock, scope="project")
-    assert scope_mcp_targets(lock, index) == {"../one": (("claude", "cursor"), 1)}
+    assert scope_mcp_targets(lock, index) == expected
+
+
+def test_an_mcp_only_destination_names_the_package_targets() -> None:
+    result = package_targets((), mcp_count=1, scope_mcp=(("intellij",), 1))
+    assert result == TargetsResult(KNOWN, ("intellij",))

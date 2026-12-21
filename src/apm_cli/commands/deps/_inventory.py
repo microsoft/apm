@@ -145,9 +145,13 @@ def scope_mcp_targets(
 
     MCP servers are recorded for the whole scope (owner ``.``), one row per
     server and runtime. ``mcp_config_provenance`` records the package that
-    declared each server; the row is credited to that package when exactly one
-    locked dependency carries that name, otherwise it stays unattributed.
+    declared each server as ``mcp_package_owner`` spells it (a package can never
+    claim the local-bundle namespace); the row is credited to that package when
+    exactly one locked dependency carries that token, otherwise it stays
+    unattributed.
     """
+    from ...integration.mcp_config_view import mcp_package_owner
+
     if owner_index is None:
         return {}
     written: dict[str, set[str]] = {}
@@ -159,8 +163,9 @@ def scope_mcp_targets(
             written.setdefault(record.locator.value, set()).add(destination)
     keys_by_name: dict[str, list[str]] = {}
     for key, dependency in lockfile.dependencies.items():
-        if key != "." and dependency.name:
-            keys_by_name.setdefault(dependency.name, []).append(key)
+        if key != ".":
+            token = mcp_package_owner(dependency.name, package_dir=Path(key))
+            keys_by_name.setdefault(token, []).append(key)
     credited: dict[str, tuple[set[str], set[str]]] = {}
     for server, declarers in (lockfile.mcp_config_provenance or {}).items():
         if server not in written:
@@ -236,7 +241,8 @@ def package_targets(
     unattributed = False
     attributed_services: set[str] = set(_SERVICE_TARGETS) if named else set()
     scope_mcp_names, scope_mcp_servers = scope_mcp
-    named.update(target for target in scope_mcp_names if target in KNOWN_TARGETS)
+    # Already-canonical destinations, MCP-only ones (intellij) included.
+    named.update(scope_mcp_names)
     if mcp_count and scope_mcp_servers >= mcp_count:
         attributed_services.add("mcp")
     for record in records or ():

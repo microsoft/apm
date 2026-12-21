@@ -335,3 +335,36 @@ def test_a_row_whose_targets_cannot_be_resolved_says_why(
     (row,) = listed_scope["packages"]
     assert row["targets"] == {"evidence": "unavailable", "names": [], "notes": ["unrecorded"]}
     assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
+
+
+def test_deps_list_names_an_mcp_only_destination(tmp_path: Path, apm_binary_path: Path) -> None:
+    isolated, apm, policy = _world(tmp_path, apm_binary_path)
+    server = isolated.work_root / "mcponly"
+    server.mkdir()
+    (server / "apm.yml").write_text(_PRODUCER_MANIFEST.replace("producer", "mcponly"), "utf-8")
+    cwd = isolated.work_root / "consumer"
+    cwd.mkdir()
+    (cwd / "apm.yml").write_text(
+        "name: cons\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n    - ../mcponly\n",
+        encoding="utf-8",
+    )
+    # GIVEN: the server written only for IntelliJ, an MCP-only destination.
+    installed = apm(cwd, "install", "--runtime", "intellij", "--policy", str(policy))
+    assert installed.returncode == 0, _evidence(installed)
+    lock = yaml.safe_load((cwd / "apm.lock.yaml").read_text(encoding="utf-8"))
+    runtimes = {row["runtime"] for row in lock["deployments"] if row["value"] == "echo-srv"}
+    assert runtimes == {"intellij"}, lock
+    roots = {"home": isolated.home, "project": cwd}
+    before = ArtifactSnapshotSet.capture(roots)
+
+    listed = apm(cwd, "deps", "list")
+    as_json = apm(cwd, "deps", "list", "-f", "json")
+
+    assert listed.returncode == 0, _evidence(listed)
+    row = _table_rows(listed.stdout)["_local/mcponly"]
+    assert row[-1] == "intellij", _evidence(listed)
+    assert _other_lines(listed.stdout) == ["APM Dependencies (Project)"], _evidence(listed)
+    (listed_scope,) = json.loads(as_json.stdout)["data"]["scopes"]
+    (package,) = listed_scope["packages"]
+    assert package["targets"] == {"evidence": "known", "names": ["intellij"], "notes": []}
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
