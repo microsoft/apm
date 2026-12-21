@@ -1,0 +1,22 @@
+{
+  "issue": 7497,
+  "pr": 7578,
+  "fixed_in": "Unreleased",
+  "summary": "Two APM_HOMEs on one HOME reach one harness folder. An install under a home whose targets omit codex treated codex as a dropped target and disabled every APM hook in ~/.codex, including another home's (apm-hooks.json deleted, hooks.json set to {}), so that home's audit reported drift and its frozen install silently rewrote both files; the mirror wiped the other home's Claude hooks. The dropped-target reconcile now touches a hook config only when this home's config-file receipts record writing it, and retires only entries whose marker this home's lockfile records; a home's own target drop still disables its hooks with the same message.",
+  "failure_modes": [
+    "ownership",
+    "cleanup"
+  ],
+  "properties": [
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "regression_tests": [
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_claude_only_home_keeps_another_homes_codex_hooks[plain]",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_claude_only_home_keeps_another_homes_codex_hooks[reported-form]",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_the_reverse_order_keeps_both_homes_hooks",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_home_dropping_codex_retires_only_its_own_entries",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_one_package_in_both_homes_still_stays_out_of_the_other_homes_codex_folder"
+  ],
+  "why_missed": "Dropped-target cells ran one APM_HOME per HOME, so every hook in a dropped harness folder was the running home's; no cell put two APM_HOMEs on one HOME and asserted that one home's install leaves the other's harness files byte-equal (I5: a command writes only its own write set).",
+  "negative_control": "On main 6f0a7b47 the five regression cells fail: B's claude-only install prints 'Disabled APM's hooks' and leaves ~/.codex as {'hooks.json': b'{}'}. Mutation: drop the receipt gate in reconcile_dropped_targets -> test_one_package_in_both_homes_still_stays_out_of_the_other_homes_codex_folder fails; make _only_own_entries return shared unchanged -> test_a_home_dropping_codex_retires_only_its_own_entries fails (A's entries wiped). The own-target-drop negative and the single-home and separate-folder controls pass on main and on the fix."
+}
