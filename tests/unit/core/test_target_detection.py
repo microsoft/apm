@@ -747,3 +747,70 @@ class TestDetectTargetGrokBuild:
         desc = get_target_description("grok-build")
         assert ".grok/" in desc
         assert desc != "unknown target"
+
+
+class TestMergeRepeatedTargetOption:
+    """Repeated --target flags merge instead of keeping only the last (#7405)."""
+
+    def test_no_flag_stays_none(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        assert merge_repeated_target_option(None, None, ()) is None
+
+    def test_repeated_flags_merge_in_order(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        assert merge_repeated_target_option(None, None, ("claude", "codex")) == [
+            "claude",
+            "codex",
+        ]
+
+    def test_comma_and_repeated_forms_combine_and_dedupe(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        merged = merge_repeated_target_option(
+            None, None, (["claude", "codex"], "codex", "antigravity")
+        )
+        assert merged == ["claude", "codex", "antigravity"]
+
+    def test_single_repeated_value_collapses(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        assert merge_repeated_target_option(None, None, ("claude", "claude")) == "claude"
+
+    def test_all_mixed_with_other_target_is_refused(self):
+        from apm_cli.core.target_detection import merge_repeated_target_option
+
+        with pytest.raises(click.BadParameter):
+            merge_repeated_target_option(None, None, ("all", "claude"))
+
+    def test_all_expanded_only_after_combined_validation(self):
+        from apm_cli.core.target_detection import (
+            TargetParamType,
+            merge_repeated_target_option,
+        )
+
+        convert = TargetParamType(preserve_tokens=True).convert
+        # Comma equivalent "all,agent-skills,claude" is refused, so the
+        # repeated form must refuse too instead of expanding "all" early.
+        with pytest.raises(click.BadParameter):
+            merge_repeated_target_option(
+                None,
+                None,
+                (convert("all,agent-skills", None, None), convert("claude", None, None)),
+            )
+
+    def test_repeated_all_with_explicit_only_target_is_valid(self):
+        from apm_cli.core.target_detection import (
+            ALL_CANONICAL_TARGETS,
+            TargetParamType,
+            merge_repeated_target_option,
+        )
+
+        convert = TargetParamType(preserve_tokens=True).convert
+        merged = merge_repeated_target_option(
+            None,
+            None,
+            (convert("all", None, None), convert("all,agent-skills", None, None)),
+        )
+        assert merged == [*sorted(ALL_CANONICAL_TARGETS), "agent-skills"]
