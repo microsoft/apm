@@ -522,12 +522,10 @@ def test_ado_strict_ssh_failure_of_any_cause_names_it_and_no_https_step(
     assert named in output, output
     assert stderr_line.splitlines()[-1] in output, output
     assert "SSH authentication failed" not in output, output
-    # The --update preflight scopes the claim to its probe; the clone states it as made.
-    no_https = (
-        "this ssh probe made no https request"
-        if declared == "update"
-        else ("no https request was made")
-    )
+    # A host-key failure on --update is the preflight's, which scopes the claim to its
+    # probe; any other cause is deferred to the clone, which states it as made.
+    preflight = declared == "update" and cause != "refused"
+    no_https = "this ssh probe made no https request" if preflight else "no https request was made"
     assert no_https in output.lower(), output
     assert "ssh-add" not in output, output
     for https_step in _HTTPS_CREDENTIAL_STEPS:
@@ -1292,5 +1290,62 @@ def test_a_changed_host_key_on_a_nondefault_port_prints_replace_steps_that_conve
     assert "OLDKEY" not in known.read_text(encoding="ascii")
 
     converged = w.run(argv, project, env, f"changed-hk-{declared}-ok")
+
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+
+
+def test_an_insteadof_rewrite_to_another_ssh_port_scans_that_port(
+    failure_world: _FailureWorld,
+) -> None:
+    """A same-host insteadOf rewrite sends --ssh gitlab.com/acme/tools to port 2222: the
+    host-key step names that port, and running it as printed converges (#7448)."""
+    w = failure_world
+    home = Path(w.refusing["HOME"])
+    git = shutil.which("git")
+    assert git is not None
+    subprocess.run(
+        [
+            git,
+            "config",
+            "--file",
+            w.refusing["GIT_CONFIG_GLOBAL"],
+            "url.ssh://git@gitlab.com:2222/.insteadOf",
+            "git@gitlab.com:",
+        ],
+        check=True,
+    )
+    log = w.isolated.root / "ssh_rewrite.jsonl"
+    helper = w.isolated.root / "ssh_rewrite.py"
+    helper.write_text(
+        f"LOG = {str(log)!r}\nHOME = {str(home)!r}\nGIT = {git!r}\nORIGIN = {str(w.origin)!r}\n"
+        + _KNOWN_HOSTS_SSH,
+        encoding="ascii",
+    )
+    bin_dir = w.isolated.root / "rewrite-bin"
+    bin_dir.mkdir()
+    (bin_dir / "ssh-keyscan").write_text(_KEYSCAN, encoding="ascii")
+    (bin_dir / "ssh-keyscan").chmod(0o755)
+    env = {
+        **w.refusing,
+        "GIT_SSH_COMMAND": _ssh_command(helper),
+        "PATH": f"{bin_dir}{os.pathsep}{w.refusing['PATH']}",
+    }
+    project = _project(w.isolated, "rewrite-port", ["gitlab.com/acme/tools"])
+
+    refused = w.run(("install", "--ssh"), project, env, "rewrite-port")
+
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    printed = re.findall(r"'(ssh-keyscan [^']+)'", output)
+    assert printed and set(printed) == {"ssh-keyscan -p 2222 gitlab.com"}, output
+    scanned = subprocess.run(
+        shlex.split(printed[0]), env=env, capture_output=True, text=True, check=True
+    )
+    known = home / ".ssh" / "known_hosts"
+    known.parent.mkdir(parents=True, exist_ok=True)
+    with known.open("a", encoding="ascii") as stream:
+        stream.write(scanned.stdout)
+
+    converged = w.run(("install", "--ssh"), project, env, "rewrite-port-ok")
 
     assert converged.returncode == 0, converged.stdout + converged.stderr
