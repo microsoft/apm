@@ -2,7 +2,7 @@
   "issue": 7441,
   "pr": 7439,
   "fixed_in": "Unreleased",
-  "summary": "A deny written for one name of a package did not hold for another key of the same package: a deny for the name apm.yml declares was not consulted for the source a replace: rule selects, and a deny for a local bundle's name or name#version was not consulted for its exact-content key, so an allow on the other key deployed its hooks and MCP servers. Across a package's candidate keys the decision was also allow-first. A deny now holds under every name of its package at every layer (security/executables.resolve_exec_decision via package_deny_names; the replace: names come from the manifest the trust context already holds), the candidate keys decide deny-first (trust._type_decision, executables.package_type_approved and denied_exec_types), grants stay bound to the key they name, policy explain names the entry that denied the package, and apm approve lifts every same-store deny for its names.",
+  "summary": "A deny written for one name of a package did not hold for another key of the same package: a deny for the name apm.yml declares was not consulted for the source a replace: rule selects, and a deny for a local bundle's name or name#version was not consulted for its exact-content key, so an allow on the other key deployed its hooks and MCP servers. Across a package's candidate keys the decision was also allow-first. A deny now holds under every name of its package at every layer (security/executables.resolve_exec_decision via package_deny_names; the replace: names come from the manifest the trust context already holds), the candidate keys decide deny-first (trust._type_decision, executables.package_type_approved and denied_exec_types), grants stay bound to the key they name, policy explain names the entry that denied the package, and apm approve lifts every same-store deny for its names; rows that share one approval key (two declared names redirected to one source) are one package to approve or explain.",
   "failure_modes": [
     "outcome",
     "reference"
@@ -24,7 +24,9 @@
     "tests/integration/test_bundle_deny_retires_executables_lifecycle.py::test_a_deny_for_the_bundle_name_holds_against_its_content_key_grant[name#version-user]",
     "tests/unit/security/test_resolve_exec_decision.py::TestOneDecisionAcrossApprovalKeys::test_a_deny_on_one_key_wins_over_an_allow_on_another",
     "tests/unit/security/test_resolve_exec_decision.py::TestADenyHoldsUnderEveryNameOfItsPackage::test_a_name_deny_holds_for_the_content_key",
-    "tests/unit/security/test_resolve_exec_decision.py::TestADenyHoldsUnderEveryNameOfItsPackage::test_a_declared_name_deny_holds_for_the_selected_source"
+    "tests/unit/security/test_resolve_exec_decision.py::TestADenyHoldsUnderEveryNameOfItsPackage::test_a_declared_name_deny_holds_for_the_selected_source",
+    "tests/integration/test_executable_approval_replacement_lifecycle.py::test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share[project]",
+    "tests/integration/test_executable_approval_replacement_lifecycle.py::test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share[user]"
   ],
   "why_missed": "The deny cells denied by the same key the approval used; none left an allow under one name of a package and a deny under another (the declared name a replace: rule redirects, or a local bundle's name beside its exact-content key).",
   "negative_control": "On main 6f0a7b47 src the six deny cells are red (the hooks deploy and policy explain reports allowed) and the eight split-key owner cells are red (the allow wins); every control is green on main and on this head: a deny for the selected source holds, a grant for the selected source deploys, a grant for the declared name never unlocks the replacement, a name grant never reaches a content key."
