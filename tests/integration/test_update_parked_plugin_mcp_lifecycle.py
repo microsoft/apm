@@ -287,6 +287,60 @@ def test_update_decides_a_row_it_re_resolved_off_the_native_route_as_install_doe
     assert after_update == after_install, _evidence(updated)
 
 
+def test_a_named_update_leaves_an_untouched_parked_plugin_server_unwritten(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    other = world.work / "other"
+    other_skill = other / ".apm" / "skills" / "o0" / "SKILL.md"
+    other_skill.parent.mkdir(parents=True)
+    other_skill.write_text("---\nname: o0\ndescription: d\n---\nBody\n", encoding="utf-8")
+    (other / "apm.yml").write_text("name: other\nversion: 1.0.0\n", encoding="utf-8")
+    manifest = world.home / ".apm" / "apm.yml"
+    world.declare(world.bundle)
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8") + f"    - path: {other.as_posix()}\n",
+        encoding="utf-8",
+    )
+    installed = world.run("install", "-g")
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
+    # GIVEN: the other package's copy is gone, so a named update re-resolves it alone.
+    lock = yaml.safe_load((world.home / ".apm" / "apm.lock.yaml").read_text("utf-8"))
+    (other_row,) = [row for row in lock["dependencies"] if row["name"] == "other"]
+    shutil.rmtree(world.home / ".apm" / "apm_modules" / other_row["repo_url"])
+
+    updated = world.run("update", "-g", other.as_posix(), "-y")
+
+    assert not (world.home / ".claude.json").exists(), _evidence(updated)
+
+
+@pytest.mark.parametrize("first", ["claude", "copilot"])
+def test_update_merges_every_declaring_edge_as_install_does(
+    tmp_path: Path, apm_binary_path: Path, first: str
+) -> None:
+    world = _UserWorld(tmp_path, apm_binary_path)
+    second = "copilot" if first == "claude" else "claude"
+    path = world.bundle.as_posix()
+    (world.home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+        + "".join(
+            f"    - path: {path}\n      skills: ['*']\n      targets: [{target}]\n"
+            for target in (first, second)
+        ),
+        encoding="utf-8",
+    )
+    installed = world.run("install", "-g")
+    world.run("install", "-g")
+    configs = (world.home / ".claude.json", world.home / ".copilot" / "mcp-config.json")
+    after_install = [path.read_bytes() if path.exists() else None for path in configs]
+
+    updated = world.run("update", "-g", "-y")
+
+    after_update = [path.read_bytes() if path.exists() else None for path in configs]
+    assert after_update == after_install, _evidence(updated)
+    assert _SERVER not in _claude_servers(world.home), _evidence(installed)
+
+
 _MIXED_TARGETS = "[claude, copilot]"
 _COPILOT_LEG = KnownFailure(
     "#7465",

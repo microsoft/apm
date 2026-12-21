@@ -193,6 +193,23 @@ def locked_native_keys(
     return frozenset(keys)
 
 
+def declared_selections(dependencies: Any) -> dict[str, Any]:
+    """``{key: dependency}`` carrying the selection install merges from every
+    declaring edge (``merge_edge_selections``), as the resolver gives its node."""
+    from apm_cli.deps.apm_resolver import _with_node_selection
+    from apm_cli.models.dependency.subsets import EdgeSelection, merge_edge_selections
+
+    first: dict[str, Any] = {}
+    edges: dict[str, list[Any]] = {}
+    for ref in dependencies:
+        key = ref.get_unique_key()
+        first.setdefault(key, ref)
+        edges.setdefault(key, []).append(EdgeSelection.from_dependency(ref))
+    return {
+        key: _with_node_selection(first[key], merge_edge_selections(e)) for key, e in edges.items()
+    }
+
+
 def native_skill_selection(skill_subset: Any, skill_pairing: Any, targets: Any) -> Any:
     """The skill selection a whole-plugin load must honor, for install and replay alike.
 
