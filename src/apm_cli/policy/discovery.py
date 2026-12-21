@@ -356,13 +356,14 @@ def discover_policy_with_chain(
     selected = not policy_override and _selected_project_source(project_root) is not None
     token = _SELECTED_CHAIN.set(selected)
     try:
-        return compose_explicit_policy(
-            fetch_result,
-            lambda src: _discover_one_with_chain(
-                project_root, None, src, no_cache=no_cache, cache_only=cache_only
-            ),
-            additive_sources=additive_sources,
-        )
+        with policy_flag_scope(policy_flag):
+            return compose_explicit_policy(
+                fetch_result,
+                lambda src: _discover_one_with_chain(
+                    project_root, None, src, no_cache=no_cache, cache_only=cache_only
+                ),
+                additive_sources=additive_sources,
+            )
     finally:
         _SELECTED_CHAIN.reset(token)
 
