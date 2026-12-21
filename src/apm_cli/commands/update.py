@@ -1714,7 +1714,7 @@ def _run_dep_update_locked(
 
     plan = plan_state.plan
     if plan is None or not isinstance(plan, UpdatePlan):
-        _fire_post_update_hooks(
+        _fire_post_hooks_for_unplanned_noop(
             plan_state,
             result=result,
             apm_package=staged_apm_package,
@@ -1783,6 +1783,16 @@ def _run_dep_update_locked(
                 logger.info("Run with --verbose for detailed diagnostics.")
             sys.exit(1)
 
+    _fire_post_install_hook(
+        plan_state,
+        result=result,
+        apm_package=staged_apm_package,
+        scope=scope,
+        logger=logger,
+        verbose=verbose,
+        enabled=bool(all_declared_deps) and not dry_run,
+    )
+
     if plan_state.proceeded:
         # Name files cleanup kept (#3701) and other install warnings once.
         update_diagnostics = getattr(result, "diagnostics", None)
@@ -1807,9 +1817,8 @@ def _run_dep_update_locked(
             logger=logger,
         )
 
-    _fire_post_update_hooks(
+    _fire_post_update_hook(
         plan_state,
-        result=result,
         apm_package=staged_apm_package,
         scope=scope,
         logger=logger,
@@ -1818,7 +1827,7 @@ def _run_dep_update_locked(
     )
 
 
-def _fire_post_update_hooks(
+def _fire_post_hooks_for_unplanned_noop(
     state: _UpdateRunState,
     *,
     result: Any,
@@ -1828,7 +1837,37 @@ def _fire_post_update_hooks(
     verbose: bool,
     enabled: bool,
 ) -> None:
-    """Pair ``post-install`` and ``post-update`` with an update that ran pre-hooks (#7043)."""
+    """Pair ``post-install`` and ``post-update`` when ``plan_callback`` never ran (#7043)."""
+    _fire_post_install_hook(
+        state,
+        result=result,
+        apm_package=apm_package,
+        scope=scope,
+        logger=logger,
+        verbose=verbose,
+        enabled=enabled,
+    )
+    _fire_post_update_hook(
+        state,
+        apm_package=apm_package,
+        scope=scope,
+        logger=logger,
+        verbose=verbose,
+        enabled=enabled,
+    )
+
+
+def _fire_post_install_hook(
+    state: _UpdateRunState,
+    *,
+    result: Any,
+    apm_package: Any,
+    scope: Any,
+    logger: CommandLogger | None,
+    verbose: bool,
+    enabled: bool,
+) -> None:
+    """Pair ``post-install`` with an update that ran pre-hooks (#7043)."""
     if not enabled:
         return
     post_install = getattr(result, "post_install", None)
@@ -1844,6 +1883,19 @@ def _fire_post_update_hooks(
             enabled=enabled,
         )
 
+
+def _fire_post_update_hook(
+    state: _UpdateRunState,
+    *,
+    apm_package: Any,
+    scope: Any,
+    logger: CommandLogger | None,
+    verbose: bool,
+    enabled: bool,
+) -> None:
+    """Pair ``post-update`` with an update that ran pre-hooks (#7043)."""
+    if not enabled:
+        return
     if state.proceeded or state.pre_update_fired:
         _fire_update_scripts(
             "post-update",

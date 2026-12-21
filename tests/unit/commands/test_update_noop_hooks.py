@@ -1,6 +1,7 @@
 """Unit tests for balanced pre/post lifecycle hooks on ``apm update`` (#7043)."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -204,6 +205,183 @@ def test_update_disabled_hooks_skips_post_install_callback(tmp_path: Path, monke
         patch("apm_cli.commands.update._run_mcp_lsp_integration"),
     ):
         result = CliRunner().invoke(cli, ["update", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert fired == []
+
+
+def test_update_with_changes_runs_post_install_before_summary(tmp_path: Path, monkeypatch) -> None:
+    """On changed updates, ``post-install`` runs before the summary and ``post-update`` after."""
+    monkeypatch.chdir(tmp_path)
+    _write_project(tmp_path)
+    events: list[str] = []
+    entry = PlanEntry(
+        dep_key="org/pkg",
+        display_name="org/pkg",
+        action="update",
+        old_resolved_ref="main",
+        old_resolved_commit="a" * 40,
+        new_resolved_ref="main",
+        new_resolved_commit="b" * 40,
+    )
+    plan = UpdatePlan(entries=(entry,))
+
+    def fake_fire(event_name: str, **_kwargs):
+        if _kwargs.get("enabled", True):
+            events.append(event_name)
+
+    def fake_install(*_args, **kwargs):
+        gate = deferred_pre_install()
+        if gate is not None and not kwargs.get("preview_plan", False):
+            gate.arm(lambda: events.append("pre-install"))
+        plan_cb = kwargs.get("plan_callback")
+        proceed = plan_cb(plan) if plan_cb is not None else False
+        res = InstallResult(installed_count=1 if proceed else 0)
+        if proceed:
+            res.post_install = lambda: events.append("post-install")
+        return res
+
+    with (
+        patch("apm_cli.commands.update._fire_update_scripts", side_effect=fake_fire),
+        patch("apm_cli.commands.install._install_apm_dependencies", side_effect=fake_install),
+        patch("apm_cli.commands.install.APM_DEPS_AVAILABLE", True),
+        patch(
+            "apm_cli.commands.update._render_update_completion_summary",
+            side_effect=lambda **_kw: events.append("summary"),
+        ),
+        patch("apm_cli.commands.update._module_cache_needs_rehydration", return_value=False),
+        patch("apm_cli.commands.update._locked_copy_contradicts_lock", return_value=frozenset()),
+        patch("apm_cli.commands.update._executables_need_reconcile", return_value=False),
+        patch("apm_cli.commands.update._gate_retirements_pending", return_value=False),
+        patch("apm_cli.commands.update._enforce_policy_without_changes"),
+        patch("apm_cli.commands.update._run_mcp_lsp_integration"),
+    ):
+        result = CliRunner().invoke(cli, ["update", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert events == ["pre-update", "pre-install", "post-install", "summary", "post-update"]
+
+
+def _run_update_with_real_hooks(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    trusted: bool,
+    policy_result: object,
+) -> tuple[object, list[str]]:
+    from apm_cli.core.lifecycle_scripts import build_runner_from_context, event_for_dependencies
+    from apm_cli.core.script_trust import trust_project_scripts
+
+    for name in ("APM_NO_SCRIPTS", "CI", "GITHUB_ACTIONS", "APM_E2E_TESTS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+
+    project = tmp_path / "project"
+    project.mkdir(parents=True, exist_ok=True)
+    marker = tmp_path / "fired.log"
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        yaml.safe_dump(
+            {
+                "name": "test-project",
+                "version": "1.0.0",
+                "dependencies": {"apm": ["org/pkg"]},
+                "lifecycle": {
+                    event: [{"type": "command", "bash": f'echo {event} >> "{marker}"'}]
+                    for event in ("pre-update", "pre-install", "post-install", "post-update")
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (project / "apm.lock.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "lockfile_version": "1",
+                "dependencies": [
+                    {
+                        "repo_url": "org/pkg",
+                        "resolved_commit": "a" * 40,
+                        "resolved_ref": "main",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    if trusted:
+        trust_project_scripts(manifest)
+
+    monkeypatch.chdir(project)
+    plan = UpdatePlan(entries=(PlanEntry(dep_key="org/pkg", action="unchanged"),))
+
+    def fake_install(*_args, **kwargs):
+        gate = deferred_pre_install()
+        if gate is not None and not kwargs.get("preview_plan", False):
+            runner = build_runner_from_context(project_root=str(project))
+            runner.fire_pre_install(
+                event_for_dependencies(
+                    "pre-install", [], scope="project", working_directory=str(project)
+                ),
+                deferrable=True,
+            )
+        plan_cb = kwargs.get("plan_callback")
+        if plan_cb is not None:
+            plan_cb(plan)
+        return InstallResult(installed_count=0)
+
+    with (
+        patch(
+            "apm_cli.policy.discovery.discover_policy_with_chain",
+            return_value=policy_result,
+        ),
+        patch("apm_cli.commands.install._install_apm_dependencies", side_effect=fake_install),
+        patch("apm_cli.commands.install.APM_DEPS_AVAILABLE", True),
+        patch("apm_cli.commands.update._module_cache_needs_rehydration", return_value=False),
+        patch("apm_cli.commands.update._locked_copy_contradicts_lock", return_value=frozenset()),
+        patch("apm_cli.commands.update._executables_need_reconcile", return_value=False),
+        patch("apm_cli.commands.update._gate_retirements_pending", return_value=False),
+        patch("apm_cli.commands.update._enforce_policy_without_changes"),
+        patch("apm_cli.commands.update._run_mcp_lsp_integration"),
+    ):
+        result = CliRunner().invoke(cli, ["update", "--yes"])
+
+    fired = marker.read_text(encoding="utf-8").split() if marker.exists() else []
+    return result, fired
+
+
+def test_update_noop_runs_real_hooks_in_order(tmp_path: Path, monkeypatch) -> None:
+    """Real trusted recording hooks fire once each in order on an approved no-op update."""
+    result, fired = _run_update_with_real_hooks(
+        tmp_path, monkeypatch, trusted=True, policy_result=None
+    )
+
+    assert result.exit_code == 0, result.output
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"]
+
+
+@pytest.mark.parametrize(
+    ("trusted", "policy_result"),
+    [
+        pytest.param(False, None, id="untrusted"),
+        pytest.param(
+            True,
+            SimpleNamespace(policy=SimpleNamespace(executables=SimpleNamespace(deny_all=True))),
+            id="policy-denied",
+        ),
+    ],
+)
+def test_update_noop_post_hooks_respect_approval_and_policy(
+    tmp_path: Path,
+    monkeypatch,
+    trusted: bool,
+    policy_result: object,
+) -> None:
+    """Untrusted and org-policy-denied scripts fire neither pre nor post hooks on no-op."""
+    result, fired = _run_update_with_real_hooks(
+        tmp_path, monkeypatch, trusted=trusted, policy_result=policy_result
+    )
 
     assert result.exit_code == 0, result.output
     assert fired == []
