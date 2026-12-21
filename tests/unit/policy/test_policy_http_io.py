@@ -45,6 +45,57 @@ def _netrc_for_host_a(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return netrc
 
 
+def _assert_no_ambient_credential(sent, result) -> None:
+    import base64
+
+    assert result.error is None
+    assert len(sent) == 1
+    assert "Authorization" not in sent[0].headers
+    canary_basic = base64.b64encode(f"{_CANARY_USER}:{_CANARY_PASSWORD}".encode()).decode("ascii")
+    assert canary_basic not in sent[0].headers.values()
+    assert _CANARY_PASSWORD not in result.source
+
+
+def _assert_explicit_credential_sent(sent, result) -> None:
+    import base64
+
+    assert result.error is None
+    assert len(sent) == 1
+    expected = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}".encode()).decode("ascii")
+    assert sent[0].headers["Authorization"] == f"Basic {expected}"
+    assert _EXPLICIT_PASSWORD not in result.source
+    assert _CANARY_PASSWORD not in result.source
+    assert expected not in result.source
+
+
+def _assert_named_refusal(message: str, status: int) -> None:
+    assert f"HTTP {status}" in message
+    parsed_urls = [
+        urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", message)
+    ]
+    assert any(
+        parsed.hostname == "policy.example.com" and parsed.path == "/apm-policy.yml"
+        for parsed in parsed_urls
+    ), message
+    assert "private raw policy URL with no explicit credential" in message
+    assert "explicit credential in this URL" in message
+    assert "unset APM_POLICY_SOURCE" in message
+    assert "remove the user-scope policy-source setting" in message
+    assert "forge source (owner/repo)" in message
+
+
+def _assert_generic_refusal(message: str) -> None:
+    import base64
+
+    assert "401" in message
+    assert "private raw policy URL" not in message
+    assert _EXPLICIT_PASSWORD not in message
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}".encode()).decode(
+        "ascii"
+    )
+    assert explicit_basic not in message
+
+
 def test_url_credentials_become_an_explicit_basic_header(tmp_path) -> None:
     """A policy URL with user:pass is sent once, credentials moved to a header."""
     import base64
@@ -185,8 +236,6 @@ def test_a_refused_policy_host_is_still_asked_each_time() -> None:
 )
 def test_raw_policy_url_sends_no_ambient_netrc_canary(tmp_path, monkeypatch, url) -> None:
     """A netrc credential for host A is never sent to a raw policy URL (#5793)."""
-    import base64
-
     import requests
 
     from apm_cli.policy.discovery import _fetch_from_url
@@ -200,12 +249,7 @@ def test_raw_policy_url_sends_no_ambient_netrc_canary(tmp_path, monkeypatch, url
     ):
         result = _fetch_from_url(url, tmp_path, no_cache=True)
 
-    assert result.error is None
-    assert len(sent) == 1
-    assert "Authorization" not in sent[0].headers
-    canary_basic = base64.b64encode(f"{_CANARY_USER}:{_CANARY_PASSWORD}".encode()).decode("ascii")
-    assert canary_basic not in sent[0].headers.values()
-    assert _CANARY_PASSWORD not in result.source
+    _assert_no_ambient_credential(sent, result)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX netrc permissions")
@@ -213,8 +257,6 @@ def test_raw_policy_url_keeps_explicit_url_credential_and_hides_secrets(
     tmp_path, monkeypatch
 ) -> None:
     """Userinfo in the URL is still sent explicitly; no secret lands in the source label."""
-    import base64
-
     import requests
 
     from apm_cli.policy.discovery import _fetch_from_url
@@ -229,13 +271,7 @@ def test_raw_policy_url_keeps_explicit_url_credential_and_hides_secrets(
     ):
         result = _fetch_from_url(raw, tmp_path, no_cache=True)
 
-    assert result.error is None
-    assert len(sent) == 1
-    expected = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}".encode()).decode("ascii")
-    assert sent[0].headers["Authorization"] == f"Basic {expected}"
-    assert _EXPLICIT_PASSWORD not in result.source
-    assert _CANARY_PASSWORD not in result.source
-    assert expected not in result.source
+    _assert_explicit_credential_sent(sent, result)
 
 
 @pytest.mark.parametrize("status", [401, 403])
@@ -258,25 +294,11 @@ def test_private_raw_policy_url_without_explicit_credential_gets_named_error(
         )
 
     message = result.error or result.fetch_error or ""
-    assert f"HTTP {status}" in message
-    parsed_urls = [
-        urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", message)
-    ]
-    assert any(
-        parsed.hostname == "policy.example.com" and parsed.path == "/apm-policy.yml"
-        for parsed in parsed_urls
-    ), message
-    assert "private raw policy URL with no explicit credential" in message
-    assert "explicit credential in this URL" in message
-    assert "unset APM_POLICY_SOURCE" in message
-    assert "apm config unset policy-source" in message
-    assert "forge source (owner/repo)" in message
+    _assert_named_refusal(message, status)
 
 
 def test_rejected_explicit_url_credential_keeps_generic_error(tmp_path) -> None:
     """With an explicit URL credential, a 401 stays the generic HTTP error, not the named one."""
-    import base64
-
     import requests
 
     from apm_cli.policy.discovery import _fetch_from_url
@@ -291,13 +313,7 @@ def test_rejected_explicit_url_credential_keeps_generic_error(tmp_path) -> None:
         result = _fetch_from_url(raw, tmp_path, no_cache=True)
 
     message = result.error or result.fetch_error or ""
-    assert "401" in message
-    assert "private raw policy URL" not in message
-    assert _EXPLICIT_PASSWORD not in message
-    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_PASSWORD}".encode()).decode(
-        "ascii"
-    )
-    assert explicit_basic not in message
+    _assert_generic_refusal(message)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX netrc permissions")

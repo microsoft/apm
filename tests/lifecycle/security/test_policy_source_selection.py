@@ -542,7 +542,7 @@ def test_private_raw_policy_source_names_refusal_and_remedies(
     assert "private raw policy URL with no explicit credential" in output, output
     assert "explicit credential in this URL" in output, output
     assert "unset APM_POLICY_SOURCE" in output, output
-    assert "apm config unset policy-source" in output, output
+    assert "remove the user-scope policy-source setting" in output, output
     assert "forge source (owner/repo)" in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
     assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
