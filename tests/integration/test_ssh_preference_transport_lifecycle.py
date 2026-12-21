@@ -1110,3 +1110,98 @@ def test_ssh_preference_rewritten_to_https_follows_the_rewritten_plan(
             assert proxy.requests_to("github.com"), output
             locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
             assert [row["resolved_commit"] for row in locked] == [commit.sha], locked
+
+
+_MIRROR_HOST = "mirror.example.com"
+
+
+@pytest.mark.parametrize(
+    ("source", "flags"),
+    [("https://github.com/", ()), ("git@github.com:", ("--ssh",))],
+    ids=["https-remote", "ssh-remote"],
+)
+def test_github_token_never_reaches_a_different_rewrite_host(
+    tmp_path: Path, apm_binary_path: Path, source: str, flags: tuple[str, ...]
+) -> None:
+    """A declared github.com dependency whose remote an ``insteadOf`` rule rewrites to a
+    DIFFERENT HTTPS host, with GITHUB_APM_PAT set: no request to that host ever
+    carries the GitHub token, whatever the install's outcome (QL 23:45 regression
+    trap; the mirror serves the repository to anyone)."""
+    if shutil.which("git") is None:
+        pytest.skip("git executable not available")
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = repos.create("tools")
+    packages = LocalPackageFactory(repository.worktree / "p")
+    package = packages.create("tools")
+    packages.add_skill(package, _SKILL, _SKILL_TEXT)
+    shutil.copytree(package.root, repository.worktree, dirs_exist_ok=True)
+    shutil.rmtree(repository.worktree / "p")
+    repos.commit(repository, message="Seed mirror fixture")
+    pattern = re.compile(r"^/acme/tools(?:\.git)?(?P<service>/.*)$")
+
+    def mirror(request: ScriptedRequest) -> ScriptedResponse:
+        match = pattern.match(request.path)
+        if match is None:
+            return ScriptedResponse(404, {"Content-Type": "text/plain"}, b"Not Found")
+        return git_smart_http(repository.origin, request, match.group("service"))
+
+    def not_found(_request: ScriptedRequest) -> ScriptedResponse:
+        return ScriptedResponse(
+            404, {"Content-Type": "application/json"}, b'{"message":"Not Found"}'
+        )
+
+    handlers = {
+        _MIRROR_HOST: mirror,
+        "github.com": not_found,
+        "api.github.com": not_found,
+        "codeload.github.com": not_found,
+        "raw.githubusercontent.com": not_found,
+    }
+    policy = isolated.root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    project = isolated.work_root / "mirror-host"
+    project.mkdir()
+    (project / ".github").mkdir()
+    dump_yaml(
+        {
+            "name": "mirror-host",
+            "version": "1.0.0",
+            "targets": ["copilot"],
+            "dependencies": {"apm": [_SLUG]},
+        },
+        project / "apm.yml",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    with local_scripted_https_proxy(isolated.root / "tls", handlers) as proxy:
+        child = proxy.child_environment(env)
+        child.update(
+            PATH=os.pathsep.join(p for p in ("/usr/bin", "/bin") if Path(p).is_dir()),
+            GIT_ALLOW_PROTOCOL="file:https:ssh",
+            APM_NO_CACHE="1",
+            APM_PROGRESS="never",
+            APM_DISABLE_UPDATE_CHECK="1",
+            GITHUB_APM_PAT=_REWRITE_TOKEN,
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0=f"url.https://{_MIRROR_HOST}/.insteadOf",
+            GIT_CONFIG_VALUE_0=source,
+        )
+
+        result = runner.run(("install", *flags, "--policy", str(policy)), cwd=project, env=child)
+        update = runner.run(
+            ("install", *flags, "--update", "--policy", str(policy)), cwd=project, env=child
+        )
+
+        for run in (result, update):
+            output = run.stdout + run.stderr
+            assert run.returncode in (0, 1), output
+            assert _REWRITE_TOKEN not in output, output
+        leaked = [
+            (request.host, request.target)
+            for host in handlers
+            if host not in ("github.com", "api.github.com")
+            for request in proxy.requests_to(host)
+            if any(_REWRITE_TOKEN in value for value in request.header_values())
+        ]
+        assert leaked == [], leaked

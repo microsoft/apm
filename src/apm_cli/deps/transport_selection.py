@@ -142,12 +142,13 @@ def ssh_only_plan(dep_ref: DependencyReference | None, plan: TransportPlan) -> b
     URL to HTTPS makes an HTTPS attempt, which keeps its credential. Azure DevOps
     keeps its credential chain (#7307).
     """
-    if dep_ref is None or not plan.attempts:
+    attempts = list(getattr(plan, "attempts", None) or ())
+    if dep_ref is None or not attempts:
         return False
     is_ado = getattr(dep_ref, "is_azure_devops", None)
     if callable(is_ado) and is_ado():
         return False
-    return all(attempt.scheme == "ssh" for attempt in plan.attempts)
+    return all(getattr(attempt, "scheme", None) == "ssh" for attempt in attempts)
 
 
 def contact_scheme(
