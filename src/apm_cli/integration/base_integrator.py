@@ -1682,20 +1682,6 @@ class BaseIntegrator:
         except (OSError, RuntimeError):
             return False
 
-    @staticmethod
-    def canonical_root_copy(package_info):
-        """A copy of *package_info* whose install root is canonical (resolved).
-
-        Only the root is canonicalized; descendant links and caller metadata are
-        kept. The link projection root keeps the coordinates the target paths use,
-        so a HOME reached through a symbolic link writes the same link text (#7410).
-        """
-        package_info = copy(package_info)
-        if getattr(package_info, "deployment_package_root", None) is None:
-            package_info.deployment_package_root = Path(package_info.install_path).absolute()
-        package_info.install_path = package_info.install_path.resolve()
-        return package_info
-
     def init_link_resolver(
         self,
         package_info,

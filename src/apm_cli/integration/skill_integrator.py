@@ -6,6 +6,7 @@ import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -1672,8 +1673,10 @@ class SkillIntegrator(BaseIntegrator):
         self._skill_recorded_hashes = snapshots[lockfile_root]
 
         memo_key = source_memo_key(package_info)  # the same-name decision's listing (#5832)
-        package_info = self.canonical_root_copy(package_info)
-        package_path = package_info.install_path
+        # Canonicalize only the root; preserve descendant links and caller metadata.
+        package_info = copy(package_info)
+        package_path = package_info.install_path.resolve()
+        package_info.install_path = package_path
         selection = self.skill_source_memo.get(memo_key)  # the decision's listing, as narrowed
         if selection is None:
             selection = self.selected_skill_sources(package_info)

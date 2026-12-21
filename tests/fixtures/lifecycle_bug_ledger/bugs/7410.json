@@ -2,7 +2,7 @@
   "issue": 7410,
   "pr": 7449,
   "fixed_in": "Unreleased",
-  "summary": "A user-scope skill that links to a file outside its own folder was rewritten from the resolved package root against the target folder as HOME spells it. When HOME passed through a symbolic link (HOME itself, an ancestor, or macOS /var -> /private/var), the relative link took a detour through the real path, so the deployed SKILL.md and the lock's deployed_file_hashes changed with the spelling of HOME, and apm install -g --frozen failed under the other spelling. BaseIntegrator.canonical_root_copy now keeps the link projection root in the coordinates the target paths use; for a HOME with no symbolic link the bytes are unchanged. A lock an earlier release wrote through a linked HOME is refused by --frozen with one tip (move the listed files aside, then apm install --no-frozen -g); run as printed it converges.",
+  "summary": "A user-scope skill that links to a file outside its own folder was rewritten from the resolved package root against the target folder as HOME spells it. When HOME passed through a symbolic link (HOME itself, an ancestor, or macOS /var -> /private/var), the link took a detour through the real path, so the deployed SKILL.md and the lock's deployed_file_hashes changed with the spelling of HOME, and apm install -g --frozen failed under the other spelling. compilation/link_resolver.canonical_link_relpath is now the one link rule for install and the audit replay: the target at its real location, the source real too except that APM_HOME keeps its own name below its real parent (a dotfiles-linked ~/.apm keeps the logical .apm/... text). Where neither path crosses a link the bytes are unchanged; a lock an earlier release wrote through a link is refused by --frozen with one tip (move the listed files aside, then apm install --no-frozen -g) that converges.",
   "failure_modes": [
     "observation"
   ],
@@ -13,7 +13,10 @@
   "why_missed": "every user-scope cell ran with HOME spelled one way and a resolved world path, so the resolved package root and the unresolved target always agreed; no cell compared the bytes one install writes under two spellings of the same HOME, and the link fixtures never linked outside the skill folder at user scope.",
   "regression_tests": [
     "tests/lifecycle/scenarios/test_user_scope.py::test_a_home_reached_through_a_link_writes_the_same_bytes",
-    "tests/lifecycle/scenarios/test_user_scope.py::test_a_lock_a_linked_home_wrote_before_the_fix_names_one_step_to_rewrite_it"
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_linked_apm_home_installs_audits_and_verifies_alike",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_linked_harness_root_gets_links_that_reach_their_files",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_lock_a_linked_home_wrote_before_the_fix_names_one_step_to_rewrite_it",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_earlier_dotfiles_lock_names_one_step_to_its_logical_links"
   ],
-  "negative_control": "on main 6f0a7b47 src the home-link and ancestor-link legs fail on Linux (Cloud F, binary driver) and macOS, at the canonical-link assert (link-first) or the byte-equality assert (real-first); the macOS system-link legs fail with a link embedding /private/...; restoring the resolved projection root in BaseIntegrator.canonical_root_copy turns them red again."
+  "negative_control": "on main 6f0a7b47 src the home-link and ancestor-link legs fail on Linux (Cloud F) and macOS at the canonical-link or byte-equality assert, and the macOS system-link legs embed /private/...; in the dotfiles cell, running apm audit --ci with the earlier rule preloaded (the replay computing links its own way) reports the converged state as drift, so the shared helper is what keeps install and audit agreeing."
 }

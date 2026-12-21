@@ -9,6 +9,7 @@ Following KISS principle - simple, pragmatic implementation.
 """
 
 import builtins
+import functools
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -483,7 +484,7 @@ class UnifiedLinkResolver:
             if deployed is not None
             else self._live_context_source(actual_file, ctx)
         )
-        relative = portable_link_relpath(source, self._live_target_location(ctx))
+        relative = canonical_link_relpath(source, self._live_target_location(ctx))
         # None across incompatible drives: the link stays as written.
         return None if relative is None else f"{relative}{suffix}"
 
@@ -848,7 +849,7 @@ class UnifiedLinkResolver:
                 return None
 
         try:
-            relative_path = portable_link_relpath(
+            relative_path = canonical_link_relpath(
                 candidate_in_deployment,
                 self._live_target_location(ctx),
             )
@@ -856,6 +857,38 @@ class UnifiedLinkResolver:
             return None
 
         return f"{relative_path}{suffix}" if relative_path is not None else None
+
+
+def canonical_link_relpath(source: Path, target: Path) -> str | None:
+    """Link text from *target* to *source*, the one rule install and audit's replay use (#7410).
+
+    The target is taken at its real location, so a linked HOME, ancestor or harness root
+    (macOS /var too) still yields a link that reaches the file. The source is real too,
+    except that APM_HOME keeps its own name below its real parent: the logical
+    ``.apm/...`` text survives re-pointing a dotfiles-linked ``~/.apm``. Where neither
+    path crosses a link the text is unchanged.
+    """
+    try:
+        return portable_link_relpath(_logical_source(Path(source)), Path(target).resolve())
+    except (OSError, RuntimeError):
+        return portable_link_relpath(source, target)
+
+
+def _logical_source(source: Path) -> Path:
+    real = source.resolve()
+    from apm_cli.core.scope import get_apm_home
+
+    physical, logical = _apm_home_spellings(str(get_apm_home()))
+    if real == physical or real.is_relative_to(physical):
+        return logical / real.relative_to(physical)
+    return real
+
+
+@functools.lru_cache(maxsize=8)
+def _apm_home_spellings(apm_home: str) -> tuple[Path, Path]:
+    """``(real APM_HOME, APM_HOME by its own name below its real parent)``, once per run."""
+    home = Path(apm_home)
+    return home.resolve(), home.parent.resolve() / home.name
 
 
 def instruction_link_inliner(
