@@ -44,7 +44,8 @@ def _world(tmp_path: Path, apm_binary_path: Path, scope: str):
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     source = _hooked_package(world.isolated.work_root / "gitpkg-src", "gitpkg", "Read", "gs")
     world.publish("gitpkg", source)
-    world.env["APM_POLICY_SOURCE"] = str(write(world.isolated.root / "org.yml", _POLICY))
+    source = str(write(world.isolated.root / "org.yml", _POLICY))
+    world.env["APM_POLICY_SOURCE"] = source
     deps = [{"git": remote_url("gitpkg")}]
     if scope == "project":
         consumer = world.consumer("required-consumer", targets=("claude",), deps=deps)
@@ -63,6 +64,8 @@ def _world(tmp_path: Path, apm_binary_path: Path, scope: str):
         "executables": {},
     }
     dump_yaml(manifest, root / "apm.yml")
+    # User scope reads its policy source from the user config, as `-g` users set it.
+    world.apm(world.isolated.work_root, "config", "set", "policy-source", source)
     return world, world.isolated.work_root, root, ("-g",)
 
 
