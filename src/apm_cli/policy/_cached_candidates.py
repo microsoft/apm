@@ -29,8 +29,9 @@ _TRANSPORT_FAILURES = ("Connection error fetching", "Timeout fetching")
 
 def candidate_refs(org: str, host: str, candidates: Sequence[str]) -> list[str]:
     """Return the cache and fetch key of each GitHub-family policy candidate."""
-    prefix = f"{host}/" if host and host != "github.com" else ""
-    return [f"{prefix}{org}/{repo}" for repo in candidates]
+    from apm_cli.policy._remote import github_policy_refs
+
+    return github_policy_refs(org, host, candidates)
 
 
 def record(result: PolicyFetchResult, refs: Sequence[str], index: int, project_root: Path) -> None:

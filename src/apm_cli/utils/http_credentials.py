@@ -31,6 +31,10 @@ CREDENTIAL_HEADER_NAMES: tuple[str, ...] = (
     "Proxy-Authorization",
 )
 
+# Headers an origin an ssh:// source declared never receives (#7253); a proxy's
+# own header is for the proxy, not the origin, and stays.
+_SSH_ORIGIN_DROPPED: frozenset[str] = frozenset({"authorization", "private-token"})
+
 REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 MAX_REDIRECT_HOPS = 3
 
@@ -90,6 +94,44 @@ class _NoAmbientCredentials(requests.auth.AuthBase):
 _NO_AMBIENT_CREDENTIALS = _NoAmbientCredentials()
 
 
+def _anonymous_for_ssh_origin(url: str, headers: Mapping[str, str]) -> dict[str, str] | None:
+    """*headers* without the dropped names when *url* is an ssh:// source's origin, else None.
+
+    Asked at send time, on every hop, so an origin noted after a session or
+    context was built is still sent anonymously.
+    """
+    from apm_cli.core.ssh_origins import is_ssh_origin
+
+    if not is_ssh_origin(url):
+        return None
+    return {
+        name: value for name, value in headers.items() if name.lower() not in _SSH_ORIGIN_DROPPED
+    }
+
+
+def _refuse_redirect_into_ssh_origin(response: requests.Response, *_args: Any, **_kwargs: Any):
+    """A ``response`` hook: never follow a redirect into an origin an ssh:// source declared.
+
+    Requests re-applies ``.netrc`` for a redirect target after every request-side
+    check, so a send that lets requests follow redirects refuses the hop instead
+    (#7269). Nothing reaches that origin; the caller sees the refusal.
+    """
+    from apm_cli.core.ssh_origins import is_ssh_origin
+
+    location = response.headers.get("Location") if response.is_redirect else None
+    if location and is_ssh_origin(urllib.parse.urljoin(response.url, location)):
+        response.close()
+        raise RedirectRefusedError(
+            reason=REFUSED_OUTSIDE_ORIGIN, origin=origin_label(response.url), response=response
+        )
+    return response
+
+
+def ssh_origin_redirect_hooks() -> dict[str, list]:
+    """The ``hooks=`` for a send whose redirects requests follows itself (#7269)."""
+    return {"response": [_refuse_redirect_into_ssh_origin]}
+
+
 class CredentialScopedSession(requests.Session):
     """Requests session whose credential headers never cross origins.
 
@@ -113,6 +155,15 @@ class CredentialScopedSession(requests.Session):
         if self.auth is _NO_AMBIENT_CREDENTIALS:
             return  # requests would re-read .netrc for the redirect target here.
         super().rebuild_auth(prepared_request, response)
+
+    def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+        """Send *request*; an origin an ssh:// source declared gets it anonymously (#7253)."""
+        kept = _anonymous_for_ssh_origin(request.url or "", request.headers)
+        if kept is not None:
+            for name in list(request.headers):
+                if name not in kept:
+                    del request.headers[name]
+        return super().send(request, **kwargs)
 
 
 class RedirectRefusedError(requests.RequestException):
@@ -364,10 +415,13 @@ def origin_bounded_request(
     hops = 0
     history: list[requests.Response] = []
     while True:
+        hop_headers = _anonymous_for_ssh_origin(current, request_headers)
+        if hop_headers is not None:
+            kwargs["auth"] = _NO_AMBIENT_CREDENTIALS  # and no .netrc value either
         response = session.request(
             method,
             url=current,
-            headers=request_headers,
+            headers=request_headers if hop_headers is None else hop_headers,
             allow_redirects=False,
             **kwargs,
         )

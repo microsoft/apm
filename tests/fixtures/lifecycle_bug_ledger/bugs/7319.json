@@ -1,0 +1,17 @@
+{
+  "issue": 7319,
+  "pr": 7333,
+  "fixed_in": "Unreleased",
+  "summary": "A project-scope apm install of a local bundle with --target cursor, gemini or pi and that target's folder missing printed '<server> -> Cursor (configured)' and 'wrote: .cursor/mcp.json' with rc 0 but wrote no file; with --target opencode it failed with rc 1 and no cause, and the printed rerun remedy failed the same way. The bundle route now creates each selected target's missing root through the registry route's owner (install/phases/targets.target_roots_to_create, #7305), so the MCP writer writes the config it reports, at the same path as the apm.yml route.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_bundle_target_root_parity_lifecycle.py::test_a_project_bundle_writes_its_mcp_config_into_a_missing_root_as_the_registry_route"
+  ],
+  "why_missed": "The bundle MCP cells always pre-created the target's folder, and no cell compared the bundle route with the apm.yml route for a selected target whose folder is missing, nor checked that each printed 'wrote:' line names a file the install left (law: the reported outcome matches the state).",
+  "negative_control": "On main e029bc00 with only this PR's test file (VER Cloud F, composed tree 20577e42, H/C 31/31 at 1bd979b5), the missing-root cursor, gemini and pi legs print 'wrote:' with no file and fail at config.is_file(), and the opencode leg exits 1 and fails at its rc assertion. The codex leg is a parity control: it passes on main, as main's Codex writer already creates .codex/config.toml. The claude leg (its config sits at the project root) and every pre-created-root leg also pass on main. Reverting deploy_with_selected_roots to deploy_put_back_on_failure in install/local_bundle_handler.py turns the cursor, gemini, pi and opencode legs red again."
+}

@@ -257,6 +257,13 @@ def maybe_resolve_git_semver(
     candidate_uses_ssh = explicit_scheme == "ssh" or (
         not explicit_scheme and getattr(protocol_pref, "value", None) == "ssh"
     )
+    from apm_cli.deps.host_backends import ssh_port_reference
+
+    # The port an SSH probe of this dependency uses: --ssh never takes a shorthand's
+    # HTTPS port (#7304).
+    ssh_port = ssh_port_reference(
+        dep_ref, prefer_ssh=getattr(protocol_pref, "value", None) == "ssh"
+    ).port
     if candidate_uses_ssh:
         if dep_ref.is_azure_devops():
             from apm_cli.utils.github_host import build_ado_ssh_url
@@ -266,6 +273,8 @@ def maybe_resolve_git_semver(
                 dep_ref.ado_organization,
                 dep_ref.ado_project,
                 dep_ref.ado_repo,
+                host=dep_ref.host or "dev.azure.com",
+                port=dep_ref.port,
             )
         else:
             from apm_cli.utils.github_host import build_ssh_url
@@ -273,7 +282,7 @@ def maybe_resolve_git_semver(
             rewrite_candidate = build_ssh_url(
                 dep_ref.host or "github.com",
                 dep_ref.repo_url,
-                port=dep_ref.port,
+                port=ssh_port,
                 user=dep_ref.ssh_user or "git",
             )
     else:
@@ -340,6 +349,10 @@ def maybe_resolve_git_semver(
 
     def resolver_git_env_factory() -> dict[str, str] | None:
         """Build the remote environment only when the shared resolver is new."""
+        if selected_attempt.anonymous is True:
+            from ...core.auth_chain import anonymous_git_env
+
+            return anonymous_git_env(auth_resolver, None)
         return resolve_dep_auth(
             dep_ref,
             auth_resolver,
@@ -359,7 +372,7 @@ def maybe_resolve_git_semver(
         auth_target=dep_ref.host,
         transport_scheme=transport_scheme,
         ssh_user=dep_ref.ssh_user or "git",
-        port=dep_ref.port,
+        port=ssh_port if transport_scheme == "ssh" else dep_ref.port,
         unauth_first=anonymous_first,
     )
     remote_url = (

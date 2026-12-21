@@ -23,7 +23,7 @@ from apm_cli.utils.credential_rendering import display_ref
 from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
-from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
+from ..deps.lockfile import _SELF_KEY
 from ..security.trust_fingerprint import read_only_plugin_pass
 from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
@@ -1835,37 +1835,10 @@ def run_baseline_checks(
     # exist without a manifest (evidence of a deleted apm.yml).
     if not apm_yml_path.exists() or not lockfile_path.exists():
         if not apm_yml_path.exists():
-            apm_dir = project_root / ".apm"
-            lock_file = project_root / LOCKFILE_NAME
-            legacy_lock_file = project_root / LEGACY_LOCKFILE_NAME
-            if apm_dir.is_dir() or lock_file.exists() or legacy_lock_file.exists():
-                result.checks.append(
-                    CheckResult(
-                        name="manifest-missing",
-                        passed=not ci_mode,
-                        message=(
-                            "apm.yml is missing but APM artifacts"
-                            " (.apm/ or apm.lock.yaml or apm.lock) were found"
-                            " -- this may indicate a deleted manifest. "
-                            f"{remediation.PROJECT_MANIFEST_MISSING.sentence()}"
-                        ),
-                        remediations=(remediation.PROJECT_MANIFEST_MISSING,),
-                    )
-                )
-            elif ci_mode:
-                # A CI gate that checks nothing must not pass: the usual cause
-                # is running from a subdirectory or the wrong checkout path.
-                result.checks.append(
-                    CheckResult(
-                        name="manifest-missing",
-                        passed=False,
-                        message=(
-                            "No apm.yml in the current directory -- nothing was audited."
-                            " Run 'apm audit --ci' from the project root that"
-                            " contains apm.yml (APM does not search parent directories)."
-                        ),
-                    )
-                )
+            from .manifest_missing_check import manifest_missing_check
+
+            if (missing := manifest_missing_check(project_root, ci_mode=ci_mode)) is not None:
+                result.checks.append(missing)
         result.checks.append(
             _check_content_integrity(
                 deployment_root, LockFile(), resolved_targets, user_scope=user_scope

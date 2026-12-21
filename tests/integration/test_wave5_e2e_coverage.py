@@ -617,8 +617,9 @@ class TestUninstallEngine:
 
         runner = CliRunner()
         result = runner.invoke(cli, ["uninstall", "nonexistent-pkg"])
-        # Exits 0 but warns about invalid format or no packages found
-        assert "invalid" in result.output.lower() or "no packages" in result.output.lower()
+        assert result.exit_code == 1, result.output
+        assert "nonexistent-pkg is not installed" in result.output, result.output
+        assert "Invalid package format" not in result.output, result.output
 
     def test_uninstall_no_package_arg(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -559,3 +559,43 @@ def test_user_scope_bundle_dry_run_sees_through_a_linked_hooks_dir(
 
     assert preview.returncode == 0, _evidence(preview)
     assert planned == deployed, (_evidence(preview), _evidence(real))
+
+
+_SKILL_HOOKS = (
+    "hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n"
+    "        - type: command\n          command: sh run.sh\n"
+)
+
+
+def test_unmanaged_files_policy_names_each_withheld_skill_file_once(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """The ``unmanaged_files`` preview runs the bundle deploy silently first; each file
+    of a parked hooked skill's folder is still named exactly once by the real install,
+    and none of it is written."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny")
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["executables"] = {}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    factory = LocalPackageFactory(world.root / "authored-hsk")
+    package = factory.create("hsk", version="1.0.0")
+    skill = factory.add_skill(package, "hs", f"---\nname: hs\ndescription: d\n{_SKILL_HOOKS}---\n")
+    (skill.parent / "run.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    (skill.parent / "ref").mkdir()
+    (skill.parent / "ref" / "notes.md").write_text("notes\n", encoding="utf-8")
+    factory.add_skill(package, "ps", "---\nname: ps\ndescription: d\n---\n")
+    data = yaml.safe_load((package.root / "apm.yml").read_text(encoding="utf-8"))
+    data["license"] = "MIT"
+    data.setdefault("dependencies", {}).setdefault("apm", [])
+    (package.root / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    bundle = _pack_bundle(package.root, world.root / "bundle-hsk", world.env).as_posix()
+
+    result = _ok(world, "install", "--target", "claude", bundle)
+
+    text = _text(result)
+    for member in ("SKILL.md", "run.sh", "ref/notes.md"):
+        assert text.count(f"'skills/hs/{member}'") == 1, text
+    assert not (world.project / ".claude" / "skills" / "hs").exists(), text
+    assert (world.project / ".claude" / "skills" / "ps" / "SKILL.md").is_file(), text

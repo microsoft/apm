@@ -39,6 +39,12 @@ from scripts.architecture_linter.checks.install_bundle_compile_staging import (
 from scripts.architecture_linter.checks.install_bundle_compile_staging import (
     check_bundle_compile_staging,
 )
+from scripts.architecture_linter.checks.install_bundle_server_name_owner import (
+    GUARD as _GUARD_BUNDLE_SERVER_NAME,
+)
+from scripts.architecture_linter.checks.install_bundle_server_name_owner import (
+    check_bundle_server_name_owner,
+)
 from scripts.architecture_linter.checks.install_carry_equivalence import (
     GUARD_CARRY_EQUIVALENCE,
     check_carry_equivalence,
@@ -327,7 +333,9 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
     check_skills_root_derivation,
 )
 from scripts.architecture_linter.checks.install_stat_token_racy import (
+    GUARD_LOCAL_FS,
     GUARD_RACY_STAMP,
+    check_filesystem_locality,
     check_stat_token_racy,
 )
 from scripts.architecture_linter.checks.install_team_inference import (
@@ -527,6 +535,11 @@ RULES: tuple[Rule, ...] = (
         check_stat_token_racy,
     ),
     _rule(
+        GUARD_LOCAL_FS,
+        "Filesystem locality has one owner, utils/stat_token.py (#7223).",
+        check_filesystem_locality,
+    ),
+    _rule(
         GUARD_PERSONAL_INSTRUCTIONS,
         "A personal harness's local instruction file has one writer (#6672).",
         check_personal_instruction_writer,
@@ -555,6 +568,12 @@ RULES: tuple[Rule, ...] = (
         _GUARD_BUNDLE_STAGING,
         "Local bundle compile staging is lockfile-proven input, never a deployment claim.",
         check_bundle_compile_staging,
+    ),
+    _rule(
+        _GUARD_BUNDLE_SERVER_NAME,
+        "A bundle's MCP or LSP server name owned by another dependency is refused by one "
+        "owner, before the local bundle install writes anything.",
+        check_bundle_server_name_owner,
     ),
     _rule(
         _GUARD_LOCKED_CONTENT_VERDICT,

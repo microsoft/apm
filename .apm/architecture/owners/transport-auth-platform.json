@@ -71,6 +71,7 @@
         "src/apm_cli/core/credential_handle.py",
         "src/apm_cli/core/host_providers.py",
         "src/apm_cli/core/listing_route.py",
+        "src/apm_cli/core/ssh_origins.py",
         "src/apm_cli/core/token_manager.py",
         "src/apm_cli/deps/artifactory_orchestrator.py",
         "src/apm_cli/drift.py",
@@ -91,7 +92,11 @@
         "transport-platform-github-host-env-owner",
         "transport-platform-hidden-forbidden-routing",
         "transport-platform-host-credential-resolution",
-        "transport-platform-private-not-found-owner"
+        "transport-platform-host-lookup-port",
+        "transport-platform-https-api-port",
+        "transport-platform-private-not-found-owner",
+        "transport-platform-ssh-port-anonymous",
+        "transport-platform-url-authority-owner"
       ]
     },
     {
@@ -104,8 +109,9 @@
     {
       "id": "url-path-containment-decoding",
       "decision": "Symlink-component containment, filesystem-aware (case-insensitive) path containment and strict percent-encoded URL-path decoding",
-      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310)",
+      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310); the -g delete link preflight (utils/link_preflight.py, re-exported by path_security) judges links with path_security's verdicts (#7279)",
       "selectors": [
+        "src/apm_cli/utils/link_preflight.py",
         "src/apm_cli/utils/path_security.py",
         "src/apm_cli/utils/realpath.py",
         "src/apm_cli/utils/user_link_policy.py"
@@ -147,8 +153,12 @@
     {
       "id": "git-cache-key-normalization",
       "decision": "Git repository cache-key normalization",
-      "owner": "cache/url_normalize.py (normalize_repo_url / cache_shard_key)",
-      "selectors": ["src/apm_cli/cache/url_normalize.py", "src/apm_cli/cache/git_cache.py"],
+      "owner": "cache/url_normalize.py (normalize_repo_url / cache_shard_key); deps/cache_remote.py (cache_remote: the one remote every persistent Git cache reader and writer keys and contacts for a dependency)",
+      "selectors": [
+        "src/apm_cli/cache/url_normalize.py",
+        "src/apm_cli/cache/git_cache.py",
+        "src/apm_cli/deps/cache_remote.py"
+      ],
       "guards": ["transport-platform-git-cache-identity"]
     },
     {

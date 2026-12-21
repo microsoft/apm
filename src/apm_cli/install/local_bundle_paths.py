@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
@@ -34,6 +34,25 @@ _BUNDLE_METADATA_FILES = frozenset(
         "com.microsoft.apm/lsp.json",
     }
 )
+
+
+def preview_bundle_mcp(
+    deps: list[Any], target_names: list[str], logger: Any, policy: Any = None
+) -> None:
+    """Name each bundle MCP server a dry run would configure and its targets, as the
+    real run narrows them (#7332). A block-mode policy that refuses any of them
+    refuses the whole install, so then none is named."""
+    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+    from ..policy.policy_checks import mcp_policy_checks
+
+    if policy is not None and policy.enforcement == "block" and deps:
+        if not all(check.passed for check in mcp_policy_checks(list(deps), policy)):
+            return
+    for dep in deps:
+        if runtimes := mcp_dependency_runtimes(dep, target_names):
+            logger.dry_run_notice(
+                f"Would configure MCP server {dep.name} for: {', '.join(runtimes)}"
+            )
 
 
 def deployable_bundle_pack_files(bundle_info: LocalBundleInfo) -> dict[str, str]:
@@ -315,6 +334,32 @@ def _deploy_relative_candidate(
     return rel_path[len(matched_prefix) :] if matched_prefix else rel_path
 
 
+def report_bundle_skip(
+    warning: str, source: Path, diagnostics: Any, logger: Any, package: str
+) -> int:
+    """Name a skipped bundle file and return how many skips it counts (0 or 1).
+
+    A file is named once per command, however many targets skip it with the same
+    reason. A silent pass (no diagnostics, no logger, such as a policy preview)
+    names nothing and leaves the file unnamed for the real pass.
+    """
+    if diagnostics is None and logger is None:
+        return 1
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("local-bundle-skip-warnings")
+    key = (str(source), warning)
+    if memo is not None:
+        if key in memo:
+            return 0
+        memo[key] = True
+    if diagnostics is not None:
+        diagnostics.warn(message=warning, package=package)
+    else:
+        logger.warning(warning)
+    return 1
+
+
 def _declares_unapproved_hooks(
     rel_path: str,
     allowed_prefixes: frozenset[str],
@@ -324,10 +369,16 @@ def _declares_unapproved_hooks(
     *,
     hooks_approved: bool,
 ) -> bool:
-    """Whether a packed Markdown *source* declares frontmatter hooks without approval."""
+    """Whether a packed *source* waits for hook approval: Markdown whose frontmatter
+    declares hooks, or any file of a skill folder whose ``SKILL.md`` does."""
     if hooks_approved or source is None:
         return False
-    from ..security.frontmatter_hooks import markdown_declares_hooks
+    from ..security.frontmatter_hooks import hooked_skill_folder, markdown_declares_hooks
+
+    parts = PurePosixPath(rel_path.replace("\\", "/")).parts
+    bundle_root = source.parents[len(parts) - 1]
+    if hooked_skill_folder(bundle_root, "/".join(parts)) is not None:
+        return True
 
     converted = target is not None and bool(
         bundle_rule_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
@@ -638,3 +689,21 @@ def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> 
     return (
         f"Skipped {record}: file exists with different content. Re-run with --force to overwrite."
     )
+
+
+def list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool, mcp=()) -> None:
+    """IM5 file list, in default mode too; -g legacy skills (#6254); user-wide MCP (#7323);
+    the targets each bundle MCP server would be configured for (#7332).
+
+    *mcp* is ``(deps, targets, policy, user_scope)``.
+    """
+    from .mcp.user_wide_notice import preview_user_wide_mcp
+    from .skill_path_migration import preview_bundle_legacy_skills
+
+    deps, targets, policy, user_scope = mcp or ((), (), None, True)
+    for path in dict.fromkeys(paths):
+        logger.tree_item(path)
+    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+    if not user_scope:
+        preview_user_wide_mcp(logger, deps, targets, home)
+    preview_bundle_mcp(deps, [getattr(t, "name", t) for t in targets], logger, policy)

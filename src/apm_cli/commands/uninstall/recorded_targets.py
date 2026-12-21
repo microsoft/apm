@@ -238,7 +238,17 @@ def refuse_refused_hook_cleanup(
     markers = lock_hook_markers(lockfile, removed_keys)
     dropped = dropped_hook_targets(deploy_root, targets, markers, user_scope, recorded=True)
     unparseable: list[str] = []
-    refused = refused_uninstall_hook_configs(deploy_root, [*targets, *dropped], unparseable)
+    unfollowable: list[str] = []
+    refused = refused_uninstall_hook_configs(
+        deploy_root, [*targets, *dropped], unparseable, unfollowable
+    )
+    if unfollowable:  # the -g link refusal, one line per link (#7321, #7279's shape)
+        import sys
+
+        for line in unfollowable[:-1]:
+            logger.error(f"Uninstall stopped: {line}")
+        logger.error(f"Uninstall stopped: {unfollowable[-1]} No APM writes were made.")
+        sys.exit(1)
     if unparseable or refused:  # one block: each config named once, one remedy (#5609)
         stop_refused_uninstall(
             logger,

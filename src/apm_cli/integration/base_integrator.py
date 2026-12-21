@@ -402,8 +402,13 @@ class BaseIntegrator:
         """
         verdict = BaseIntegrator.collision_verdict(target_path, rel_path, managed_files, force)
         if verdict == "refuse":
-            raise PathTraversalError(
-                f"Refusing deployment through a symlinked destination: {rel_path}. "
+            # Name the link itself, absolute, and where it points: the user replaces the link.
+            link = os.path.abspath(target_path)
+            pointed = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
+            from apm_cli.utils.path_security import LinkedDestinationError
+
+            raise LinkedDestinationError(
+                f"Refusing deployment through a symlinked destination: {link} -> {pointed}. "
                 "Replace the symlink with a regular file or remove it, then retry."
             )
         from apm_cli.core.deployment_personal import (
@@ -1646,7 +1651,8 @@ class BaseIntegrator:
             try:
                 if d.exists() and not any(d.iterdir()):
                     write_seam.rmdir(d)
-            except OSError:
+            except (OSError, PathTraversalError):
+                # An empty directory the delete policy refuses to reach stays where it is.
                 pass
 
     # ------------------------------------------------------------------

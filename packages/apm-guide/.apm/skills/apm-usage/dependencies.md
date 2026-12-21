@@ -149,6 +149,8 @@ fallback enabled with `--allow-protocol-fallback`).
 - Use the `ssh://` form to specify an SSH port
   (e.g. `ssh://git@host:7999/owner/repo.git`). The SCP shorthand
   `git@host:path` **cannot** carry a port -- the `:` is the path separator.
+  `apm install` keeps that `ssh://` URL in `apm.yml` (`git:` form). An entry
+  written before 1.0.1 as `host:PORT/...` was lossy: re-add it with its `ssh://` URL.
 - For HTTPS, prefer a full URL or object form when entering a custom port.
   APM may write the dependency to `apm.yml` as
   `host:PORT/owner/repo[#ref]`; the parser accepts this shorthand and
@@ -799,6 +801,12 @@ dependencies:
       transport: stdio                          # stdio|sse|http|streamable-http (MCP transport names, not URL schemes; remote connects over HTTPS)
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # A static value here (LOG_LEVEL: debug) is written as authored only by
+        # OpenCode (not for an oci package); Codex, Hermes, Windsurf and
+        # user-scope Antigravity write the apm.yml value; project-scope
+        # Antigravity skips the server. Other targets write a runtime reference
+        # (${VAR}; ${env:VAR} for Cursor and JetBrains): export the variable
+        # (Claude Code and Copilot warn when it is unset).
       args: ["--port", "3000"]
       version: "1.5.0"
       package: npm                              # npm|pypi|oci

@@ -72,6 +72,8 @@ class HermesClientAdapter(CopilotClientAdapter):
     remote_shape = remote_shape_row("hermes")
 
     supports_user_scope: bool = True
+    # Hermes has no workspace MCP config: a project install writes the user-wide file (#7323).
+    user_wide_config_display: str = "~/.hermes/config.yaml"
     target_name: str = "hermes"
     mcp_servers_key: str = "mcp_servers"
 

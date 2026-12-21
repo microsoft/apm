@@ -1216,7 +1216,13 @@ def _audit_ci_gate(
 
     from .audit_ci_checks import add_ci_report_checks
 
-    add_ci_report_checks(ci_result, cfg.project_root, agents_md=not fail_fast or ci_result.passed)
+    enforced = fetch_result.policy if fetch_result is not None and fetch_result.found else None
+    add_ci_report_checks(
+        ci_result,
+        cfg.project_root,
+        agents_md=not fail_fast or ci_result.passed,
+        policy=enforced,
+    )
 
     effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
@@ -2019,7 +2025,9 @@ def audit(  # noqa: PLR0913 -- Click handler
             )
 
         _warn_claude_marketplace_policy(project_root)
-        with _json_error_envelope(output_format):
+        from ..policy.explicit_source import replacing_policy_scope
+
+        with _json_error_envelope(output_format), replacing_policy_scope(policy_source):
             _audit_ci_gate(
                 cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift, additions
             )
