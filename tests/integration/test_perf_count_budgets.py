@@ -439,7 +439,55 @@ def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     runs["install-g-50-skills-linked"], runs["uninstall-g-50-skills-linked"] = (
         _run_linked_skill_journey(work, apm)
     )
+    runs.update(_run_linking_skill_journeys(work, apm))
     return runs
+
+
+def _run_linking_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """install -g, audit --ci and install -g --frozen of 50 skills that each link to one
+    shared document outside their folder (#7410: link text costs per folder, not per link)."""
+    with serve_offline((), work / "world-linking") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        for skill in (package / ".apm" / "skills").iterdir():
+            text = (skill / "SKILL.md").read_text(encoding="utf-8")
+            (skill / "SKILL.md").write_text(
+                text + "Read [the guide](../../../docs/guide.md) first.\n", encoding="utf-8"
+            )
+        (package / "docs").mkdir()
+        (package / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+        dump_yaml(
+            {
+                "name": "skills50-user",
+                "version": "1.0.0",
+                "targets": ["claude"],
+                "dependencies": {"apm": [str(package)]},
+            },
+            isolated.config_root / "apm.yml",
+        )
+        skills = isolated.home / ".claude" / "skills"
+        skills.parent.mkdir(parents=True, exist_ok=True)
+        runs: dict[str, tuple] = {}
+        for journey, args, cwd in (
+            ("install-g-50-linking-skills", ("install", "-g"), isolated.home),
+            ("audit-g-50-linking-skills", ("audit", "--ci"), isolated.config_root),
+            ("install-g-50-linking-skills-frozen", ("install", "-g", "--frozen"), isolated.home),
+        ):
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, *args],
+                cwd=cwd,
+                env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+                log=work / f"{journey}.jsonl",
+            )
+            linked = [
+                path
+                for path in skills.glob("*/SKILL.md")
+                if "](../../../" in path.read_text(encoding="utf-8")
+            ]
+            done = result.returncode == 0 and len(linked) == _SKILLS
+            runs[journey] = (result, done, flatten(counts, world.traffic().as_dict()))
+        return runs
 
 
 def _uninstall_skills(

@@ -45,6 +45,11 @@ SKILL_JOURNEYS = (
     "uninstall-50-skills",
     "uninstall-g-50-skills",
     "uninstall-g-50-skills-linked",
+    # 50 user-scope skills that each link out of their folder: link rendering costs per
+    # distinct folder, not per link, on install, audit and a frozen install (#7410).
+    "install-g-50-linking-skills",
+    "audit-g-50-linking-skills",
+    "install-g-50-linking-skills-frozen",
 )
 # The #5838 world: 14 new local Claude-style plugins on 9 installed, then all 23 re-passed.
 PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")

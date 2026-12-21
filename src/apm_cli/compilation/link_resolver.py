@@ -9,8 +9,6 @@ Following KISS principle - simple, pragmatic implementation.
 """
 
 import builtins
-import contextlib
-import contextvars
 import functools
 import os
 import re
@@ -867,44 +865,6 @@ class UnifiedLinkResolver:
         return f"{relative_path}{suffix}" if relative_path is not None else None
 
 
-# The scope the running integration deploys at, set by its entry point (#7410).
-_USER_SCOPE_LINKS: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "apm_user_scope_links", default=False
-)
-
-
-@contextlib.contextmanager
-def links_for_scope(user_scope: bool):
-    """Integrate with links rendered for *user_scope*, the install's authoritative scope."""
-    token = _USER_SCOPE_LINKS.set(bool(user_scope))
-    try:
-        yield
-    finally:
-        _USER_SCOPE_LINKS.reset(token)
-
-
-def links_for_install_scope(integrate):
-    """Decorate an integration entry so it renders links for the scope it deploys at:
-    its ``scope`` keyword, or a user-scope replay (``native_claude_user_scope``)."""
-
-    @functools.wraps(integrate)
-    def integrate_at_scope(*args, **kwargs):
-        from apm_cli.core.scope import is_user_scope
-
-        user_scope = is_user_scope(kwargs.get("scope")) or bool(
-            kwargs.get("native_claude_user_scope")
-        )
-        with links_for_scope(user_scope):
-            return integrate(*args, **kwargs)
-
-    return integrate_at_scope
-
-
-def links_at_user_scope() -> bool:
-    """The scope the running integration renders links for (project outside one)."""
-    return _USER_SCOPE_LINKS.get()
-
-
 def canonical_link_relpath(source: Path, target: Path, *, user_scope: bool) -> str | None:
     """Link text from *target* to *source*, the one rule install and audit's replay use (#7410).
 
@@ -919,16 +879,39 @@ def canonical_link_relpath(source: Path, target: Path, *, user_scope: bool) -> s
     if not user_scope:
         return portable_link_relpath(source, target)
     try:
-        return portable_link_relpath(_user_scope_source(Path(source)), Path(target).resolve())
+        return portable_link_relpath(_user_scope_source(Path(source)), _real(Path(target)))
     except (OSError, RuntimeError):
         return portable_link_relpath(source, target)
+
+
+def _real(path: Path) -> Path:
+    """``path.resolve()``, each path once per integration (:func:`link_paths_cache`): a new
+    path costs one ``lstat`` of its own name above its parent's cached real path, so a
+    run's cost follows its distinct folders, not its links. Link text only, never a
+    write decision: the write path re-checks every component at use (#7410)."""
+    from apm_cli.core.scope import link_paths_cache
+
+    cache = link_paths_cache()
+    if cache is None or os.name == "nt" or not path.is_absolute() or ".." in path.parts:
+        return path.resolve()  # Windows: resolve() also expands junctions and short names
+    key = str(path)
+    real = cache.get(key)
+    if real is None:
+        parent = path.parent
+        if parent == path:
+            real = path.resolve()
+        else:
+            here = _real(parent) / path.name
+            real = here.resolve() if here.is_symlink() else here
+        cache[key] = real
+    return real
 
 
 def _user_scope_source(source: Path) -> Path:
     """*source* as the user-scope rule spells it: real, APM_HOME by its own name."""
     from apm_cli.core.scope import get_apm_home
 
-    real = source.resolve()
+    real = _real(source)
     physical, logical = _apm_home_spellings(str(get_apm_home()))
     if real == physical or real.is_relative_to(physical):
         return logical / real.relative_to(physical)

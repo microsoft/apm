@@ -65,6 +65,12 @@ def render_skill_markdown(
     """
     if is_license_file_name(source_file.name):
         return "", 0
+    from apm_cli.core.scope import link_paths_cache
+
+    cache = link_paths_cache()
+    key = f"render:{source_file}\0{target_file}"
+    if cache is not None and key in cache:
+        return cache.pop(key)  # the frozen keep check rendered it moments ago (#7410)
     from apm_cli.utils.sealed_probe import read_package_text
 
     content = read_package_text(source_file)  # a sealed member's verified bytes (#5838)
@@ -74,6 +80,7 @@ def render_skill_markdown(
 def keeps_earlier_link_spelling(integrator, source: Path, destination: Path, member: str) -> bool:
     """Whether a frozen user-scope install keeps *member* as an earlier link spelling
     wrote it (#7410): renders it only then, and the proof writes nothing."""
+    from apm_cli.core.scope import link_paths_cache
     from apm_cli.install.retired_renders import frozen_user_scope, keeps_link_spelling
 
     if not frozen_user_scope() or getattr(integrator, "link_resolver", None) is None:
@@ -82,7 +89,12 @@ def keeps_earlier_link_spelling(integrator, source: Path, destination: Path, mem
     if not origin.is_file() or origin.is_symlink() or not target.is_file():
         return False
     rendered, count = render_skill_markdown(integrator.resolve_links, origin, target, source)
-    return bool(count) and keeps_link_spelling(target, rendered)
+    if bool(count) and keeps_link_spelling(target, rendered):
+        return True
+    cache = link_paths_cache()
+    if cache is not None:  # the copy renders this member next: hand it over, once
+        cache[f"render:{origin}\0{target}"] = (rendered, count)
+    return False
 
 
 def _expected_bytes(
