@@ -193,6 +193,8 @@ _ORIGINAL, _SELECTED = "acme/hooky", "../local-hooky"
     [
         ("project", _SELECTED, _ORIGINAL, False),
         ("user", _SELECTED, _ORIGINAL, False),
+        ("project", _SELECTED, f"{_ORIGINAL}#v1.0.0", False),
+        ("user", _SELECTED, f"{_ORIGINAL}#v1.0.0", False),
         ("project", _ORIGINAL, _SELECTED, False),
         ("user", _ORIGINAL, _SELECTED, False),
         ("project", _SELECTED, None, True),
@@ -201,6 +203,8 @@ _ORIGINAL, _SELECTED = "acme/hooky", "../local-hooky"
     ids=[
         "deny-declared-project",
         "deny-declared-user",
+        "deny-declared-versioned-project",
+        "deny-declared-versioned-user",
         "deny-selected-project",
         "deny-selected-user",
         "allow-selected",
@@ -259,7 +263,8 @@ def test_a_deny_for_the_declared_name_holds_when_replace_redirects_it(
     assert explained.returncode == 0, text
     assert "verdict: allowed" not in text, text
     assert f"layer: {store}-deny" in text, text
-    assert denied in text, text
+    # The entry as written, version included.
+    assert f"the executables.deny entry for {denied})" in text, text
     pending = apm("approve", "--pending")
     assert "All packages with executables are approved" not in pending.stdout, pending.stdout
     frozen = apm("install", "--frozen")
@@ -268,7 +273,7 @@ def test_a_deny_for_the_declared_name_holds_when_replace_redirects_it(
     assert audit.returncode == 0, audit.stdout + audit.stderr
 
     # The printed way out, run verbatim, lifts that entry and the hooks deploy.
-    hint = re.search(r"run '(apm (?:approve|deny)[^']*)'", text)
+    hint = re.search(r"run '(apm approve .+)'\.", text)
     assert hint, text
     lifted = apm(*shlex.split(hint.group(1))[1:])
     assert lifted.returncode == 0, lifted.stdout + lifted.stderr
@@ -322,7 +327,7 @@ def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
     text = " ".join((explained.stdout + explained.stderr).split())
     assert explained.returncode == 0, text
     assert f"layer: {store}-deny" in text and "entry for acme/other" in text, text
-    hint = re.search(r"run '(apm approve[^']*)'", text)
+    hint = re.search(r"run '(apm approve .+)'\.", text)
     assert hint, text
     lifted = apm(*shlex.split(hint.group(1))[1:])
     assert lifted.returncode == 0, lifted.stdout + lifted.stderr

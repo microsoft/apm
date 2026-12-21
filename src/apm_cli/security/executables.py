@@ -34,6 +34,7 @@ from apm_cli.security.executables_support import (
     _strip_version,
     build_approval_key,
     deny_decision,
+    denying_entry,
     replacement_deny_names,
     trust_remedy,
 )
@@ -418,18 +419,7 @@ def _map_denies(
     exec_type: str,
 ) -> bool:
     """Return True if *deny_map* denies *exec_type* for any spelling of the package."""
-    if _map_grants(deny_map, package_key, exec_type):
-        return True
-    if not deny_map or _is_content_bound_key(package_key):
-        return False
-    identity = canonical_exec_identity(package_key)
-    return any(
-        isinstance(entry, dict)
-        and entry.get(exec_type, False) is True
-        and not _is_content_bound_key(stored_key)
-        and canonical_exec_identity(stored_key) == identity
-        for stored_key, entry in deny_map.items()
-    )
+    return denying_entry(deny_map, package_key, exec_type) is not None
 
 
 def _org_denies(ctx: ExecTrustContext, name: str, exec_type: str) -> tuple[bool, str | None]:

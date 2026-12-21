@@ -438,7 +438,7 @@ class TestADenyHoldsUnderEveryNameOfItsPackage:
         decision = resolve_exec_decision(ctx, _CONTENT, EXEC_TYPE_HOOKS)
         assert (decision.allowed, decision.trust_state) == (False, TRUST_DENIED)
         assert decision.deciding_layer == f"{layer}-deny"
-        assert decision.deciding_key == _NAMED
+        assert decision.deciding_key == denied  # the entry as written
 
     def test_a_name_grant_never_reaches_the_content_key(self) -> None:
         ctx = _ctx(project_allow={_NAMED: {EXEC_TYPE_HOOKS: True}})

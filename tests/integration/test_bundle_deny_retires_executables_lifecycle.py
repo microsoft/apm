@@ -169,18 +169,16 @@ def test_a_deny_for_the_bundle_name_holds_against_its_content_key_grant(
     assert "hooks is denied for this exact bundle" in text, _evidence(again)
     assert "To approve this exact local bundle's hooks" not in text, _evidence(again)
 
-    # The printed way out, run verbatim (and any step it prints in turn), lifts the
-    # name deny: approving the content key lifts every deny for the bundle's names.
+    # The first printed way out, run verbatim, lifts the name deny in the store that
+    # holds it: approving the content key lifts every deny for the bundle's names.
     step = re.search(r"(apm approve (?:--user )?'?p-exec#[^'\s)]+'?)", text)
-    for _ in range(2):
-        assert step, text
-        lifted = _apm(world, *shlex.split(step.group(1))[1:])
-        if lifted.returncode == 0:
-            break
-        printed = " ".join(f"{lifted.stdout} {lifted.stderr}".split())
-        step = re.search(r"(apm approve (?:--user )?'?p-exec#[^'\s)]+'?)", printed)
+    assert step, text
+    assert ("--user" in step.group(1)) == (store == "user"), step.group(1)
+    lifted = _apm(world, *shlex.split(step.group(1))[1:])
     assert lifted.returncode == 0, _evidence(lifted)
     _ok(world, "install", spec)
     restored = _executables(world)
     assert restored["hook"] and restored["mcp"], _evidence(lifted)
     _ok(world, "audit", "--ci")
+    rerun = _ok(world, "install", spec)
+    assert _executables(world) == restored, _evidence(rerun)

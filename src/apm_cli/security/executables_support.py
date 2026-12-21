@@ -230,16 +230,53 @@ def replacement_deny_names(project_data: dict[str, Any] | None) -> dict[str, fro
     return {key: frozenset(value) for key, value in names.items()}
 
 
-def _names_one_package(stored: str, name: str) -> bool:
-    """Whether a store entry *stored* names the package that *name* names: the rule the
-    deny rungs apply (content keys match exactly; others version-blind or canonically)."""
+def _names_one_package(stored: str, name: str, identity: str | None = None) -> bool:
+    """Whether a store entry *stored* names the package that *name* names: the one rule
+    the deny rungs (``executables._map_denies``) and ``apm approve``'s lift apply.
+
+    Content keys match exactly; others version-blind or by canonical identity
+    (*identity*, *name*'s, when the caller already computed it).
+    """
     if _is_content_bound_key(stored) or _is_content_bound_key(name):
         return stored == name
     if _strip_version(stored) == _strip_version(name):
         return True
     from .executables import canonical_exec_identity
 
-    return canonical_exec_identity(stored) == canonical_exec_identity(name)
+    return canonical_exec_identity(stored) == (identity or canonical_exec_identity(name))
+
+
+def denying_entry(deny_map: Any, package_key: str, exec_type: str) -> str | None:
+    """The entry of *deny_map* that denies *exec_type* to *package_key*'s package, as
+    written (the key explain cites and approve lifts), or ``None``."""
+    if not deny_map:
+        return None
+    from .executables import canonical_exec_identity
+
+    identity = None if _is_content_bound_key(package_key) else canonical_exec_identity(package_key)
+    return next(
+        (
+            stored
+            for stored, entry in deny_map.items()
+            if isinstance(entry, dict)
+            and entry.get(exec_type, False) is True
+            and _names_one_package(stored, package_key, identity)
+        ),
+        None,
+    )
+
+
+def lift_deny_command(layer: str, identity: str, *, user_scope: bool = False) -> str:
+    """The ``apm approve`` that lifts a deny decided at *layer*, in the store that holds it:
+    the one command explain, approve and a denied bundle print."""
+    from .executables import LAYER_PROJECT_DENY, LAYER_USER_DENY
+    from .trust import approve_command
+
+    if layer == LAYER_USER_DENY:
+        return approve_command(identity, user_scope=user_scope, user_store=True)
+    if layer == LAYER_PROJECT_DENY:
+        return approve_command(identity, user_scope=user_scope)
+    return "the org policy denies it; ask its owner to change apm-policy.yml"
 
 
 def store_denies_for(deny: dict, package_key: str, declared: Any = ()) -> list[str]:
@@ -255,7 +292,6 @@ def deny_decision(ctx: Any, package_key: str, exec_type: str) -> ExecDecision | 
         LAYER_PROJECT_DENY,
         LAYER_USER_DENY,
         TRUST_DENIED,
-        _map_denies,
         _org_denies,
         _shadowed_grants,
     )
@@ -271,9 +307,19 @@ def deny_decision(ctx: Any, package_key: str, exec_type: str) -> ExecDecision | 
         (ctx.project_deny, LAYER_PROJECT_DENY),
     ):
         for key in names:
-            if _map_denies(deny_map, key, exec_type):
-                return ExecDecision(False, layer, TRUST_DENIED, shadowed, _other(key, package_key))
+            entry = denying_entry(deny_map, key, exec_type)
+            if entry is not None:  # named as written, so explain cites the entry itself
+                cited = None if _own_spelling(entry, package_key) else entry
+                return ExecDecision(False, layer, TRUST_DENIED, shadowed, cited)
     return None
+
+
+def _own_spelling(entry: str, package_key: str) -> bool:
+    """Whether a deny *entry* is *package_key* itself, or its version-blind form (a
+    content key's bare name is another name of the package, so it is cited)."""
+    if entry == package_key:
+        return True
+    return not _is_content_bound_key(package_key) and entry == _strip_version(package_key)
 
 
 def _other(key: str, package_key: str) -> str | None:

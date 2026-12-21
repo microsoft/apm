@@ -1612,14 +1612,9 @@ def _still_denied(
 
 
 def _lift_deny_hint(layer: str, identity: str, *, user_scope: bool = False) -> str:
-    from ..security.executables import LAYER_PROJECT_DENY, LAYER_USER_DENY
-    from ..security.trust import approve_command
+    from ..security.executables_support import lift_deny_command
 
-    if layer == LAYER_USER_DENY:
-        return approve_command(identity, user_scope=user_scope, user_store=True)
-    if layer == LAYER_PROJECT_DENY:
-        return approve_command(identity, user_scope=user_scope)
-    return "the org policy denies it; ask its owner to change apm-policy.yml"
+    return lift_deny_command(layer, identity, user_scope=user_scope)
 
 
 def _item_states(ctx, decl: ExecutableDeclaration, pins: list) -> dict[tuple[str, str], str]:
