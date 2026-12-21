@@ -226,17 +226,18 @@ class APMFileHandler:
         self.logger.progress(f"File changed: {changed_file}", symbol="eyes")
         self.logger.progress("Recompiling...", symbol="gear")
         clear_discovery_cache()
+        if os.path.basename(changed_file) == APM_YML_FILENAME:
+            from ...models.apm_package import invalidate_apm_yml_cache_entry
+
+            # Every read below, _turned_personal included, judges the edit (#7468).
+            invalidate_apm_yml_cache_entry(Path(changed_file))
         if _turned_personal(self.cli_target):
             self.logger.warning(_PERSONAL_TARGET)
             return
 
         effective_target = self.effective_target
         if os.path.basename(changed_file) == APM_YML_FILENAME:
-            from ...models.apm_package import invalidate_apm_yml_cache_entry
             from .cli import _resolve_effective_target
-
-            # The edit is what this rebuild and its policy check judge (#7468).
-            invalidate_apm_yml_cache_entry(Path(changed_file))
 
             effective_target, _reason, _config_target = _resolve_effective_target(self.cli_target)
             self.effective_target = effective_target
@@ -375,6 +376,13 @@ def _watch_mode(
                     "--watch compiles the team's targets only: --target names a harness "
                     "outside 'targets:' in apm.yml"
                 )
+            from .target_policy import compile_target_policy_allows
+
+            # Judged again under the lock, right before the first render (#7468).
+            if not compile_target_policy_allows(logger, cli_target, Path(".")):
+                import sys
+
+                sys.exit(1)
             config = CompilationConfig.from_apm_yml(
                 output_path=output if output != AGENTS_MD_FILENAME else None,
                 chatmode=chatmode,

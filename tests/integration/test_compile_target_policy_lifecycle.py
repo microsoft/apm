@@ -388,3 +388,116 @@ def test_a_refused_personal_harness_gets_no_claude_local_md(
         assert (project / "CLAUDE.local.md").is_file(), _text(result)
         assert warned == [], lines
     assert _text(result).isascii(), _text(result)
+
+
+def test_a_personal_harness_is_judged_beside_what_the_run_renders(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Team [copilot, codex], allow [copilot]: ``compile -t copilot`` renders copilot only,
+    so the personal claude beside it is judged by allow and gets no CLAUDE.local.md, with
+    exactly one [!] (ed6f83d7 wrote it: the whole team was judged)."""
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=_ALLOW_COPILOT)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot, codex]\n")
+    write(project / "CLAUDE.md", "# My notes\n")
+    _git(project, scenario.env, "init", "-q")
+    _git(project, scenario.env, "add", "apm.yml", "CLAUDE.md")
+    _git(project, scenario.env, "commit", "-q", "-m", "team")
+    scenario.run("targets", "add", "claude", "--local", cwd=project)
+
+    result = scenario.run("compile", "-t", "copilot", cwd=project, expect=None)
+
+    assert result.returncode == 0, _text(result)
+    assert not (project / "CLAUDE.local.md").exists(), _text(result)
+    lines = [line.strip() for line in _text(result).splitlines()]
+    notes = [line for line in lines if line.startswith("[!] Not writing CLAUDE.local.md")]
+    assert len(notes) == 1, lines
+
+
+@pytest.mark.parametrize("rules", ["allow", "none"])
+def test_outside_git_auto_detection_is_judged_as_it_renders(
+    tmp_path: Path, apm_binary_path: Path, rules: str
+) -> None:
+    """Outside git, nothing chosen, .cursor/ + .codex/: compile's auto-detection renders
+    every family, and the check judges that same set: allow [cursor, codex] refuses
+    before CLAUDE.md or GEMINI.md is written (ed6f83d7 judged cursor+codex, then wrote
+    both). With no policy it compiles as before."""
+    allow = "compilation:\n  target:\n    allow: [cursor, codex]\n"
+    scenario, project, _ = _world(
+        tmp_path, apm_binary_path, rules=allow if rules == "allow" else None
+    )
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\n")
+    (project / ".cursor").mkdir()
+    (project / ".codex").mkdir()
+
+    result = scenario.run("compile", cwd=project, expect=None)
+
+    if rules == "allow":
+        assert result.returncode == 1, _text(result)
+        assert not (project / "CLAUDE.md").exists(), _text(result)
+        assert not (project / "GEMINI.md").exists(), _text(result)
+        assert [ln.strip() for ln in _text(result).splitlines()].count(_REFUSAL) == 1
+    else:
+        assert result.returncode == 0, _text(result)
+        assert (project / "CLAUDE.md").is_file(), _text(result)
+        assert (project / "AGENTS.md").is_file(), _text(result)
+
+
+def test_outside_git_the_enforce_remedy_names_a_compile_that_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Outside git, ``compile -t claude`` under enforce: copilot names
+    ``apm compile --target claude,copilot`` (ed6f83d7: an install that cannot fix the
+    compile); run verbatim it converges, and a second run changes no byte."""
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=_ENFORCE_COPILOT)
+
+    refused = scenario.run("compile", "-t", "claude", cwd=project, expect=None)
+
+    assert refused.returncode == 1, _text(refused)
+    flat = " ".join(_text(refused).split())
+    assert "Run 'apm compile --target claude,copilot'" in flat, flat
+    remedied = scenario.run("compile", "--target", "claude,copilot", cwd=project, expect=None)
+    assert remedied.returncode == 0, _text(remedied)
+    assert (project / "CLAUDE.md").is_file(), _text(remedied)
+    converged = tree_digest(project)
+    again = scenario.run("compile", "--target", "claude,copilot", cwd=project, expect=None)
+    assert again.returncode == 0, _text(again)
+    assert tree_digest(project) == converged, _text(again)
+
+
+def test_a_watch_target_removed_then_restored_rebuilds_again(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``compile --watch --target claude`` in a checkout: removing claude from ``targets:``
+    skips rebuilds; restoring it rebuilds again (ed6f83d7 kept skipping: the stale
+    manifest cache was read before it was dropped)."""
+    import signal
+    import time
+
+    rules = "compilation:\n  target:\n    allow: [claude, copilot]\n"
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=rules)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    _git(project, scenario.env, "init", "-q")
+    log = tmp_path / "watch.log"
+    with log.open("w", encoding="ascii") as sink:
+        watch = subprocess.Popen(
+            (str(apm_binary_path), "compile", "--watch", "--target", "claude"),
+            cwd=project,
+            env=scenario.env,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            time.sleep(8)
+            write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [copilot]\n")
+            time.sleep(6)
+            write(project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+            time.sleep(6)
+            alive = watch.poll() is None
+        finally:
+            watch.send_signal(signal.SIGINT)
+            watch.wait(timeout=30)
+
+    text = log.read_text(encoding="ascii")
+    assert alive, text
+    assert text.count("Recompiled to") == 1, text
+    assert (project / "CLAUDE.md").is_file(), text

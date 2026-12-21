@@ -253,6 +253,22 @@ def _refused(team: list[str] | None, personal, policy) -> bool:
     return not check.passed
 
 
+def refused_personal(team, rendered, names, policy) -> tuple[str, ...]:
+    """Of the personal harnesses *names*, those *policy* refuses beside a run that renders
+    *rendered* for *team* (compile, #7468): ``enforce`` reads the team declaration,
+    ``allow`` what renders plus each harness."""
+    from apm_cli.policy.compilation_target import _check_compilation_target
+
+    rendered = tuple(rendered or ())
+    return tuple(
+        name
+        for name in names
+        if not _check_compilation_target(
+            team, policy.compilation, personal=(name,), deployed=(*rendered, name)
+        ).passed
+    )
+
+
 def target_rule(policy) -> str:
     """The target rule a refused personal harness is named with (allow, else enforce)."""
     return _rule(policy)

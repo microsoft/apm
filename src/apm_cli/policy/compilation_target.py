@@ -148,7 +148,9 @@ def _enforce_failure(
     )
 
 
-def run_selection_enforce_failure(check: CheckResult, selected, *, user_scope) -> CheckResult:
+def run_selection_enforce_failure(
+    check: CheckResult, selected, *, user_scope, command: str = "install"
+) -> CheckResult:
     """*check* with a run-selection remedy where ``enforce`` names ``apm targets add``:
     at user scope, or outside a git checkout, ``enforce`` judges the run's own selection,
     so the remedy is that selection plus the missing targets, never a team edit the run
@@ -161,7 +163,8 @@ def run_selection_enforce_failure(check: CheckResult, selected, *, user_scope) -
     missing = shlex.split(declare[0].command)[3:]
     names = ",".join([*selected, *(name for name in missing if name not in selected)])
     scope = " -g" if user_scope else ""
-    remedy = USER_TARGETS_SELECT.with_command(f"apm install{scope} --target {names}")
+    # The command that was refused, so the remedy run verbatim is what converges (#7468).
+    remedy = USER_TARGETS_SELECT.with_command(f"apm {command}{scope} --target {names}")
     kept = tuple(r for r in check.remediations if r.id != _DECLARE_ID)
     return replace(check, remediations=(remedy, *kept), next_step=remedy.sentence())
 

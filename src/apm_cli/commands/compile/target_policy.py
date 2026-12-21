@@ -150,7 +150,8 @@ def _withhold_personal(
     logger: CommandLogger, policy: Any, source: str | None, selection: Any, root: Path, target: Any
 ) -> tuple[str, ...]:
     """The personal harnesses whose personal instruction file the target rule refuses
-    beside the team, judged by install's verdict (``refused_beside``)."""
+    beside what this compile renders: ``enforce`` reads the team, ``allow`` the rendered
+    targets plus the harness (``refused_personal``)."""
     from ...compilation.personal_instructions import (
         personal_compile_applies,
         personal_harnesses,
@@ -162,10 +163,10 @@ def _withhold_personal(
     names = personal_harnesses(root, target)
     if not names:
         return ()
-    from ...install.overlay_policy import refused_beside, target_rule
+    from ...install.overlay_policy import refused_personal, target_rule
 
-    team = selection[1].canonical_targets
-    refused = refused_beside(None if team is None else list(team), names, policy)
+    run, team = selection
+    refused = refused_personal(team.canonical_targets, run.canonical_targets, names, policy)
     if policy.enforcement != "block":
         for name in refused:
             _warn_once(
@@ -194,20 +195,43 @@ def compile_selection(root: Path, target: str | list[str] | None) -> tuple[Any, 
     from ...models.apm_package import APMPackage, package_target_selection
 
     manifest = manifest_file(root)
+    outside_git = not in_git_checkout(root)
     try:
         run = resolve_manifest_target_decision(
             root, manifest_path=manifest, explicit_target=target, create_config=False
         )
     except NoHarnessError:
+        run = None
+    if outside_git and (run is None or not (run.from_flag or run.from_manifest or _saved(run))):
+        run = _rendered_auto_detect(root)  # what compile's own auto-detection writes
+    if run is None:
         return None
     package = APMPackage.from_apm_yml(manifest) if manifest.is_file() else None
     declared = package_target_selection(package) if package is not None else None
     # Outside a git checkout no harness is personal: the run's own selection is the team.
-    if not in_git_checkout(root) or package is None:
+    if outside_git or package is None:
         return run, run
     if declared is not None:
         return run, EffectiveTargetDecision(declared, "apm.yml")
     return _inferred_team(root, package, run)
+
+
+def _saved(decision: Any) -> bool:
+    from ...core.target_detection import CONFIG_TARGET_SOURCE
+
+    return decision.source == CONFIG_TARGET_SOURCE
+
+
+def _rendered_auto_detect(root: Path) -> Any:
+    """Outside git with nothing chosen, the targets compile's auto-detection renders
+    (``detect_target``, as ``_resolve_effective_target`` falls back to), so the check
+    judges every root file the compile then writes (#7468); ``None`` for AGENTS.md only."""
+    from ...core.target_detection import EffectiveTargetDecision, detect_target
+
+    value, reason = detect_target(project_root=root, explicit_target=None)
+    if value == "minimal":
+        return None
+    return EffectiveTargetDecision(value, f"auto-detect ({reason})")
 
 
 def saved_target_selection(root: Path) -> str | list[str] | None:
@@ -252,7 +276,9 @@ def _target_check(policy: Any, selection: tuple[Any, Any] | None, root: Path) ->
         deployed=run.canonical_targets,
     )
     if run.from_flag and not in_git_checkout(root):
-        check = run_selection_enforce_failure(check, run.canonical_targets, user_scope=False)
+        check = run_selection_enforce_failure(
+            check, run.canonical_targets, user_scope=False, command="compile"
+        )
     return check
 
 
