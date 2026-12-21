@@ -85,14 +85,18 @@ def _lockfile_as_gated_now(ctx: InstallContext, policy):
     from apm_cli.constants import APM_MODULES_DIR
     from apm_cli.core.scope import get_source_root, is_user_scope, scope_manifest_path
     from apm_cli.install.exec_gate import stale_exec_decisions
+    from apm_cli.policy.ci_checks import resolve_audit_scope
 
     lockfile_dir = ctx.lockfile_path.parent if ctx.lockfile_path else ctx.project_root
     source_root = lockfile_dir if ctx.scope is None else get_source_root(ctx.scope)
+    # The targets --frozen and audit --ci judge with, so the owner answers alike (L1).
+    _root, _user, targets = resolve_audit_scope(lockfile_dir, lock)
     stale, indeterminate = stale_exec_decisions(
         lock,
         ctx.apm_modules_dir or lockfile_dir / APM_MODULES_DIR,
         scope_manifest_path(source_root, user_scope=is_user_scope(ctx.scope)),
         policy_provider=lambda: policy,
+        targets=list(targets),
     )
     if indeterminate or not stale:
         return lock
