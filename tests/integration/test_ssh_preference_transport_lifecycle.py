@@ -908,6 +908,7 @@ def test_explicit_ssh_cli_argument_for_a_private_repository_installs_over_ssh(
         ("install", "--policy", str(w.policy), f"ssh://git@github.com/{_SLUG}.git"), project
     )
 
+    assert installed.result.returncode == 0, installed.output
     _ok(installed)
     assert set(installed.ssh_targets) == {"git@github.com"}, installed.output
     assert installed.remote_https_execs == 0, installed.git_calls

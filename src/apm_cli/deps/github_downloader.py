@@ -311,22 +311,6 @@ class GitHubPackageDownloader:
             return remote
         return repository_url
 
-    def _cache_contact(self, dep_ref: DependencyReference, cache_remote: str) -> str | None:
-        """The URL this run's cache git calls reach when it differs from *cache_remote*.
-
-        The transport owner decides it with this run's preference: under SSH the
-        cache fetches the SSH clone URL while *cache_remote* keeps keying the
-        cache (#7483). ``None`` means the cache contacts *cache_remote*.
-        """
-        from .transport_selection import initial_transport_scheme
-
-        if dep_ref.artifactory_prefix or (
-            initial_transport_scheme(dep_ref, getattr(self, "_protocol_pref", None)) != "ssh"
-        ):
-            return None
-        contact = self._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
-        return None if contact == cache_remote else contact
-
     def _cache_git_env(
         self, dep_ref: DependencyReference, remote_url: str | None = None
     ) -> dict[str, str]:
@@ -392,22 +376,13 @@ class GitHubPackageDownloader:
         from .git_auth_env import GitAuthEnvBuilder
 
         cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
-        contact = self._cache_contact(dep_ref, cache_remote)
-        if contact is not None:
-            from ..utils.git_env import clear_git_platform_token_env
+        from .cache_remote import contact_checkout
 
-            # An SSH contact carries no HTTPS credential: none is looked up (as the clone).
-            ssh_env = self._build_noninteractive_git_env()
-            clear_git_platform_token_env(ssh_env, remove=True)
-            checkout = cache.get_checkout(
-                cache_remote,
-                ref,
-                locked_sha=locked_sha,
-                env=ssh_env,
-                sparse_paths=sparse_paths,
-                label=dep_ref.get_unique_key(),
-                contact=contact,
-            )
+        checkout = contact_checkout(
+            self, cache, dep_ref, cache_remote, ref, locked_sha, sparse_paths
+        )
+        if checkout is not None:
+            pass  # filled over this run's SSH contact (#7483)
         elif (
             self.auth_resolver.uses_public_github_anonymous_first(
                 dep_ref.host or default_host(),

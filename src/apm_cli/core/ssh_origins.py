@@ -114,6 +114,18 @@ def note_ssh_source(dep_ref) -> None:
             _SSH_SOURCES[key] = dep_ref.ssh_user or "git"
 
 
+def noted_ssh_source(dep_ref):
+    """*dep_ref* as the SSH command-line source of this run that named it, or None (#7482)."""
+    from dataclasses import is_dataclass, replace
+
+    if getattr(dep_ref, "explicit_scheme", None) or not is_dataclass(dep_ref):
+        return None
+    user = noted_ssh_user(dep_ref.host, dep_ref.port, dep_ref.repo_url)
+    if user is None or dep_ref.is_azure_devops():
+        return None
+    return replace(dep_ref, explicit_scheme="ssh", ssh_user=user, transport_unknown=False)
+
+
 def forget_ssh_sources() -> None:
     """Start a new run's record of SSH command-line sources (tests run many per process)."""
     with _LOCK:

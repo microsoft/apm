@@ -90,3 +90,48 @@ def _cache_remote(
     if keeps_canonical and not ssh_derived_https_port(dep_ref) and not prefer_ssh:
         return canonical
     return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=prefer_ssh))
+
+
+def cache_contact(downloader: Any, dep_ref: DependencyReference, remote: str) -> str | None:
+    """The URL this run's cache git calls reach when it differs from *remote* (#7483).
+
+    The transport owner decides it with this run's preference: under an SSH
+    preference (or an SSH command-line source of this run) the cache fetches the
+    SSH clone URL while *remote* keeps keying the cache. A dependency declared
+    with an explicit scheme keeps :func:`cache_remote`'s contact. ``None`` means
+    the cache contacts *remote*.
+    """
+    from .transport_selection import initial_transport_scheme
+
+    if dep_ref.artifactory_prefix or getattr(dep_ref, "explicit_scheme", None):
+        return None
+    pref = getattr(downloader, "_protocol_pref", None)
+    if initial_transport_scheme(dep_ref, pref) != "ssh":
+        return None
+    contact = downloader._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
+    return None if contact == remote else contact
+
+
+def ssh_contact_env(downloader: Any) -> dict[str, str]:
+    """The git env of an SSH cache contact: no HTTPS credential is looked up (as the clone)."""
+    from ..utils.git_env import clear_git_platform_token_env
+
+    env = downloader._build_noninteractive_git_env()
+    clear_git_platform_token_env(env, remove=True)
+    return env
+
+
+def contact_checkout(downloader, cache, dep_ref, remote, ref, locked_sha, sparse_paths):
+    """The cache checkout reached over this run's SSH contact, or None when there is none."""
+    contact = cache_contact(downloader, dep_ref, remote)
+    if contact is None:
+        return None
+    return cache.get_checkout(
+        remote,
+        ref,
+        locked_sha=locked_sha,
+        env=ssh_contact_env(downloader),
+        sparse_paths=sparse_paths,
+        label=dep_ref.get_unique_key(),
+        contact=contact,
+    )
