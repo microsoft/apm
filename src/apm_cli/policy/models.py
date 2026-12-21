@@ -249,6 +249,19 @@ def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
     }
 
 
+def _not_run_sarif_results(check: CheckResult) -> list[dict]:
+    """One note-level SARIF result per part *check* did not run (#7358)."""
+    return [
+        {
+            **_advisory_sarif_result(
+                check, f"{check.name}: not run -- {gap.subject}: {gap.reason}"
+            ),
+            "level": "note",
+        }
+        for gap in check.not_run
+    ]
+
+
 def _sarif_rules(checks: list[CheckResult]) -> list[dict]:
     """One rule descriptor per reported check name, in first-report order.
 
@@ -257,7 +270,7 @@ def _sarif_rules(checks: list[CheckResult]) -> list[dict]:
     """
     rules: dict[str, dict] = {}
     for check in checks:
-        if (not check.passed or check.advisory) and check.name not in rules:
+        if (not check.passed or check.advisory or check.not_run) and check.name not in rules:
             rules[check.name] = {"id": check.name, "shortDescription": {"text": check.message}}
     return list(rules.values())
 
@@ -284,6 +297,8 @@ class CIAuditResult:
         return {
             "schema_version": JSON_SCHEMA_VERSION,
             "passed": self.passed,
+            # False when any check reports a part it did not run (#7358).
+            "complete": not any(c.not_run for c in self.checks),
             "checks": [
                 {
                     "name": c.name,
@@ -318,6 +333,7 @@ class CIAuditResult:
                 "passed": sum(1 for c in self.checks if c.passed),
                 "failed": sum(1 for c in self.checks if not c.passed),
                 "warned": sum(1 for c in self.checks if c.warned),
+                "not_run": sum(len(c.not_run) for c in self.checks),
             },
         }
 
@@ -339,6 +355,7 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
+            results.extend(_not_run_sarif_results(check))
             if check.advisory or (check.warned and check.passed and check.sarif_reportable):
                 # The details name what the warning is about (runtime, file, server).
                 details = "; ".join(check.details)

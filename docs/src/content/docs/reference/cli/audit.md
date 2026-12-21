@@ -176,9 +176,11 @@ a clean run). SARIF reports each one as a result at level `warning`, with the
 same rule ID and artifact it uses when it fails; the verdict and exit code do
 not change.
 A check never claims what it did not examine: such a part is listed in CI JSON
-under the check's `not_run` (`subject`, `reason`) and printed as one
-`<check>: not run -- <subject>: <reason>` line in text. For example,
-`config-consistency` reports the deployed MCP config files as not run.
+under the check's `not_run` (`subject`, `reason`), counted in `summary.not_run`,
+and makes the top-level `complete` false; text prints one
+`<check>: not run -- <subject>: <reason>` line and SARIF one `note`-level result
+under the check's rule ID. `passed` and the exit code keep their meaning. For
+example, `config-consistency` reports the deployed MCP config files as not run.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.

@@ -1170,6 +1170,7 @@ def _audit_ci_gate(
                             warned=not check.passed,
                             notes=check.notes,
                             rule_hits=check.rule_hits,
+                            not_run=check.not_run,
                         )
                     )
 

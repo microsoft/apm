@@ -40,6 +40,18 @@ _FALSE_CLAIM = "MCP configs match lockfile baseline"
 _NOT_RUN = "config-consistency: not run -- deployed MCP config files"
 
 
+def _tree(root: Path) -> dict[str, bytes]:
+    """Every file under *root* with its bytes (links by their target text)."""
+    tree = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            tree[rel] = b"symlink:" + str(path.readlink()).encode()
+        elif path.is_file():
+            tree[rel] = path.read_bytes()
+    return tree
+
+
 def _said(result) -> str:
     return " ".join(f"{result.stdout}\n{result.stderr}".split())
 
@@ -76,27 +88,39 @@ def test_audit_never_claims_the_deployed_mcp_configs_match(
     """A project declares one MCP server for Claude and installs it; then the deployed
     .mcp.json is left alone, has the entry removed by hand, or has it edited by hand.
     audit --ci prints no "configs match" claim, names the deployed-config comparison as
-    not run (text and JSON, never passed), writes nothing, and agrees with
-    install --frozen."""
+    not run (text, JSON and SARIF, never passed: the JSON report is incomplete),
+    writes nothing anywhere in the project, and agrees with install --frozen."""
     world = lifecycle_world
     config = _installed(world)
     if change != "clean":
         _tamper(config, change)
-    before = config.read_bytes()
+    before = _tree(world.project)
 
     audited = driver.run(world, ("audit", "--ci"), scope="project")
     reported = driver.run(world, ("audit", "--ci", "-f", "json"), scope="project")
+    sarif = driver.run(world, ("audit", "--ci", "-f", "sarif"), scope="project")
 
     said = _said(audited)
     assert _FALSE_CLAIM not in said, said
     assert _NOT_RUN in said, said
-    assert config.read_bytes() == before
-    checks = {check["name"]: check for check in json.loads(reported.stdout)["checks"]}
+    assert _tree(world.project) == before
+    report = json.loads(reported.stdout)
+    assert report["complete"] is False, report
+    assert report["summary"]["not_run"] == 1, report["summary"]
+    checks = {check["name"]: check for check in report["checks"]}
     consistency = checks["config-consistency"]
     assert _FALSE_CLAIM not in consistency["message"], consistency
     assert [gap["subject"] for gap in consistency["not_run"]] == ["deployed MCP config files"]
     assert all(set(gap) == {"subject", "reason"} for gap in consistency["not_run"])
-    assert reported.returncode == audited.returncode, (said, reported.stdout)
+    assert reported.returncode == audited.returncode == sarif.returncode, (said, reported.stdout)
+    notes = [
+        result
+        for result in json.loads(sarif.stdout)["runs"][0]["results"]
+        if result["level"] == "note"
+    ]
+    assert [(r["ruleId"], r["message"]["text"].split(":")[1]) for r in notes] == [
+        ("config-consistency", " not run -- deployed MCP config files")
+    ], notes
     if change == "clean":
         assert audited.returncode == 0, said
 
