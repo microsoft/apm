@@ -10,6 +10,7 @@ creates its config.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,11 @@ from click.testing import CliRunner
 
 from apm_cli.cli import cli
 
-pytestmark = [pytest.mark.e2e, pytest.mark.integration]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-OWN-prospective-dry-run-install-plan"),
+]
 
 _MANIFEST = """\
 name: repro
@@ -36,9 +41,20 @@ _MCP = """\
 """
 
 
-def _snapshot(root: Path) -> set[str]:
-    """Every path under *root*, empty directories included."""
-    return {p.relative_to(root).as_posix() for p in root.rglob("*")}
+def _snapshot(root: Path) -> dict[str, str]:
+    """Every path under *root*: empty dirs explicit, files by content hash.
+
+    Rewriting an existing file without changing the path set must show up
+    too, so files are recorded by sha256 of their contents.
+    """
+    state: dict[str, str] = {}
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root).as_posix()
+        if path.is_dir() and not path.is_symlink():
+            state[relative] = "<dir>"
+        elif path.is_file():
+            state[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return state
 
 
 def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
