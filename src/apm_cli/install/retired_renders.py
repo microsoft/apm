@@ -283,29 +283,32 @@ def frozen_user_scope() -> bool:
     return bool(_FROZEN) and _FROZEN[-1].user_scope
 
 
-def keeps_link_spelling(path: Path, rendered: str) -> bool:
+def keeps_link_spelling(path: Path, rendered: str, rendered_hash: str | None = None) -> bool:
     """Whether a frozen user-scope install keeps *path*, written with an earlier link
     spelling, instead of writing *rendered* (#7410). Writes nothing.
 
     Only when the file holds the one hash the committed lock records for it and
-    differs from *rendered* only in link targets, each reaching the same file.
+    differs from *rendered* only in link targets, each reaching the same file. A
+    writer that already hashed *rendered* (``write_seam``) passes *rendered_hash*, so
+    the check hashes nothing more; a render with no link is never a kept spelling.
     """
-    if not frozen_user_scope():
+    if not frozen_user_scope() or "](" not in rendered:
         return False
-    from apm_cli.utils.atomic_io import normalize_crlf_to_lf
-    from apm_cli.utils.content_hash import content_hash_of_bytes
-
     scope = _FROZEN[-1]
     rel = _locked_key(path, scope.deploy_root)
     if scope.hashes is None:
         scope.hashes = _locked_hashes(scope.lock)
     expected = scope.hashes.get(rel, []) if rel is not None else []
+    if len(expected) != 1:
+        return False
+    if rendered_hash is None:
+        from apm_cli.utils.atomic_io import normalize_crlf_to_lf
+        from apm_cli.utils.content_hash import content_hash_of_bytes
+
+        rendered_hash = content_hash_of_bytes(normalize_crlf_to_lf(rendered).encode("utf-8"))
     # The frozen pre-check proved the file holds its locked hash: a render with that
     # hash is the file itself, so the common case reads and resolves nothing more.
-    if (
-        len(expected) != 1
-        or content_hash_of_bytes(normalize_crlf_to_lf(rendered).encode("utf-8")) == expected[0]
-    ):
+    if rendered_hash == expected[0]:
         return False
     try:
         if path.is_symlink() or not path.is_file():

@@ -482,9 +482,10 @@ _LINKED = "p-linked"
 _LINKED_SKILL = f".agents/skills/{_LINKED}/SKILL.md"
 
 
-def _publish_linked(world, *, query: str = "", agent: bool = False) -> str:
+def _publish_linked(world, *, query: str = "", agent: bool = False, command: bool = False) -> str:
     """A package whose skill links to a document outside its skill folder (#7410); with
-    *query* on the guide link; with *agent*, also an agent linking the context file."""
+    *query* on the guide link; with *agent* or *command*, also an agent or a command
+    linking the context file."""
     source = world.root / _LINKED
     skill = source / ".apm" / "skills" / _LINKED / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -498,6 +499,13 @@ def _publish_linked(world, *, query: str = "", agent: bool = False) -> str:
         (source / ".apm" / "agents").mkdir()
         (source / ".apm" / "agents" / "p-agent.agent.md").write_text(
             "---\ndescription: An agent.\n---\n\n"
+            "Keep [the notes](../context/notes.context.md) in mind.\n",
+            encoding="ascii",
+        )
+    if command:
+        (source / ".apm" / "prompts").mkdir()
+        (source / ".apm" / "prompts" / "p-command.prompt.md").write_text(
+            "---\ndescription: A command.\n---\n\n"
             "Keep [the notes](../context/notes.context.md) in mind.\n",
             encoding="ascii",
         )
@@ -772,16 +780,22 @@ def test_a_lock_a_linked_home_wrote_before_the_fix_still_verifies(lifecycle_worl
     _assert_links_reach(world, [alias, world.home])
 
 
-@pytest.mark.parametrize("shape", ("agent", "query"))
+@pytest.mark.parametrize("shape", ("agent", "query", "command"))
 def test_an_earlier_agent_or_query_link_still_verifies(lifecycle_world, shape) -> None:
-    """#7410 through the one owner beyond skills: a Claude agent linking a context file,
-    and a skill link carrying ``?download=1``, both written by the earlier rule through a
-    linked HOME. --frozen keeps them with one line, audit --ci passes, and the printed
-    step, run as written, converges; then --frozen shows no line and a rerun is a no-op."""
+    """#7410 through the one owner beyond skills: a Claude agent or command linking a
+    context file, and a skill link carrying ``?download=1``, all written by the earlier
+    rule through a linked HOME. --frozen keeps them with one line, audit --ci passes, and
+    the printed step, run as written, converges; then --frozen shows no line and a rerun
+    is a no-op."""
     world = lifecycle_world
     use_policy(world, "allow")
     _user_policy_on(world)
-    spec = _publish_linked(world, query="?download=1" if shape == "query" else "", agent=True)
+    spec = _publish_linked(
+        world,
+        query="?download=1" if shape == "query" else "",
+        agent=shape != "command",
+        command=shape == "command",
+    )
     manifest = world.apm_home / "apm.yml"
     manifest.write_text("name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
     driver.seed_world_homes(world)
@@ -789,7 +803,8 @@ def test_an_earlier_agent_or_query_link_still_verifies(lifecycle_world, shape) -
     with _home(world, alias):
         earlier = driver.run(world, ("install", spec), scope="user", preload=_EARLIER_LINK_ROOT)
         assert earlier.returncode == 0, _said(earlier)
-        deployed = world.home / ".claude" / "agents" / "p-agent.md"
+        rel = ".claude/commands/p-command.md" if shape == "command" else ".claude/agents/p-agent.md"
+        deployed = world.home / rel
         assert "](../../../home/.apm/" in deployed.read_text(encoding="ascii")
         frozen = driver.run(world, ("install", "--frozen"), scope="user")
         audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
@@ -797,7 +812,7 @@ def test_an_earlier_agent_or_query_link_still_verifies(lifecycle_world, shape) -
         assert frozen.returncode == 0, said
         assert audited.returncode == 0, _said(audited)
         (kept,) = _kept_lines(frozen)
-        expected = ".claude/agents/p-agent.md" if shape == "agent" else _CLAUDE_SKILL
+        expected = _CLAUDE_SKILL if shape == "query" else rel
         assert expected in kept.split(": links written")[0], kept
         (step,) = re.findall(r"[Rr]un '(apm install -g --no-frozen)'", kept)
         stepped = driver.run(world, tuple(step.split()[1:]), scope="user")
@@ -809,6 +824,85 @@ def test_an_earlier_agent_or_query_link_still_verifies(lifecycle_world, shape) -
         rerun = driver.run(world, ("install",), scope="user")
         assert rerun.returncode == 0, _said(rerun)
     assert deployed.read_bytes() == before
+    clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert clean.returncode == 0, _said(clean)
+    assert "rendered by an older apm" not in _said(clean), _said(clean)
+
+
+def _publish_dots_only(world, shape: str) -> str:
+    """An agents-only or commands-only package linking its own guide (#7410 R2)."""
+    source = world.root / "p-dots"
+    if shape == "agents":
+        primitive = source / ".apm" / "agents" / "helper.agent.md"
+        front = "---\nname: helper\ndescription: A helper agent.\n---\n\n"
+    else:
+        primitive = source / ".apm" / "prompts" / "do-it.prompt.md"
+        front = "---\ndescription: Do it.\n---\n\n"
+    primitive.parent.mkdir(parents=True)
+    primitive.write_text(f"{front}Read [the guide](../../docs/guide.md) first.\n", encoding="ascii")
+    (source / "docs").mkdir()
+    (source / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
+    (source / "apm.yml").write_text("name: p-dots\nversion: 1.0.0\n", encoding="ascii")
+    world.services.publish(f"{ORG}/p-dots", source)
+    return f"{ORG}/p-dots#v1.0.0"
+
+
+@pytest.mark.parametrize(
+    ("shape", "step_from"), (("agents", "kept"), ("commands", "kept"), ("agents", "plain"))
+)
+def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place(
+    lifecycle_world, monkeypatch, shape, step_from
+) -> None:
+    """#7410 R2: ~/.claude links to ~/dots/claude, and an agents-only or commands-only
+    package was written by the earlier link rule. --frozen keeps the file with one line
+    and audit --ci agrees; the printed step (or a plain install -g) then rewrites it in
+    place in ONE run: never cleaned as stale, never skipped as the user's, its lock row
+    kept, and --frozen, audit --ci and a rerun settle."""
+    world = lifecycle_world
+    # The user's own setup: ~/.claude is found by name, not named in CLAUDE_CONFIG_DIR.
+    monkeypatch.delitem(world.env, "CLAUDE_CONFIG_DIR", raising=False)
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_dots_only(world, shape)
+    manifest = world.apm_home / "apm.yml"
+    manifest.write_text("name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
+    driver.seed_world_homes(world)
+    claude, dots = world.home / ".claude", world.home / "dots" / "claude"
+    dots.parent.mkdir()
+    if claude.exists():
+        claude.rename(dots)
+    else:
+        dots.mkdir()
+    claude.symlink_to(dots, target_is_directory=True)
+    rel = ".claude/agents/helper.md" if shape == "agents" else ".claude/commands/do-it.md"
+    deployed = world.home / rel
+    earlier = driver.run(world, ("install", spec), scope="user", preload=_EARLIER_LINK_ROOT)
+    assert earlier.returncode == 0, _said(earlier)
+    assert "](../../.apm/apm_modules/" in deployed.read_text(encoding="ascii")
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert frozen.returncode == 0, _said(frozen)
+    assert audited.returncode == 0, _said(audited)
+    (kept,) = _kept_lines(frozen)
+    assert kept.startswith(f"{rel}: links written by an apm older than 1.0.1"), kept
+    assert "skipped" not in _said(frozen), _said(frozen)
+    (step,) = re.findall(r"[Rr]un '(apm install -g --no-frozen)'", kept)
+    argv = tuple(step.split()[1:]) if step_from == "kept" else ("install",)
+    stepped = driver.run(world, argv, scope="user")
+    said = _said(stepped)
+    assert stepped.returncode == 0, said
+    assert "Cleaned" not in said and "skipped" not in said, said
+    assert "](../../../.apm/apm_modules/" in deployed.read_text(encoding="ascii")
+    assert os.path.exists(os.path.join(deployed.parent, "../../../.apm/apm_modules"))
+    lock = world.apm_home / "apm.lock.yaml"
+    assert f"{rel}: sha256:" in lock.read_text(encoding="utf-8")
+    settled = driver.run(world, ("install", "--frozen"), scope="user")
+    assert settled.returncode == 0, _said(settled)
+    assert not _kept_lines(settled), _said(settled)
+    before = (deployed.read_bytes(), lock.read_bytes())
+    rerun = driver.run(world, ("install",), scope="user")
+    assert rerun.returncode == 0, _said(rerun)
+    assert (deployed.read_bytes(), lock.read_bytes()) == before
     clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert clean.returncode == 0, _said(clean)
     assert "rendered by an older apm" not in _said(clean), _said(clean)

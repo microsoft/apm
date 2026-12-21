@@ -365,19 +365,22 @@ def write_text_lf(path: Path, data: str) -> None:
     (``retired_renders.keeps_link_spelling``, #7410): agents and commands as well as
     skills, through the one owner.
     """
-    if _previewing or _kept_as_earlier_spelling(Path(path), data):
+    if _previewing:
         return
-    record_before_write(path, expected=_text_hash(data, lf=True), size=_text_size(data, lf=True))
+    expected = _text_hash(data, lf=True)  # also the content hash the lock records (LF text)
+    if _kept_as_earlier_spelling(Path(path), data, expected):
+        return
+    record_before_write(path, expected=expected, size=_text_size(data, lf=True))
     atomic_io.write_text_lf(path, data)
     record_after_write(path)
 
 
-def _kept_as_earlier_spelling(path: Path, data: str) -> bool:
+def _kept_as_earlier_spelling(path: Path, data: str, data_hash: str) -> bool:
     if path.suffix != ".md":
         return False
     from apm_cli.install.retired_renders import keeps_link_spelling
 
-    return keeps_link_spelling(path, data)
+    return keeps_link_spelling(path, data, data_hash)
 
 
 def atomic_write_text(path: Path, data: str, **kwargs: Any) -> None:
