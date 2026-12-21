@@ -7,6 +7,8 @@ precedence ladder shared by the install gate and the policy audit. The
 
 from __future__ import annotations
 
+import pytest
+
 from apm_cli.security.executables import (
     EXEC_TYPE_BIN,
     EXEC_TYPE_HOOKS,
@@ -352,3 +354,69 @@ class TestOrgDenyGlob:
         d = resolve_exec_decision(ctx, "evil/tool#v1", EXEC_TYPE_BIN)
         assert d.allowed is False
         assert d.deciding_layer == LAYER_ORG_DENY
+
+
+# One package's approval keys name the same bytes: an exact-content key and the
+# version-blind name of a local bundle decide apart (content keys match exactly).
+_CONTENT = "p-lsp#1.0.0@sha256:" + "a" * 64
+_NAMED = "p-lsp"
+
+
+class TestOneDecisionAcrossApprovalKeys:
+    """A deny on any of a package's approval keys wins over an allow on another."""
+
+    @pytest.mark.parametrize(
+        ("allow_layer", "deny_layer", "deciding"),
+        [
+            ("project_allow", "project_deny", LAYER_PROJECT_DENY),
+            ("user_allow", "user_deny", LAYER_USER_DENY),
+            ("project_allow", "user_deny", LAYER_USER_DENY),
+            ("user_allow", "project_deny", LAYER_PROJECT_DENY),
+        ],
+    )
+    @pytest.mark.parametrize("keys", [(_CONTENT, _NAMED), (_NAMED, _CONTENT)], ids=["c-n", "n-c"])
+    def test_a_deny_on_one_key_wins_over_an_allow_on_another(
+        self, allow_layer: str, deny_layer: str, deciding: str, keys: tuple[str, str]
+    ) -> None:
+        from apm_cli.security.executables import denied_exec_types, package_type_approved
+        from apm_cli.security.trust import _type_decision, package_denies_type, package_grants_type
+
+        allow = {_CONTENT: {EXEC_TYPE_LSP: True}}
+        deny = {_NAMED: {EXEC_TYPE_LSP: True}}
+        ctx = _ctx(**{allow_layer: allow, deny_layer: deny})
+        # The keys decide apart: the split this rule exists for.
+        assert resolve_exec_decision(ctx, _CONTENT, EXEC_TYPE_LSP).allowed is True
+        assert resolve_exec_decision(ctx, _NAMED, EXEC_TYPE_LSP).trust_state == TRUST_DENIED
+
+        decision = _type_decision(ctx, keys, EXEC_TYPE_LSP)
+        assert (decision.allowed, decision.trust_state, decision.deciding_layer) == (
+            False,
+            TRUST_DENIED,
+            deciding,
+        )
+        assert package_grants_type(ctx, keys, EXEC_TYPE_LSP) is False
+        assert package_denies_type(ctx, keys, EXEC_TYPE_LSP) is True
+        assert denied_exec_types(ctx, list(keys), (EXEC_TYPE_LSP,)) == {EXEC_TYPE_LSP}
+        assert package_type_approved(materialize_exec_map(ctx), keys, EXEC_TYPE_LSP) is False
+
+    @pytest.mark.parametrize(
+        ("grants", "allowed", "state"),
+        [
+            ({"project_allow": {_CONTENT: {EXEC_TYPE_LSP: True}}}, True, TRUST_DEPLOYED),
+            ({"project_deny": {_NAMED: {EXEC_TYPE_LSP: True}}}, False, TRUST_DENIED),
+            ({}, False, TRUST_GATED),
+        ],
+        ids=["allow-only", "deny-only", "neither"],
+    )
+    def test_one_opinion_across_the_keys_decides_as_before(
+        self, grants: dict, allowed: bool, state: str
+    ) -> None:
+        from apm_cli.security.executables import denied_exec_types, package_type_approved
+        from apm_cli.security.trust import _type_decision
+
+        ctx = _ctx(**grants)
+        keys = (_CONTENT, _NAMED)
+        decision = _type_decision(ctx, keys, EXEC_TYPE_LSP)
+        assert (decision.allowed, decision.trust_state) == (allowed, state)
+        assert package_type_approved(materialize_exec_map(ctx), keys, EXEC_TYPE_LSP) is allowed
+        assert bool(denied_exec_types(ctx, list(keys), (EXEC_TYPE_LSP,))) is (state == TRUST_DENIED)
