@@ -2,7 +2,7 @@
   "issue": 7471,
   "pr": 7585,
   "fixed_in": "Unreleased",
-  "summary": "Under a truthy CI a plain apm install runs frozen (req-lk-018), yet three apm audit --ci drift remedies in policy/ci_checks.py printed a literal 'apm install' (ref-consistency, skill-subset-consistency, config-consistency), which CI then refused, so the drift stayed. They now render through the remediation owner (core/remediation.py): ref-consistency from catalog entries ref-mismatch-install/ref-mismatch-update, the other two through scoped_command, which names --no-frozen where CI freezes installs. Text without CI is unchanged.",
+  "summary": "Under a truthy CI a plain apm install runs frozen (req-lk-018), yet three apm audit --ci drift remedies in policy/ci_checks.py printed a literal 'apm install' (ref-consistency, skill-subset-consistency, config-consistency), which CI then refused, so the drift stayed. They now render through the remediation owner (core/remediation.py): ref-consistency from catalog entries ref-mismatch-install/ref-mismatch-update, the other two through scoped_command, which names --no-frozen where CI freezes installs. apm audit now binds the remedy scope (commands/audit.py), so audited from APM_HOME every remedy names its -g form (#7555). Project text without CI is unchanged.",
   "failure_modes": [
     "outcome"
   ],
@@ -14,6 +14,6 @@
     "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_ci_names_the_install_that_regenerates_a_skill_subset_under_ci",
     "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_ci_names_the_install_that_reconciles_an_mcp_server_under_ci"
   ],
-  "why_missed": "#7401 routed the catalog remedies through the converging owner, but these three checks built their install command as a literal string outside the catalog, and no cell ran an audit --ci remedy verbatim with CI set.",
+  "why_missed": "#7401 routed the catalog remedies through the converging owner, but these three checks built their install command as a literal string outside the catalog, audit never bound the remedy scope, and no cell ran an audit --ci remedy verbatim with CI set.",
   "negative_control": "Red-first commit 969a1bc6 holds the cells on main 3b47f627, where audit --ci prints 'apm install' and the run-verbatim step is refused by the CI-frozen install. Mutation: restore the literal 'apm install' in _check_ref_consistency; the ref-consistency cells go red again."
 }

@@ -332,10 +332,10 @@ def test_audit_ci_names_the_install_that_locks_a_new_dependency_under_ci(
     lifecycle_world: World, scope: str
 ) -> None:
     """A dependency declared after the last install is unlocked: under CI, audit --ci's
-    ref-consistency remedy is `apm install --no-frozen`; every printed step run verbatim
-    where audit ran (the project, or APM_HOME for the user installation) converges and
-    the next audit --ci is clean (#7471). Red on main: it prints `apm install`, which CI
-    runs frozen and refuses."""
+    ref-consistency remedy is the scoped `apm install --no-frozen` (`-g` when audit runs
+    in APM_HOME for the user installation); every printed step run verbatim where audit
+    ran converges and the next audit --ci is clean (#7471). Red on main: it prints
+    `apm install`, which CI runs frozen and refuses."""
     world = lifecycle_world
     use_policy(world, "allow")
     world.env["CI"] = "1"
@@ -349,7 +349,8 @@ def test_audit_ci_names_the_install_that_locks_a_new_dependency_under_ci(
     audited = driver.run(world, ["audit", "--ci"], scope=where)
 
     assert audited.returncode == 1, _output(audited)
-    expected = "run 'apm install --no-frozen' to update lockfile"
+    install = "apm install -g" if scope == "user" else "apm install"
+    expected = f"run '{install} --no-frozen' to update lockfile"
     assert expected in _output(audited), _output(audited)
     advised = _audit_remedies(audited)
     assert advised, _output(audited)
