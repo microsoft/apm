@@ -1,15 +1,19 @@
-"""A printed install remedy converges under CI (#7394).
+"""A printed remedy converges where it is printed: under CI and from a worker thread.
 
-A truthy ``CI`` makes a plain ``apm install`` frozen (req-lk-018), so every
+#7394: a truthy ``CI`` makes a plain ``apm install`` frozen (req-lk-018), so every
 install remedy printed there names ``--no-frozen``. ``apm approve``'s follow-up (one
 package or ``--all``) and a frozen refusal's remedies, run as printed, reach a state
 the next CI install accepts. Without ``CI`` the printed install is unchanged.
+
+#7400: a ``-g`` remedy rendered inside the resolver's worker threads (a parallel
+download) names the ``-g`` command, and run as printed from HOME it converges.
 """
 
 from __future__ import annotations
 
 import re
 import shlex
+import shutil
 from pathlib import Path
 
 import pytest
@@ -17,7 +21,10 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import identity
+from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
+from tests.lifecycle.world.packages import MCP_SERVER
+from tests.lifecycle.world.services import ORG
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
 pytestmark = [
@@ -69,8 +76,37 @@ def _run_verbatim(world: World, line: str, scope: str):
     )
 
 
+def _surfaces(world: World, scope: str) -> set[str]:
+    """The config files under the scope's root that wire p-exec's MCP server or hook."""
+    root = world.home if scope == "user" else world.project
+    found = set()
+    for path in root.rglob("*"):
+        rel = path.relative_to(root).as_posix()
+        # APM's own records (manifest grants, lockfile, state) are not wiring.
+        if not path.is_file() or rel.endswith(("apm.yml", "apm.lock.yaml")):
+            continue
+        if "apm_modules" in rel or rel.startswith(".apm/"):
+            continue
+        if path.suffix not in (".json", ".toml", ".yaml", ".yml"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if MCP_SERVER in text or "echo p-exec" in text:
+            found.add(rel)
+    return found
+
+
+def _tree(world: World, scope: str) -> dict[str, bytes]:
+    root = world.home if scope == "user" else world.project
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink() and ".git/" not in f"{path}/"
+    }
+
+
 def _parked(world: World, scope: str, *, ci: bool) -> None:
-    """Install p-exec at *scope*: its executables park until approved."""
+    """Install p-exec at *scope* under org policy: its executables park until approved."""
+    use_policy(world, "exec-gate-on")  # a real org policy whose executables gate is on
     if ci:
         world.env["CI"] = "1"
     _declare(world, scope, "p-exec:git")
@@ -97,14 +133,24 @@ def test_approve_prints_the_install_that_converges_in_its_environment(
 
     output = _output(approved)
     assert approved.returncode == 0, output
+    assert _surfaces(world, scope) == set(), "parked until the printed install runs"
     install = "apm install -g" if scope == "user" else "apm install"
     expected = f"{install} --no-frozen" if ci else install
     assert _APPROVED.findall(output) == [expected], output
     ran = _run_verbatim(world, expected, scope)
     assert ran.returncode == 0, _output(ran)
+    assert _surfaces(world, scope), _output(ran)  # the approved executables are wired
+    # The next install (frozen under CI) has nothing to do: no byte changes, no warnings.
+    before = _tree(world, scope)
     again = driver.run(world, ["install"], scope=scope)
-    assert again.returncode == 0, _output(again)
-    assert "[x]" not in _output(again), _output(again)
+    rerun = _output(again)
+    assert again.returncode == 0, rerun
+    # Silent: no error, no remedy to run, and the only warnings are the org policy's own.
+    assert "[x]" not in rerun and "run '" not in rerun.lower(), rerun
+    warnings = re.findall(r"\[!\] ([^\[]*)", rerun)
+    assert all("policy" in warning.lower() for warning in warnings), warnings
+    assert "up to date" in rerun or "verified against apm.lock.yaml" in rerun, rerun
+    assert _tree(world, scope) == before
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
@@ -130,5 +176,42 @@ def test_every_remedy_of_a_ci_frozen_refusal_converges_as_printed(
     for line in advised:
         ran = _run_verbatim(world, line, scope)
         assert ran.returncode == 0, (line, _output(ran))
+    again = driver.run(world, ["install"], scope=scope)
+    assert again.returncode == 0, _output(again)
+
+
+@pytest.mark.parametrize(
+    ("scope", "printed"), [("user", "apm update -g"), ("project", "apm update")]
+)
+def test_a_parallel_download_failure_names_the_update_of_its_scope(
+    lifecycle_world: World, tmp_path: Path, scope: str, printed: str
+) -> None:
+    """Two git dependencies load in the resolver's worker threads; one's locked commit
+    is gone from its origin. The failure names the update of the command's scope, and
+    run as printed from that scope's folder it re-locks and the install then passes.
+    Red on main 6f0a7b47 at user scope: the worker renders `apm update`, which fails
+    outside a project. The project twin prints and converges as before."""
+    world = lifecycle_world
+    _declare(world, scope, "p-skill:git", "p-lsp:git")
+    installed = driver.run(world, ["install"], scope=scope)
+    assert installed.returncode == 0, _output(installed)
+    # The origin's history is replaced: the locked commit can no longer be fetched.
+    rewritten = tmp_path / "p-skill-rewritten"
+    shutil.copytree(world.packages["p-skill"].spec, rewritten)
+    (rewritten / "REWRITTEN.md").write_text("rewritten\n", encoding="ascii")
+    world.services.override_repository(f"{ORG}/p-skill", rewritten)
+    # Nothing local holds the locked commit any more: the install must fetch it.
+    shutil.rmtree(_root(world, scope) / "apm_modules", ignore_errors=True)
+    shutil.rmtree(Path(world.env["APM_CACHE_DIR"]), ignore_errors=True)
+
+    failed = driver.run(world, ["install"], scope=scope)
+
+    output = _output(failed)
+    assert failed.returncode != 0, output
+    assert "can no longer be fetched from the origin" in output, output
+    updates = re.findall(r"'(apm update[^']*)'", output)
+    assert updates == [printed], output
+    ran = _run_verbatim(world, updates[0], scope)
+    assert ran.returncode == 0, _output(ran)
     again = driver.run(world, ["install"], scope=scope)
     assert again.returncode == 0, _output(again)

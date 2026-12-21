@@ -1,0 +1,18 @@
+{
+  "issue": 7400,
+  "pr": 7401,
+  "fixed_in": "Unreleased",
+  "summary": "The remedy scope a -g command binds (bind_remedy_scope, a ContextVar) was not seen in the resolver's ThreadPoolExecutor workers, which start with an empty context, so a parallel -g download failure (_commit_gone) printed 'apm update', which fails outside a project. The binding now also records the command's scope process-wide; a thread without its own binding reads it, and the binding still ends with the command.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_a_parallel_download_failure_names_the_update_of_its_scope",
+    "tests/unit/core/test_remediation_scope.py::test_a_remedy_rendered_in_a_worker_thread_takes_the_command_scope"
+  ],
+  "why_missed": "The #7365 cells rendered every -g remedy on the command's own thread; no cell rendered one inside the resolver's worker threads.",
+  "negative_control": "On main 6f0a7b47 (red-first commit 8196dc85) the worker-thread unit cell fails: both workers render 'apm update'. Mutation: drop the process-wide fallback in _render_user_scope; the worker cells go red again while the same-thread cells stay green."
+}
