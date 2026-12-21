@@ -931,40 +931,29 @@ def _git_failure_text(error: Exception) -> str:
 
 def _is_ssh_key_auth_failure(error_text: str, last_attempt_scheme: str | None) -> bool:
     """Return True for passphrase or public-key errors from an SSH attempt."""
+    from ..utils.github_host import is_ssh_key_failure_signal
+
     if (last_attempt_scheme or "").lower() != "ssh":
         return False
-
-    text = error_text.lower()
-    markers = (
-        "enter passphrase for key",
-        "incorrect passphrase supplied",
-        "bad passphrase",
-        "read_passphrase",
-        "permission denied (publickey)",
-        # OpenSSH BatchMode=yes output when all keys are skipped (e.g. an
-        # encrypted key with no ssh-agent loaded).
-        "no supported authentication methods remain",
-        "no more authentication methods to try",
-    )
-    return any(marker in text for marker in markers)
+    return is_ssh_key_failure_signal(error_text)
 
 
 def _ssh_key_auth_diagnostic(
     last_error: Exception | None,
     last_attempt_scheme: str | None,
+    *,
+    own_line: bool = False,
 ) -> str:
     """Build an SSH key diagnostic, or an empty string when unrelated."""
     if last_error is None:
         return ""
     if not _is_ssh_key_auth_failure(_git_failure_text(last_error), last_attempt_scheme):
         return ""
+    from ..core.remediation import SSH_KEY_REMEDY
+
+    lead = "\n    " if own_line else " "
     return (
-        " SSH key authentication failed while APM ran git non-interactively. "
-        "Verify that the key is available to SSH. For a passphrase-protected key, "
-        "unlock it before running APM (for example, with 'ssh-add <key-file>'). "
-        "In CI, load a dedicated deploy key non-interactively, or switch the "
-        "dependency to token-backed HTTPS. APM does not open an interactive "
-        "passphrase prompt during clone."
+        f"{lead}SSH key authentication failed while APM ran git non-interactively. {SSH_KEY_REMEDY}"
     )
 
 
@@ -1043,6 +1032,23 @@ def build_clone_failure_message(
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "
+    from ..utils.github_host import ssh_connection_failure
+    from .transport_selection import is_ado_services
+
+    # An Azure DevOps Services strict SSH plan sends no HTTPS request (#7307 B5):
+    # a key failure gets the key remedy, any other SSH failure names its cause.
+    ado_strict_ssh = bool(
+        plan.strict
+        and is_ado_services(dep_ref)
+        and (last_attempt_scheme or "").lower() == "ssh"
+        and last_error is not None
+    )
+    ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme, own_line=ado_strict_ssh)
+    if ado_strict_ssh and not ssh_remedy:
+        headline = ssh_connection_failure(
+            dep_host or "dev.azure.com", _git_failure_text(last_error)
+        )
+        ssh_remedy = f"\n    {headline}; no HTTPS request was made."
     effective_scheme = last_attempt_scheme
     for attempt in reversed(plan.attempts):
         if attempt.scheme != last_attempt_scheme:
@@ -1069,6 +1075,10 @@ def build_clone_failure_message(
             attempts=last_error.attempts,
         )
         return error_msg
+    elif ado_strict_ssh:
+        # HTTPS credential steps (az login, a PAT, a credential helper) cannot fix
+        # the key failure of a plan that sends no HTTPS request.
+        pass
     elif is_ado and not has_ado_token:
         host = dep_host or "dev.azure.com"
         error_msg += auth_resolver.build_error_context(
@@ -1124,7 +1134,7 @@ def build_clone_failure_message(
     else:
         error_msg += "Please check repository access permissions and authentication setup."
 
-    error_msg += _ssh_key_auth_diagnostic(last_error, last_attempt_scheme)
+    error_msg += ssh_remedy
 
     if last_error:
         error_msg += f" Last error: {git_subprocess_error_text(last_error)}"

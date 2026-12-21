@@ -267,6 +267,20 @@ def is_azure_devops_hostname(hostname: str | None) -> bool:
     )
 
 
+def is_azure_devops_services_hostname(hostname: str | None) -> bool:
+    """Return True for Azure DevOps Services hosts only, never a configured Server.
+
+    ``dev.azure.com``, ``ssh.dev.azure.com`` and ``*.visualstudio.com``; an
+    on-prem Azure DevOps Server named by ``ADO_HOST`` / ``APM_ADO_HOSTS`` is not.
+    """
+    if not hostname:
+        return False
+    h = _normalize_configured_host(hostname)
+    return bool(h) and (
+        h in ("dev.azure.com", "ssh.dev.azure.com") or h.endswith(".visualstudio.com")
+    )
+
+
 def is_visualstudio_legacy_hostname(hostname: str | None) -> bool:
     """Return True if hostname is a legacy ``*.visualstudio.com`` ADO host.
 
@@ -779,6 +793,64 @@ _SSH_CONNECTIVITY_SIGNALS = (
     "network is unreachable",
     "connection timed out",
 )
+
+
+# Key failures: the SSH key remedy (load the key) applies (#7307 B5).
+_SSH_KEY_FAILURE_SIGNALS = (
+    "enter passphrase for key",
+    "incorrect passphrase supplied",
+    "bad passphrase",
+    "read_passphrase",
+    "permission denied (publickey)",
+    # OpenSSH BatchMode=yes output when all keys are skipped (e.g. an
+    # encrypted key with no ssh-agent loaded).
+    "no supported authentication methods remain",
+    "no more authentication methods to try",
+)
+
+# Other SSH failure causes, named in the failure message instead of the key remedy.
+_HOST_KEY_UNTRUSTED = (
+    "the host key for {host} is not trusted; verify it and add it to "
+    "~/.ssh/known_hosts (for example with 'ssh-keyscan {host}', checked against "
+    "the provider's published fingerprints)"
+)
+_SSH_FAILURE_CAUSES = (
+    ("host key verification failed", _HOST_KEY_UNTRUSTED),
+    ("remote host identification has changed", _HOST_KEY_UNTRUSTED),
+    ("connection refused", "connection refused"),
+    ("timed out", "connection timed out"),
+    ("could not resolve hostname", "host name not resolved"),
+    ("network is unreachable", "network unreachable"),
+    ("agent refused operation", "the SSH agent refused the operation"),
+)
+
+
+def is_ssh_key_failure_signal(text: str | None) -> bool:
+    """Whether SSH *text* reports a key failure (passphrase or public key refused)."""
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _SSH_KEY_FAILURE_SIGNALS)
+
+
+def ssh_host_for(host: str | None) -> str:
+    """The SSH host a dependency on *host* connects to (Azure DevOps Services: ssh.dev.azure.com)."""
+    name = (host or "").lower()
+    if name in ("dev.azure.com", "ssh.dev.azure.com") or name.endswith(".visualstudio.com"):
+        return "ssh.dev.azure.com"
+    return host or ""
+
+
+def ssh_failure_cause(text: str | None, ssh_host: str) -> str:
+    """The cause (and step) an SSH failure *text* names when it is not a key failure."""
+    lowered = (text or "").lower()
+    for marker, cause in _SSH_FAILURE_CAUSES:
+        if marker in lowered:
+            return cause.format(host=ssh_host)
+    return "the SSH connection failed"
+
+
+def ssh_connection_failure(host: str, text: str | None) -> str:
+    """The one headline of an SSH failure that is not a key failure (#7307 B5)."""
+    return f"SSH connection for {host} failed: {ssh_failure_cause(text, ssh_host_for(host))}"
 
 
 def is_ado_auth_failure_signal(text: str | BaseException | None) -> bool:
