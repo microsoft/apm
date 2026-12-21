@@ -15,14 +15,16 @@ if TYPE_CHECKING:
 
 
 def compile_policy(
-    logger: CommandLogger, root: Path, *, user_scope: bool = False, announce: bool = True
+    logger: CommandLogger, root: Path, *, user_scope: bool = False, strict: bool = True
 ) -> tuple[Any, str | None] | None:
     """``(policy, source)`` this compile applies, resolved once per command.
 
     Discovery is the trust readers' (:func:`discover_trust_policy`), whose cache
-    serves a valid policy without a network request; the result is kept on
+    serves a valid policy without a network request; a *strict* result is kept on
     *logger* so every compile check reads one resolution. ``None`` when the
-    policy outcome refuses the command (already reported).
+    policy outcome refuses the command (already reported). ``strict=False``
+    neither reports nor refuses an unusable policy and is not kept: the target
+    check then applies only a policy that resolves, as compile did before it.
     """
     resolved = getattr(logger, "_apm_compile_policy", None)
     if isinstance(resolved, tuple):
@@ -34,12 +36,19 @@ def compile_policy(
     project = manifest_root(root, user_scope=user_scope)
     fetch = discover_trust_policy(project)
     try:
-        policy = resolve_trust_policy(project, logger=logger, announce=announce, fetch_result=fetch)
+        policy = resolve_trust_policy(
+            project,
+            logger=logger if strict else None,
+            announce=strict,
+            raise_blocking_errors=strict,
+            fetch_result=fetch,
+        )
     except PolicyViolationError as exc:
         logger.error(str(exc))
         return None
     resolved = (policy, getattr(fetch, "source", None))
-    logger._apm_compile_policy = resolved
+    if strict:
+        logger._apm_compile_policy = resolved
     return resolved
 
 
@@ -53,7 +62,7 @@ def compile_target_policy_allows(
     run writes. ``enforcement: block`` reports the violation and refuses; ``warn``
     reports it once and allows.
     """
-    resolved = compile_policy(logger, root, announce=False)
+    resolved = compile_policy(logger, root, strict=False)
     if resolved is None:
         return False
     policy, source = resolved
