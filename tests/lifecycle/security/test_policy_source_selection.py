@@ -921,10 +921,62 @@ def test_compile_under_env_selection_names_variable_without_flag(
     assert "with the --policy option" not in output, output
     assert "--policy-source option" not in output, output
     assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert re.search(r"put an explicit credential in this URL\.(?:\s|\)|;|$)", output), output
     assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
     for form in _secret_forms():
         assert form not in _output(refused)
     _assert_no_secret_in_cache(world)
+
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/private.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    world.services.proxy.clear()
+    _select(
+        world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/private.yml"
+    )
+    loaded = _run(world, ["compile"])
+
+    assert loaded.returncode == 0, _output(loaded)
+    fetched = [
+        request
+        for request in world.services.proxy.requests_to(SOURCE_HOST)
+        if request.path == "/policies/private.yml"
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+    assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
+
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/deny.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_DENY_EVERYTHING).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    _select(world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/deny.yml")
+    before = _replay(world).observe()
+    blocked = _run(world, ["compile"])
+
+    assert blocked.returncode == 1, _output(blocked)
+    assert "Compile blocked by org policy -- nothing was written." in _output(blocked), _output(
+        blocked
+    )
+    assert not oracles.durable_changes(before, _replay(world).observe())
+    for form in _secret_forms():
+        assert form not in _output(blocked)
 
 
 @pytest.mark.parametrize(
