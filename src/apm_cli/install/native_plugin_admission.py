@@ -119,8 +119,12 @@ def finalize_native_plugin(
     # For a natively registered plugin, PRESENCE IS DEPLOYMENT: Copilot loads the
     # WHOLE deployed copy of the plugin root, so every component the trust owner
     # finds (root mcp.json, .apm/ layout, native root layout) gates registration.
+    # A skill frontmatter hook can only add an unapproved type when hooks are not
+    # approved (the gate's own decision): an approved or gate-off install reads none.
     present_types = (
-        set(native_plugin_exec_types(Path(install_path))) if install_path is not None else set()
+        set(native_plugin_exec_types(Path(install_path), skill_hooks=not hooks_approved))
+        if install_path is not None
+        else set()
     )
 
     approvals = {

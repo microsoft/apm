@@ -327,3 +327,17 @@ def _own_spelling(entry: str, package_key: str) -> bool:
 
 def _other(key: str, package_key: str) -> str | None:
     return None if key == package_key else _strip_version(key)
+
+
+def _readable_lockfile(root: Path) -> Any:
+    """The scope's lockfile for store-key migration, or None when unreadable.
+
+    The lockfile's own reader reports a malformed or conflicted file to the
+    command that needs it; migration simply does not apply then.
+    """
+    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
+
+    try:
+        return LockFile.read(get_lockfile_path(root))
+    except (LockfileFormatError, OSError):
+        return None
