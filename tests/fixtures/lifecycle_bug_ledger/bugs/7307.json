@@ -1,0 +1,24 @@
+{
+  "issue": 7307,
+  "pr": 7430,
+  "fixed_in": "Unreleased",
+  "summary": "Azure DevOps Services shorthand dependencies installed with --ssh, APM_GIT_PROTOCOL=ssh or prefer-ssh cloned over SSH but were validated, preflighted, cached and diagnosed over HTTPS. transport_selection.contact_scheme now owns that scheme for Azure DevOps Services only: validation, cache and preflight use git@ssh.dev.azure.com:v3/..., strict SSH failures name SSH with zero HTTPS requests, and Azure DevOps Server and every other host keep main's transport. On a strict SSH key failure the clone error prints only the SSH remedy, on its own line, with no az login, PAT or credential-manager step (B5).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.transport_parity",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_ado_shorthand_ssh_modes_clone_and_never_hit_https",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_ado_strict_ssh_failure_names_ssh_and_sends_no_https",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_ado_strict_ssh_key_failure_names_only_the_ssh_remedy_and_it_converges",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_ado_ssh_failure_with_protocol_fallback_retries_https",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_ado_v3_ssh_refusal_hint_runs_over_ssh",
+    "tests/unit/deps/test_ado_ssh_transport.py::test_ado_https_probe_of_an_ssh_port_dependency_scopes_credentials_to_the_https_port",
+    "tests/unit/deps/test_ado_ssh_transport.py::test_ado_server_shorthand_with_ssh_flag_keeps_mains_https_validation"
+  ],
+  "why_missed": "Existing ADO tests covered PAT, bearer and az CLI HTTPS auth only; no cell installed an Azure DevOps Services shorthand with an SSH preference behind a recording HTTPS proxy, so the HTTPS validation, preflight and persistent-cache contacts went unobserved while the clone itself used SSH.",
+  "negative_control": "Red on main 6f0a7b47, green on b984a62b (Linux, real sshd, recording proxy; REPORT-7430-b984a62b.txt): Services cells S1-S5 are red on main, which clones over SSH but validates and caches over HTTPS (CONNECT dev.azure.com:443); controls C1-C5 (ADO default HTTPS, ADO Server, GitHub and GitLab --ssh) equal main. Local, main src on 4fef19c1: test_ado_v3_ssh_refusal_hint_runs_over_ssh[cache] fails with ['dev.azure.com:443'] while the [no-cache] twin passes. B5, main src on the B5 head: test_ado_strict_ssh_key_failure_names_only_the_ssh_remedy_and_it_converges and the [download] strict cell fail on main's 'az login' / 'To fix:' block and the remedy glued after the Docs URL."
+}

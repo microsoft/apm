@@ -485,7 +485,7 @@ a target that writes literal values names the unset required ones in a warning.
 
 `apm install` resolves harness targets in strict priority order:
 
-1. `--target` flag (highest; CSV form: `--target claude,cursor`).
+1. `--target` flag (highest; CSV form `--target claude,cursor`, or repeat the flag: `--target claude --target cursor`).
 2. `apm.yml` `targets:` list (the singular `target:` key is deprecated: it still works but warns once per run on stderr, naming the exact `targets:` replacement; `vscode` is a deprecated alias of `copilot` and warns too).
 3. `apm config set target <value>` default (deprecated: use `apm targets add <harness> [--local]`).
 4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro, `.pi/` -> pi).
@@ -587,7 +587,7 @@ Compatibility-only `.codex-plugin/plugin.json` bundles use
 `apm install -g <package> --target codex` with Codex CLI 0.163.0 or later on
 `PATH`; native qualification was measured on macOS arm64 only.
 Project scope, older or unrecognized versions, skill subsets, and unsupported native
-shapes fail explicitly. Approve them with `apm approve <package>`, which records one `plugin: sha256:<64 hex>` pin over the whole bundle (per-file hook pins never admit a live-loaded plugin);
+shapes fail explicitly. With the executables gate off (the default) the bundle registers without an approval (a bundle that ships `bin/` also needs `--trust-bin` in a non-interactive run, or it is parked); with it on, the bundle is parked until approved. Approve it with `apm approve -g <package>`, which records one `plugin: sha256:<64 hex>` pin over the whole bundle (per-file hook pins never admit a live-loaded plugin);
 new native registrations remain disabled. Reinstall/update and
 `apm install -g --frozen --target codex` preserve activation and MCP policy,
 repair owned missing/corrupt copies, and never run MCP/plugin code. Healthy
