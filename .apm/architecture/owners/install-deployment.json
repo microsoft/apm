@@ -413,6 +413,8 @@
         "src/apm_cli/core/released_sources.py",
         "src/apm_cli/integration/released_rebuild.py",
         "src/apm_cli/integration/command_integrator.py",
+        "src/apm_cli/integration/native_agent_rules.py",
+        "src/apm_cli/integration/antigravity_agent_rules.py",
         "src/apm_cli/install/services.py",
         "src/apm_cli/install/phases/cleanup.py",
         "src/apm_cli/install/unlocked_hook_entries.py",
