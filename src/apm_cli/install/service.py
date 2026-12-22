@@ -328,7 +328,7 @@ class InstallService:
 
         with marketplace_scope, runner.hold_pre_install(request):
             reject_manifest_before_write(  # before scripts
-                request.apm_package, request.logger, scope=request.scope
+                request.apm_package, request.logger, cli_target=request.target, scope=request.scope
             )
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
@@ -753,17 +753,14 @@ class InstallService:
     ) -> None:
         """Verify selected local declarations before any lifecycle or deployment."""
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_content_verdict import local_content_reasons
+        from apm_cli.install.local_content_verdict import frozen_content_tip, local_content_reasons
 
         reasons = local_content_reasons(request.apm_package, lockfile, manifest_deps)
         if reasons:
             raise FrozenInstallError(
                 "--frozen: local dependency content does not match apm.lock.yaml.",
                 reasons=reasons,
-                tip=(
-                    "Restore the locked local content, or "
-                    f"{remediation.FROZEN_LOCAL_CONTENT_CHANGED.clause()}."
-                ),
+                tip=frozen_content_tip(request.scope),
             )
 
     @staticmethod

@@ -85,6 +85,7 @@ def local_content_reasons(
     from collections import deque
     from dataclasses import replace
 
+    from apm_cli.bundle.local_bundle import names_bundle_archive
     from apm_cli.deps.apm_resolver import APMDependencyResolver
     from apm_cli.deps.local_identity import locked_spelling, transitive_local_identity
     from apm_cli.deps.local_identity import root_local_dirs as collect_root_local_dirs
@@ -131,6 +132,10 @@ def local_content_reasons(
                 parent_index=parent_index,
                 resolved_cache=resolved_cache,
             )
+            if names_bundle_archive(source):  # only a bundle archive loads its reader
+                from apm_cli.install.local_archive_source import local_source_root
+
+                source = local_source_root(source)
             selected_source = source
             if source.is_file():
                 # Admission must see the selected leaf, not a resolved symlink.
@@ -195,3 +200,21 @@ def local_content_reasons(
                 f"  - local dependency {declared.local_path!r} cannot be verified: {exc}"
             )
     return reasons
+
+
+def local_content_remedy(*, user_scope: bool) -> str:
+    """The one remedy ``install --frozen`` and ``audit --ci`` print for a local dependency
+    whose content differs from the lock, scoped to the audited scope (#7375)."""
+    from apm_cli.core import remediation
+
+    return "restore the locked local content, or " + (
+        remediation.FROZEN_LOCAL_CONTENT_CHANGED.for_scope(user_scope=user_scope).clause()
+    )
+
+
+def frozen_content_tip(scope: object) -> str:
+    """:func:`local_content_remedy` as the sentence ``install --frozen`` prints in *scope*."""
+    from apm_cli.core.scope import is_user_scope
+
+    tip = local_content_remedy(user_scope=is_user_scope(scope))
+    return f"{tip[0].upper()}{tip[1:]}."

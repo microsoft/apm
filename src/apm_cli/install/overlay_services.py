@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from apm_cli.install.overlay_state import in_git_checkout
 
@@ -294,3 +295,73 @@ def team_read_roots(team: Iterable[str]) -> frozenset[str]:
 
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
+
+
+def run_target_names(
+    scope: Any, apm_package: Any, cli_target: Any
+) -> tuple[frozenset[str], frozenset[str]]:
+    """``(deploy target names, the Claude reach)``: the reach is :func:`_reaches_claude`'s.
+
+    Asked once per command for the same manifest and --target: the declared-route gate
+    and its preflight read one answer."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("install.overlay_services.run_target_names")
+    key = (str(scope), str(getattr(apm_package, "package_path", "")), repr(cli_target))
+    if memo is not None and key in memo:
+        return memo[key]
+    deployed: set[str] = set()
+    reached = _reaches_claude(scope, apm_package, cli_target, deployed)
+    if memo is not None:
+        memo[key] = (frozenset(deployed), reached)
+    return frozenset(deployed), reached
+
+
+def _reaches_claude(
+    scope: Any, apm_package: Any, cli_target: Any, deployed: set | None = None
+) -> frozenset[str]:
+    """The run's deploy target names (with Claude) when it deploys to Claude or its MCP
+    services write Claude's servers, else empty: the deploy targets, and the MCP write set
+    its one owner resolves (team_service_decision, which may fall back to the team set for a
+    personal --target). *deployed* receives the deploy target names either way."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import get_deploy_root, is_user_scope
+    from apm_cli.core.target_detection import resolve_package_target_decision
+    from apm_cli.integration.targets import resolve_targets
+    from apm_cli.native_plugins.scopes import CLAUDE
+    from apm_cli.utils.path_security import PathTraversalError
+
+    root, global_ = get_deploy_root(scope), is_user_scope(scope)
+    try:
+        decision = resolve_package_target_decision(  # the manifest the caller loaded
+            root,
+            package=apm_package,
+            explicit_target=cli_target or None,
+            user_scope=global_,
+            auto_detect=False,
+            create_config=False,
+        )
+        deploys = resolve_targets(root, global_, decision.value, create_config=False)
+        writes = team_service_decision(SimpleNamespace(project_root=root), decision, apm_package)
+    except PathTraversalError:
+        raise  # an unusable harness home (a relative CODEX_HOME): the install's own refusal
+    except Exception:
+        return frozenset()  # the pipeline names an unreadable manifest
+    names = {getattr(target, "name", None) for target in deploys}
+    if deployed is not None:
+        deployed.update(names - {None})
+    if CLAUDE in names or CLAUDE in _decision_names(writes):
+        return frozenset({*names, CLAUDE} - {None})
+    return frozenset()
+
+
+def _decision_names(decision: Any) -> set[str]:
+    """The harness names a target decision resolves to (none for an empty decision)."""
+    if decision is None:
+        return set()
+    canonical = getattr(decision, "canonical_targets", None)
+    if canonical:
+        return set(canonical)
+    value = decision.value
+    return set() if value is None else ({value} if isinstance(value, str) else set(value))

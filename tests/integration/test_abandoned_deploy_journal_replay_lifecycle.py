@@ -856,24 +856,65 @@ def _packed_bundle(chain: Chain, version: str) -> Path:
 def test_a_local_bundle_install_killed_mid_deploy_is_replayed(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A local bundle install journals its deploy writes like any install (#5046)."""
-    chain = Chain(tmp_path / "bundle", apm_binary_path, dirs=(".claude",))
+    """A local bundle install journals its deploy writes like any install (#5046).
+
+    With no Claude target the bundle installs loose, through the deploy journal.
+    """
+    chain = Chain(tmp_path / "bundle", apm_binary_path, dirs=(".github",))
     v1, v2 = _packed_bundle(chain, "1.0.0"), _packed_bundle(chain, "2.0.0")
-    chain.ok("install", str(v1))
+    loose = ("--target", "copilot")
+    chain.ok("install", str(v1), *loose)
     before = _tree_state(chain.project)
     assert "apm.lock.yaml" in before, before
 
-    _kill_mid_refusal(chain, "deploy+kill", str(v2), "--force", APM_TEST_DEPLOY_KILL_AFTER="1")
+    _kill_mid_refusal(
+        chain, "deploy+kill", str(v2), *loose, "--force", APM_TEST_DEPLOY_KILL_AFTER="1"
+    )
     _abandoned(chain)
     assert _tree_state(chain.project) != before, "the killed install deployed nothing"
 
-    result = chain.run("install", str(v1))
+    result = chain.run("install", str(v1), *loose)
 
     assert result.returncode == 0, _evidence(result)
     assert "left by an interrupted install" in _text(result), _evidence(result)
     assert _tree_state(chain.project) == before, _evidence(result)
     assert _stores(chain) == [], _evidence(result)
     _assert_lock_matches_disk(chain.project)
+
+
+@pytest.mark.parametrize("form", ["string", "mapping"])
+def test_a_local_bundle_named_by_a_new_path_replaces_its_earlier_version(
+    tmp_path: Path, apm_binary_path: Path, form: str
+) -> None:
+    """Version 2 of a local bundle, installed from a new path, replaces version 1, whether
+    apm.yml declares version 1 as a string or as a ``{path: ...}`` mapping (#7186)."""
+    chain = Chain(tmp_path / "bundle", apm_binary_path, dirs=(".claude",))
+    v1, v2 = _packed_bundle(chain, "1.0.0"), _packed_bundle(chain, "2.0.0")
+    chain.ok("install", str(v1))
+    if form == "mapping":
+        path = chain.project / "apm.yml"
+        manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+        manifest["dependencies"]["apm"] = [{"path": str(v1)}]
+        path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    result = chain.run("install", str(v2))
+
+    assert result.returncode == 0, _evidence(result)
+    manifest = yaml.safe_load((chain.project / "apm.yml").read_text(encoding="utf-8"))
+    assert manifest["dependencies"]["apm"] == [str(v2)], _evidence(result)
+    lock = yaml.safe_load((chain.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    rows = [row for row in lock["dependencies"] if row.get("name") == "bundled"]
+    assert [row["local_path"] for row in rows] == [str(v2)], _evidence(result)
+    skill = chain.project / ".agents" / "plugins" / "bundled" / "skills" / "bundled-skill"
+    assert "# skill 2.0.0" in (skill / "SKILL.md").read_text(encoding="utf-8")
+    settings = json.loads((chain.project / ".claude" / "settings.json").read_text("utf-8"))
+    enabled = [key for key in settings.get("enabledPlugins") or {} if key.startswith("bundled@")]
+    assert len(enabled) == 1, settings
+    _assert_lock_matches_disk(chain.project)
+    converged = (chain.project / "apm.lock.yaml").read_bytes()
+    again = chain.run("install")
+    assert again.returncode == 0, _evidence(again)
+    assert (chain.project / "apm.lock.yaml").read_bytes() == converged, _evidence(again)
 
 
 _CANVAS = ".github/extensions/board/extension.mjs"

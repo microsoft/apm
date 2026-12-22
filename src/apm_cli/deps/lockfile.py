@@ -179,18 +179,17 @@ def resolve_reproducible_timestamp(
     lockfile_generated_at: str | None,
 ) -> str:
     """Resolve stable metadata time from explicit, environment, or legacy input."""
-    if explicit:
-        return explicit
-    source_date_epoch = os.environ.get("SOURCE_DATE_EPOCH")
-    if source_date_epoch:
-        try:
-            return datetime.fromtimestamp(
-                int(source_date_epoch),
-                tz=UTC,
-            ).isoformat()
-        except (ValueError, OverflowError, OSError):
-            pass
-    return lockfile_generated_at or _REPRODUCIBLE_EPOCH
+    return explicit or source_date_epoch_timestamp() or lockfile_generated_at or _REPRODUCIBLE_EPOCH
+
+
+def source_date_epoch_timestamp() -> str | None:
+    """``SOURCE_DATE_EPOCH`` as an ISO UTC time, or None when it is unset or invalid."""
+    if not (source_date_epoch := os.environ.get("SOURCE_DATE_EPOCH")):
+        return None
+    try:
+        return datetime.fromtimestamp(int(source_date_epoch), tz=UTC).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 class UnsupportedLockfileVersionError(LockfileFormatError):
@@ -996,6 +995,7 @@ class LockedDependency:
             subset_pairings=_replay_pairing(
                 self.skill_subset, self.target_subset, self.subset_pairings
             ),
+            marketplace_resolved=bool(self.discovered_via),
         ).with_derived_provider_coordinates()
         if not effective or self.replacement is None:
             return dep

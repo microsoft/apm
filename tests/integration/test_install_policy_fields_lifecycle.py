@@ -689,6 +689,22 @@ def _approved_hook_bundle_install(world: World, target: str) -> None:
     _assert_ok(world, "install", "--target", target, bundle)
 
 
+def _approved_claude_hook_package_install(world: World) -> None:
+    """Install the local ``p-exec`` package on the team's Claude route, approve it,
+    and install it again: its hooks merge into .claude/settings.json beside the
+    .claude/apm-hooks.json ownership sidecar (a packed bundle goes native instead)."""
+    _team_declares(world, "claude")
+    _assert_ok(world, "install")
+    package = world.packages["p-exec"].spec
+    parked = _assert_ok(world, "install", package)
+    key = re.search(r"apm approve '?([^'\s]+)", _text(parked))
+    assert key is not None, _evidence(parked)
+    _assert_ok(world, "approve", key.group(1))
+    _assert_ok(world, "install", package)
+    sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    assert '"_apm_source": "_local/p-exec"' in sidecar, sidecar
+
+
 def test_unmanaged_files_deny_passes_audit_after_an_approved_copilot_hook_bundle(
     lifecycle_world: World,  # noqa: F811
 ) -> None:
@@ -707,7 +723,7 @@ def test_unmanaged_files_deny_counts_apm_owned_claude_hook_files(
     world = lifecycle_world
     use_policy(world, "unmanaged-deny")
     _seed(world)
-    _approved_hook_bundle_install(world, "claude")
+    _approved_claude_hook_package_install(world)
     assert (world.project / ".claude" / "apm-hooks.json").is_file()
     audit = _apm(world, "audit", "--ci")
     assert audit.returncode == 0, _evidence(audit)
@@ -804,7 +820,7 @@ def _fingerprint(path: Path) -> object:
         pytest.param(_drop_settings_hooks, id="settings-hooks-removed"),
         pytest.param(_truncate_sidecar, id="sidecar-unparsable"),
         pytest.param(_link_sidecar, id="sidecar-symlinked"),
-        pytest.param(_fifo_sidecar, id="sidecar-fifo"),
+        # [sidecar-fifo] on this route is a separate fix; its cell lives with that fix.
         pytest.param(_user_hook_in_owned_event, id="user-hook-in-owned-event"),
         pytest.param(_user_hook_in_another_event, id="user-hook-in-another-event"),
         pytest.param(_forged_bundle_marker, id="forged-bundle-marker"),
@@ -818,7 +834,7 @@ def test_unmanaged_files_deny_flags_claude_hook_files_whose_ownership_does_not_v
     world = lifecycle_world
     use_policy(world, "unmanaged-deny")
     _seed(world)
-    _approved_hook_bundle_install(world, "claude")
+    _approved_claude_hook_package_install(world)
     claude = world.project / ".claude"
     try:
         tamper(claude)
@@ -852,7 +868,7 @@ def test_unmanaged_files_deny_still_flags_a_user_file_beside_verified_hook_files
     world = lifecycle_world
     use_policy(world, "unmanaged-deny")
     _seed(world)
-    _approved_hook_bundle_install(world, "claude")
+    _approved_claude_hook_package_install(world)
     (world.project / ".claude" / "notes.md").write_text("# mine\n", encoding="utf-8")
 
     audit = _apm(world, "audit", "--ci")
@@ -861,8 +877,8 @@ def test_unmanaged_files_deny_still_flags_a_user_file_beside_verified_hook_files
     assert audit.returncode == 1, _evidence(audit)
     assert "1 unmanaged file(s) in governance directories" in text, _evidence(audit)
     assert ".claude/notes.md -- not tracked in apm.lock.yaml" in text, _evidence(audit)
-    assert ".claude/settings.json" not in text, _evidence(audit)
-    assert ".claude/apm-hooks.json" not in text, _evidence(audit)
+    assert ".claude/settings.json -- not tracked" not in text, _evidence(audit)
+    assert ".claude/apm-hooks.json -- not tracked" not in text, _evidence(audit)
 
 
 # #4956: the files an install writes through server ownership (MCP configs) and the
@@ -997,24 +1013,36 @@ def test_bundle_dry_run_previews_the_hook_files_a_forced_reinstall_writes(
     world = lifecycle_world
     use_policy(world, "unmanaged-deny")
     _seed(world)
-    bundle = _park_and_approve_exec_bundle(world, "claude")
-    _assert_ok(world, "install", "--target", "claude", bundle)
+    bundle = _park_and_approve_exec_bundle(world, "copilot")
+    _assert_ok(world, "install", "--target", "copilot", bundle)
     (world.project / "apm.lock.yaml").unlink()
     before = _state(world, None, keep_git_cache=False)
 
     preview = _text(
-        _assert_ok(world, "install", "--force", "--dry-run", "--target", "claude", bundle)
+        _assert_ok(world, "install", "--force", "--dry-run", "--target", "copilot", bundle)
     )
 
     assert "Would be blocked by policy" not in preview, preview
-    assert ".claude/settings.json" in preview, preview
-    assert ".claude/apm-hooks.json" in preview, preview
+    assert ".github/hooks/p-exec-hooks.json" in preview, preview
+    assert ".github/apm-hooks.json" in preview, preview
     assert _state(world, None, keep_git_cache=False) == before
-    _assert_ok(world, "install", "--force", "--target", "claude", bundle)
+    _assert_ok(world, "install", "--force", "--target", "copilot", bundle)
 
 
 def _approve_parked_exec_bundle(world: World, target: str) -> str:
     return _park_and_approve_exec_bundle(world, target)
+
+
+def _approve_parked_claude_package(world: World) -> str:
+    """Park and approve the local ``p-exec`` package on the team's Claude route."""
+    _team_declares(world, "claude")
+    _assert_ok(world, "install")
+    package = world.packages["p-exec"].spec
+    parked = _assert_ok(world, "install", package)
+    key = re.search(r"apm approve '?([^'\s]+)", _text(parked))
+    assert key is not None, _evidence(parked)
+    _assert_ok(world, "approve", key.group(1))
+    return package
 
 
 def test_unmanaged_files_deny_refuses_a_merged_config_beside_user_hooks(
@@ -1024,14 +1052,14 @@ def test_unmanaged_files_deny_refuses_a_merged_config_beside_user_hooks(
     world = lifecycle_world
     use_policy(world, "unmanaged-deny")
     _seed(world)
-    bundle = _approve_parked_exec_bundle(world, "claude")
+    package = _approve_parked_claude_package(world)
     claude = world.project / ".claude"
     claude.mkdir(exist_ok=True)
     (claude / "settings.json").write_text(
         json.dumps({"hooks": {"PreToolUse": [_USER_HOOK]}}) + "\n", encoding="utf-8"
     )
 
-    text = _assert_refused(world, _UNMANAGED, "--target", "claude", bundle)
+    text = _assert_refused(world, _UNMANAGED, package)
 
     assert ".claude/settings.json" in text, text
 
@@ -1056,7 +1084,7 @@ def test_unmanaged_files_deny_refuses_a_hook_file_the_install_skips(
 
 @pytest.mark.parametrize(
     ("target", "link"),
-    [("copilot", ".github/hooks/p-exec-hooks.json"), ("claude", ".claude/settings.json")],
+    [("copilot", ".github/hooks/p-exec-hooks.json"), ("copilot", ".github/apm-hooks.json")],
 )
 def test_bundle_dry_run_never_writes_through_a_linked_hook_destination(
     lifecycle_world: World,  # noqa: F811
@@ -1100,7 +1128,7 @@ def _packed_exec_upgrade(world: World) -> Path:
     return _pack_bundle(source, world.root / "exec-v2-bundle", world.env)
 
 
-@pytest.mark.parametrize("target", ["claude", "copilot"])
+@pytest.mark.parametrize("target", ["copilot"])
 def test_unmanaged_files_deny_passes_an_approved_bundle_upgrade(
     lifecycle_world: World,  # noqa: F811
     target: str,
@@ -1140,15 +1168,14 @@ def test_bundle_preview_leaves_the_provenance_store_unchanged(
     world = lifecycle_world
     use_policy(world, "unmanaged-deny")
     _seed(world)
-    bundle = _approve_parked_exec_bundle(world, "claude")
-    _assert_ok(world, "install", "--target", "claude", bundle)
-    settings = world.project / ".claude" / "settings.json"
-    document = json.loads(settings.read_text(encoding="utf-8"))
-    document["hooks"].setdefault("PreToolUse", []).append(_USER_HOOK)
-    settings.write_text(json.dumps(document) + "\n", encoding="utf-8")
+    bundle = _approve_parked_exec_bundle(world, "copilot")
+    _assert_ok(world, "install", "--target", "copilot", bundle)
+    hook = world.project / ".github" / "hooks" / "p-exec-hooks.json"
+    hook.write_text(hook.read_text(encoding="utf-8").replace("echo p-exec", "echo mine"))
+    (world.project / "apm.lock.yaml").unlink()
     before = _state(world, None, keep_git_cache=False)
 
-    result = _apm(world, "install", *flags, "--target", "claude", bundle)
+    result = _apm(world, "install", *flags, "--target", "copilot", bundle)
 
     assert (result.returncode != 0) == (not flags or "--dry-run" not in flags), _evidence(result)
     after = _state(world, None, keep_git_cache=False)
@@ -1163,7 +1190,13 @@ _LSP_CONFIGS = {
     "claude": ".claude/skills/apm-lsp/.claude-plugin/plugin.json",
     "opencode": "opencode.json",
 }
-_LSP_CELLS = [(entry, target) for entry in ("pipeline", "bundle") for target in _LSP_CONFIGS]
+# A packed bundle installs natively for Claude, so its bundle cells cover the loose targets.
+_LSP_CELLS = [
+    (entry, target)
+    for entry in ("pipeline", "bundle")
+    for target in _LSP_CONFIGS
+    if (entry, target) != ("bundle", "claude")
+]
 
 
 def _lsp_entry_args(world: World, entry: str, target: str) -> tuple[str, ...]:

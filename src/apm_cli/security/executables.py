@@ -1116,13 +1116,18 @@ def closed_exec_map(allow_map: object) -> object:
 def package_type_approved(allow_map: object, package_keys: Any, exec_type: str) -> bool:
     """Return the package-level approval of *exec_type* for any of *package_keys*.
 
-    Pinned items are not read here; ``security/trust.py`` admits them.
+    Pinned items are not read here; ``security/trust.py`` admits them. A deny on
+    any of the keys wins (they name the same bytes; see :func:`denied_exec_types`).
     """
     if exec_map_authorizes_all(allow_map):
         return True
     if not isinstance(allow_map, dict):
         return False
-    return any(is_package_approved(allow_map, key, exec_type) for key in package_keys)
+    keys = tuple(package_keys)
+    ctx = getattr(allow_map, "trust_context", None)
+    return any(is_package_approved(allow_map, key, exec_type) for key in keys) and not (
+        ctx is not None and len(keys) > 1 and denied_exec_types(ctx, keys, (exec_type,))
+    )
 
 
 def package_type_approvals(allow_map: object, package_keys: Any) -> dict[str, bool]:
@@ -1229,19 +1234,13 @@ def denied_exec_types(
     candidate_keys: list[str],
     exec_types: tuple[str, ...] | list[str],
 ) -> frozenset[str]:
-    """Return the exec types a deny layer refuses for every candidate key.
-
-    A type counts as denied only when no candidate key allows it and at least
-    one resolves to ``denied``; a default-deny (approvable) gate is not a deny.
-    """
-    denied: set[str] = set()
-    for exec_type in exec_types:
-        decisions = [resolve_exec_decision(ctx, key, exec_type) for key in candidate_keys]
-        if any(d.allowed for d in decisions):
-            continue
-        if any(d.trust_state == TRUST_DENIED for d in decisions):
-            denied.add(exec_type)
-    return frozenset(denied)
+    """Exec types a deny layer refuses for ANY candidate key (the keys name the same
+    bytes, so a deny wins over another key's allow; an approvable gate is no deny)."""
+    return frozenset(
+        t
+        for t in exec_types
+        if any(resolve_exec_decision(ctx, k, t).trust_state == TRUST_DENIED for k in candidate_keys)
+    )
 
 
 def build_effective_exec_map(

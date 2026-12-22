@@ -12,7 +12,7 @@ how to install it:
 | `skills/<name>/SKILL.md` | Many skills in one repo | Promote each nested skill to `<target>/skills/<name>/` |
 | No `apm.yml`; skills in `.claude/skills/`, `.agents/skills/`, `skills/<group>/` or a nested folder | Many skills, `npx skills` layout | Found where `npx skills add` finds them; promoted like `skills/<name>/` |
 | `hooks/*.json` or `.apm/hooks/*.json` only | Harness hook package | Add hook commands to each target's configuration and copy referenced files |
-| `plugin.json` (no `$schema`, or unrecognized `$schema`) / `.claude-plugin/` | Claude plugin collection | Targets `claude` (or `copilot` at project scope): deploy intact to `.agents/plugins/<plugin>/` and declare in harness settings (needs `.claude-plugin/plugin.json`; without it, dissected at project scope and parked with `-g`); other targets: dissect via plugin artifact mapping |
+| `plugin.json` (no `$schema`, or unrecognized `$schema`) / `.claude-plugin/` | Claude plugin collection | Targets `claude` (or `copilot` at project scope): deploy intact to `.agents/plugins/<plugin>/` and declare in harness settings (needs `.claude-plugin/plugin.json`, or the root `plugin.json` an `apm pack` bundle seals; without it, dissected at project scope and parked with `-g`); other targets: dissect via plugin artifact mapping |
 | `plugin.json` with the recognized Agent Plugins `$schema` | Portable Agent Plugin | Acquired and locked as one opaque unit; deployed to `.agents/plugins/<plugin>/` and declared in Copilot settings when effective targets include Copilot and admission gates pass. Excluded targets create no native declaration or loose primitive projection. APM does not require the runtime during lifecycle operations; loading requires supported Copilot CLI 1.0.81 or newer |
 | `.codex-plugin/plugin.json` without higher-precedence package intent | Codex compatibility bundle | Complete native bundle through Codex CLI 0.163.0 or later, user scope only; initially disabled, no loose projection or other-target translation |
 
@@ -143,9 +143,10 @@ contained symlinks are validated and copied as real files into
 `apm_modules/` before agent discovery. `apm pack` likewise does not follow
 symlinked source files and names each skipped link in a warning.
 
-`apm install <bundle>` (a packed Claude plugin bundle) registers plugin hooks
-like a source install once the bundle key is approved; see
-[Hook files](#hook-files). It copies other bundle files into each target's
+`apm install <bundle>` (a packed Claude plugin bundle) installs it as a native
+plugin for a Claude target, as if declared in `apm.yml`. For other targets it
+registers plugin hooks like a source install once the bundle key is approved;
+see [Hook files](#hook-files). It copies other bundle files into each target's
 layout, except agents for Codex, which it renders to TOML in `.codex/agents/`.
 
 **Recommendation for marketplace publishers:** use `.apm/<type>/` for

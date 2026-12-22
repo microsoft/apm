@@ -53,6 +53,7 @@ from tests.lifecycle.machines._kit import (
     MachineBase,
     Step,
     WorldPool,
+    _quiet_lock,
     earned_cells,
     machine_settings,
 )
@@ -322,6 +323,13 @@ _EXPECTED_KINDS: Mapping[str, frozenset[str]] = {
 _NAMES = sorted({*KINDS, "p-registry", INLINE_SERVER}, key=len, reverse=True)
 
 
+# Rule (e), #7186 (ledger N12): the p-exec bundle ships p-exec-mcp, the server every
+# declared form of the p-exec package ships. A native install of the bundle (claude
+# among the targets) refuses it while that package is declared, its server parked or
+# written; a loose install refuses it once the package's server is written, as on main.
+# Refused, it writes nothing (Law C) and the bundle keeps its earlier loose install.
+_SERVER_TWINS = {"p-exec-bundle": ("remote-exec", "p-exec-mcp")}
+_OWNED_REFUSAL = "Bundle MCP server name conflicts with another owner: {server}"
 # The p-lsp bundle's LSP server shares the name of the local p-lsp package's: once the
 # bundle is approved and installed it owns the server, and the manifest install of p-lsp
 # is refused (an installed bundle owner never transfers). The spine leaves it parked.
@@ -342,6 +350,40 @@ def decides(choice: Choice) -> bool:
 
 
 _DECIDED_FORMS = frozenset(c.form for c in CHOICES if decides(c))
+
+
+# The keys main writes for a declared local plugin row with its native record
+# (declared_license only for a licensed package): an explicit bundle adds no key.
+_LOCAL_NATIVE_ROW_KEYS = frozenset(
+    {
+        "content_hash",
+        "declared_license",
+        "local_path",
+        "name",
+        "native_declared",
+        "native_plugin",
+        "package_type",
+        "repo_url",
+        "source",
+        "version",
+    }
+)
+
+
+def _assert_explicit_bundle_row(lock, spec: str) -> None:
+    """D6 = B (QL 03:15): a natively installed explicit bundle is declared by its
+    path, so its one lock row is exactly ``_local/<archive>``, with main's keys."""
+    name = Path(spec).name
+    # This bundle's row only, by its declared path: another local plugin may sit beside it.
+    rows = [
+        row
+        for row in (lock.get_package_dependencies() if lock else ())
+        if row.native_plugin is not None and Path(row.local_path or "").name == name
+    ]
+    for row in rows:
+        assert row.repo_url == f"_local/{name}", (row.repo_url, name)
+        keys = set(row.to_dict())
+        assert keys <= _LOCAL_NATIVE_ROW_KEYS, sorted(keys - _LOCAL_NATIVE_ROW_KEYS)
 
 
 def applies(op: str, form: str) -> bool:
@@ -635,6 +677,11 @@ class SourceMachine(MachineBase):
         # converged compiles I2 judged: the negative control.
         self.compile_pending = False
         self.noop_compiles = 0
+        # Each install of a bundle whose server another declared package also ships:
+        # (route, outcome). The discriminator the spine records: main admits the loose
+        # install while that package's server is parked and refuses it once written; the
+        # native route refuses at the first conflicting step (_SERVER_TWINS).
+        self.twin_installs: list[tuple[str, str]] = []
 
     def instruction_set(self) -> frozenset[tuple[str, bytes]]:
         """Every instruction file compile reads: project sources and installed packages."""
@@ -764,10 +811,13 @@ class SourceMachine(MachineBase):
         if hostid is None:
             return None
         lock = observation.lock
+        # Rule (e), D6 = B (QL 03:15): an explicit bundle install declares the bundle,
+        # so its `_local/<archive>` row is another form's; only this form's rows count.
         rows = [
             row
             for row in (lock.get_package_dependencies() if lock else ())
             if package_name(row.repo_url or "") == choice.package
+            and not (row.repo_url or "").startswith("_local/")
         ]
         assert len(rows) == 1, f"{choice.package}: lock rows {[r.repo_url for r in rows]}"
         row = rows[0]
@@ -815,6 +865,7 @@ class SourceMachine(MachineBase):
         choices: Collection[Choice],
         dry_run: bool,
         verify: Callable[[Step], None] | None = None,
+        exits: frozenset[int] | None = None,
     ) -> Step:
         """Run *op* (after its ``--dry-run`` preview when asked) and credit T3/T5 cells."""
         # The lock state this step starts from (absent is read from the observation).
@@ -830,7 +881,7 @@ class SourceMachine(MachineBase):
         instructions = self.instruction_set()
         step = self.step(
             (op, *args),
-            exits=self.exits(op),
+            exits=exits or self.exits(op),
             cells=self.cells(op, "real", choices),
             converged=converged,
             model=allowed,
@@ -1106,9 +1157,26 @@ class SourceMachine(MachineBase):
         self.slots[choice.slot] = choice
         self.converged = False
         copied = self.bundle_targets.get(choice.slot)
+        refused = self.owner_refuses(choice)
+        route = self.bundle_route(choice) if choice.form == "bundle" else "loose"
         if choice.form == "bundle":
             self.bundle_targets[choice.slot] = self.model.targets
-        step = self.command("install", args, (choice,), dry_run and choice.form not in _MCP_FORMS)
+        step = self.command(
+            "install",
+            args,
+            (choice,),
+            dry_run and choice.form not in _MCP_FORMS and not refused,
+            exits=frozenset({1}) if refused else None,
+        )
+        if refused:
+            self.assert_owner_refusal(step, choice)
+        twin = _SERVER_TWINS.get(choice.package)
+        if twin is not None and twin[0] in self.slots and not dry_run:
+            outcome = "refused" if refused else "admitted"
+            self.twin_installs.append((route, outcome))
+            if not refused:
+                # The loose admission, as on main: the bundle installs and records itself.
+                assert step.result.returncode == 0, step.result.stderr
         if step.result.returncode != 0:
             if choice.form == "bundle":
                 self.bundle_targets.pop(choice.slot)
@@ -1117,9 +1185,48 @@ class SourceMachine(MachineBase):
             if had is None:
                 self.slots.pop(choice.slot)
             return
+        if choice.form == "bundle":
+            _assert_explicit_bundle_row(step.after.lock, args[0])
         added = [entry for entry in self._apm_entries() if entry not in before]
-        if choice.form == "plugin-at-mkt" and added:
+        # Rule (e), D6 = B: a native explicit bundle install declares its path, as a
+        # plugin-at-mkt install declares its entry; undeclaring the slot removes it.
+        if choice.form in ("plugin-at-mkt", "bundle") and added:
             self.entries[choice.slot] = added[0]
+
+    def owner_refuses(self, choice: Choice) -> bool:
+        """Whether ``apm install <bundle>`` refuses *choice* for a server another owns."""
+        twin = _SERVER_TWINS.get(choice.package)
+        if twin is None or twin[0] not in self.slots:
+            return False
+        if self.bundle_route(choice) == "native":
+            return True  # native: the declared owner holds the name, parked or written
+        lock = _quiet_lock(self.bench.lock_path)
+        owner = None if lock is None else lock.mcp_config_provenance.get(twin[1])
+        return owner is not None and not owner.startswith("bundle:")
+
+    def bundle_route(self, choice: Choice) -> str:
+        """The route ``apm install <bundle>`` takes: native for a Claude target once the
+        bundle's plugin would run (gate off, or every gated kind of it approved; bin/
+        follows --trust-bin), else 1.0.0's local-bundle route (rule (e), #7186)."""
+        if "claude" not in self.model.targets:
+            return "loose"
+        if not self.model.exec_gate:
+            return "native"
+        name = _MODELED_BUNDLES.get(choice.package, choice.package)
+        kinds = set(KINDS.get(name, choice.prims)) - set(UNGATED_KINDS) - {"bin"}
+        allowed = all(self.model.decisions.get((name, kind)) == "allowed" for kind in kinds)
+        return "native" if allowed else "loose"
+
+    def assert_owner_refusal(self, step: Step, choice: Choice) -> None:
+        """The refusal names the server and leaves every project root byte-equal."""
+        server = _SERVER_TWINS[choice.package][1]
+        output = f"{step.result.stdout}\n{step.result.stderr}"
+        assert _OWNED_REFUSAL.format(server=server) in output, output
+        diff = step.before.artifacts.snapshot("project").diff(
+            step.after.artifacts.snapshot("project")
+        )
+        assert not (diff.added | diff.removed | diff.changed), diff
+        assert step.before.lock == step.after.lock
 
     def _apm_entries(self) -> list:
         return list(self.bench.manifest().get("dependencies", {}).get("apm") or [])
@@ -1326,6 +1433,7 @@ class SourceMachine(MachineBase):
                 self.model = self._decided("approve", [choice])
                 self.declare_by_cli(choice, False)  # the hint: install the bundle again
         self.reinstall(manifest, refresh=False)
+        self.twin_owner_pass(bundles)
 
         def restore() -> None:
             data = self.bench.manifest()
@@ -1338,6 +1446,22 @@ class SourceMachine(MachineBase):
         self.model = self._decided("revoke", [*packages, *bundles])
         self.reinstall(manifest, refresh=refresh)
         self.model = replace(self.model, decisions=decisions, revoked=frozenset())
+
+    def twin_owner_pass(self, bundles: Collection[Choice]) -> None:
+        """Rule (e), #7186: an approved bundle whose server the declared p-exec package
+        has written is refused on either route, writing nothing: by 1.0.0's local-bundle
+        route as on main, and natively once a Claude target makes its plugin run."""
+        twins = [c for c in bundles if c.package in _SERVER_TWINS]
+        if not twins or _SERVER_TWINS[twins[0].package][0] not in self.slots:
+            return
+        here = next(t for t in TARGET_SETS if frozenset(t) == frozenset(self.model.targets))
+        self.declare_by_cli(twins[0], False)
+        if "claude" not in here:
+            self.retarget(next(t for t in TARGET_SETS if set(here) < set(t) and "claude" in t))
+            self.reconcile("install", False)
+            self.declare_by_cli(twins[0], False)
+            self.retarget(here)
+            self.reconcile("install", False)
 
     def remote_source_pass(self) -> None:
         """The LSP and canvas packages from git, the git catalog and the registry.
@@ -1397,6 +1521,14 @@ class SourceMachine(MachineBase):
                 and model.decisions.get((cell[0], cell[1])) != "allowed"
             )
         }
+        # Rule (e), D6 = B: the explicit p-exec bundle install declares it, and it loads
+        # natively for Claude and Copilot; its plugin owns the p-exec MCP server name,
+        # so the p-exec package's server gets no loose entry while the bundle is declared.
+        # With the p-exec package declared first the native install is refused
+        # (_SERVER_TWINS), so only a declared bundle path takes the name.
+        declared = self.entries.get("p-exec-bundle")
+        if "p-exec-bundle" in self.slots and declared in self._apm_entries():
+            wanted -= {f"p-exec/mcp/{target}" for target in ("claude", "copilot")}
         deployed = set(step.after.deployed)
         assert deployed == wanted, f"deployed {sorted(deployed)}, model {sorted(wanted)}"
 
@@ -1473,7 +1605,21 @@ class SourceMachine(MachineBase):
         manifest = [c for c in self._choices() if c.form != "bundle"]
         self.command("install", ("--force", "--update", *selected), manifest, False)
         self.command("install", ("--frozen",), manifest, False)
-        bundle = next((c for c in self._choices() if c.form == "bundle"), None)
+        # A bundle whose server another declared package owns is refused (rule (e),
+        # _SERVER_TWINS); the CLI forms then run on a bundle whose names are free.
+        for choice in self._choices():
+            if choice.form == "bundle" and self.owner_refuses(choice):
+                self.declare_by_cli(choice, False)
+        bundle = next(
+            (
+                c
+                for c in self._choices()
+                if c.form == "bundle"
+                and c.package not in _PARKED_BUNDLES
+                and not self.owner_refuses(c)
+            ),
+            None,
+        )
         if bundle is not None:
             # The first install under the new targets widens them; the second is unchanged.
             self.declare_by_cli(bundle, False)
@@ -1648,6 +1794,10 @@ def test_source_spine_covers_every_form_and_op(lifecycle_template, tmp_path: Pat
     # Negative control: a compile after an install that left the instruction set unchanged
     # stays converged, so I2 still judges it a byte no-op.
     assert machine.noop_compiles >= 1, machine.noop_compiles
+    # The co-declared pair: loose admitted while the declared server is parked, loose
+    # refused once it is written (main's refusal), native refused at the first conflict.
+    expected_twins = {("loose", "admitted"), ("loose", "refused"), ("native", "refused")}
+    assert expected_twins <= set(machine.twin_installs), machine.twin_installs
     strict = {cell.label for cell in machine.known}
     assert machine.expected_seen == strict, sorted(strict - machine.expected_seen)
     earned = earned_cells(current_node(), "T") | earned_cells(current_node(), "X|")

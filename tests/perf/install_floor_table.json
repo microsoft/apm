@@ -91,8 +91,8 @@
         },
         "stat_calls": {
           "floor": 14,
-          "measured": 204,
-          "budget": 215
+          "measured": 228,
+          "budget": 240
         },
         "lstat_calls": {
           "floor": 0,
@@ -115,9 +115,9 @@
           "budget": 77857
         }
       },
-      "reason": "admission parses the lockfile 6 times (refusal paths rerun the read by design), proves 23 paths, probes 387 and writes 6 run-state files (install journal, hint record)",
-      "design": "every lockfile reader through the deps/lockfile_read_memo parse memo, and one realpath per argument shared by validation and the manifest update",
-      "cost": "cost: 6.6% of journey CPU (CLI validation and manifest, floor record 7682494507)"
+      "reason": "admission parses the lockfile 6 times (refusal paths rerun the read by design), proves 23 paths, probes 387 and writes 6 run-state files (install journal, hint record); one shape probe per declared local dependency for the declared-bundle preflight (#7186, CI Lifecycle Smoke Linux measured 228 stat)",
+      "design": "every lockfile reader through the deps/lockfile_read_memo parse memo, and one realpath per argument shared by validation and the manifest update; a lock field marking packed bundles so the shape probe can go (deferred: an OpenAPM spec change)",
+      "cost": "cost: 6.6% of journey CPU (CLI validation and manifest, floor record 7682494507); +1 stat per declared local dependency; 0 for projects without local deps; +1 stat per declared local dep when a target loads Claude plugins natively; 0 otherwise"
     },
     {
       "phase": "resolve and policy gate",

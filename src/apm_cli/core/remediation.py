@@ -413,6 +413,11 @@ def catalog() -> Mapping[str, Remediation]:
 
 
 # -- Lockfile and deployed state (apm audit, apm install) --------------------
+# An audit that judged a bundle's loose 1.0.0 deployment as the lock records it
+# (Regent A, #7186): the next install registers its native plugin.
+NATIVE_PLUGIN_SWITCH = _entry(
+    "native-plugin-switch", "apm install", "switch {bundle} to a native plugin"
+)
 
 # The one SSH key remedy: it loads the key, so running it converges (#7307 B5).
 SSH_KEY_REMEDY = (
@@ -620,7 +625,9 @@ HOOK_CONFIG_NOT_REGULAR = _entry(
     "hook-config-not-regular",
     "apm install",
     "merge the package's hooks into it",
-    before="replace it with a regular file or remove it",
+    # One literal action that converges and keeps what was there (a folder may hold the
+    # user's files); an empty file in its place is no config either.
+    before="move it aside",
 )
 HOOK_PATH_ESCAPES_PACKAGE = _entry(
     "hook-path-escapes-package",
@@ -809,6 +816,10 @@ UNINSTALL_EVIDENCE_REMOVE = _entry(
     "apm uninstall",
     "finish the uninstall",
     before="if the source is unreachable, move each listed file aside or delete it",
+)
+# A bundle's MCP server name a locked package or bundle owns: uninstalling it frees it (#7186).
+MCP_SERVER_OWNER_UNINSTALL = _entry(
+    "mcp-server-owner-uninstall", "apm uninstall {selector}", "free the server name"
 )
 UNINSTALL_EVIDENCE_TRUST_LOCKFILE = _entry(
     "uninstall-evidence-trust-lockfile",

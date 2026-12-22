@@ -1223,8 +1223,9 @@ def install(  # noqa: PLR0913
 
         prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
-        if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
+        if len(packages) == 1 and not mcp_name and (_probe := _source_root / packages[0]).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
+            from ..install import bundle_route as _route
 
             try:
                 _bundle_info = detect_local_bundle(_probe)
@@ -1232,6 +1233,13 @@ def install(  # noqa: PLR0913
                 raise
             except ValueError as exc:
                 raise click.UsageError(f"Bundle security check failed: {exc}") from exc
+            from ..install.local_bundle_flags import (
+                local_bundle_rejected_flags,
+                refuse_bundle_flags_before_route,
+            )
+
+            refuse_bundle_flags_before_route(ctx, _bundle_info, packages[0])
+            _bundle_info, _declared = _route.route_bundle(ctx, _bundle_info, _probe, target, logger)
             if _bundle_info is not None:
                 clean_up_on_exit(ctx, _bundle_info)  # every exit, a refusal before the handler too
                 enforce_agent_plugin_deployment_boundary(bundle_info=_bundle_info)
@@ -1289,36 +1297,16 @@ def install(  # noqa: PLR0913
                         logger=logger,
                         dry_run=dry_run,
                     ),
-                    # Rejected-flag context for consolidated UsageError:
-                    rejected_flags={
-                        "--update": update,
-                        "--only": only,
-                        "--runtime": runtime,
-                        "--exclude": exclude,
-                        "--dev": dev,
-                        "--ssh": use_ssh,
-                        "--https": use_https,
-                        "--allow-protocol-fallback": allow_protocol_fallback,
-                        "--auth-first": auth_first,
-                        "--mcp": mcp_name,
-                        "--registry": registry_url,
-                        "--skill": bool(skill_names),
-                        "--parallel-downloads": parallel_downloads != 4,
-                        "--allow-insecure": allow_insecure,
-                        "--allow-insecure-host": bool(allow_insecure_hosts),
-                    },
+                    rejected_flags=local_bundle_rejected_flags(ctx.params),
                 )
                 # The local-bundle handler renders its own success summary.
                 summary_rendered = True
                 return
-            # IM7: path exists but isn't a recognised bundle.  For archive
-            # extensions (.zip / .tar.gz / .tgz) raise a targeted UsageError
-            # instead of falling through to the registry clone path.
-            # For bare directories we still fall through, because
-            # ``apm install ./packages/source-pkg`` is a supported local-path
-            # install that goes through the dependency-resolver pipeline.
+            # IM7: no recognised bundle. An archive (.zip / .tar.gz / .tgz) gets a targeted
+            # UsageError, never the registry clone path; a bare directory falls through, as
+            # ``apm install ./packages/source-pkg`` is a supported local-path install.
             _suffix = _probe.name.lower()
-            if _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
+            if not _declared and _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
                 # Distinguish legacy --format apm bundles (apm.lock.yaml
                 # present, plugin.json absent) from arbitrary tarballs so
                 # the error message guides the user to the right next step.
@@ -1335,6 +1323,7 @@ def install(  # noqa: PLR0913
                     "(no plugin.json found at the bundle root). "
                     f"{either_sentence(REGISTRY_PACKAGE_INSTALL, BUNDLE_REPACK_PLUGIN)}"
                 )
+            packages = _route.declared_package(packages, _declared)
         # IM8: --as is only meaningful for local-bundle installs.  If we get
         # here, no local bundle was detected, so reject --as instead of
         # silently ignoring it.

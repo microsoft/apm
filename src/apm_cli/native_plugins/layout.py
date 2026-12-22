@@ -20,7 +20,11 @@ from pathlib import Path
 
 from apm_cli.utils.atomic_io import atomic_write_text
 from apm_cli.utils.content_hash import native_plugin_files
-from apm_cli.utils.path_security import ensure_path_within, has_symlink_component, safe_rmtree
+from apm_cli.utils.path_security import (
+    ensure_path_within,
+    first_symlink_component,
+    safe_rmtree,
+)
 
 from .record import PLUGINS_RELATIVE
 
@@ -44,9 +48,75 @@ def plugins_root(deploy_root: Path) -> Path:
 
 def _checked(root: Path, path: Path) -> Path:
     ensure_path_within(path, root)
-    if root.exists() and has_symlink_component(root.parent, path):
-        raise NativeLayoutError(f"Refusing to change native plugin state through a symlink: {path}")
+    # A dangling link is no folder either: refused by name, never an errno (#7186). APM
+    # owns the plugins folder whole: a link at or under it is refused at either scope,
+    # wherever it points (a user's dotfiles too).
+    if root.exists() or root.is_symlink():
+        link = _linked_at(root.parent, path)
+        if link is not None:
+            raise _link_refusal(link, path)
     return path
+
+
+def _linked_at(base: Path, path: Path) -> Path | None:
+    """The first link below *base* on the way to *path*, a followed user link included;
+    *path* itself when a component cannot be inspected (a refusal, never a pass)."""
+    try:
+        return first_symlink_component(base, path, user_links=False)
+    except (OSError, ValueError):
+        return path
+
+
+def _link_refusal(link: Path, path: Path) -> NativeLayoutError:
+    """The refusal naming the link itself, with the one remedy for what it stands in for
+    (as compile refuses a linked output folder, reference/cli/compile.md). A dangling file
+    link holds nothing to keep, and an empty file in its place is no settings document:
+    removing it lets the install create the file."""
+    kind = "file" if link == path else "directory"
+    if kind == "file" and os.path.islink(link) and not os.path.exists(link):
+        remedy = "Remove the symlink and rerun the command."
+    else:
+        remedy = f"Replace the symlink with a regular {kind} and rerun the command."
+    return NativeLayoutError(
+        f"Refusing to change native plugin state through a symlink: {link}. {remedy}"
+    )
+
+
+def refuse_linked_native_state(
+    deploy_root: Path, *, user_scope: bool, harnesses: Iterable[str] | None = None
+) -> None:
+    """Refuse, before any write, the native state a native install would change when it is
+    reached through a link (a dangling one too): the plugins folder (the check
+    :func:`_checked` runs at the write) and, at project scope, the project settings of each
+    harness in *harnesses* (Claude's when ``None``). A user's settings linked into dotfiles
+    is written through. At both scopes, a settings file that cannot be read is refused.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    from .scopes import CLAUDE, settings_path
+    from .settings import NativeSettingsError, read_settings
+
+    project = Path(deploy_root).absolute()
+    names = tuple(sorted({CLAUDE} if harnesses is None else set(harnesses)))
+    # One preflight per command for the same state: the route, the resolved-link check
+    # and the registrar ask alike, and each write still runs _checked itself.
+    memo = invocation_memo("native_plugins.layout.refuse_linked_native_state")
+    key = (str(project), user_scope, names)
+    if memo is not None and key in memo:
+        return
+    root = plugins_root(deploy_root)
+    _checked(root, root / CATALOG_RELATIVE)
+    for harness in names:
+        settings = settings_path(harness, user_scope=user_scope, project_root=project)
+        link = None if user_scope else _linked_at(project, settings)
+        if link is not None:
+            raise _link_refusal(link, settings)
+        try:  # an unreadable one is named here, with the command to rerun, at both scopes
+            read_settings(settings)
+        except NativeSettingsError as exc:
+            raise NativeLayoutError(str(exc)) from exc
+    if memo is not None:
+        memo[key] = True
 
 
 def catalog_plugins(root: Path, marketplace: str) -> frozenset[str]:
@@ -276,8 +346,13 @@ def attributes_enabled(root: Path) -> bool:
 
 
 def prune_empty(root: Path) -> None:
-    """Remove the catalog directory and plugins root once nothing is left in them."""
-    for empty in (root / ".claude-plugin", root):
+    """Remove the catalog directory and plugins root once nothing is left in them,
+    then the ``.agents`` folder that held them when it is empty too (never a user's
+    non-empty folder): an uninstall leaves no folder APM created."""
+    candidates = [root / ".claude-plugin", root]
+    if root.parent.name == ".agents":
+        candidates.append(root.parent)
+    for empty in candidates:
         if empty.is_dir() and not empty.is_symlink() and not any(empty.iterdir()):
             empty.rmdir()
 
@@ -321,12 +396,15 @@ def deploy_plugin(
     approved_pin: str | None = None,
     pin_of: Fingerprint | None = None,
     keep_only: str | None = None,
+    materialize_manifest: bool = False,
 ) -> Deployment:
     """Make ``root/name`` an exact copy of the approved bytes.
 
     The staged copy must carry *fingerprint* and, when the plugin was admitted
     by a whole-plugin approval, that approval's *approved_pin* as computed by
-    *pin_of*; otherwise nothing at ``root/name`` changes.
+    *pin_of*; otherwise nothing at ``root/name`` changes. With
+    *materialize_manifest*, the checked copy then gets ``.claude-plugin/plugin.json``
+    written from its root ``plugin.json`` (D6 = B), which the fingerprint skips.
     """
     destination = _checked(root, root / name)
     if destination.is_dir() and fingerprint_of(destination) == fingerprint:
@@ -383,6 +461,8 @@ def deploy_plugin(
                 f"'{scoped_command('apm approve')}'. Nothing was deployed; review it with "
                 f"'{scoped_command('apm approve --pending')}' and approve it again."
             )
+        if materialize_manifest:
+            _materialize_manifest(staging)
         if destination.exists():
             replaced = _checked(root, root / f"{_STAGING}retiring-{name}-{uuid.uuid4().hex}")
             destination.rename(replaced)
@@ -391,6 +471,17 @@ def deploy_plugin(
         if staging.exists():
             safe_rmtree(staging, root)
     return Deployment(True, replaced)
+
+
+def _materialize_manifest(staging: Path) -> None:
+    """Write ``.claude-plugin/plugin.json`` as a byte copy of the staged root manifest."""
+    from apm_cli.utils.content_hash import MATERIALIZED_MANIFEST_MARKER
+
+    manifest = staging / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes((staging / "plugin.json").read_bytes())
+    (staging / MATERIALIZED_MANIFEST_MARKER).write_bytes(b"")
+    _owner_only(staging)
 
 
 def restore_replaced(root: Path, name: str, replaced: Path) -> None:

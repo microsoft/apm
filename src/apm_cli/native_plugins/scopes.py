@@ -182,28 +182,6 @@ def _user_modules_spellings(user_modules: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((spelled, resolved)))
 
 
-def native_source_current(locked: Any, source_root: Path) -> bool:
-    """Whether a local native plugin's source still carries its recorded root digest.
-
-    A changed source is re-copied so the executable gate re-judges it (#4446);
-    an unchanged one never is, or its files would be rebuilt loose.
-    """
-    from apm_cli.claude_plugins.admission import (
-        ClaudeNativePluginError,
-        fingerprint_native_claude_source,
-    )
-
-    record = locked.native_plugin
-    try:
-        source = (Path(source_root) / locked.to_dependency_ref().local_path).resolve()
-        observed = fingerprint_native_claude_source(
-            source, portable=is_project_path(record.marketplace_path)
-        )
-    except (ClaudeNativePluginError, OSError, ValueError, TypeError):
-        return False
-    return observed == record.fingerprint
-
-
 def native_harnesses(lockfile: Any, dep_key: str, package_info: Any = None) -> frozenset[str]:
     """Harnesses that load a locked dependency whole through its ``native_plugin`` record.
 
@@ -247,12 +225,36 @@ def carried_native_row(
     return None if allowed & frozenset(run_targets or ()) else prior
 
 
+def harness_user_root(harness: str) -> Path:
+    """*harness*'s user-scope home, as the bundle route contains it (#7186).
+
+    A home a variable relocated (``CLAUDE_CONFIG_DIR``, ``COPILOT_HOME``) is
+    contained by the one owner the bundle route asks, ``hook_containment_root``
+    (as ``decide_relocated_hook_folders`` does for the bundle route):
+    a home at the filesystem root or holding HOME raises ``PathTraversalError``
+    before anything is written there. Any other configured home (one no hook
+    deploys to, such as ``PI_CODING_AGENT_DIR``) is its own containment base, as on
+    main: its writes stay contained by their own checks.
+    """
+    from apm_cli.integration.hook_bundle import hook_containment_root, relocatable_hook_targets
+    from apm_cli.integration.targets import KNOWN_TARGETS, resolve_user_root
+    from apm_cli.integration.user_root_paths import configured_user_root
+    from apm_cli.utils.path_security import ensure_path_within
+
+    root = resolve_user_root(harness)
+    if configured_user_root(harness) is None:
+        return root  # the default home keeps the user-link policy of every write, as before
+    if harness not in relocatable_hook_targets():
+        return root  # no hook goes there: main never contained it under HOME
+    target = KNOWN_TARGETS[harness].for_scope(user_scope=True)
+    ensure_path_within(root, hook_containment_root(target, Path.home()))
+    return root
+
+
 def settings_path(harness: str, *, user_scope: bool, project_root: Path) -> Path:
     """The settings file *harness* documents for this scope (criterion A1)."""
     if user_scope:
-        from apm_cli.integration.targets import resolve_user_root
-
-        return resolve_user_root(harness) / "settings.json"
+        return harness_user_root(harness) / "settings.json"
     return Path(project_root) / PROJECT_SETTINGS_RELATIVE[harness]
 
 

@@ -328,6 +328,7 @@ def approve_cmd(
         bundles = _resolve_bundle_keys(manifest, bundle_keys)
         packages = _canonical_specs(manifest, packages) if packages else ()
         selected, missing = _select_packages(manifest, packages)
+        _refuse_ungated_bundle_approval(manifest, selected, logger=logger)
         # Refuse a still-denied package before any approval path writes (#4923).
         _refuse_still_denied(manifest, user_scope, deny, selected, logger=logger)
         # The org dependency denylist blocks the package itself: approving cannot lift it (#5236).
@@ -415,6 +416,10 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
         deny[decl.package_key] = {t: True for t in decl.exec_types}
         allow.pop(_find_matching_key(allow, decl.package_key) or decl.package_key, None)
         allow.pop(_identity(decl), None)
+        for content_key in _bundle_content_keys(manifest, decl.package_key):
+            # A local bundle's exact-content approval admits the same bytes: deny it too.
+            allow.pop(content_key, None)
+            deny[content_key] = {t: True for t in decl.exec_types}
         _rich_info(f"Denied {decl.package_key}: {decl.summary_line()}", symbol="info")
         if decl.original_identity:
             # Deny is safety-positive: the upstream the user named stays denied
@@ -498,9 +503,11 @@ def explain_decision(package: str, *, logger: CommandLogger, global_scope: bool 
         return
 
     _rich_echo(f"{decl.package_key}: {decl.summary_line()}")
-    verdicts = _verdicts(ctx, decl)
+    verdicts = _verdicts(ctx, decl, manifest)
     has_block = any(not verdict.allowed for verdict in verdicts.values())
     _rich_echo(f"  verdict: {'blocked' if has_block else 'allowed'}")
+    if (granting := _granting_key(ctx, decl, manifest, verdicts)) is not None:
+        _rich_echo(f"  granted by: {granting}")
     for exec_type, verdict in verdicts.items():
         state = "[+] allowed" if verdict.allowed else "[x] blocked"
         _rich_echo(f"  {exec_type:<7} {state}  (layer: {_verdict_label(verdict)})")
@@ -544,18 +551,36 @@ def _explain_next_step(manifest: Path, decl: ExecutableDeclaration, verdicts) ->
     )
 
 
-def _verdicts(ctx, decl: ExecutableDeclaration):
+def _decl_keys(manifest: Path, decl: ExecutableDeclaration) -> tuple[str, ...]:
+    """The keys the install gate judges *decl* under (install/bundle_trust_keys): its own,
+    its version-blind form and, for a declared local packed bundle, its exact-content key."""
+    content = _bundle_content_keys(manifest, decl.package_key)
+    return tuple(dict.fromkeys((decl.package_key, _identity(decl), *content)))
+
+
+def _verdicts(ctx, decl: ExecutableDeclaration, manifest: Path, keys=None):
     """Per-type verdicts for one installed package, through the trust owner."""
     from ..security.trust import package_type_verdicts
 
     return package_type_verdicts(
         ctx,
-        (decl.package_key, _identity(decl)),
+        keys or _decl_keys(manifest, decl),
         Path(decl.install_path) if decl.install_path else None,
         decl.exec_types,
         transitive=decl.depth > 1,
         native=decl.native_plugin,
     )
+
+
+def _granting_key(ctx, decl: ExecutableDeclaration, manifest: Path, verdicts) -> str | None:
+    """The exact-content key that alone admits *decl*, when no key of its own does."""
+    if not verdicts or not all(verdict.allowed for verdict in verdicts.values()):
+        return None
+    own = (decl.package_key, _identity(decl))
+    for key in _decl_keys(manifest, decl)[len(set(own)) :]:
+        if all(v.allowed for v in _verdicts(ctx, decl, manifest, (key,)).values()):
+            return key
+    return None
 
 
 def _verdict_label(verdict) -> str:
@@ -589,7 +614,7 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
     allowed_count = blocked_count = 0
     for decl in declarations:
         row: list[tuple[str, object]] = []
-        for exec_type, verdict in _verdicts(ctx, decl).items():
+        for exec_type, verdict in _verdicts(ctx, decl, manifest).items():
             row.append((exec_type, (verdict.allowed, _verdict_label(verdict))))
             if verdict.allowed:
                 allowed_count += 1
@@ -715,6 +740,8 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
 
     pending = _pending_declarations(manifest, logger=logger)
     effective = _effective_trust_context(manifest, logger=logger)
+    if not effective.gate_enabled:  # a packed bundle with no policy waits on nothing (#7186)
+        pending = [d for d in pending if not _bundle_content_keys(manifest, d.package_key)]
     ctx = replace(effective, gate_enabled=True)
     bundles = _pending_bundles(manifest, ctx)
     if not pending and not bundles:
@@ -727,7 +754,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         for decl in pending:
             pins = _pins_for(decl)
             _rich_echo(f"  {_identity(decl)}: {decl.summary_line()}")
-            states = _item_states(ctx, decl, pins)
+            states = _item_states(ctx, decl, pins, manifest)
             if not effective.gate_enabled:
                 # No layer opts in, so these deploy today; the review is ahead of the opt-in.
                 states = {
@@ -893,7 +920,8 @@ def _approve_bundles(
     if not bundles:
         return
     keys = [bundle.approval_key for bundle in bundles]
-    cleared = [key for key in dict.fromkeys(keys) if key in deny]
+    # A same-store deny by key or by bundle path names these bytes; approving lifts it.
+    cleared = [k for k in deny if k in keys or set(keys) & set(_bundle_content_keys(manifest, k))]
     remaining = {key: value for key, value in deny.items() if key not in cleared}
     # Decide another layer's deny against the store as it would be saved, and
     # refuse before any write: a failed approve changes nothing (#4933).
@@ -1002,6 +1030,25 @@ def _reject_quoted_specs(
         )
     if quoted:
         sys.exit(1)
+
+
+def _refuse_ungated_bundle_approval(manifest: Path, selected, *, logger: CommandLogger) -> None:
+    """A packed bundle installed with no executables policy deploys already: approving it
+    would write the first grant and so turn the gate on, a policy change no consent
+    command makes (#7186). Refuse before any write."""
+    bundles = [d for d in selected if _bundle_content_keys(manifest, d.package_key)]
+    if not bundles or _effective_trust_context(manifest, logger=logger).gate_enabled:
+        return
+    for decl in bundles:
+        _rich_error(f"{decl.package_key}: no executables policy to approve against.")
+    sys.exit(1)
+
+
+def _bundle_content_keys(manifest: Path, package_key: str) -> tuple[str, ...]:
+    """The exact-content keys of the local packed bundle *package_key* names, else ``()``."""
+    from ..install.bundle_trust_keys import declared_bundle_content_keys
+
+    return declared_bundle_content_keys(package_key.split("#", 1)[0], manifest.parent)
 
 
 def _local_bundle_keys(manifest: Path, pkg: str) -> list[str]:
@@ -1240,7 +1287,7 @@ def _first_approval_parks(
             continue
         blocked = [
             exec_type
-            for exec_type, verdict in _verdicts(after, decl).items()
+            for exec_type, verdict in _verdicts(after, decl, manifest).items()
             if not verdict.allowed
         ]
         if blocked:
@@ -1304,7 +1351,7 @@ def _record_and_save(
     )
     abbreviated: list[str] = []
     for decl in declarations:
-        denied = _same_store_denies(deny, decl)
+        denied = _same_store_denies(manifest, deny, decl)
         if bulk and not denied and id(decl) in layer_denied:
             layer = layer_denied[id(decl)]
             _rich_info(
@@ -1362,11 +1409,12 @@ def _user_flag(user_scope: bool) -> str:
     return "--user " if user_scope else ""
 
 
-def _same_store_denies(deny: dict, decl: ExecutableDeclaration) -> list[str]:
-    """Deny keys in the store being written that name *decl*'s package."""
+def _same_store_denies(manifest: Path, deny: dict, decl: ExecutableDeclaration) -> list[str]:
+    """Deny keys in the store being written that name *decl*'s package (for a local
+    bundle also its exact-content key, which ``apm deny`` writes beside the path)."""
     from ..security.executables import _is_content_bound_key, canonical_exec_identity
 
-    keys = {decl.package_key, _identity(decl)}
+    keys = set(_decl_keys(manifest, decl))
     # Same spellings the deny ladder matches (URL, host, case, version), so a
     # deny that blocks the package is the deny approve clears.
     identities = {canonical_exec_identity(key) for key in keys if not _is_content_bound_key(key)}
@@ -1392,7 +1440,7 @@ def _refuse_still_denied(
     remaining deny keys count. An org deny or a deny in the other store still
     blocks it, and a failed approve must leave every store unchanged (#4923).
     """
-    lifted = {key for decl in declarations for key in _same_store_denies(deny, decl)}
+    lifted = {key for decl in declarations for key in _same_store_denies(manifest, deny, decl)}
     remaining = {key: value for key, value in deny.items() if key not in lifted}
     blocked = _still_denied(
         manifest, declarations, logger=logger, user_scope=user_scope, deny=remaining
@@ -1600,7 +1648,9 @@ def _still_denied(
         ctx = replace(ctx, **{store: _deny_types(deny)})
     blocked = []
     for decl in declarations:
-        layers = [v.layer for v in _verdicts(ctx, decl).values() if v.state == TRUST_DENIED]
+        layers = [
+            v.layer for v in _verdicts(ctx, decl, manifest).values() if v.state == TRUST_DENIED
+        ]
         if layers:
             blocked.append((decl, layers[0]))
     return blocked
@@ -1617,11 +1667,13 @@ def _lift_deny_hint(layer: str, identity: str, *, user_scope: bool = False) -> s
     return "the org policy denies it; ask its owner to change apm-policy.yml"
 
 
-def _item_states(ctx, decl: ExecutableDeclaration, pins: list) -> dict[tuple[str, str], str]:
+def _item_states(
+    ctx, decl: ExecutableDeclaration, pins: list, manifest: Path
+) -> dict[tuple[str, str], str]:
     """Per-item approval state for display: approved, changed or not approved."""
     from ..security.trust import TrustSubject, admit, admit_native_plugin, pinned_layer, plugin_pin
 
-    keys = (decl.package_key, _identity(decl))
+    keys = _decl_keys(manifest, decl)
     states = {}
     if decl.native_plugin and decl.install_path:
         verdict = admit_native_plugin(ctx, keys, Path(decl.install_path))
@@ -1657,7 +1709,7 @@ def _pending_declarations(manifest: Path, *, logger: CommandLogger) -> list:
     return [
         decl
         for decl in _scan_installed_packages(manifest)
-        if any(not verdict.allowed for verdict in _verdicts(ctx, decl).values())
+        if any(not verdict.allowed for verdict in _verdicts(ctx, decl, manifest).values())
     ]
 
 
@@ -1670,9 +1722,12 @@ def _is_native_plugin(package_type: str | None, package_dir: Path) -> bool:
         return True
     if (package_dir / ".codex-plugin" / "plugin.json").is_file():
         return True
+    from ..claude_plugins.admission import claude_manifest_path
+
+    # The manifest the install's admission parked by, packed root plugin.json included.
     return (
         package_type in (None, "marketplace_plugin")
-        and (package_dir / ".claude-plugin" / "plugin.json").is_file()
+        and claude_manifest_path(package_dir) is not None
     )
 
 

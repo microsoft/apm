@@ -513,6 +513,7 @@ def copy_deployed_hook_bundle(
         # passes containment but would mkdir its detour outside the root.
         checked = ensure_path_within(target_file, containment)
         if integrator.try_adopt_identical(target_file, source_file, target_paths):
+            integrator.note_hook_source(source_file)
             if integrator.receipted_unchanged(target_file):
                 continue  # unchanged since APM wrote it: not an adoption (RA-007)
             # A managed script already holding the source bytes is APM's: record
@@ -534,12 +535,14 @@ def copy_deployed_hook_bundle(
         if integrator.keeps_edited_output(
             target_file, source_file, target_rel, force, diagnostics, target_paths
         ):
+            integrator.note_hook_source(source_file)
             continue
         refuse_foreign_user_link(target_file)
         write_seam.mkdir(checked.parent, parents=True, exist_ok=True)
         write_seam.copy2(source_file, checked)
         written = _written_path(target_file, checked)
         integrator.note_rendered_write(written)
+        integrator.note_hook_source(source_file)
         if target_file in command_targets:
             result.scripts_copied += 1
         target_paths.append(written)

@@ -33,7 +33,7 @@ from ...models.dependency.selection import (
 from ...models.dependency.selection import (
     parse_dependency_entry as _parse_dependency_entry,
 )
-from ...native_plugins.scopes import native_harnesses, native_source_current
+from ...native_plugins.scopes import native_harnesses
 from ...utils.path_security import PathTraversalError, ensure_path_within, safe_rmtree
 from ...utils.paths import portable_relpath
 from ...utils.realpath_win import release_held
@@ -664,13 +664,21 @@ def _validate_uninstall_packages(
                     continue
                 canonical_for_match = canonical
                 display_label = package
+            elif len(named := _native_bundles_named(package, lockfile)) == 1:
+                # A packed bundle installed natively by its path: its installed name (#7186).
+                canonical_for_match = display_label = named[0]
             else:
                 logger.error(
                     _mcp_server_hint(package, lockfile)
-                    # A bare name: an installed local bundle was selected before this.
-                    or f"{package} is not installed: no apm.yml dependency or local bundle "
-                    "has that name. Use 'owner/repo', 'plugin-name@marketplace', a local "
-                    "path, or a key copied from 'apm deps list'."
+                    or (
+                        f"{package} names {len(named)} installed bundles: uninstall one by "
+                        f"its path ({', '.join(named)})."
+                        if named
+                        # A bare name: an installed local bundle was selected before this.
+                        else f"{package} is not installed: no apm.yml dependency or local "
+                        "bundle has that name. Use 'owner/repo', 'plugin-name@marketplace', "
+                        "a local path, or a key copied from 'apm deps list'."
+                    )
                 )
                 packages_not_found.append(package)
                 continue
@@ -1721,6 +1729,7 @@ def _restage_changed_local_survivors(
     hook whose local definition changed since approval is never re-judged.
     Returns the restaged lock keys; their lock rows record the new content hash.
     """
+    from ...bundle.local_bundle import looks_like_local_bundle, names_bundle_archive
     from ...install.phases.local_content import (
         _copy_local_package,
         compute_local_package_hash,
@@ -1731,11 +1740,20 @@ def _restage_changed_local_survivors(
     for key, dep in sorted(lockfile.dependencies.items()):
         if key == "." or key in skip_keys or dep.source != "local" or dep.depth != 1:
             continue
-        if dep.native_plugin is not None and native_source_current(dep, source_root):
-            continue  # an unchanged native plugin is never re-copied (#3921)
         try:
             dep_ref = dep.to_dependency_ref()
-            source = (source_root / dep_ref.local_path).resolve()
+            declared = (source_root / dep_ref.local_path).resolve()
+            if dep.native_plugin is not None and looks_like_local_bundle(declared):
+                # A packed bundle's registered plugin is the deployment: only an
+                # install republishes it with its record (#7186). A plugin source
+                # folder is still re-judged here (#4446).
+                continue
+            # A declared bundle archive is read at its extracted root, as install reads it.
+            source = declared
+            if names_bundle_archive(declared):  # only an archive loads its reader
+                from ...install.local_archive_source import local_source_root
+
+                source = local_source_root(declared)
             install_path = dep_ref.get_install_path(modules_dir)
             current = compute_local_package_hash(source, framed=dep.content_hash_framed)
         except (OSError, ValueError, TypeError, PathTraversalError):
@@ -1983,7 +2001,11 @@ def _cleanup_stale_mcp(
             for claims in (*target_servers.values(), *retired.names.values())
             for server in claims
         }
-        retained_unowned = stale_servers - owned_servers
+        # A stale server no runtime claims is retained while ownership is unknown; with
+        # recorded ownership it was written nowhere (a native plugin's), so it goes.
+        retained_unowned = (
+            set() if lockfile._mcp_target_servers_present else stale_servers - owned_servers
+        )
     contracted_claims = {
         runtime: servers.intersection(new_mcp_servers)
         for runtime, servers in target_servers.items()
@@ -2032,3 +2054,19 @@ def _cleanup_stale_mcp(
                 for runtime, names in sorted(kept.items())
             ]
         )
+
+
+def _native_bundles_named(name: str, lockfile: object) -> list[str]:
+    """Declared paths of the packed bundles installed natively under *name* (uninstall.md:
+    a bundle installed by its path is removed by that path or its installed name)."""
+    if lockfile is None:
+        return []
+    return sorted(
+        dep.local_path
+        for dep in lockfile.get_all_dependencies()  # type: ignore[attr-defined]
+        if dep.source == "local"
+        and dep.depth == 1
+        and dep.local_path
+        and dep.native_plugin is not None
+        and dep.name == name
+    )

@@ -26,11 +26,10 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import click
-
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
+from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .local_bundle_paths import list_dry_run, refused_preview
@@ -81,13 +80,9 @@ def install_local_bundle(  # noqa: PLR0913
     policy_fetch_result=None,
     before_deploy=lambda: None,
 ) -> None:
-    """Deploy a local bundle into project / user scope.
-
-    Validates rejected flags, verifies bundle integrity, resolves install
-    targets, deploys files, and persists ``local_deployed_files`` to the
-    (project or user) lockfile.  Cleans up tarball extraction on exit.
-    """
-    from ..bundle.local_bundle import check_target_mismatch
+    """Deploy a local bundle into project / user scope: validate rejected flags, verify
+    bundle integrity, resolve targets, deploy files, persist ``local_deployed_files`` to
+    the (project or user) lockfile, and clean up tarball extraction on exit."""
     from ..core.scope import InstallScope, get_manifest_path, get_source_root, manifest_root
     from ..core.target_detection import (
         EffectiveTargetDecision,
@@ -99,17 +94,9 @@ def install_local_bundle(  # noqa: PLR0913
         integrate_local_bundle,
     )
     from ..integration.targets import resolve_targets
+    from .local_bundle_flags import refuse_rejected_bundle_flags
 
-    # One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
-    bad = [name for name, value in rejected_flags.items() if value]
-    if bad:
-        raise click.UsageError(
-            "The following flag(s) are not valid with a local bundle install "
-            f"({bundle_arg}): {', '.join(bad)}.\n"
-            "Local-bundle install is an imperative deploy and does not "
-            "interact with the dependency resolver or registry machinery; "
-            "bundle .mcp.json metadata is handled separately."
-        )
+    refuse_rejected_bundle_flags(bundle_arg, rejected_flags)
 
     # ``verbose`` reaches the InstallLogger at construction; the handler never checks it.
     del verbose
@@ -198,21 +185,30 @@ def install_local_bundle(  # noqa: PLR0913
             integrity_check(False)
         _refuse_corrupt_bundle_hashes(global_, logger)
 
-        from ..bundle.local_bundle import bundle_declares_mcp
+        from ..bundle.local_bundle import bundle_declares_mcp, warn_target_mismatch
 
-        bundle_mcp_deps: list[MCPDependency] = (
+        bundle_mcp_deps = refuse_plugin_root_servers(
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
                 bundle_format=bundle_info.format,
                 lockfile=bundle_info.lockfile,
             )
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
-            else []
+            else [],
+            bundle_arg=bundle_arg,
+            archive=bundle_info.is_archive,
+            logger=logger,
+            user_scope=global_,
         )
-        bundle_lsp_deps = (
+        bundle_lsp_deps = refuse_plugin_root_servers(
             _parse_bundle_lsp_servers(bundle_info.source_dir)
             if bundle_info.source_dir is not None
-            else []
+            else [],
+            bundle_arg=bundle_arg,
+            archive=bundle_info.is_archive,
+            logger=logger,
+            kind="LSP",
+            user_scope=global_,
         )
         bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)
         bundle_record = _stage_bundle_executables(
@@ -254,13 +250,7 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_policy, get_manifest_path(scope), dry_run=dry_run, logger=logger
         )
 
-        # Warn on bundle/install target mismatch.
-        warning = check_target_mismatch(
-            bundle_targets=bundle_info.pack_targets,
-            install_targets=[t.name for t in targets],
-        )
-        if warning:
-            logger.warning(warning)
+        warn_target_mismatch(bundle_info, targets, logger)
 
         if bundle_lsp_deps:
             from apm_cli.install.lsp.integration import require_lsp_capable_target
@@ -525,7 +515,8 @@ def _parse_legacy_bundle_mcp_servers(
     Returns an empty list when the file is missing, malformed, or has no
     ``mcpServers`` map.  Per-server parsing errors are logged at debug
     level and the offending entry is dropped so a single bad entry does
-    not block the rest of the bundle's MCP wiring.
+    not block the rest of the bundle's MCP wiring. A server with a command
+    and no type is stdio, as the declared plugin parser reads it.
     """
     _require_legacy_bundle_mcp_format(bundle_format)
     from urllib.parse import urlparse
@@ -574,6 +565,9 @@ def _parse_legacy_bundle_mcp_servers(
                 continue
             if parsed.username or parsed.password or parsed.fragment:
                 continue
+        if not transport and "command" in spec:
+            # The declared plugin parser's rule (_mcp_servers_to_apm_deps): a command is stdio.
+            spec["transport"] = "stdio"
         spec["name"] = name
         spec["registry"] = False
         try:
@@ -635,15 +629,14 @@ def bundle_type_denied(allow_executables: Any, approval_key: str, exec_type: str
     return package_denies_type(context, (approval_key,), exec_type)
 
 
-def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool) -> str:
-    """Name the deny and the user's own command that lifts it (RA-041).
-
-    The one wording for a denied local bundle's hooks, MCP and LSP: a deny is
-    never reported as a pending approval.
-    """
+def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool, org=None) -> str:
+    """Name the deny and the user's command that lifts it, never as a pending approval
+    (RA-041); an org deny (*org*: the gate's allow map) names the policy, no command."""
     from ..core.remediation import LOCAL_BUNDLE_EXECUTABLES_DENIED
-    from ..security.trust import approve_command
+    from ..security.trust import approve_command, org_deny_message
 
+    if (message := org_deny_message(org, approval_key, exec_type)) is not None:
+        return message
     install = "apm install -g <bundle-path>" if user_scope else "apm install <bundle-path>"
     remedy = LOCAL_BUNDLE_EXECUTABLES_DENIED.bind(
         key=approval_key, exec_type=exec_type, install=install
@@ -656,15 +649,33 @@ def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool) -
 
 def _bundle_approval_key(bundle_info, allow_executables) -> str | None:
     """The exact-content approval key, or None when the gate admits everything."""
-    from ..security.executables import exec_map_authorizes_all, local_bundle_approval_key
+    from ..security.executables import exec_map_authorizes_all
 
     if exec_map_authorizes_all(allow_executables):
         return None
+    return bundle_content_key(bundle_info)
+
+
+def bundle_content_key(bundle_info: Any) -> str:
+    """The key ``apm approve`` grants a local bundle by: its package, version and a
+    digest of every deployable byte, so the grant holds for these exact bytes only.
+
+    The sealed manifest stands for the bytes only while they still match it: a bundle
+    changed since it was packed is keyed by the bytes on disk (fail closed), so a grant
+    for the packed bytes never admits changed ones, on any route."""
+    from ..bundle.local_bundle import verify_bundle_integrity
+    from ..security.executables import local_bundle_approval_key
+
+    lockfile = bundle_info.lockfile
+    pack = lockfile.get("pack") if isinstance(lockfile, dict) else None
+    if isinstance(pack, dict) and isinstance(pack.get("bundle_files"), dict):
+        if verify_bundle_integrity(Path(bundle_info.source_dir), lockfile):
+            lockfile = None
     return local_bundle_approval_key(
         bundle_info.package_id,
         str(bundle_info.plugin_json.get("version") or ""),
         bundle_info.source_dir,
-        bundle_info.lockfile,
+        lockfile,
     )
 
 
@@ -691,6 +702,10 @@ def _stage_bundle_executables(
     from .local_bundle_paths import declared_bundle_exec_types
 
     declared = declared_bundle_exec_types(bundle_info, *service_deps, create_config=create_config)
+    from .bundle_trust_keys import native_exec_types
+
+    native = native_exec_types(bundle_info)
+    declared = (*declared, *(t for t in native if t not in declared))
     return BundleRecordStage(
         scope_dir,
         slug,

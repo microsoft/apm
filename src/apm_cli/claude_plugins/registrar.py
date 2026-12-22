@@ -37,6 +37,7 @@ from apm_cli.native_plugins.layout import (
     discard_replaced,
     plugins_root,
     prune_empty,
+    refuse_linked_native_state,
     restore_replaced,
     retire_plugin,
     write_attributes,
@@ -77,6 +78,7 @@ from .admission import (
     ClaudeNativePlugin,
     ClaudeNativePluginError,
     fingerprint_native_claude_source,
+    materializes_manifest,
     pin_native_claude_source,
 )
 
@@ -159,6 +161,34 @@ def _machine_hash(root: Path) -> str:
         return compute_native_plugin_hash(root)
     except (OSError, ValueError) as exc:
         raise ClaudeNativePluginError(f"Cannot fingerprint native plugin {root}: {exc}") from exc
+
+
+def preview_native_refusal(
+    *, scope: Any, deploy_root: Path | None, lockfile: Any, keys: Collection[str] | None
+) -> str | None:
+    """The refusal the install's native declaration raises on a deployed root, for a dry run.
+
+    The install fingerprints each deployed copy it converges (``deploy_plugin`` with
+    :func:`_machine_hash`); a copy holding a link or a file it cannot hash refuses
+    there. The dry run asks this same owner, for the locked plugins of *keys*, and
+    reports the same cause; ``None`` when the install would not refuse here.
+    """
+    if lockfile is None:
+        return None
+    if is_user_scope(scope):
+        deploy_root = get_deploy_root(InstallScope.USER) if deploy_root is None else deploy_root
+    if deploy_root is None:
+        return None
+    root = plugins_root(Path(deploy_root).absolute())
+    for key, own in native_ownership(lockfile).items():
+        destination = root / own.record.name
+        if (keys is not None and key not in keys) or not destination.is_dir():
+            continue
+        try:
+            _machine_hash(destination)
+        except ClaudeNativePluginError as exc:
+            return str(exc)
+    return None
 
 
 def _source_pin(locked: Any) -> str:
@@ -303,6 +333,25 @@ def _refuse_binding(change: SettingsChange, settings_path: Path, marketplace: st
         )
 
 
+def _refuse_linked_declaration(
+    deploy_root: Path, user_scope: bool, prepared: Mapping[str, ClaudeNativePlugin] | None
+) -> None:
+    """The native link preflight's owner (layout), for the harnesses this run declares its
+    admitted plugins to, before any root or settings write and in the dry run alike."""
+    harnesses = {
+        harness
+        for plugin in (prepared or {}).values()
+        if not plugin.parked
+        for harness in plugin.harnesses
+    }
+    if not harnesses:
+        return
+    try:
+        refuse_linked_native_state(deploy_root, user_scope=user_scope, harnesses=harnesses)
+    except NativeLayoutError as exc:
+        raise ClaudeNativePluginError(f"Native plugin declaration failed: {exc}") from exc
+
+
 def reconcile_native_plugins(
     *,
     modules_dir: Path,
@@ -335,8 +384,6 @@ def reconcile_native_plugins(
     run created; the caller restores the lock. Retirement runs only after the
     commit and keeps (with a warning) any root it cannot safely remove.
     """
-    if dry_run:
-        return {}
     user_scope = is_user_scope(scope)
     modules_dir = Path(modules_dir).absolute()
     if user_scope:
@@ -344,13 +391,17 @@ def reconcile_native_plugins(
     elif deploy_root is None:
         deploy_root = modules_dir.parent
     deploy_root = Path(deploy_root).absolute()
-    root = plugins_root(deploy_root)
-    fingerprint_of = _fingerprinter(user_scope)
-    hint = "apm install --global" if user_scope else "apm install"
+    # The dry run is refused alike: an unusable relocated harness home fails here (#7186).
     settings_paths = {
         harness: settings_path(harness, user_scope=user_scope, project_root=deploy_root)
         for harness in HARNESSES
     }
+    _refuse_linked_declaration(deploy_root, user_scope, prepared)
+    if dry_run:
+        return {}
+    root = plugins_root(deploy_root)
+    fingerprint_of = _fingerprinter(user_scope)
+    hint = "apm install --global" if user_scope else "apm install"
     rollback = _Rollback(root, settings_paths.values(), fingerprint_of)
     prior = dict(previous or {})
     prior_names = {own.record.name for own in prior.values()}
@@ -419,7 +470,9 @@ def reconcile_native_plugins(
         for name, (key, own, source) in declared.items():
             if source is None:
                 continue
-            fresh = not (root / name).exists()
+            if not (root / name).exists():
+                # Known before the copy: an interrupt right after it still drops it (I7).
+                rollback.created.append(name)
             plan = (prepared or {}).get(key)
             deployment = deploy_plugin(
                 root,
@@ -430,11 +483,10 @@ def reconcile_native_plugins(
                 approved_pin=None if plan is None else plan.approved_pin,
                 pin_of=pin_native_claude_source,
                 keep_only=None if plan is None else plan.keep_only,
+                materialize_manifest=materializes_manifest(source),
             )
             if deployment.changed:
                 changed += 1
-                if fresh:
-                    rollback.created.append(name)
                 if deployment.replaced is not None:
                     rollback.replaced[name] = deployment.replaced
                     if locked_before.get(name) == own.record.fingerprint:
@@ -453,7 +505,11 @@ def reconcile_native_plugins(
         # like any refusal, and its integrity diagnostic reaches the caller (#6825).
         rollback.undo(prior_names)
         raise
+    except BaseException:
+        rollback.undo(prior_names)  # an interrupt leaves no half declaration (I7)
+        raise
     rollback.commit()
+    _note_published(marketplace, declared)
     if legacy is not None:
         with contextlib.suppress(OSError):
             legacy.finish(logger)
@@ -516,6 +572,21 @@ CLAUDE_PROJECT_ROOT_HINT = (
     "them. See https://microsoft.github.io/apm/consumer/install-plugins/"
     "#start-claude-code-at-the-project-root"
 )
+
+
+# ctx.meta key: the plugins this command registered, each with its marketplace name.
+PUBLISHED_NATIVE = "apm_published_native_plugins"
+
+
+def _note_published(marketplace: str, declared: Mapping[str, Any]) -> None:
+    """Record the plugins this command's registration committed: the only proof a later
+    step (the loose-install retirement) may act on, since a failed or rolled-back
+    registration records nothing."""
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None:
+        ctx.meta.setdefault(PUBLISHED_NATIVE, {}).update(dict.fromkeys(declared, marketplace))
 
 
 def _hint_project_root(
@@ -1158,8 +1229,10 @@ def verify_claude_native_cache(
         except ClaudeNativePluginError:
             observed = "unreadable"
         if observed != record.fingerprint:
-            raise AgentPluginDeploymentBoundaryError(
+            stale = AgentPluginDeploymentBoundaryError(
                 f"Native plugin '{record.name}' {label} differs from apm.lock.yaml "
                 f"({path}): expected {record.fingerprint}, observed {observed}. "
                 + CLAUDE_PLUGIN_SOURCE_STALE.with_command(hint).sentence()
             )
+            stale.stale_source = label == "source"  # the content-integrity check names it
+            raise stale

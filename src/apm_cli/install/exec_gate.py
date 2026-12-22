@@ -70,11 +70,8 @@ def check_executable_approval(
     # identity. Package manifest metadata is display-only and must not become
     # an alternate security principal.
     pkg_key = resolve_package_key(package_info, package_name)
-    candidate_keys = [pkg_key]
-
-    name_blind = pkg_key.split("#", 1)[0]
-    if name_blind not in candidate_keys:
-        candidate_keys.append(name_blind)
+    root = getattr(ctx, "project_root", None)
+    candidate_keys = list(_trust_keys(package_info, package_name, root))
 
     from apm_cli.security.trust import hooks_package_admissible
 
@@ -82,9 +79,7 @@ def check_executable_approval(
     # for every executable type, by the trust owner; a split install of the
     # same package uses the per-type and per-item path below.
     if native_install(package_info):
-        return _native_approval(
-            package_name, package_info, allow_executables, tuple(candidate_keys), pkg_key, ctx
-        )
+        return _native_approval(package_name, package_info, allow_executables, pkg_key, ctx)
 
     approved = package_type_approvals(allow_executables, candidate_keys)
     # Pinned hook items admit per file at the source plan (hook_file_admission);
@@ -163,27 +158,18 @@ def _native_approval(
     package_name: str,
     package_info: Any,
     allow_executables: Any,
-    candidate_keys: tuple[str, ...],
     pkg_key: str,
     ctx: InstallContext | None,
 ) -> tuple[bool, bool, bool, bool, bool]:
-    """One trust-owner verdict for a native install's hooks, bin, MCP, canvas and LSP."""
+    """The one native admission owner's verdict (plan_admission.native_plugin_verdict) for
+    a native install's hooks, bin, MCP, canvas and LSP, with this gate's bookkeeping."""
     from dataclasses import replace
 
-    from apm_cli.security.executables import (
-        closed_exec_map,
-        scan_package_executables,
-    )
-    from apm_cli.security.trust import admit_native_plugin, native_declaration
+    from apm_cli.security.executables import scan_package_executables
+    from apm_cli.security.trust import native_declaration
 
     install = Path(package_info.install_path)
-    verdict = admit_native_plugin(
-        closed_exec_map(allow_executables),
-        candidate_keys,
-        install,
-        transitive=_is_transitive(package_info, ctx),
-        one_off=bool(getattr(ctx, "trust_transitive_mcp", False)),
-    )
+    verdict = native_plugin_verdict(package_name, package_info, allow_executables, ctx=ctx)
     if ctx is not None:
         if not verdict.allowed:
             ctx.blocked_executables.append(
@@ -217,10 +203,11 @@ def native_install(package_info: Any) -> bool:
     return admits_native_plugin(package_info)
 
 
-def _candidate_keys(pkg_key: str) -> list[str]:
-    """Return the approval key and its version-blind form."""
-    name_blind = pkg_key.split("#", 1)[0]
-    return [pkg_key] if name_blind == pkg_key else [pkg_key, name_blind]
+def _trust_keys(package_info: Any, package_name: str, root: Path | None) -> tuple[str, ...]:
+    """Install's approval keys for a package (a relative bundle path resolves from *root*)."""
+    from apm_cli.install.plan_admission import package_trust_keys
+
+    return package_trust_keys(package_info, package_name, root)
 
 
 class ExecPolicyUnavailable(Exception):
@@ -236,6 +223,7 @@ def current_exec_decision(
     withheld: tuple[str, ...] = (),
     transitive: bool = False,
     lock: Any = None,
+    manifest_root: Path | None = None,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return ``(exec_status, allowed_types)`` the install gate would decide now.
 
@@ -250,12 +238,12 @@ def current_exec_decision(
     """
     from apm_cli.security.trust import package_exec_decision
 
-    key, install, native, types = _declared_exec_types(
+    _key, install, native, types = _declared_exec_types(
         package_info, package_name, whole=whole, skill_hooks=trust_ctx_provider, lock=lock
     )
     if not types:
         return None, ()
-    trust, keys = trust_ctx_provider(), tuple(_candidate_keys(key))
+    trust, keys = trust_ctx_provider(), _trust_keys(package_info, package_name, manifest_root)
     return package_exec_decision(
         trust, keys, install, types, native=native, withheld=withheld, transitive=transitive
     )
@@ -324,13 +312,12 @@ def withheld_executables(
             if not install_path.is_dir():
                 continue
             try:
-                package_key, install, native, declared = _declared_exec_types(
-                    _build_package_info(dep, install_path), key
-                )
+                info = _build_package_info(dep, install_path, modules_dir.parent)
+                _key, install, native, declared = _declared_exec_types(info, key)
                 exec_types = _recorded_deployed_types(dep, declared)
                 verdicts = package_withheld_verdicts(
                     _trust_ctx() if exec_types else None,
-                    tuple(_candidate_keys(package_key)),
+                    _trust_keys(info, key, modules_dir.parent),
                     install,
                     exec_types,
                     native=native,
@@ -538,7 +525,7 @@ def locked_hooks_retired(
         if not install_path.is_dir():
             continue
         try:
-            package_info = _build_package_info(dep, install_path)
+            package_info = _build_package_info(dep, install_path, modules_dir.parent)
             row, whole = dep.get_unique_key(), replays_whole(dep, package_info, targets, key)
             status, allowed = current_exec_decision(
                 trust_ctx, package_info, row, whole=whole, lock=dep
@@ -676,7 +663,7 @@ def stale_exec_decisions(
                 continue
             key = dep.get_unique_key()
             try:
-                package_info = _build_package_info(dep, install_path)
+                package_info = _build_package_info(dep, install_path, modules_dir.parent)
                 status, allowed_types = locked_exec_decision(_trust_ctx, package_info, dep, targets)
             except ExecPolicyUnavailable:
                 return stale, True
@@ -982,14 +969,14 @@ def locked_hook_pin_mismatches(
         if not install_path.is_dir():
             continue
         try:
-            package_info = _build_package_info(dep, install_path)
+            package_info = _build_package_info(dep, install_path, modules_dir.parent)
         except (OSError, ValueError):
             continue
         pkg_key = resolve_package_key(package_info, dep.get_unique_key())
         found.extend(
             recorded_hook_pin_mismatches(
                 _ctx,
-                tuple(_candidate_keys(pkg_key)),
+                _trust_keys(package_info, dep.get_unique_key(), modules_dir.parent),
                 install_path,
                 package=_strip_version(pkg_key),
                 recorded_status=dep.exec_status,

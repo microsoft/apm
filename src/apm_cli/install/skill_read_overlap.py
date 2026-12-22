@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any
 
 OVERLAP_PREFIX = "A harness reads the same skill from more than one folder: "
+# Reports that read the deployed files run after a superseding bundle retires its
+# loose install (install/bundle_supersede.py appends them under this key).
+AFTER_RETIRE = "apm.bundle_supersede.after_retire"
 
 
 def _skill_folders(

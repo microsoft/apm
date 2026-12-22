@@ -970,20 +970,29 @@ def reconcile_legacy_truncated_key(
             )
 
 
-def refuse_mcp_owner_conflicts(lockfile: Any, names: Iterable[str], owner_token: str) -> None:
+def refuse_mcp_owner_conflicts(
+    lockfile: Any, names: Iterable[str], owner_token: str, *, own_parked: Any = None
+) -> None:
     """Refuse MCP server *names* another owner holds in *lockfile* (#7232).
 
     The one decision for every route that installs a bundle's servers: install
     calls it before it writes anything, and the owned MCP reconcile keeps it as
     its backstop. *owner_token* is the provenance the installing owner records.
+    With *own_parked* (the installer's declaration fingerprints) a parked server holds too.
     """
+    held = dict(lockfile.mcp_config_provenance)
+    if own_parked is not None:
+        for name, evidence in (lockfile.mcp_omissions or {}).items():
+            declaration = evidence.get("declaration") if isinstance(evidence, dict) else None
+            if name not in held and declaration not in own_parked:
+                held[name] = f"parked:{declaration}"  # an unapproved server owns its name
     conflicts = {
         name
         for name in names
-        if (existing := lockfile.mcp_config_provenance.get(name)) is not None
-        and existing != owner_token
+        if (existing := held.get(name)) is not None and existing != owner_token
     }
-    if conflicts:
-        raise ValueError(
-            "Bundle MCP server name conflicts with another owner: " + ", ".join(sorted(conflicts))
-        )
+    from apm_cli.integration.mcp_config_view import mcp_conflict_details as details_of
+
+    details = conflicts and details_of(held, conflicts, owner_token, lockfile, own_parked)
+    if details:  # empty when no live owner holds a conflicting name
+        raise ValueError("Bundle MCP server name conflicts with another owner: " + details)

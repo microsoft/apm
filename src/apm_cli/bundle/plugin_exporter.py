@@ -1495,7 +1495,7 @@ def export_plugin_bundle(
     if lockfile is None:
         lockfile = LockFile(apm_version=installed_apm_version())
     from ..core.plugin_manifest import packed_mcp_target_limits
-    from .lockfile_enrichment import enrich_lockfile_for_pack
+    from .lockfile_enrichment import enrich_lockfile_for_pack, pack_timestamp
 
     bundle_files: dict[str, str] = {}
     for fp in bundle_dir.rglob("*"):
@@ -1523,6 +1523,7 @@ def export_plugin_bundle(
             for name, limit in packed_mcp_target_limits(project_root).items()
             if name in merged_mcp
         },
+        packed_at=pack_timestamp(project_root, output_dir),
     )
     write_text_lf(bundle_dir / "apm.lock.yaml", enriched_yaml)
 

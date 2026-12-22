@@ -450,7 +450,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
     from .errors import reject_manifest_before_write
 
-    reject_manifest_before_write(apm_package, logger, preview=dry_run, scope=scope)
+    reject_manifest_before_write(
+        apm_package, logger, cli_target=target, preview=dry_run, scope=scope
+    )
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()
@@ -634,7 +636,14 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     finally:
         ctx.tui.__exit__()
     root_primitives.recheck_after_held_pre_install(ctx, source_root, scope, logger)
+    named = {str(d.local_path) for d in apm_package.get_apm_dependencies() if d.local_path}
+    if any(  # only a local dependency apm.yml does not name by path loads the route
+        getattr(d, "is_local", False) and d.local_path and str(d.local_path) not in named
+        for d in ctx.deps_to_install or ()
+    ):
+        from .bundle_route import refuse_resolved_native_links
 
+        refuse_resolved_native_links(scope, apm_package, target, ctx.deps_to_install)
     if dry_run:
         return _preview_install(ctx, run_gates=not refused)
 
