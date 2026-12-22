@@ -15,6 +15,7 @@ import shutil
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -434,13 +435,23 @@ def test_insecure_url_skill_pin_is_refused_without_allow_insecure(
 
     output = f"{result.stdout}\n{result.stderr}"
     assert result.returncode == 1, output
-    assert (
-        "[x] http://git.corp.test/acme/skills#1.0.0 -- HTTP dependency (unencrypted)\n"
-        "To install:\n"
-        "  1. Set allow_insecure: true on the dep in apm.yml\n"
-        "  2. Pass --allow-insecure to apm install\n"
-        "All packages failed validation. Nothing to install.\n"
-    ) in output, output
+    lines = output.splitlines()
+    (refusal,) = [line for line in lines if line.endswith(" -- HTTP dependency (unencrypted)")]
+    assert refusal.startswith("[x] "), output
+    url = urlparse(refusal[len("[x] ") : -len(" -- HTTP dependency (unencrypted)")])
+    assert (url.scheme, url.hostname, url.path, url.fragment) == (
+        "http",
+        "git.corp.test",
+        "/acme/skills",
+        "1.0.0",
+    ), output
+    at = lines.index(refusal)
+    assert lines[at + 1 : at + 5] == [
+        "To install:",
+        "  1. Set allow_insecure: true on the dep in apm.yml",
+        "  2. Pass --allow-insecure to apm install",
+        "All packages failed validation. Nothing to install.",
+    ], output
     assert (world.project / "apm.yml").read_bytes() == before
     assert fetched == (), fetched
 
