@@ -936,8 +936,11 @@ model: flash                # optional; inherit, flash or pro
 
 On an omitted `tools`, the subagents page lists `[]` as the default but also
 refers to "the default tool set when `tools` is omitted"; the guide built
-into `agy` 1.6.2 says it is a small read-only default set. List the tools
-when the agent needs a fixed set. APM skips the whole agent with a warning
+into `agy` 1.6.2 says it is a small read-only default set. On `agy` 1.6.2
+an agent with no `tools` reported `manage_task`, `read_file`,
+`generate_image`, `search_web`, `send_message` and `schedule`, and could not
+write files; `manage_task` was also present when `tools` listed only
+`read_file`. List the tools when the agent needs a fixed set. APM skips the whole agent with a warning
 (other agents still deploy) when:
 
 - `description` is missing, or `name` is not a lowercase slug equal to the

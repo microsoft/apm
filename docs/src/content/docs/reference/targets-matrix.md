@@ -333,7 +333,12 @@ Google Antigravity CLI (`agy`), successor to Gemini CLI.
     default for `tools`, and on the same page says `excludeDefaultComponents`
     removes "the default tool set when `tools` is omitted"; the guide built
     into `agy` 1.6.2 says an omitted `tools` gets a small read-only default
-    set. List the tools explicitly when the agent needs a fixed set.
+    set. In a check on `agy` 1.6.2 (2026-12-22), an installed agent with no
+    `tools` reported `manage_task`, `read_file`, `generate_image`,
+    `search_web`, `send_message` and `schedule`, and could not write a file;
+    an agent with `tools: [read_file]` reported `read_file` and
+    `manage_task`, and could not write a file either. List the tools
+    explicitly when the agent needs a fixed set.
   - **Accepted values.** `name` defaults to the file stem; if set, it must
     equal the stem and be a lowercase slug. `name` must not be an Antigravity
     built-in subagent (`research`, `browser`, `image-generator`, `self`): a
