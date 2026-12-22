@@ -1004,6 +1004,7 @@ def _apm_hook_handlers(
     place with its command redacted.
     """
     from ...hook_contract import display_hook_command
+    from ...install.hook_script_refs import every_hook_command_field
 
     unproven = [] if unproven is None else unproven
     data = _read_hook(config)
@@ -1021,8 +1022,8 @@ def _apm_hook_handlers(
                 owner is None
                 and runs_placed is not None
                 and (
-                    runs_placed(list(_commands(entry)), config.parent)
-                    or _moves_or_hides(list(_commands(entry)))
+                    runs_placed(list(every_hook_command_field(entry)), config.parent)
+                    or _moves_or_hides(list(every_hook_command_field(entry)))
                 )
             ):
                 unproven.append(f"{event} entry {i}")
@@ -1034,7 +1035,7 @@ def _apm_hook_handlers(
                         retained.append(handler)  # a handler the steps keep, whoever owns it
                     continue
                 place = f"{event} entry {i}" + (f" handler {j}" if nested else "")
-                commands = list(_commands(handler))
+                commands = list(every_hook_command_field(handler))
                 kind = handler.get("type", "hook") if isinstance(handler, dict) else "hook"
                 shown = display_hook_command("; ".join(commands)) if commands else None
                 ours.append(f"{place} (runs {shown})" if shown else f"{place} (a {kind} hook)")
@@ -1183,22 +1184,6 @@ def _fits(entry: Any, record: dict) -> set[int]:
         places.add(hit)
         free = [(j, h) for j, h in free if j != hit]
     return places
-
-
-def _commands(node: Any):
-    """Every command string in a parsed hook config *node*, under each key the hook
-    grammar runs (``command``, ``bash``, ``powershell``: ``HOOK_COMMAND_KEYS``)."""
-    from ...hook_contract import HOOK_COMMAND_KEYS
-
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key in HOOK_COMMAND_KEYS and isinstance(value, str):
-                yield value
-            else:
-                yield from _commands(value)
-    elif isinstance(node, list):
-        for value in node:
-            yield from _commands(value)
 
 
 def _left_empty(placed: list[str], top: Path, slug: str | None) -> list[str]:
