@@ -17,10 +17,8 @@ import requests
 
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.token_manager import GitHubTokenManager
-from apm_cli.install.validation import (
-    _validate_parse_failure_fallback,
-    _validate_virtual_package,
-)
+from apm_cli.install.validation import _validate_parse_failure_fallback
+from apm_cli.install.virtual_validation import _validate_virtual_package
 from apm_cli.models.apm_package import DependencyReference
 
 pytestmark = [

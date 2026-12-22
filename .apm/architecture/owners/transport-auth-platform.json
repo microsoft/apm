@@ -18,6 +18,7 @@
         "src/apm_cli/deps/anonymous_ref_listing.py",
         "src/apm_cli/deps/download_strategies.py",
         "src/apm_cli/install/validation.py",
+        "src/apm_cli/install/virtual_validation.py",
         "src/apm_cli/marketplace/resolver.py",
         "src/apm_cli/marketplace/version_resolver.py"
       ],
@@ -109,7 +110,7 @@
     {
       "id": "url-path-containment-decoding",
       "decision": "Symlink-component containment, filesystem-aware (case-insensitive) path containment and strict percent-encoded URL-path decoding",
-      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310); the -g delete link preflight (utils/link_preflight.py, re-exported by path_security) judges links with path_security's verdicts (#7279)",
+      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310); the -g delete link preflight (utils/link_preflight.py, re-exported by path_security) judges links with path_security's verdicts (#7279); a path under a resolved HOME is rebased to the configured HOME only by logical_home_path, which receipt lookup and deploy-path validation call (#7488)",
       "selectors": [
         "src/apm_cli/utils/link_preflight.py",
         "src/apm_cli/utils/path_security.py",
@@ -119,7 +120,8 @@
       "guards": [
         "transport-platform-url-path-security",
         "install-deployment-link-creation-sites",
-        "install-deployment-user-link-roots-from-catalog"
+        "install-deployment-user-link-roots-from-catalog",
+        "transport-platform-logical-home-rebase"
       ]
     },
     {
@@ -306,7 +308,7 @@
     {
       "id": "egress-route-policy",
       "decision": "Route of every outbound request (direct, proxy-only or refused) and registry-only (PROXY_REGISTRY_ONLY) enforcement, with the org policy fetch kept direct as the documented governance-channel exception",
-      "owner": "deps/egress_route.py (EgressSurface, EgressRoute, route_for, is_refused, is_proxy_only); deps/registry_proxy.py parses the flag (is_enforce_only) for the owner only; consumers: install/pipeline.py, install/validation.py, install/phases/integrate.py, install/helpers/ref_reuse.py, deps/git_reference_resolver.py, deps/git_semver_resolver.py, deps/artifactory_orchestrator.py, models/dependency/reference.py, commands/view.py, commands/outdated.py, registry/client.py, marketplace/client.py, policy/_policy_http.py",
+      "owner": "deps/egress_route.py (EgressSurface, EgressRoute, route_for, is_refused, is_proxy_only); deps/registry_proxy.py parses the flag (is_enforce_only) for the owner only; consumers: install/pipeline.py, install/validation.py, install/virtual_validation.py, install/phases/integrate.py, install/helpers/ref_reuse.py, deps/git_reference_resolver.py, deps/git_semver_resolver.py, deps/artifactory_orchestrator.py, models/dependency/reference.py, commands/view.py, commands/outdated.py, registry/client.py, marketplace/client.py, policy/_policy_http.py",
       "selectors": ["src/apm_cli/deps/egress_route.py"],
       "guards": ["transport-platform-egress-route-policy"]
     },

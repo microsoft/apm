@@ -6039,6 +6039,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A directory entry is copied with its links without dropping proofs at the destination.",
     ),
     MutationCase(
+        guard_id="transport-platform-logical-home-rebase",
+        rule_id="transport-platform-logical-home-rebase",
+        path="src/apm_cli/core/_deployment_queries.py",
+        old="        logical_root = logical_home_path(root)\n",
+        new="        logical_root = None\n",
+        intent="Receipt lookup stops retrying a missed root under the configured HOME spelling.",
+    ),
+    MutationCase(
         guard_id="transport-platform-ls-remote-tag-commits",
         rule_id="transport-platform-ls-remote-tag-commits",
         path="src/apm_cli/marketplace/ref_resolver.py",

@@ -19,6 +19,7 @@ dotfiles after the install, then appends a note to the deployed file.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -523,3 +524,47 @@ def test_a_locked_file_swapped_for_a_link_to_matching_bytes_is_refused(
     assert "skills/t-other/SKILL.md" in output, output
     assert skill.is_symlink(), output
     assert _tree(world.root) == before, output
+
+
+_UNRESOLVED = re.compile(r"^\s+- (\S+): unsafe or unresolved deployed path$", re.M)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file links")
+def test_a_locked_file_swapped_for_a_dangling_link_is_refused_alike(
+    lifecycle_world: World,
+) -> None:
+    """A deployed skill replaced by a link to nothing is unresolved, never missing:
+    --frozen refuses before deploying, and audit --ci's content-integrity check names
+    the same path the same way (I3). Red on 3d5bbac6: the verifier stat'ed through the
+    link, skipped it as missing, and --frozen went on to deploy."""
+    world = lifecycle_world
+    world.env.pop("APM_HOME", None)
+    claude = world.root / "claude-config"
+    claude.mkdir()
+    world.env["CLAUDE_CONFIG_DIR"] = str(claude)
+    _declare(world, "user", "claude")
+    _install(world, "user")
+    skill = claude / "skills" / "t-other" / "SKILL.md"
+    skill.unlink()
+    os.symlink(claude / "skills" / "t-other" / "gone.md", skill)
+    before = _tree(world.root)
+
+    refused = driver.run(world, ["install", "--frozen"], scope="user")
+    output = _text(refused)
+    assert refused.returncode == 1, output
+    assert _VERIFIED not in output, output
+    assert "Tip: nothing was deployed." in output, output
+    listed = _UNRESOLVED.findall(output)
+    assert len(listed) == 1, output
+    assert listed[0].endswith("skills/t-other/SKILL.md"), output
+    assert skill.is_symlink(), output
+    assert not skill.exists(), output
+    assert _tree(world.root) == before, output
+
+    audit = driver.run(world, ["audit", "--ci", "-f", "json"], scope="apm-home")
+    assert audit.returncode == 1, _text(audit)
+    checks = {check["name"]: check for check in json.loads(audit.stdout)["checks"]}
+    integrity = checks["content-integrity"]
+    assert integrity["passed"] is False, audit.stdout
+    assert f"unresolved: {listed[0]}" in integrity["details"], audit.stdout
+    assert _tree(world.root) == before, audit.stdout

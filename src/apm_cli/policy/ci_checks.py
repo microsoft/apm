@@ -219,13 +219,13 @@ def _check_ref_consistency(
     # rewritten, so re-resolve everything from the manifest instead.
     if unlocked and not requires_update:
         requires_update = not _check_no_orphans(manifest, lock).passed
-    repair_command = "apm update" if requires_update else "apm install"
+    fix = remediation.REF_MISMATCH_UPDATE if requires_update else remediation.REF_MISMATCH_INSTALL
     n = len(mismatches)
     noun = "mismatch" if n == 1 else "mismatches"
     return CheckResult(
         name="ref-consistency",
         passed=False,
-        message=(f"{n} ref {noun} -- run '{repair_command}' to update lockfile"),
+        message=f"{n} ref {noun} -- {fix.clause()}",
         details=mismatches,
     )
 
@@ -625,7 +625,8 @@ def _check_skill_subset_consistency(
         name="skill-subset-consistency",
         passed=False,
         message=(
-            f"{len(mismatches)} skill subset mismatch(es) -- regenerate lockfile (apm install)"
+            f"{len(mismatches)} skill subset mismatch(es) -- regenerate lockfile "
+            f"({remediation.scoped_command('apm install')})"
         ),
         details=mismatches,
     )
@@ -797,7 +798,7 @@ def _check_config_consistency(
         passed=False,
         message=(
             f"{len(details)} MCP config inconsistenc(ies) -- "
-            "repeat 'apm install' with the intended selection "
+            f"repeat '{remediation.scoped_command('apm install')}' with the intended selection "
             f"('--only apm' for skills-only) to reconcile{policy_note}"
         ),
         details=details,
@@ -992,7 +993,7 @@ def verify_deployed_file_hashes(
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
     from ..integration.targets import KNOWN_TARGETS
-    from ..utils.content_hash import hash_of_identity
+    from ..utils.content_hash import hash_of_identity, names_identity
 
     ledger = DeploymentLedgerCodec.from_lockfile(lock)
 
@@ -1035,19 +1036,19 @@ def verify_deployed_file_hashes(
                 continue
             file_path = resolved
         root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else locator_root
+        # A locked file replaced by a symlink, dangling or not, is never followed: it
+        # fails the check (#3994), before any stat could report it missing. A linked
+        # parent folder (a dotfiles-linked ~/.agents, a shared skills root) is
+        # followed: the physical bytes are judged (#7480).
         try:
-            stat_result = file_path.stat()
-            # The locked file itself, as the locator spells it, before any resolve.
-            leaf_link = (root / locator.value).is_symlink()
+            leaf_link = (root / locator.value).is_symlink() or file_path.is_symlink()
+            stat_result = None if leaf_link else file_path.stat()
         except (FileNotFoundError, NotADirectoryError):
             continue  # _check_deployed_files_present owns this signal
         except OSError:
             unresolved_hash_paths.append(locator.value)  # unreadable: never a silent pass
             continue
-        # A locked file replaced by a symlink is never followed: it fails the
-        # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
-        # shared skills root) is followed: the physical bytes are judged (#7480).
-        if leaf_link or file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
+        if stat_result is None or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
         place = _claim_place(locator.value, root, roots)
@@ -1067,6 +1068,9 @@ def verify_deployed_file_hashes(
     for owner, value, expected_hash, file_path, inode, place in claimed:
         if inode not in observed:
             observed[inode] = hash_of_identity(file_path, inode)
+        elif not names_identity(file_path, inode):
+            unresolved_hash_paths.append(value)  # an alias replaced after its file was read
+            continue
         actual_hash = observed[inode]
         if actual_hash is None:  # replaced since it was judged: never another file's hash
             unresolved_hash_paths.append(value)

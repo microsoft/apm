@@ -1701,6 +1701,67 @@ class TestContentIntegrity:
         assert drifted == [], drifted
         assert unresolved == [".github/prompts/second.md"]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX hard links and inode identity")
+    def test_hash_refuses_an_alias_replaced_while_its_twin_is_read(self, tmp_path, monkeypatch):
+        # #7480: two locked paths hard-linked to one file share one read. An alias
+        # replaced while its twin is read is unresolved, never given the twin's hash.
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        first = tmp_path / ".github/prompts/first.md"
+        second = tmp_path / ".github/prompts/second.md"
+        _make_deployed_file(tmp_path, ".github/prompts/first.md", "Same\n")
+        os.link(first, second)
+        locked = compute_file_hash(first)
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .github/prompts/first.md
+                      - .github/prompts/second.md
+                    deployed_file_hashes:
+                      .github/prompts/first.md: '{locked}'
+                      .github/prompts/second.md: '{locked}'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        import io
+
+        replaced = []
+
+        def replace_alias(path) -> None:
+            if (
+                not replaced
+                and isinstance(path, str | os.PathLike)
+                and os.fspath(path) == os.fspath(first)
+            ):
+                replaced.append(path)
+                second.unlink()
+                second.write_text("Other\n", encoding="utf-8")
+
+        real_os_open, real_io_open = os.open, io.open
+
+        def os_open(path, *args, **kwargs):
+            replace_alias(path)
+            return real_os_open(path, *args, **kwargs)
+
+        def io_open(path, *args, **kwargs):
+            replace_alias(path)
+            return real_io_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", os_open)
+        monkeypatch.setattr(io, "open", io_open)
+        drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        monkeypatch.undo()
+        assert replaced, "the twin was never read"
+        assert drifted == [], drifted
+        assert unresolved == [".github/prompts/second.md"]
+
     def test_hash_covers_self_entry_local_files(self, tmp_path):
         # Local content lives in lock.local_deployed_files / hashes; the
         # LockFile loader synthesizes a self-entry into lock.dependencies,
