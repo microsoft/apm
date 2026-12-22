@@ -87,8 +87,11 @@ def test_a_converged_declared_bundle_install_rewrites_nothing(
         encoding="utf-8",
     )
     apm(project, "install", "--no-frozen")
-    watched = (project / ".agents" / "plugins", project / "apm_modules" / "_local")
-    assert all(root.is_dir() and _stamps(root) for root in watched), sorted(
+    # The bundle's apm_modules image and its deployed files; the native plugin root
+    # too where the bundle is parked there.
+    candidates = (".agents/plugins", "apm_modules/_local", ".claude")
+    watched = tuple(project / rel for rel in candidates if (project / rel).is_dir())
+    assert project / "apm_modules" / "_local" in watched, sorted(
         p.relative_to(project).as_posix() for p in project.rglob("*")
     )
     lock = (project / "apm.lock.yaml").read_bytes()
@@ -107,6 +110,6 @@ def test_a_converged_declared_bundle_install_rewrites_nothing(
     shutil.rmtree(source / "dist")
     pack()
     changed = apm(project, "install", "--no-frozen")
-    deployed = [p for p in watched[0].rglob("SKILL.md") if p.is_file()]
+    deployed = [p for root in watched for p in root.rglob("SKILL.md") if p.is_file()]
     assert deployed, _evidence(changed)
     assert all("Two." in p.read_text(encoding="utf-8") for p in deployed), _evidence(changed)

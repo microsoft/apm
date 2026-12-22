@@ -1,0 +1,17 @@
+{
+  "issue": 7602,
+  "pr": 7631,
+  "fixed_in": "Unreleased",
+  "summary": "A repeat apm install --no-frozen of a local bundle path declared in apm.yml rewrote the native plugin catalog (.agents/plugins/.claude-plugin/marketplace.json) and the bundle's apm_modules/_local image with identical bytes, changing modification times on a converged install. native_plugins/layout.write_catalog now leaves a catalog whose bytes already match.",
+  "failure_modes": [
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_declared_bundle_repeat_install_lifecycle.py::test_a_converged_declared_bundle_install_rewrites_nothing"
+  ],
+  "why_missed": "Bundle repeat-install cells compared bytes only (sha256 state, test_interrupted_bundle_install_lifecycle); a rewrite with identical bytes passes a byte oracle. No cell compared modification times of the native plugin root or the apm_modules image (I2 is about writes, not only bytes).",
+  "negative_control": "On main e59e5e08 src the cell fails at the repeat install: files under .agents/plugins change mtime. The changed-bundle control (re-packed with a new skill body) redeploys on main and on head."
+}
