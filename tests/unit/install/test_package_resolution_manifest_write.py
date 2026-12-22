@@ -279,23 +279,18 @@ def test_explicit_cli_ref_still_updates_the_kept_dev_declaration(tmp_path: Path)
 
 
 def _install_skills(
-    manifest: Path, declared: list, request: str, skills: tuple[str, ...]
+    manifest: Path, declared: list, request: str, skills: tuple[str, ...], registry: bool = True
 ) -> DependencyReference:
     """Install *request* with ``--skill`` under a default registry; return the reload."""
     from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
 
-    dump_yaml_roundtrip(
-        {
-            "name": "test",
-            "version": "1.0.0",
-            "registries": {
-                "default": "internal",
-                "internal": {"url": "https://registry.example.test"},
-            },
-            "dependencies": {"apm": declared},
-        },
-        manifest,
-    )
+    data: dict = {"name": "test", "version": "1.0.0", "dependencies": {"apm": declared}}
+    if registry:
+        data["registries"] = {
+            "default": "internal",
+            "internal": {"url": "https://registry.example.test"},
+        }
+    dump_yaml_roundtrip(data, manifest)
     with patch("apm_cli.commands.install._validate_package_exists", return_value=True):
         _validate_and_add_packages_to_apm_yml(
             [request],
@@ -759,3 +754,26 @@ def test_skill_reset_matches_a_port_and_prefix_exactly(
         other,
         {"git": reset, "ref": "1.0.0"},
     ], text
+
+
+@pytest.mark.parametrize(
+    ("request_", "ref", "registry"),
+    [
+        ("acme/c/skills/x", "1.0.0", False),
+        ("acme/c/skills/x#2.0.0", "2.0.0", False),
+        ("acme/c/skills/x#2.0.0", "2.0.0", True),
+    ],
+    ids=["bare", "ref", "ref-registry"],
+)
+def test_named_skill_keeps_every_declared_field(
+    tmp_path: Path, request_: str, ref: str, registry: bool
+) -> None:
+    """#7664: a named ``--skill`` on a declared ``git:`` entry keeps its path, alias and
+    targets as written; ``skills`` gains the named skill, and a ref the request names
+    replaces the declared one."""
+    manifest = tmp_path / "apm.yml"
+    _install_skills(manifest, [dict(_DECLARED_FIELDS)], request_, ("beta",), registry)
+
+    text = manifest.read_text(encoding="utf-8")
+    expected = {**_DECLARED_FIELDS, "ref": ref, "skills": ["alpha", "beta"]}
+    assert load_yaml(manifest)["dependencies"]["apm"] == [expected], text

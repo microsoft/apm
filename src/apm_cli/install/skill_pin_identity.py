@@ -112,6 +112,24 @@ def reset_git_entry(declared: dict, reference: str | None) -> dict:
     return entry
 
 
+def keep_declared_git_fields(
+    current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any, entries: dict
+) -> None:
+    """A named ``--skill`` on a declared ``git:`` entry keeps every declared field
+    (#7664): only ``skills`` grows, and a ref the request names replaces the declared one."""
+    if dep_ref.source == "registry":
+        return
+    declared = explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
+    if declared is None:
+        return
+    entry = builtins.dict(declared)
+    if dep_ref.reference:
+        entry["git"] = builtins.str(entry["git"]).split("#", 1)[0]
+        entry["ref"] = dep_ref.reference
+    entry["skills"] = sorted(dep_ref.skill_subset or ())
+    entries[dep_ref.to_canonical()] = entry
+
+
 def explicit_git_entry(
     current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any
 ) -> dict | None:

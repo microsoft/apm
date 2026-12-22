@@ -578,7 +578,7 @@ def apply_cli_skill_pin(
 
     identity = dep_ref.get_identity()
     if cli_subset:
-        from apm_cli.install.skill_pin_identity import declared_pin_ref
+        from apm_cli.install.skill_pin_identity import declared_pin_ref, keep_declared_git_fields
 
         registry_wiring.route_skill_pin_to_default_registry(
             dep_ref,
@@ -591,6 +591,7 @@ def apply_cli_skill_pin(
             identity,
             dependency_reference_cls=dependency_reference_cls,
         )
+        keep_declared_git_fields(current_deps, dep_ref, dependency_reference_cls, apm_yml_entries)
         return
     if skill_subset_from_cli:
         dep_ref.skill_subset = None
