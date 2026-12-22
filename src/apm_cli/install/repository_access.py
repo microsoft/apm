@@ -24,6 +24,7 @@ from apm_cli.models.dependency.host_virtual import dependency_repository_owner
 from apm_cli.utils.git_env import redact_git_diagnostic
 from apm_cli.utils.github_host import (
     default_host,
+    is_openssh_auth_refusal,
     is_ssh_auth_failure_signal,
     is_ssh_key_failure_signal,
     ssh_connection_failure,
@@ -176,17 +177,6 @@ def raise_if_managed_auth_failure(
         )
 
 
-# OpenSSH's own authentication refusals. A bare "permission denied" can be a
-# server's message after a successful key authentication; it is not one of them.
-_OPENSSH_AUTH_REFUSALS = (
-    "permission denied (",
-    "no more authentication methods to try",
-    "no supported authentication methods",
-    "too many authentication failures",
-    "agent refused operation",
-)
-
-
 def preflight_reports_ssh_failure(dep_ref, stderr_text: str) -> bool:
     """Whether an ``--update`` preflight SSH failure is reported there, not deferred.
 
@@ -198,10 +188,7 @@ def preflight_reports_ssh_failure(dep_ref, stderr_text: str) -> bool:
     """
     if is_ado_services(dep_ref):
         return is_ssh_auth_failure_signal(stderr_text)
-    lowered = (stderr_text or "").lower()
-    return is_ssh_key_failure_signal(stderr_text) or any(
-        signal in lowered for signal in _OPENSSH_AUTH_REFUSALS
-    )
+    return is_ssh_key_failure_signal(stderr_text) or is_openssh_auth_refusal(stderr_text)
 
 
 def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: str):
