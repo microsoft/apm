@@ -516,3 +516,65 @@ def test_the_replay_ignores_mode_bits_on_windows(tmp_path: Path) -> None:
     deployed.write_text("{}", encoding="utf-8")
     deployed.chmod(0o600)
     assert not registrar._wider_than_owner(tmp_path)
+
+
+@pytest.mark.parametrize("declared", (True, False), ids=("declared-here", "another-home"))
+def test_a_moved_binding_remedy_names_only_the_steps_that_apply_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: bool
+) -> None:
+    """#7408: the remedy names the exact settings keys and paths present here, and only
+    those; a lock from another home leaves only the lock to move."""
+    home = tmp_path / "home"
+    settings = home / ".claude/settings.json"
+    settings.parent.mkdir(parents=True)
+    entries = {"enabledPlugins": {f"p@{_NAME}": True}} if declared else {"theme": "dark"}
+    settings.write_text(json.dumps(entries), encoding="utf-8")
+    plugins = home / ".agents/plugins"
+    if declared:
+        (plugins / "p").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    record = NativePluginRecord("p", "sha256:" + "0" * 64, _NAME, "/elsewhere/.agents/plugins")
+
+    steps = registrar._binding_moved_steps(
+        {"o/p": registrar.NativeOwnership(record, "pin", False)},
+        [settings],
+        plugins,
+        home / ".apm/apm_modules",
+        True,
+    )
+
+    assert steps["lockfile"] == "~/.apm/apm.lock.yaml"
+    assert steps["kept"] == "~/.apm/apm.lock.yaml.moved"
+    expected = (
+        f"remove extraKnownMarketplaces.{_NAME} and every enabledPlugins key ending in "
+        f"@{_NAME} from ~/.claude/settings.json, move ~/.agents/plugins/p aside to "
+        "~/.agents/plugins/p.moved, "
+    )
+    assert steps["cleanup"] == (expected if declared else "")
+
+
+def test_a_moved_binding_remedy_names_a_linked_root_and_an_unused_aside_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7408: a plugin root that is a link is named itself, never the folder it points
+    to, and an earlier recovery's ``.moved`` file is never the place a step moves to."""
+    home = tmp_path / "home"
+    plugins = home / ".agents/plugins"
+    plugins.mkdir(parents=True)
+    (home / "personal-documents").mkdir()
+    (plugins / "p").symlink_to(home / "personal-documents", target_is_directory=True)
+    (home / ".apm").mkdir()
+    (home / ".apm/apm.lock.yaml.moved").write_text("earlier\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    record = NativePluginRecord("p", "sha256:" + "0" * 64, _NAME, "/elsewhere/.agents/plugins")
+
+    steps = registrar._binding_moved_steps(
+        {"o/p": registrar.NativeOwnership(record, "pin", False)},
+        [],
+        plugins,
+        home / ".apm/apm_modules",
+        True,
+    )
+
+    assert steps["cleanup"] == "move ~/.agents/plugins/p aside to ~/.agents/plugins/p.moved, "
+    assert steps["kept"] == "~/.apm/apm.lock.yaml.moved-2"
