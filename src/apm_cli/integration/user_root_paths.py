@@ -334,10 +334,18 @@ def _discovered_mcp_targets(exclude: str | None) -> list[str]:
     return [RUNTIME_TO_CANONICAL_TARGET.get(name, name) for name in supported]
 
 
+def refuse_shared_root_for_cleanup(names, *, user_scope: bool) -> None:
+    """The same refusal for ``apm uninstall``, judged on the targets its cleanup touches
+    (``cleanup_target_names``: recorded, dropped ones included; ``None`` when unknown,
+    which judges every target, fail closed), before any write (#7543)."""
+    if not _shared_pair_configured(user_scope):
+        return
+    _refuse_names(names if names is not None else [n for p in _REFUSED_SHARED_PAIRS for n in p])
+
+
 def refuse_shared_root_for_audit(project_root: Path, *, user_scope: bool) -> None:
-    """The same refusal for ``apm audit`` and ``apm uninstall``, judged on the canonical
-    read-only selection of what is deployed: the declared targets, else those the
-    lockfile records, dropped ones included (#7543)."""
+    """The same refusal for ``apm audit``, judged on the canonical read-only audit
+    target selection (the declared targets, else those the lockfile records, #7543)."""
     if not _shared_pair_configured(user_scope):
         return
     from apm_cli.integration.targets import resolve_audit_targets

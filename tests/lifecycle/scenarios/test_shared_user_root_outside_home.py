@@ -500,3 +500,21 @@ def test_uninstall_judges_recorded_targets_not_the_saved_default(lifecycle_world
     text = _refused(driver.run(world, ("uninstall", str(package)), scope="user"), shared)
 
     assert _durable(roots) == before, text
+
+
+def test_uninstall_after_a_claude_only_install_under_both_declared_is_not_refused(
+    lifecycle_world: World,
+) -> None:
+    """A manifest declaring both harnesses, installed only for Claude into the shared
+    folder outside HOME: cleanup touches only what is recorded, so uninstall proceeds."""
+    world = lifecycle_world
+    package = _package(world)
+    shared, _roots = _fresh_shared(world, package)
+    installed = driver.run(world, ("install", "--target", "claude"), scope="user")
+    assert installed.returncode == 0, _said(installed)
+
+    removed = driver.run(world, ("uninstall", str(package)), scope="user")
+
+    said = _said(removed)
+    assert removed.returncode == 0 and _REFUSAL not in said, said
+    assert not (shared / "skills" / "p-hooked").exists(), said

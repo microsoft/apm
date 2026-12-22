@@ -591,6 +591,7 @@ def _preflight_uninstall_writes(
     """
     from ...core.scope import InstallScope
     from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
+    from ...integration.user_root_paths import refuse_shared_root_for_cleanup
     from ...security.executables import resolve_project_exec_allow_map
     from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
 
@@ -601,15 +602,16 @@ def _preflight_uninstall_writes(
     refuse_refused_hook_cleanup(  # dry run included (#5593)
         deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
     )
-    if dry_run:
-        return (None, False)
-    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
     # The targets cleanup touches, dropped ones included (R149); a non-regular,
     # linked or unparseable config is named by refuse_refused_hook_cleanup above,
     # the one owner (R1), on those same targets.
     names = cleanup_target_names(
         deploy_root, manifest_path, lockfile, user_scope=user_scope, removed_keys=removed_keys
     )
+    refuse_shared_root_for_cleanup(names, user_scope=user_scope)  # #7543
+    if dry_run:
+        return (None, False)
+    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
     if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:
@@ -1344,9 +1346,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     note_ignored_policy_variable(user_scope=global_)
 
     manifest_path = get_manifest_path(scope)
-    from ...integration.user_root_paths import refuse_shared_root_for_audit
-
-    refuse_shared_root_for_audit(manifest_path.parent, user_scope=global_)  # #7543
     apm_dir = require_current_cli(get_apm_dir(scope), command="apm uninstall")
     deploy_root = get_deploy_root(scope)
     root_pin = root_identity(deploy_root)  # before any change: the trusted root (#4851)
