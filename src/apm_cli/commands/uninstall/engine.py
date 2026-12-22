@@ -781,28 +781,45 @@ def manifest_dependency_entries(manifest: object) -> list:
     return entries
 
 
-def refuse_absent_local_keys(packages, manifest_path: Path, apm_dir: Path, logger) -> None:
+def _local_keys_only(packages) -> bool:
+    return bool(packages) and all(str(p).startswith("_local/") for p in packages)
+
+
+def announce_uninstall(logger, scope, manifest_path: Path, packages):
+    """Print the uninstall progress lines now, or return a callable printing them later.
+
+    A request naming only ``_local/`` keys is announced after
+    :func:`refuse_absent_local_keys` passes it, so a refused absent key prints
+    one line (#7534); every other request is announced at once, as before.
+    """
+    from ...core.scope import InstallScope
+
+    def announce() -> None:
+        if scope is InstallScope.USER:
+            logger.progress(f"Uninstalling from user scope ({manifest_path.parent}/)")
+        logger.start(f"Uninstalling {_count_noun(len(packages), 'package')}...")
+
+    if _local_keys_only(packages):
+        return announce
+    announce()
+    return lambda: None
+
+
+def refuse_absent_local_keys(packages, current_deps: list, lockfile, logger) -> None:
     """Exit 1 with one line per key when every *package* is a ``_local/`` key nothing knows.
 
-    Neither apm.yml (by selection or local alias) nor the lockfile (any row, by key
-    or ``repo_url``) answers to it: there is nothing to map, retry or repair, so no
-    progress line, remedy or retry summary is printed (#7534). Any other request
-    falls through to the normal selection. Cost: on the ``_local/`` path only, one
-    manifest and one lockfile read before the command's own reads.
+    Judged on the command's own parsed manifest, inside its host and contract
+    scopes, and its lockfile: neither apm.yml (selection or local alias) nor the
+    lockfile (any row) answers to it, so there is nothing to map, retry or repair
+    and no progress line, remedy or retry summary is printed (#7534). Any other
+    request falls through to the normal selection.
     """
-    if not packages or not all(str(p).startswith("_local/") for p in packages):
+    if not _local_keys_only(packages) or any(
+        local_key_known(package, current_deps, lockfile) for package in packages
+    ):
         return
     from ...core.remediation import bound_user_scope
-    from ...deps.lockfile import LockFile, get_lockfile_path
-    from ...utils.yaml_io import load_yaml
 
-    try:
-        entries = manifest_dependency_entries(load_yaml(manifest_path))
-    except Exception:  # the normal flow reports an unreadable manifest
-        return
-    lockfile = LockFile.read(get_lockfile_path(apm_dir))
-    if any(local_key_known(package, entries, lockfile) for package in packages):
-        return
     where = "in the user scope" if bound_user_scope() else "in this project"
     for package in dict.fromkeys(packages):
         logger.error(f"{package} is not installed {where}.")

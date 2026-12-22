@@ -85,6 +85,7 @@ from .engine import (
     _stage_shared_local_survivors,
     _sync_integrations_after_uninstall,
     _validate_uninstall_packages,
+    announce_uninstall,
     gate_retired_hook_survivors,
     manifest_dependency_entries,
     project_shrunk_selections,
@@ -1377,12 +1378,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             logger.error("No packages specified. Specify packages to uninstall.")
             sys.exit(1)
 
-        refuse_absent_local_keys(packages, manifest_path, apm_dir, logger)  # (#7534)
-        if scope is InstallScope.USER:
-            logger.progress(f"Uninstalling from user scope ({manifest_path.parent}/)")
-
-        logger.start(f"Uninstalling {_count_noun(len(packages), 'package')}...")
-
+        # An all-_local/ request announces itself only once it is not refused (#7534).
+        announce_deferred = announce_uninstall(logger, scope, manifest_path, packages)
         # Read current apm.yml
         from ...models.manifest_io import load_manifest_roundtrip
 
@@ -1407,6 +1404,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
 
         lockfile_path = get_lockfile_path(apm_dir)
         lockfile = LockFile.read(lockfile_path)
+        refuse_absent_local_keys(packages, current_deps, lockfile, logger)
+        announce_deferred()
 
         # A local bundle is not in apm.yml; its hooks leave through the hook owner (#3700).
         if uninstall_selected_local_bundles(

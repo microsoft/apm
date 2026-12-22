@@ -167,3 +167,44 @@ def test_a_declared_local_alias_without_a_lockfile_keeps_the_mapping_message(
         lifecycle = {".apm-local", ".apm-local/.apm-lifecycle.lock", ".apm/.apm-lifecycle.lock"}
         assert diff.added <= lifecycle, (name, diff, _evidence(result))
         assert not diff.removed and not diff.changed, (name, diff, _evidence(result))
+
+
+_SCOPED_MANIFESTS = {
+    # A list written as one value: the manifest read refuses it, as on main.
+    "malformed": "name: c\nversion: 1.0.0\ndependencies:\n  apm: ../pkg\n",
+    # Shorthand under default_host: the key is a declared remote dependency.
+    "default-host": "name: c\nversion: 1.0.0\ndefault_host: gitlab.com\n"
+    "dependencies:\n  apm:\n    - _local/pkg\n",
+    # A newer 1.x contract: an unknown field leaves the local entry selectable.
+    "newer-contract": "$schema: https://microsoft.github.io/apm/specs/schemas/"
+    "manifest-1.1.0.schema.json\nname: c\nversion: 1.0.0\n"
+    "dependencies:\n  apm:\n    - path: ../pkg\n      future_field: 1\n",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_SCOPED_MANIFESTS))
+def test_a_key_the_manifest_scopes_answer_to_is_never_called_absent(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    """Control (#7534 review): with no lockfile, ``_local/pkg`` is judged inside the
+    manifest's read checks, host and contract scopes, as the normal path judges it: a
+    malformed manifest keeps its read error, and a key a scoped declaration answers to
+    is never reported as not installed."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    policy = isolated.work_root / "org-policy.yml"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text(_POLICY, encoding="utf-8")
+    env = isolated.subprocess_env(overrides={"APM_POLICY_SOURCE": str(policy)})
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "project"
+    project.mkdir()
+    (project / "apm.yml").write_text(_SCOPED_MANIFESTS[shape], encoding="utf-8")
+
+    result = runner.run(("uninstall", "_local/pkg"), cwd=project, env=env)
+
+    said = " ".join((result.stdout + result.stderr).split())
+    assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+    assert "is not installed" not in said, _evidence(result)
+    if shape == "malformed":
+        assert result.returncode == 1, _evidence(result)
+        assert "Failed to read apm.yml" in said, _evidence(result)
