@@ -538,6 +538,18 @@ def _retiring_markers(lock_root: Path) -> frozenset[str] | None:
     return noted if lockfile is None else owner.markers | noted
 
 
+def own_hook_markers(lock_root: Path) -> frozenset[str] | None:
+    """Every hook marker the install at *lock_root* records (#7497).
+
+    ``None`` when unknown: no lockfile yet, or an unreadable one.
+    """
+    try:
+        _path, lockfile, _owner = _scope_projection(lock_root)
+    except Exception:
+        return None
+    return None if lockfile is None else _retiring_markers(lock_root)
+
+
 def removed_markers(lock_root: Path, survivors) -> frozenset[str]:
     """Markers the scope's on-disk lockfile records that the post-removal *survivors* lose.
 
