@@ -59,18 +59,22 @@ class GitIgnored:
         if not self.listed or not parts:
             return False
         parts = _fold(parts)
+        if parts in self.kept_dirs:
+            return False  # tracked wins, before any ignored match the fold may collide with
         if self._in_ignored_dir(parts):
             return True
-        return parts not in self.kept_dirs and not self._in_other_dir(parts)
+        return not self._in_other_dir(parts)
 
     def covers_file(self, parts: tuple[str, ...]) -> bool:
         """Whether the file at *parts* is ignored and untracked."""
         if not self.listed:
             return False
         parts = _fold(parts)
+        if parts in self.kept_files:
+            return False  # tracked wins, before any ignored match the fold may collide with
         if parts in self.ignored_files or self._in_ignored_dir(parts[:-1]):
             return True
-        return parts not in self.kept_files and not self._in_other_dir(parts[:-1])
+        return not self._in_other_dir(parts[:-1])
 
 
 NOTHING_IGNORED = GitIgnored()

@@ -34,3 +34,20 @@ def test_a_file_git_does_not_list_is_still_ignored() -> None:
 
     assert listing.covers_file(("public", "index.html"))
     assert listing.covers_directory(("public",))
+
+
+def test_a_tracked_file_wins_over_an_ignored_file_folded_to_the_same_path() -> None:
+    """Case-sensitive checkout: tracked public/x.html beside an untracked Public/ that
+    holds an ignored x.html; both fold to public/x.html, and the tracked file counts."""
+    kept = frozenset({_parts("public/x.html")})
+    listing = GitIgnored(
+        kept,
+        frozenset({_parts("public")}),
+        frozenset({_parts("Public")}),
+        listed=True,
+        ignored_files=frozenset({_parts("Public/x.html")}),
+        ignored_dirs=frozenset({_parts("Public")}),
+    )
+
+    assert not listing.covers_file(("public", "x.html"))
+    assert not listing.covers_directory(("public",))

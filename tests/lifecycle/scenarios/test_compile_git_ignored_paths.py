@@ -343,6 +343,35 @@ def test_a_project_opened_through_a_linked_folder_places_as_before(lifecycle_wor
     assert _placed(project) == ["src/AGENTS.md"], _context_files(project).keys()
 
 
+def test_a_tracked_file_wins_over_an_ignored_twin_differing_in_case(lifecycle_world):
+    """Case-sensitive checkout: a tracked lib/page.html and an untracked Lib/ holding an
+    ignored page.html fold to one path; the tracked file still counts, so the compiled
+    bytes do not depend on Lib/ (731c41b0 excluded the tracked file)."""
+    if _case_insensitive(lifecycle_world.project):
+        pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
+    scenario, project = _tracked_rule(
+        lifecycle_world, "lib.instructions.md", "**/*.html", "lib/app.py"
+    )
+    (project / "lib" / "page.html").write_text("<html></html>\n", encoding="ascii")
+    (project / ".gitignore").write_text("public/\nLib/page.html\n", encoding="ascii")
+    _git(lifecycle_world, "add", "-A")
+    _git(lifecycle_world, "commit", "-q", "-m", "page")
+    (project / "Lib").mkdir()
+    (project / "Lib" / "page.html").write_text("<html></html>\n", encoding="ascii")
+    (project / "Lib" / "notes.txt").write_text("kept\n", encoding="ascii")
+    scenario.source_moved()
+
+    scenario.run("compile")
+    with_twin = _context_files(project)
+    shutil.rmtree(project / "Lib")
+    scenario.source_moved()
+    scenario.run("compile")
+
+    assert "Class rule." in (project / "lib" / "AGENTS.md").read_text(encoding="utf-8")
+    assert _context_files(project) == with_twin
+    scenario.finish()
+
+
 @pytest.mark.parametrize("target", ["copilot", "claude", "codex"])
 def test_an_ignore_file_with_no_matches_changes_nothing(lifecycle_world, target):
     """Control: when git ignores none of the project's files, removing .gitignore
