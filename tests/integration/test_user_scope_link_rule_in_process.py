@@ -159,17 +159,25 @@ def test_a_linked_home_installs_verifies_and_audits_alike(
     assert _state(real) == written, frozen.output
 
 
-@pytest.mark.parametrize("real", ["home", "real home"], ids=["home", "spaced-real-home"])
+@pytest.mark.parametrize(
+    ("real", "crlf"),
+    [("home", False), ("real home", False), ("home", True)],
+    ids=["home", "spaced-real-home", "crlf-checkout"],
+)
 def test_a_lock_the_earlier_link_rule_wrote_is_kept_by_frozen_until_its_step(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real: str, crlf: bool
 ) -> None:
     """A user lock the link rule before #7410 wrote through a linked HOME: --frozen,
     in-process, keeps it (one kept line naming the step, no byte written) and audit
     --ci passes; the printed ``apm install -g --no-frozen`` then renders today's links
     once, and --frozen verifies them. A real HOME whose name holds a space (common on
-    Windows) writes link targets with that space; they pair whole."""
+    Windows) writes link targets with that space; they pair whole. A CRLF checkout of
+    the earlier render (git autocrlf) pairs like its LF bytes."""
     alias, real = _linked_home(tmp_path, monkeypatch, real=real)
     _child(alias, "install", "-g", preload=_EARLIER_LINK_ROOT)
+    if crlf:
+        skill = real / _SKILL
+        skill.write_bytes(skill.read_bytes().replace(b"\n", b"\r\n"))
     written = _state(real)
 
     frozen = _apm("install", "-g", "--frozen")

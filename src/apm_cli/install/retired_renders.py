@@ -443,10 +443,12 @@ def trusts_earlier_spelling(
     if expected is not None and not _locked_hash_matches(expected, live):
         return False
     try:
-        text = deployed.decode("utf-8")
+        # Line endings aside, as every other comparison here: a CRLF checkout of the
+        # earlier render pairs like its LF bytes (QL 09:55, #7410).
+        text = _normalize_line_endings(deployed).decode("utf-8")
     except UnicodeDecodeError:
         return False
-    links = _earlier_links(rendered, text, live)
+    links = _earlier_links(rendered.replace("\r\n", "\n"), text, live)
     return links is not None and _normalize_line_endings(
         LINK_SPELLING.render({"rendered": rendered, "links": links}).encode("utf-8")
     ) == _normalize_line_endings(deployed)
