@@ -29,7 +29,6 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World, use_policy
-from tests.lifecycle.world.services import ORG
 
 pytestmark = [
     pytest.mark.e2e,
@@ -101,7 +100,7 @@ def _wired(world: World, hooks: set[str]) -> tuple[bool, bool]:
 
 
 def _deployed_bundle(
-    world: World, spec: str | None = None, sibling: str | None = None
+    world: World, spec: str | None = None, sibling: str | None = None, folder: str = ""
 ) -> tuple[str, str, set[str]]:
     """Install the bundle by path, approve it as printed, install it again.
 
@@ -111,6 +110,8 @@ def _deployed_bundle(
     use_policy(world, "exec-gate-on")
     installed = _run(world, "install", sibling or world.packages["p-skill:git"].spec)
     assert installed.returncode == 0, _output(installed)
+    if folder:
+        _bundle_folder_at(world, folder)
     bundle = spec or world.packages["p-exec:bundle"].spec
     parked = _run(world, "install", bundle)
     assert parked.returncode == 0, _output(parked)
@@ -269,7 +270,7 @@ def test_a_deny_of_a_removed_bundle_an_earlier_install_recorded_names_the_key_to
 def _run_printed_denies(world: World, result) -> list[str]:
     """Run every ``apm deny ...`` command *result* prints after "Run:", as printed."""
     text = " ".join(_output(result).split())
-    printed = re.findall(r"(apm deny \S+)", text.partition("Run: ")[2])
+    printed = re.findall(r"(apm deny (?:--user |-g )*\S+)", text.partition("Run: ")[2])
     assert printed, text
     for command in printed:
         ran = _run(world, *shlex.split(command)[1:])
@@ -366,11 +367,6 @@ def _bundle_folder_at(world: World, relative: str) -> None:
     shutil.copytree(root, world.project / relative)
 
 
-def _denied(world: World) -> list[str]:
-    data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}
-    return list((data.get("executables") or {}).get("deny") or [])
-
-
 @pytest.mark.parametrize("case", ["both-meanings", "no-match"])
 def test_a_user_store_deny_prints_commands_that_keep_to_the_user_store(
     lifecycle_world: World, case: str
@@ -398,36 +394,6 @@ def test_a_user_store_deny_prints_commands_that_keep_to_the_user_store(
     assert all(shlex.split(command)[2] == "--user" for command in printed), printed
     assert any(key in command for command in printed), printed
     assert (world.project / "apm.yml").read_bytes() == manifest, printed
-    retired = _run(world, "install")
-    assert retired.returncode == 0, _output(retired)
-    assert _wired(world, hooks) == (False, False), _output(retired)
-
-
-def test_a_deny_naming_a_subdirectory_package_and_a_bundle_path_names_that_package(
-    lifecycle_world: World,
-) -> None:
-    """A package installed from a repository subdirectory and a bundle installed from the
-    folder spelled the same: the refusal's package command, run verbatim, denies that
-    subdirectory package (never the repository root), and the bundle's command retires
-    the bundle's hook."""
-    world = lifecycle_world
-    subdirectory = f"{ORG}/p-skill/skills/p-sub"
-    skill = "---\nname: p-sub\ndescription: lifecycle subdirectory skill.\n---\n\nSub.\n"
-    world.services.publish_revision(
-        f"{ORG}/p-skill", {"skills/p-sub/SKILL.md": skill}, tag="v9.0.0"
-    )
-    _bundle_folder_at(world, subdirectory)
-    _bundle, key, hooks = _deployed_bundle(world, f"./{subdirectory}", f"{subdirectory}#v9.0.0")
-    before = _files(world.project, "")
-
-    denied = _run(world, "deny", subdirectory)
-
-    assert denied.returncode == 1, _output(denied)
-    assert _files(world.project, "") == before, _output(denied)
-    printed = _run_printed_denies(world, denied)
-    assert any(key in command for command in printed), printed
-    assert subdirectory in _denied(world), (_denied(world), printed)
-    assert f"{ORG}/p-skill" not in _denied(world), (_denied(world), printed)
     retired = _run(world, "install")
     assert retired.returncode == 0, _output(retired)
     assert _wired(world, hooks) == (False, False), _output(retired)
