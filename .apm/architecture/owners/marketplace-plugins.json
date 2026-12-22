@@ -22,6 +22,7 @@
       "selectors": [
         "src/apm_cli/policy/ci_checks.py",
         "src/apm_cli/policy/ci_checks_support.py",
+        "src/apm_cli/policy/replay_failure.py",
         "src/apm_cli/install/phases/lockfile.py"
       ],
       "guards": [
