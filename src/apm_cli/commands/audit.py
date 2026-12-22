@@ -1156,6 +1156,7 @@ def _audit_ci_gate(
                 policy_source=fetch_result.source,
                 audit=True,
             )
+            ci_result.not_run.extend(policy_result.not_run)  # the stops it made (#7358)
             if policy_obj.enforcement == "block":
                 ci_result.checks.extend(policy_result.checks)
             else:

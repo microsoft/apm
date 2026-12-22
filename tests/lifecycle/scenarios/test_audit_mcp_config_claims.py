@@ -107,7 +107,10 @@ def test_audit_never_claims_the_deployed_mcp_configs_match(
     assert _tree(world.project) == before
     report = json.loads(reported.stdout)
     assert report["complete"] is False, report
-    assert report["summary"]["not_run"] == 1, report["summary"]
+    # A failing audit also stops under the default fail-fast and names that once (#7358).
+    stops = report.get("not_run", [])
+    assert len(stops) == (1 if audited.returncode else 0), report
+    assert report["summary"]["not_run"] == 1 + len(stops), report["summary"]
     checks = {check["name"]: check for check in report["checks"]}
     consistency = checks["config-consistency"]
     assert _FALSE_CLAIM not in consistency["message"], consistency
@@ -117,9 +120,9 @@ def test_audit_never_claims_the_deployed_mcp_configs_match(
     run = json.loads(sarif.stdout)["runs"][0]
     notified = run["invocations"][0]["toolExecutionNotifications"]
     assert [(n["level"], n["descriptor"]["id"]) for n in notified] == [
-        ("note", "config-consistency")
-    ], notified
-    assert notified[0]["message"]["text"].startswith(_NOT_RUN), notified
+        ("note", "audit") for _ in stops
+    ] + [("note", "config-consistency")], notified
+    assert notified[-1]["message"]["text"].startswith(_NOT_RUN), notified
     # A part that never runs is no alert: SARIF results hold no not-run entry.
     assert not any("not run" in r["message"]["text"] for r in run["results"]), run["results"]
     if change == "clean":

@@ -153,6 +153,12 @@ class NotRun:
         return cls("checks after the first failure", reason)
 
 
+# The drift replay a cold install cache skipped (#7358).
+DRIFT_REPLAY_SKIPPED = NotRun(
+    "drift replay", "the install cache is not populated, so no drift was examined"
+)
+
+
 @dataclass
 class CheckResult:
     """Result of a single CI check."""
@@ -311,6 +317,16 @@ class CIAuditResult:
     @property
     def passed(self) -> bool:
         return all(c.passed for c in self.checks)
+
+    def stopped(
+        self, check: CheckResult | None, fail_fast: bool, *, needs_lockfile: bool = False
+    ) -> bool:
+        """Whether the audit stops after *check*; a stop records the checks it skips as
+        one report-level not-run part (#7358), never as a check."""
+        if check is None or check.passed or not fail_fast:
+            return False
+        self.not_run.append(NotRun.stop(check.name, needs_lockfile=needs_lockfile))
+        return True
 
     @property
     def complete(self) -> bool:

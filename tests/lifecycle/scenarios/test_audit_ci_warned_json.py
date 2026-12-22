@@ -60,6 +60,20 @@ def test_audit_ci_json_counts_the_checks_warn_enforcement_downgraded(
         "passed": len(checks),
         "failed": 0,
         "warned": 1 if violated else 0,
-        "not_run": expected_not_run(project / "apm.lock.yaml"),
+        # Under the default fail-fast the policy runner stops after the violated check
+        # and names the checks it skipped once, at report level (#7358).
+        "not_run": expected_not_run(project / "apm.lock.yaml") + (1 if violated else 0),
     }, payload["summary"]
+    assert payload["complete"] is not violated, payload
+    if violated:
+        (stop,) = payload["not_run"]
+        assert stop["subject"] == "checks after the first failure", stop
+        assert "required-manifest-fields" in stop["reason"], stop
+        # The control: with --no-fail-fast every check runs and the report is complete.
+        full = project / "full.json"
+        everything = run.run(f"{command} --no-fail-fast --output full.json", exit=0)
+        assert_changes(everything.changed, ("project:full.json",), label="full JSON report")
+        complete = json.loads(full.read_text(encoding="utf-8"))
+        assert complete["complete"] is True and "not_run" not in complete, complete
+        assert complete["summary"]["not_run"] == expected_not_run(project / "apm.lock.yaml")
     run.finish()
