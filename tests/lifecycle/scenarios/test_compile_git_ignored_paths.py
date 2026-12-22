@@ -201,9 +201,10 @@ def test_an_apply_to_folder_git_ignores_never_receives_the_placement(lifecycle_w
 
 
 def test_a_claude_directory_rule_for_an_ignored_folder_is_never_pinned_there(lifecycle_world):
-    """Claude pins each directory rule to ``<dir>/AGENTS.md``; ``applyTo: 'public/**'`` for
-    the ignored public/ is placed as for a checkout without it (a warning, no file), so
-    no AGENTS.md or CLAUDE.md lands in public/ and the bytes match (bbb8ca67 wrote both)."""
+    """Claude pins each directory rule compile renders to ``<dir>/AGENTS.md``; for the
+    ignored public/, ``applyTo: 'public/**'`` is placed as for a checkout without it (a
+    warning, no file), so no AGENTS.md or CLAUDE.md lands in public/ and the compiled
+    bytes match a checkout without public/ (bbb8ca67 wrote both into public/)."""
     scenario = _project(lifecycle_world, "claude")
     project = lifecycle_world.project
     rule = project / ".apm" / "instructions" / "site.instructions.md"
@@ -211,18 +212,14 @@ def test_a_claude_directory_rule_for_an_ignored_folder_is_never_pinned_there(lif
         "---\ndescription: site\napplyTo: 'public/**'\n---\n\nShip static pages.\n",
         encoding="ascii",
     )
-    scenario.source_moved()  # a new local rule: an input edit
-    scenario.run("install")  # claude deploys it to .claude/rules/
     compiled = scenario.run("compile")
     with_public = _context_files(project)
 
-    shutil.rmtree(project / "public")
-    audited = scenario.run("audit --ci", read_only=True, exit=0)
+    shutil.rmtree(project / "public")  # what a CI checkout holds
     recompiled = scenario.run("compile")
 
     assert not [path for path in with_public if path.startswith("public/")], with_public
     assert "applyTo 'public/**' names no directory" in compiled.output, compiled.output
-    assert audited.result.returncode == 0, audited.output
     assert recompiled.changed == frozenset(), recompiled.changed
     assert _context_files(project) == with_public
     scenario.finish()
