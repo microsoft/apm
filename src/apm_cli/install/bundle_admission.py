@@ -263,7 +263,7 @@ def _filter_bundle_executables(
     lead = f"Skipped {len(dependencies)} bundle {exec_type.upper()} {noun} from {bundle_info.package_id}"
     if bundle_type_denied(allow_executables, approval_key, exec_type):
         notices.append(
-            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope)}"
+            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope, allow_executables=allow_executables)}"
         )
     else:
         notices.append(
