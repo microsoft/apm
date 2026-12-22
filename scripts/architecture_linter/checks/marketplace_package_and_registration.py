@@ -304,7 +304,7 @@ def _check_legacy_skill_membership(provider: FactsProvider) -> tuple[Violation, 
 _SKILL_MEMBER_DELEGATIONS = (
     (_PLUGIN_PARSER, "_map_plugin_skills", "_skill_members(skill_dirs, declared=declared_skills)"),
     (_PLUGIN_PARSER, "plugin_skill_dirs", "return _skill_members(sources, declared=declared)"),
-    ("src/apm_cli/security/trust.py", "_publisher_skill_bins", "plugin_skill_dirs(root, manifest)"),
+    ("src/apm_cli/security/trust.py", "_plugin_skill_roots", "plugin_skill_dirs(root, manifest)"),
 )
 
 

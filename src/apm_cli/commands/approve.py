@@ -1766,7 +1766,8 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             )
             native = _is_native_plugin(locked.package_type, package_dir)
             if native:
-                declaration = native_declaration(declaration, package_dir)
+                # Consent views judge skill frontmatter hooks, as the scan above does.
+                declaration = native_declaration(declaration, package_dir, skill_hooks=True)
             if declaration.has_executables:
                 results.append(
                     replace(
@@ -1814,7 +1815,7 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             )
             native = _is_native_plugin(None, pkg_dir)
             if native:
-                decl = native_declaration(decl, pkg_dir)
+                decl = native_declaration(decl, pkg_dir, skill_hooks=True)
             if decl.has_executables:
                 results.append(
                     replace(

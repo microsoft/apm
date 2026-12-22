@@ -165,3 +165,17 @@ def write_allow_executables(
         del data["allowExecutables"]
 
     dump_yaml_roundtrip(data, manifest_path)
+
+
+def _readable_lockfile(root: Path) -> Any:
+    """The scope's lockfile for store-key migration, or None when unreadable.
+
+    The lockfile's own reader reports a malformed or conflicted file to the
+    command that needs it; migration simply does not apply then.
+    """
+    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
+
+    try:
+        return LockFile.read(get_lockfile_path(root))
+    except (LockfileFormatError, OSError):
+        return None
