@@ -328,9 +328,11 @@ def _converging_selection(root: Path, policy: Any) -> tuple[str, ...]:
     chosen += [n for n in required if n not in chosen and (allow is None or n in allow)]
     if not chosen:
         return ()
-    selection = tuple(chosen)
-    verdict = _check_compilation_target(selection, policy.compilation, deployed=selection)
-    return selection if verdict.passed else ()
+    decision = EffectiveTargetDecision(chosen, "--target flag")
+    verdict = _check_compilation_target(
+        decision.canonical_targets, policy.compilation, deployed=decision.canonical_targets
+    )
+    return tuple(chosen) if verdict.passed else ()
 
 
 def _inferred_team(root: Path, package: Any, run: Any) -> tuple[Any, Any]:
