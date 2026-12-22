@@ -277,7 +277,9 @@ def test_unusable_selected_source_stops_the_command(
 
 
 @pytest.mark.parametrize("chosen_by", ["--policy", "APM_POLICY_SOURCE"])
-@pytest.mark.parametrize("failure", ["missing", "unreachable", "unsupported", "newer-schema"])
+@pytest.mark.parametrize(
+    "failure", ["missing", "unreachable", "credential", "unsupported", "newer-schema"]
+)
 def test_the_refusal_names_how_the_source_was_chosen(
     lifecycle_world: World, failure: str, chosen_by: str
 ) -> None:
@@ -292,10 +294,12 @@ def test_the_refusal_names_how_the_source_was_chosen(
             "schema_required": True,
         }
     )
+    down = _serve(world, "down.yml", b"", status=503)
     ref = {
         "newer-schema": _serve(world, "newer.yml", newer.encode()),
         "missing": str(world.root / "no-such-policy.yml"),
-        "unreachable": _serve(world, "down.yml", b"", status=503),
+        "unreachable": down,
+        "credential": down.replace("https://", "https://apm:s3cret-7586@", 1),
         "unsupported": "http://policies.example.com/apm-policy.yml",
     }[failure]
     argv = _argv(world, "install")
@@ -318,6 +322,9 @@ def test_the_refusal_names_how_the_source_was_chosen(
     assert ".); a " not in said, said
     if chosen_by != "--policy":
         assert "--policy source" not in said, said
+    if failure == "credential":
+        assert down in said, said
+        assert "s3cret-7586" not in result.stdout + result.stderr
     assert not oracles.durable_changes(before, replay.observe())
 
 
