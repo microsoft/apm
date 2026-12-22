@@ -1092,6 +1092,7 @@ def _installed_dependency_spelling(manifest: Path, spec: str, recorded: Sequence
     from ..deps.lockfile import LockFile, get_lockfile_path
     from ..models.dependency.manifest_host import manifest_host_scope_for
     from ..models.manifest_io import load_manifest
+    from ..utils.credential_rendering import display_ref
     from .uninstall.engine import select_installed_lock_key
 
     try:
@@ -1102,7 +1103,7 @@ def _installed_dependency_spelling(manifest: Path, spec: str, recorded: Sequence
             if selection is None:
                 return None
             row = lockfile.dependencies[selection.key]
-            pin = row.resolved_ref or row.resolved_commit
+            pin = display_ref(row.resolved_ref) or row.resolved_commit
             candidates = [
                 row.to_dependency_ref().to_github_url(),
                 f"{selection.key}#{pin}" if pin else selection.key,
