@@ -7,7 +7,7 @@ package's other primitives deploy with it.
 PROMISE: P-LAW-hooks.untranslatable_fail_closed -- a matcher Cursor cannot
 render without widening it (``MultiEdit`` alone, ``Edit|MultiEdit``) or with a
 tool Cursor has no equivalent for is refused before any write, and the refusal
-names the reason.
+names the reason (for an unmapped tool, the tool and the names Cursor can match).
 CELL: OP=install SRC=local PRIM=hook|skill TARGET=cursor SCOPE=project
 
 Every cell runs under an org policy with ``enforcement: block``.
@@ -23,6 +23,7 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
 
 pytestmark = [
     pytest.mark.e2e,
@@ -85,8 +86,12 @@ def test_an_every_edit_guard_is_written_as_cursor_write(lifecycle_world: World) 
     assert sorted(hooks) == ["preToolUse"], hooks
     assert [entry.get("matcher") for entry in hooks["preToolUse"]] == ["Write"]
     assert (world.project / ".agents" / "skills" / "edit-notes" / "SKILL.md").is_file()
+    assert (install.stdout + install.stderr).isascii()
+    roots = {"project": world.project, "home": world.home}
+    before = ArtifactSnapshotSet.capture(roots)
     again = driver.run(world, ["install"])
     assert again.returncode == 0, again.stdout + again.stderr
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
 
 
 @pytest.mark.parametrize(
@@ -94,7 +99,11 @@ def test_an_every_edit_guard_is_written_as_cursor_write(lifecycle_world: World) 
     [
         ("MultiEdit", "Cursor Write requires both Claude Edit and Write alternatives"),
         ("Edit|MultiEdit", "Cursor Write requires both Claude Edit and Write alternatives"),
-        ("NotebookEdit|Bash", "no Cursor tool for 'NotebookEdit'"),
+        (
+            "NotebookEdit|Bash",
+            "no Cursor tool for 'NotebookEdit'; Cursor matchers can name Bash, Read, Edit,"
+            " MultiEdit, Write, Grep, Task, WebFetch, WebSearch",
+        ),
     ],
     ids=["multiedit-alone", "without-write", "unmapped-tool"],
 )
@@ -105,10 +114,15 @@ def test_a_guard_cursor_cannot_render_is_refused_with_its_reason(
     package = _guard_package(world, matcher)
     _declare(world, package)
     _approve(world, package)
+    roots = {"project": world.project, "home": world.home}
+    before = ArtifactSnapshotSet.capture(roots)
 
     install = driver.run(world, ["install"])
 
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
     text = " ".join(f"{install.stdout} {install.stderr}".split())
     assert install.returncode != 0, text
     assert reason in text, text
+    assert "regex, Glob" not in text, text
+    assert text.isascii(), text
     assert not (world.project / ".cursor" / "hooks.json").exists()

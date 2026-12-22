@@ -260,10 +260,16 @@ def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | 
                 "Claude matcher alternatives contain whitespace; use literal alternatives "
                 "such as 'Bash|Read' instead of 'Bash | Read'"
             )
+        tools = [name for name in unmapped if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)]
+        if len(tools) == len(unmapped):
+            raise HookContractError(
+                f"Cursor cannot preserve this Claude matcher: no Cursor tool for "
+                f"{', '.join(repr(name) for name in tools)}; Cursor matchers can name "
+                f"{', '.join(mapping)}"
+            )
         raise HookContractError(
-            f"Cursor cannot preserve this Claude matcher: no Cursor tool for "
-            f"{', '.join(repr(name) for name in unmapped)}; regex, Glob and "
-            "server-qualified MCP translations are not supported"
+            "Cursor cannot preserve this Claude matcher; regex, Glob and server-qualified "
+            "MCP translations are not supported"
         )
     # Cursor combines file creation and editing under Write. Mapping a Claude
     # file tool without both Edit and Write would broaden the original restriction.

@@ -261,7 +261,7 @@ def test_documented_cursor_import_event_mappings(tmp_path: Path, source: str, na
         (
             "PreToolUse",
             _nested("echo check", matcher="NotebookEdit|Bash"),
-            "no Cursor tool for 'NotebookEdit'",
+            "no Cursor tool for 'NotebookEdit'; Cursor matchers can name Bash, Read",
         ),
         ("SessionStart", _nested("echo check", matcher="startup"), "no verified Cursor equivalent"),
         ("preToolUse", {"bash": "echo check"}, "platform-specific"),
