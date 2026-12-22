@@ -105,8 +105,9 @@ def test_an_every_edit_guard_is_written_as_cursor_write(lifecycle_world: World) 
             "no Cursor tool for 'NotebookEdit'; Claude tool names Cursor can translate: Bash, Read,"
             " Edit, MultiEdit, Write, Grep, Task, WebFetch, WebSearch",
         ),
+        ("mcp__x__y", "server-qualified MCP translations are not supported"),
     ],
-    ids=["multiedit-alone", "without-write", "unmapped-tool"],
+    ids=["multiedit-alone", "without-write", "unmapped-tool", "mcp-tool"],
 )
 def test_a_guard_cursor_cannot_render_is_refused_with_its_reason(
     lifecycle_world: World, matcher: str, reason: str
@@ -124,6 +125,6 @@ def test_a_guard_cursor_cannot_render_is_refused_with_its_reason(
     text = " ".join(f"{install.stdout} {install.stderr}".split())
     assert install.returncode != 0, text
     assert reason in text, text
-    assert "regex, Glob" not in text, text
+    assert ("regex, Glob" in text) == matcher.startswith("mcp__"), text
     assert text.isascii(), text
     assert not (world.project / ".cursor" / "hooks.json").exists()

@@ -260,7 +260,11 @@ def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | 
                 "Claude matcher alternatives contain whitespace; use literal alternatives "
                 "such as 'Bash|Read' instead of 'Bash | Read'"
             )
-        tools = [name for name in unmapped if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)]
+        tools = [
+            name
+            for name in unmapped
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and not name.startswith("mcp__")
+        ]
         if len(tools) == len(unmapped):
             raise HookContractError(
                 f"Cursor cannot preserve this Claude matcher: no Cursor tool for "

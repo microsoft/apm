@@ -263,6 +263,11 @@ def test_documented_cursor_import_event_mappings(tmp_path: Path, source: str, na
             _nested("echo check", matcher="NotebookEdit|Bash"),
             "no Cursor tool for 'NotebookEdit'; Claude tool names Cursor can translate: Bash, Read",
         ),
+        (
+            "PreToolUse",
+            _nested("echo check", matcher="mcp__x__y"),
+            "server-qualified MCP translations are not supported",
+        ),
         ("SessionStart", _nested("echo check", matcher="startup"), "no verified Cursor equivalent"),
         ("preToolUse", {"bash": "echo check"}, "platform-specific"),
         (
