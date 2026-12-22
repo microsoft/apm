@@ -84,27 +84,6 @@ _LINKED_HOME_ROLLBACK = KnownFailure(
         + r"\]"
     ),
 )
-# Audit's replay renders the linked skill's link text differently from install.
-_AUDIT_REPLAY = KnownFailure(
-    tracking="#7481",
-    reason="audit --ci replay reports a linked root's converged skill as modified",
-    # Exactly the drift check, on exactly the linked skill; any other failing check
-    # or drifted file fails the cell.
-    match=(
-        r"(?s)\A(?!.*\[x\]\s+\|\s+(?!drift\s)[a-z-]+\s+\|)audit --ci after convergence: .*"
-        r"\[x\]\s+\|\s+drift\s+\|\s+drift detected: 1 file\(s\): \S*skills/t-link/SKILL\.md\s"
-    ),
-)
-# The shared-folder shape of #7481: both deployed skills of the shared folder.
-_AUDIT_REPLAY_SHARED = KnownFailure(
-    tracking="#7481",
-    reason="audit --ci replay reports a shared folder's converged skills as modified",
-    match=(
-        r"(?s)\A(?!.*\[x\]\s+\|\s+(?!drift\s)[a-z-]+\s+\|)audit --ci after convergence: .*"
-        r"\[x\]\s+\|\s+drift\s+\|\s+drift detected: 2 file\(s\): "
-        r"\.agents/skills/t-link/SKILL\.md, \.agents/skills/t-other/SKILL\.md\s"
-    ),
-)
 
 
 def _text(result) -> str:
@@ -230,7 +209,7 @@ def _cells():
     for layout in ("apm-home-link", "modules-link"):
         for target, harness in _HARNESSES:
             for case in ("move", "edit"):
-                marks = [_AUDIT_REPLAY.mark()]
+                marks = []
                 if layout == "apm-home-link" and case == "move":
                     marks = [_LINKED_HOME_ROLLBACK.mark()]
                 yield pytest.param(
@@ -238,14 +217,11 @@ def _cells():
                 )
     for target, harness in _HARNESSES:
         for case in ("move", "edit"):
-            # The move relinks apm_modules too, so its audit leg meets #7481.
-            marks = [_AUDIT_REPLAY.mark()] if case == "move" else []
             yield pytest.param(
                 "skills-link",
                 target,
                 harness,
                 case,
-                marks=marks,
                 id=f"skills-link-{harness}-{case}",
             )
     yield pytest.param("plain", "copilot", ".agents", "edit", id="plain-.agents-edit")
@@ -351,9 +327,7 @@ def test_a_frozen_install_verifies_matching_bytes_under_linked_roots(
     assert skill.read_bytes() == locked
 
 
-@pytest.mark.parametrize(
-    "leg", ["frozen", pytest.param("audit", marks=_AUDIT_REPLAY_SHARED.mark())]
-)
+@pytest.mark.parametrize("leg", ["frozen", "audit"])
 def test_a_shared_skill_folder_two_harnesses_read_verifies(
     lifecycle_world: World, leg: str
 ) -> None:
