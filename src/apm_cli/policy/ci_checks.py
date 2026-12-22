@@ -217,13 +217,13 @@ def _check_ref_consistency(
     # rewritten, so re-resolve everything from the manifest instead.
     if unlocked and not requires_update:
         requires_update = not _check_no_orphans(manifest, lock).passed
-    repair_command = "apm update" if requires_update else "apm install"
+    fix = remediation.REF_MISMATCH_UPDATE if requires_update else remediation.REF_MISMATCH_INSTALL
     n = len(mismatches)
     noun = "mismatch" if n == 1 else "mismatches"
     return CheckResult(
         name="ref-consistency",
         passed=False,
-        message=(f"{n} ref {noun} -- run '{repair_command}' to update lockfile"),
+        message=f"{n} ref {noun} -- {fix.clause()}",
         details=mismatches,
     )
 
@@ -623,7 +623,8 @@ def _check_skill_subset_consistency(
         name="skill-subset-consistency",
         passed=False,
         message=(
-            f"{len(mismatches)} skill subset mismatch(es) -- regenerate lockfile (apm install)"
+            f"{len(mismatches)} skill subset mismatch(es) -- regenerate lockfile "
+            f"({remediation.scoped_command('apm install')})"
         ),
         details=mismatches,
     )
@@ -795,7 +796,7 @@ def _check_config_consistency(
         passed=False,
         message=(
             f"{len(details)} MCP config inconsistenc(ies) -- "
-            "repeat 'apm install' with the intended selection "
+            f"repeat '{remediation.scoped_command('apm install')}' with the intended selection "
             f"('--only apm' for skills-only) to reconcile{policy_note}"
         ),
         details=details,
