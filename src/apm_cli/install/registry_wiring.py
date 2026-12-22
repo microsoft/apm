@@ -82,7 +82,8 @@ def route_skill_pin_to_default_registry(
 
     Left alone: an existing entry the default does not claim (an explicit
     ``git:``), an insecure URL, a missing version (``validate_registry_ref``
-    refuses it), and a non-default host, which an ``id:`` entry cannot carry.
+    refuses it), and a non-default host: ``to_apm_yml_entry`` writes a registry
+    ``id:`` from ``repo_url`` alone, so routing it would name another package.
     """
     if not should_skip_github_probe_for_dep(dep_ref, default_registry):
         return

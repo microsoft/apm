@@ -9,7 +9,7 @@ tests that patch ``apm_cli.commands.install.DependencyReference`` and
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -249,6 +249,20 @@ def user_scope_rejection_reason(dep_ref: Any, scope: Any) -> str | None:
     return None
 
 
+def parsed_dependency_entries(
+    current_deps: builtins.list, dependency_reference_cls: Any
+) -> Iterator[Any]:
+    """Yield each parseable apm.yml entry as a dependency reference."""
+    for dep_entry in current_deps:
+        try:
+            if isinstance(dep_entry, builtins.str):
+                yield dependency_reference_cls.parse(dep_entry)
+            elif isinstance(dep_entry, builtins.dict):
+                yield dependency_reference_cls.parse_from_dict(dep_entry)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+
+
 def get_existing_dep_ref_for_identity(
     current_deps: builtins.list,
     identity: str,
@@ -256,16 +270,7 @@ def get_existing_dep_ref_for_identity(
     dependency_reference_cls: Any,
 ) -> Any | None:
     """Return the parsed existing manifest entry matching *identity*, or None."""
-    for dep_entry in current_deps:
-        try:
-            if isinstance(dep_entry, builtins.str):
-                existing_ref = dependency_reference_cls.parse(dep_entry)
-            elif isinstance(dep_entry, builtins.dict):
-                existing_ref = dependency_reference_cls.parse_from_dict(dep_entry)
-            else:
-                continue
-        except (ValueError, TypeError, AttributeError, KeyError):
-            continue
+    for existing_ref in parsed_dependency_entries(current_deps, dependency_reference_cls):
         if existing_ref.get_identity() == identity:
             return existing_ref
     return None

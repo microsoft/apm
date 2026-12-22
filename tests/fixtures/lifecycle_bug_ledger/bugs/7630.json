@@ -12,8 +12,9 @@
   "regression_tests": [
     "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pins_install_from_the_default_registry",
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_routes_shorthand_to_default_registry",
-    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_keeps_registry_sub_path"
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_keeps_registry_sub_path",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_matches_mixed_case_under_an_enterprise_default_host"
   ],
   "why_missed": "The --skill cells for registry dependencies started from an existing id: entry, whose source is propagated onto the request; no cell added a skill pin to a new package or a shorthand entry under a default registry.",
-  "negative_control": "Mutation: returning instead of setting dep_ref.source in install/registry_wiring.route_skill_pin_to_default_registry turns the lifecycle test red ('Git failed during ls-remote', rc 1) and the listed unit tests red (the entry is git: instead of id:). The explicit git:, named-host and structured-source controls stay green on both."
+  "negative_control": "On main 766b7565 both skill-pin cells fail with 'Git failed during ls-remote' (rc 1), and the control without --skill passes. Mutation: returning instead of setting dep_ref.source in install/registry_wiring.route_skill_pin_to_default_registry turns the lifecycle test red ('Git failed during ls-remote', rc 1) and the listed unit tests red (the entry is git: instead of id:). The explicit git:, named-host and structured-source controls stay green on both."
 }

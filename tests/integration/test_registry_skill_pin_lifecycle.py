@@ -6,13 +6,15 @@ left the default registry and contacted the Git host instead.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from apm_cli.deps.lockfile import LockFile
+from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_registry_redirect_origin_lifecycle import (
     BASE,
@@ -20,10 +22,11 @@ from tests.integration.test_registry_redirect_origin_lifecycle import (
     RegistryGateway,
 )
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_package_registry import flat_registry_archive
-from tests.utils.local_scripted_https_proxy import local_scripted_https_proxy
+from tests.utils.local_scripted_https_proxy import ScriptedHttpsProxy, local_scripted_https_proxy
 
 pytestmark = [
     pytest.mark.integration,
@@ -34,58 +37,126 @@ pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only fixture"),
 ]
 
-_PACKAGE = "acme/skills"
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny:\n    - contoso/forbidden\n"
+)
 
 
-def test_skill_pins_install_from_the_default_registry(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """A new pin, an added pin and a frozen replay all resolve from the registry."""
-    isolated = IsolatedApmEnvironment.create(tmp_path / "pin", base_env=dict(os.environ))
-    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
-    gateway = RegistryGateway()
-    files = [("apm.yml", "name: skills\nversion: 1.0.0\ndescription: fixture\n")]
-    for name in ("alpha", "beta", "gamma"):
-        body = f"---\nname: {name}\ndescription: {name}\n---\n{name}\n"
-        files.append((f"skills/{name}/SKILL.md", body))
-    gateway.registry.seed(_PACKAGE, "1.0.0", flat_registry_archive(files))
-    project = isolated.work_root / "consumer"
-    project.mkdir()
-    dump_yaml(
-        {
-            "name": "consumer",
-            "version": "0.0.0",
-            "targets": ["claude"],
-            "registries": {
-                "fixture": {"url": f"https://{REGISTRY_HOST}{BASE}"},
-                "default": "fixture",
+class _World:
+    """A consumer whose only reachable host is the default registry."""
+
+    def __init__(self, tmp_path: Path, binary: Path, package: str) -> None:
+        self.package = package
+        self.isolated = IsolatedApmEnvironment.create(tmp_path / "pin", base_env=dict(os.environ))
+        self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
+        self.gateway = RegistryGateway()
+        files = [("apm.yml", "name: skills\nversion: 1.0.0\ndescription: fixture\n")]
+        for name in ("alpha", "beta", "gamma"):
+            body = f"---\nname: {name}\ndescription: {name}\n---\n{name}\n"
+            files.append((f"skills/{name}/SKILL.md", body))
+        self.gateway.registry.seed(package, "1.0.0", flat_registry_archive(files))
+        self.policy = self.isolated.work_root / "org-policy.yml"
+        self.policy.write_text(_POLICY, encoding="ascii")
+        self.project = self.isolated.work_root / "consumer"
+        self.project.mkdir()
+        dump_yaml(
+            {
+                "name": "consumer",
+                "version": "0.0.0",
+                "targets": ["claude"],
+                "registries": {
+                    "fixture": {"url": f"https://{REGISTRY_HOST}{BASE}"},
+                    "default": "fixture",
+                },
+                "dependencies": {"apm": []},
             },
-            "dependencies": {"apm": []},
-        },
-        project / "apm.yml",
-    )
+            self.project / "apm.yml",
+        )
 
-    with local_scripted_https_proxy(
-        isolated.root / "tls", {REGISTRY_HOST: gateway.handle}
-    ) as proxy:
-        env = proxy.child_environment(isolated.subprocess_env())
-        env["APM_NON_INTERACTIVE"] = "1"
+    @contextlib.contextmanager
+    def serve(self, **extra_env: str) -> Iterator[ScriptedHttpsProxy]:
+        with local_scripted_https_proxy(
+            self.isolated.root / "tls", {REGISTRY_HOST: self.gateway.handle}
+        ) as proxy:
+            self.env = proxy.child_environment(self.isolated.subprocess_env())
+            self.env.update(APM_NON_INTERACTIVE="1", **extra_env)
+            self.run("experimental", "enable", "registries")
+            proxy.clear()  # that first command ran APM's daily version check
+            yield proxy
 
-        def run(*args: str) -> None:
-            result = runner.run(args, scenario_id="-".join(args[:1]), cwd=project, env=env)
-            assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    def run(self, *args: str) -> None:
+        result = self.runner.run(args, scenario_id=args[0], cwd=self.project, env=self.env)
+        output = f"{result.stdout}\n{result.stderr}"
+        assert result.returncode == 0, output
+        assert output.isascii(), output
 
-        run("experimental", "enable", "registries")
-        run("install", "--no-policy", f"{_PACKAGE}#^1.0.0", "--skill", "alpha")
-        run("install", "--no-policy", f"{_PACKAGE}#^1.0.0", "--skill", "beta")
-        run("install", "--no-policy", "--frozen")
+    def install(self, *args: str) -> None:
+        self.run("install", "--policy", str(self.policy), *args)
 
-    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [
-        {"id": _PACKAGE, "version": "^1.0.0", "skills": ["alpha", "beta"]}
-    ]
-    locked = LockFile.read(project / "apm.lock.yaml").get_dependency(_PACKAGE)
-    assert locked is not None
+    def declared(self) -> list:
+        return load_yaml(self.project / "apm.yml")["dependencies"]["apm"]
+
+    def locked(self) -> LockedDependency:
+        rows = LockFile.read(self.project / "apm.lock.yaml").get_all_dependencies()
+        assert len(rows) == 1
+        return rows[0]
+
+    def deployed(self) -> set[str]:
+        return {path.name for path in (self.project / ".claude" / "skills").iterdir()}
+
+
+def _assert_only_the_registry_was_contacted(world: _World, proxy: ScriptedHttpsProxy) -> None:
+    """The proxy records every host asked for, refused CONNECTs included."""
+    assert {request.host for request in proxy.observations} == {REGISTRY_HOST}
+    download = world.gateway.registry.download_path(world.package, "1.0.0")
+    assert download in {request.path for request in proxy.requests_to(REGISTRY_HOST)}
+
+
+@pytest.mark.parametrize(
+    ("package", "extra_env"),
+    [("acme/skills", {}), ("Acme/Skills", {"GITHUB_HOST": "ghes.corp.test"})],
+    ids=["github", "mixed-case-enterprise-host"],
+)
+def test_skill_pins_install_from_the_default_registry(
+    tmp_path: Path, apm_binary_path: Path, package: str, extra_env: dict[str, str]
+) -> None:
+    """A new pin, its repeat, an added pin and a frozen replay stay on the registry."""
+    world = _World(tmp_path, apm_binary_path, package)
+    request = f"{package}#^1.0.0"
+
+    with world.serve(**extra_env) as proxy:
+        world.install(request, "--skill", "alpha")
+        assert world.declared() == [{"id": package, "version": "^1.0.0", "skills": ["alpha"]}]
+        assert world.deployed() == {"alpha"}
+        _assert_only_the_registry_was_contacted(world, proxy)
+
+        before = tree_bytes(world.project)
+        world.install(request, "--skill", "alpha")
+        assert tree_bytes(world.project) == before
+
+        world.install(request, "--skill", "beta")
+        world.install("--frozen")
+        _assert_only_the_registry_was_contacted(world, proxy)
+
+    assert world.declared() == [{"id": package, "version": "^1.0.0", "skills": ["alpha", "beta"]}]
+    locked = world.locked()
     assert locked.source == "registry"
     assert locked.skill_subset == ["alpha", "beta"]
-    deployed = {path.name for path in (project / ".claude" / "skills").iterdir()}
-    assert deployed == {"alpha", "beta"}
+    assert world.deployed() == {"alpha", "beta"}
+
+
+def test_control_the_install_without_a_skill_pin_is_unchanged(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: without ``--skill`` the entry stays a shorthand and every skill deploys."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+
+    with world.serve() as proxy:
+        world.install("acme/skills#^1.0.0")
+        _assert_only_the_registry_was_contacted(world, proxy)
+
+    assert world.declared() == ["acme/skills#^1.0.0"]
+    locked = world.locked()
+    assert (locked.source, locked.version, locked.skill_subset) == ("registry", "1.0.0", [])
+    assert world.deployed() == {"alpha", "beta", "gamma"}

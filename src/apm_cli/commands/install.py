@@ -137,6 +137,7 @@ from apm_cli.install.services import (
     _integrate_local_content,  # noqa: F401 -- re-exported; test_architecture_invariants checks importability
     _integrate_package_primitives,  # noqa: F401 -- re-exported; tests import/patch from apm_cli.commands.install
 )
+from apm_cli.install.skill_pin_identity import skill_pin_identity
 from apm_cli.install.summary import render_post_install_summary as _post_install_summary
 from apm_cli.install.transaction import (
     InstallTransaction,
@@ -366,6 +367,14 @@ def _resolve_package_references(
             )
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()
+            explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
+            if skill_subset and not explicit_source:
+                identity = skill_pin_identity(
+                    dep_ref,
+                    current_deps,
+                    default_registry,
+                    dependency_reference_cls=DependencyReference,
+                )
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
                 current_deps,
@@ -373,7 +382,6 @@ def _resolve_package_references(
                 dependency_reference_cls=DependencyReference,
                 logger=logger,
             )
-            explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
             apply_cli_skill_pin(
                 dep_ref,
                 skill_subset,
@@ -384,6 +392,9 @@ def _resolve_package_references(
                 default_registry=None if explicit_source else default_registry,
                 logger=logger,
             )
+            if skill_subset and dep_ref.source == "registry":
+                # Routing can fold the casing; the install selects by this key.
+                canonical = dep_ref.to_canonical()
             if explicit_source:
                 requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
         except ValueError as e:

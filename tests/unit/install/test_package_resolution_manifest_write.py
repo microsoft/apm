@@ -346,7 +346,7 @@ def test_skill_pin_keeps_explicit_git_entry_on_git(tmp_path: Path) -> None:
 
 
 def test_skill_pin_keeps_named_host(tmp_path: Path) -> None:
-    """An ``id:`` entry cannot carry a host, so a named host is never dropped."""
+    """A named host stays in the entry; it is never dropped from the identity."""
     manifest = tmp_path / "apm.yml"
     loaded = _install_skills(manifest, [], "gitlab.com/acme/c#1.0.0", ("alpha",))
 
@@ -403,3 +403,47 @@ def test_skill_pin_keeps_a_structured_source_on_git(tmp_path: Path) -> None:
     assert "id" not in entry
     assert entry["skills"] == ["alpha"]
     assert loaded.source == "git"
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ([], {"id": "Acme/C", "version": "1.0.0", "skills": ["beta"]}),
+        (["Acme/C#1.0.0"], {"id": "Acme/C", "version": "1.0.0", "skills": ["beta"]}),
+        (
+            [{"id": "Acme/C", "registry": "other", "version": "1.0.0", "skills": ["alpha"]}],
+            {"id": "Acme/C", "registry": "other", "version": "1.0.0", "skills": ["alpha", "beta"]},
+        ),
+    ],
+    ids=["new", "shorthand", "named-registry"],
+)
+def test_skill_pin_matches_mixed_case_under_an_enterprise_default_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: list, expected: dict
+) -> None:
+    """The registry folds casing the enterprise host keeps: one entry, selected by its key."""
+    from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
+
+    monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
+    manifest = tmp_path / "apm.yml"
+    dump_yaml_roundtrip(
+        {
+            "name": "test",
+            "version": "1.0.0",
+            "registries": {
+                "default": "internal",
+                "internal": {"url": "https://registry.example.test"},
+                "other": {"url": "https://other.example.test"},
+            },
+            "dependencies": {"apm": declared},
+        },
+        manifest,
+    )
+
+    _, outcome = _validate_and_add_packages_to_apm_yml(
+        ["Acme/C#1.0.0"], manifest_path=manifest, skill_subset=("beta",), skill_subset_from_cli=True
+    )
+
+    data = load_yaml(manifest)
+    assert data["dependencies"]["apm"] == [expected]
+    package = APMPackage.from_mapping(data, package_path=tmp_path, manifest_path=manifest)
+    assert outcome.valid[0][0] == package.get_apm_dependencies()[0].to_canonical()
