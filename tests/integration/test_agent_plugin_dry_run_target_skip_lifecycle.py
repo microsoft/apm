@@ -673,6 +673,50 @@ def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
     assert _tree_bytes(project) == before, _evidence(rerun)
 
 
+@pytest.mark.parametrize(
+    ("narrowed", "rc"), [("codex", 1), ("claude", 0)], ids=["unselected-row", "selected-row"]
+)
+def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
+    tmp_path: Path, apm_binary_path: Path, narrowed: str, rc: int
+) -> None:
+    """The project targets claude and codex; the MCP-only sibling's server is for
+    claude only, so the first install records it under claude. A rerun narrowed to
+    ``--target codex`` reconciles codex alone: the claude row is an earlier run's and
+    cannot satisfy #2796 beside the skipped plugin, so it refuses with no changed byte,
+    as on v1.0.0 (#7635). Control: ``--target claude`` keeps its own row and exits 0."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, "claude", with_plugin=True, server_targets="claude")
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii").replace(
+            "targets:\n  - claude\n", "targets:\n  - claude\n  - codex\n"
+        ),
+        encoding="ascii",
+    )
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text(encoding="utf-8")
+    before = _tree_bytes(project)
+
+    rerun = runner.run(
+        _with_policy(("install", "--target", narrowed), policy), cwd=project, env=env
+    )
+
+    text = rerun.stdout + rerun.stderr
+    assert rerun.returncode == rc, _evidence(rerun)
+    assert text.isascii(), _evidence(rerun)
+    assert len(_lines(rerun, _SKIP)) == 1, _evidence(rerun)
+    assert len(_lines(rerun, _REFUSAL)) == rc, _evidence(rerun)
+    if rc:
+        assert _tree_bytes(project) == before, _evidence(rerun)
+    else:
+        assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text(encoding="utf-8")
+
+
 _POST_INSTALL = (
     "lifecycle:\n  post-install:\n    - type: command\n      run: touch post-install-ran\n"
 )
