@@ -708,18 +708,23 @@ def try_update_existing_dependency_entry(
 
 
 def _ref_only_update(existing: Any, existing_ref: Any, requested_ref: Any) -> dict | None:
-    """The existing ``git:`` object entry with only its ref changed (#5154).
+    """The existing object entry with only its ref changed (#5154, #7644).
 
     ``install <pkg>#<ref>`` with no other selection intent carries identity
     and ref only, so the object's other fields (skills, targets, alias, path)
-    stay. A ``ref:`` field overrides an inline ``git: ...#ref``. ``None``
-    when *existing* is not a ``git:`` object entry.
+    stay: a ``git:`` entry changes its ``ref`` (which overrides an inline
+    ``git: ...#ref``), an ``id:`` entry its ``version``. ``None`` when
+    *existing* is neither.
     """
-    if not isinstance(existing, dict) or not isinstance(existing.get("git"), str):
+    if not isinstance(existing, dict):
+        return None
+    kinds = (("git", "ref"), ("id", "version"))
+    field = next((f for key, f in kinds if isinstance(existing.get(key), str)), None)
+    if field is None:
         return None
     if existing_ref.reference == requested_ref.reference:
         return existing
-    return {**existing, "ref": requested_ref.reference}
+    return {**existing, field: requested_ref.reference}
 
 
 def merge_structured_entry_into_current_deps(
@@ -736,7 +741,8 @@ def merge_structured_entry_into_current_deps(
     """Replace by identity only when effective manifest intent changes.
 
     *ref_only* marks ``install <pkg>#<ref>`` with no other selection intent:
-    an existing ``git:`` object entry then changes only its ref (#5154).
+    an existing ``git:`` or ``id:`` object entry then changes only its ref or
+    version (#5154, #7644).
     """
     for idx, dep_entry in enumerate(current_deps):
         try:
