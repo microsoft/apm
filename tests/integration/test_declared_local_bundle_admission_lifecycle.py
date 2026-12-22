@@ -413,7 +413,7 @@ def test_a_local_bundle_that_cannot_be_read_fails_install_and_audit_alike(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """A declared bundle whose plugin.json turned unreadable after install is refused
-    by install, and the required-hashes audit names the same line."""
+    by install, and the required-hashes audit fails naming the same reason."""
     world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
     cwd, argv, _root = _scope(world, "project", gate=False)
     installed = world.apm(cwd, *argv)
@@ -423,12 +423,13 @@ def test_a_local_bundle_that_cannot_be_read_fails_install_and_audit_alike(
     install = world.apm(cwd, *argv)
     audit_json = _audit_json(world)
 
-    headline = f"Cannot read local bundle {world.bundle.resolve()}:"
-    refused = [line.removeprefix("[x] ") for line in install.stderr.splitlines()]
-    line = next((text for text in refused if text.startswith(headline)), None)
-    assert install.returncode == 1 and line, _evidence(install)
+    headline = f"Cannot read local bundle {world.bundle.resolve()}: "
     check = _hash_check(audit_json)
-    assert check["passed"] is False and line in check["details"], _evidence(audit_json)
+    assert check["passed"] is False, _evidence(audit_json)
+    assert check["message"].startswith(headline), _evidence(audit_json)
+    reason = check["message"].removeprefix(headline)
+    assert "plugin.json" in reason, _evidence(audit_json)
+    assert install.returncode == 1 and reason in install.stderr, _evidence(install)
 
 
 def test_optional_hashes_list_a_lockless_local_bundle_as_unchecked(
