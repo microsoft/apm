@@ -2599,7 +2599,7 @@
       "fs.open_reads": {
         "budget": 2548,
         "measured": 2548,
-        "reason": "composed T8 tree main 66fd5903 + #7449, Linux CI job 157555780144: 2548 (was measured 2348 on #7449's base 1477b953). main 66fd5903 already costs +200 opens over 1477b953 on these journeys (+4 per skill, 50 skills); main 66fd5903 src alone reads the same as the composed tree; responsible change not yet identified (candidates #7514, #7517, #7585). v1.0.0 0bed940a = 2344. Tracked in #7653",
+        "reason": "shared root INSIDE HOME (CLAUDE_CONFIG_DIR == COPILOT_HOME under HOME); a shared root outside HOME is refused since #7620 (#7543). Linux CI job 157555780144 on composed T8 (main 66fd5903 + #7449): 2548 (was measured 2348 on #7449's base 1477b953); in-HOME and outside-HOME worlds read the same on main 66fd5903 (macOS 2547 each). main 66fd5903 already costs +200 opens over 1477b953 on this journey (+4 per skill, 50 skills); responsible change not yet identified (candidates #7514, #7517, #7585). In-HOME world, macOS, rc 0: v1.0.0 0bed940a = 2344, main 66fd5903 = 2547, TF pre-build 66591ff8 = 2544. Tracked in #7653",
         "pr": "#7449"
       },
       "fs.realpath_calls": {
