@@ -271,6 +271,124 @@ def test_an_unreadable_selected_skill_file_is_reported_as_that_error(
     assert (project / "apm_modules" / "_local" / "kit" / "skills" / "two").is_dir()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a directory symlink needs privileges on Windows"
+)
+def test_a_symlinked_skills_folder_is_reported_not_passed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL v5 (42886fd0): the loader reports a ``skills/`` folder that is a symlink on
+    component ``skills``, not on one skill; with ``skills: [two]`` recorded, audit
+    names that read error instead of passing (v1.0.0 and main exit 1 too)."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    kit = project / "apm_modules" / "_local" / "kit"
+    moved = tmp_path / "moved-skills"
+    shutil.move(str(kit / "skills"), moved)
+    (kit / "skills").symlink_to(moved, target_is_directory=True)
+
+    audit = apm("audit", "--ci")
+
+    text = audit.stdout + audit.stderr
+    assert audit.returncode == 1, _evidence(audit)
+    assert f"./vendor/kit: {_UNREADABLE} -- " in text, _evidence(audit)
+    assert (kit / "skills").is_symlink()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a directory symlink needs privileges on Windows"
+)
+def test_a_plugin_copy_linked_outside_apm_modules_is_reported_not_aborted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot thread ci_checks_support.py:100: ``apm_modules/_local/kit`` linked
+    outside apm_modules fails the install-path containment check; audit completes and
+    reports that read error instead of aborting."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    kit = project / "apm_modules" / "_local" / "kit"
+    outside = tmp_path / "outside-kit"
+    shutil.move(str(kit), outside)
+    kit.symlink_to(outside, target_is_directory=True)
+
+    audit = apm("audit", "--ci")
+
+    text = audit.stdout + audit.stderr
+    assert audit.returncode == 1, _evidence(audit)
+    assert "could not be read" in text, _evidence(audit)
+    assert "Traceback" not in text, _evidence(audit)
+
+
+def test_a_plugin_without_a_skills_folder_audits_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Healthy control (QL v5): an Agent Plugin with no ``skills/`` folder and no
+    recorded subset installs and audits clean; the folder-level check only reads a
+    folder that is there."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets", selected=False)
+    shutil.rmtree(project / "vendor" / "kit" / "skills")
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+
+    audit = apm("audit", "--ci")
+
+    assert audit.returncode == 0, _evidence(audit)
+    assert _UNREADABLE not in audit.stdout + audit.stderr, _evidence(audit)
+    assert not (project / "vendor" / "kit" / "skills").exists()
+
+
+def test_a_root_skill_md_beside_the_skills_folder_keeps_the_selection(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot thread skill_integrator.py:814: an Agent Plugin may hold a root
+    ``SKILL.md`` and ``skills/two/SKILL.md``; audit reads the plugin's canonical
+    skills, so the recorded ``skills: [two]`` is present, not missing."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    _write(project / "vendor" / "kit" / "SKILL.md", _skill("kit"))
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert (project / "apm_modules" / "_local" / "kit" / "SKILL.md").is_file()
+
+    audit = apm("audit", "--ci")
+
+    assert audit.returncode == 0, _evidence(audit)
+    assert _MISSING not in audit.stdout + audit.stderr, _evidence(audit)
+
+
+def _case_sensitive(folder: Path) -> bool:
+    probe = folder / "case-probe"
+    probe.mkdir(parents=True)
+    try:
+        (folder / "CASE-PROBE").mkdir()
+    except FileExistsError:
+        return False
+    return True
+
+
+def test_a_case_ambiguous_skills_folder_is_reported_not_passed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot thread ci_checks_support.py:93: ``skills/`` beside ``Skills/`` disables
+    the plugin's skills tree (an error on component ``skills``); with ``skills: [two]``
+    recorded, audit names that read error instead of finding ``two`` on disk."""
+    if not _case_sensitive(tmp_path / "probe"):
+        pytest.skip("needs a case-sensitive filesystem")
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    kit = project / "apm_modules" / "_local" / "kit"
+    _write(kit / "Skills" / "two" / "SKILL.md", _skill("two"))
+
+    audit = apm("audit", "--ci")
+
+    text = audit.stdout + audit.stderr
+    assert audit.returncode == 1, _evidence(audit)
+    assert f"./vendor/kit: {_UNREADABLE} -- " in text, _evidence(audit)
+    assert (kit / "skills" / "two" / "SKILL.md").is_file()
+
+
 def test_a_parked_codex_bundle_never_makes_a_target_skip_install_succeed(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

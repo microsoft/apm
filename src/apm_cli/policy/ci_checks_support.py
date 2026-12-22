@@ -72,18 +72,37 @@ def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
         return rel_paths
 
 
+def _canonical_skill_names(
+    package_info: object, validation: object | None
+) -> frozenset[str] | None:
+    """The skill names audit compares a recorded subset against (#7511).
+
+    For an Agent Plugin the canonical IR decides, as install deploys it, also when
+    a root ``SKILL.md`` sits beside ``skills/``; any other package keeps the
+    integrator's selectable names, read without target admission.
+    """
+    from ..integration.skill_integrator import SkillIntegrator
+
+    plugin = getattr(validation, "agent_plugin", None)
+    if plugin is not None:
+        return frozenset(skill.directory_name for skill in plugin.components.skills)
+    return SkillIntegrator.available_skill_names(package_info, admission=False)
+
+
 def _unreadable_selected_skills(plugin: object, subset: list[str]) -> list[str]:
     """Load errors on the selected skills of an Agent Plugin (#7511).
 
     The loader skips a skill it cannot read with an error diagnostic, and the
     skill folder alone would still be found by name: a read error is reported as
-    that error, never as a present (or missing) skill.
+    that error, never as a present (or missing) skill. An error on the whole
+    ``skills`` folder (a symlink, an unreadable or ambiguous location) or on
+    component discovery as a whole (``components``) concerns every selection.
     """
     from ..agent_plugins.ir import DiagnosticSeverity
     from ..models.dependency.subsets import skill_subset_selects_all
 
     every = skill_subset_selects_all(subset)
-    wanted = {f"skill:{name}" for name in subset}
+    wanted = {"skills", "components", *(f"skill:{name}" for name in subset)}
     return [
         diagnostic.message
         for diagnostic in getattr(plugin, "diagnostics", ()) or ()
@@ -115,10 +134,10 @@ def _recorded_skill_subset_mismatch(
 
     from ..agent_plugins.errors import AgentPluginError
     from ..install.outcome import missing_requested_components
-    from ..integration.skill_integrator import SkillIntegrator
     from ..models.dependency.subsets import skill_subset_selects_all
     from ..models.validation import PackageType, validate_apm_package
 
+    validation = None
     try:
         install_path = dep_ref.get_install_path(modules_root)
         resolved_package_type = PackageType(package_type) if package_type else None
@@ -133,7 +152,7 @@ def _recorded_skill_subset_mismatch(
             if unreadable:
                 raise AgentPluginError("; ".join(unreadable))
             package_info.package = validation.package
-        available = SkillIntegrator.available_skill_names(package_info, admission=False)
+        available = _canonical_skill_names(package_info, validation)
     except FileNotFoundError:
         available = frozenset()
     except (OSError, RuntimeError, ValueError) as exc:
