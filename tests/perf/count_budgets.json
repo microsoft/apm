@@ -2461,9 +2461,9 @@
         "pr": "#7449"
       },
       "fs.open_reads": {
-        "budget": 937,
-        "measured": 892,
-        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "budget": 942,
+        "measured": 942,
+        "reason": "composed T8 tree main 66fd5903 + #7449, Linux CI job 157555780144: 942 (was measured 892 on #7449's base 1477b953). main 66fd5903 already costs +50 opens over 1477b953 on these journeys (+1 per skill, 50 skills); main 66fd5903 src alone reads the same as the composed tree; responsible change not yet identified (candidates #7514, #7517, #7585). v1.0.0 0bed940a = 885. Tracked in #7653",
         "pr": "#7449"
       },
       "fs.realpath_calls": {
@@ -2529,9 +2529,9 @@
         "pr": "#7449"
       },
       "fs.open_reads": {
-        "budget": 1679,
-        "measured": 1599,
-        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "budget": 1699,
+        "measured": 1699,
+        "reason": "composed T8 tree main 66fd5903 + #7449, Linux CI job 157555780144: 1699 (was measured 1599 on #7449's base 1477b953). main 66fd5903 already costs +100 opens over 1477b953 on these journeys (+2 per skill, 50 skills); main 66fd5903 src alone reads the same as the composed tree; responsible change not yet identified (candidates #7514, #7517, #7585). v1.0.0 0bed940a = 1595. Tracked in #7653",
         "pr": "#7449"
       },
       "fs.realpath_calls": {
@@ -2597,9 +2597,9 @@
         "pr": "#7449"
       },
       "fs.open_reads": {
-        "budget": 2466,
-        "measured": 2348,
-        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "budget": 2548,
+        "measured": 2548,
+        "reason": "composed T8 tree main 66fd5903 + #7449, Linux CI job 157555780144: 2548 (was measured 2348 on #7449's base 1477b953). main 66fd5903 already costs +200 opens over 1477b953 on these journeys (+4 per skill, 50 skills); main 66fd5903 src alone reads the same as the composed tree; responsible change not yet identified (candidates #7514, #7517, #7585). v1.0.0 0bed940a = 2344. Tracked in #7653",
         "pr": "#7449"
       },
       "fs.realpath_calls": {
