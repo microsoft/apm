@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.compilation.link_resolver import UnifiedLinkResolver
 from apm_cli.core.deployment_state import MaterializationResult
 from apm_cli.core.remediation import LOCAL_FILE_UNMANAGED
-from apm_cli.core.scope import is_user_scope_source_root
+from apm_cli.core.scope import is_user_scope_source_root, links_at_user_scope
 from apm_cli.integration import write_seam
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -27,7 +27,7 @@ from apm_cli.utils.path_security import (
     escapes_through_user_link,
     has_symlink_component,
 )
-from apm_cli.utils.paths import is_within, relative_to, stored_alias
+from apm_cli.utils.paths import is_within, relative_posix, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
 from apm_cli.utils.sealed_files import member_digest
 
@@ -288,6 +288,23 @@ def _matches_sealed(target: Path, source: Path) -> bool:
         return False
 
 
+def _user_link_row(target_path: Path, rel_key: str) -> str | None:
+    """The lock row of an existing *target_path* reached through a followed -g user link.
+
+    The collision key resolves the link (``dots/claude/agents/x.md``) while the row keeps
+    the user's spelling (``.claude/agents/x.md``, #5578), so APM's own file is never
+    judged the user's and then cleaned as stale (#7410 R2). ``None`` without such a link.
+    """
+    from apm_cli.utils.path_security import user_link_logical_path
+
+    depth = len(PurePosixPath(rel_key).parts)
+    logical = user_link_logical_path(target_path)
+    if logical is None or depth == 0 or PurePath(rel_key).anchor:
+        return None
+    parents = resolve_path(target_path).parents
+    return relative_posix(logical, parents[depth - 1]) if depth <= len(parents) else None
+
+
 class _AnchoredKeys:
     """*keys* looked up with *anchor* prefixed: an O(1) view, never a copy."""
 
@@ -468,7 +485,9 @@ class BaseIntegrator:
         rel_key = rel_path.replace("\\", "/")
         if not target_path.exists() or rel_key in managed_files or force:
             return "write"
-        if BaseIntegrator.survivor_owns(rel_key):
+        if BaseIntegrator.survivor_owns(rel_key) or _user_link_row(target_path, rel_key) in (
+            managed_files
+        ):
             return "write"
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
@@ -1702,6 +1721,7 @@ class BaseIntegrator:
         from apm_cli.utils.realpath import resolve_path
 
         self.link_resolver = UnifiedLinkResolver(project_root)
+        self.link_resolver.user_scope = links_at_user_scope() or self.install_user_scope()
         self._link_scope = (target, skill_pairing, skill_targets) if target is not None else None
         try:
             install_path = Path(package_info.install_path)
