@@ -144,7 +144,6 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
             return real.invoke(sub)
 
     from apm_cli.install.helpers.gitattributes import keeps_generated_marking
-    from apm_cli.install.scope_guards import refuse_project_install_in_apm_home
     from apm_cli.utils.github_host import refuse_unusable_github_host
 
     # A fast run keeps the .gitattributes block fresh through the same owner (#3207);
@@ -153,9 +152,7 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
     marked = keeps_generated_marking(run, locked=True, defer_to_frozen=True)
     return click.Command(
         "install",
-        callback=run
-        if _decide_only()
-        else refuse_unusable_github_host(refuse_project_install_in_apm_home(marked)),
+        callback=run if _decide_only() else refuse_unusable_github_host(marked),
         params=[click.Option(["--frozen"], is_flag=True, default=None)],
         add_help_option=False,
     )
