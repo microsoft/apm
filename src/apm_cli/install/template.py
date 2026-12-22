@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import shlex
 from contextlib import nullcontext
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
 
 from apm_cli.agent_plugins.errors import (
@@ -567,6 +567,12 @@ def _target_names_for_hint(targets) -> str:
 
 def _dependency_parts_for_skill_subpath(dep_ref) -> tuple[str, str]:
     """Return dependency base and ref suffix for a skill-subpath command."""
+    anchored = getattr(dep_ref, "anchored_local_path", None)
+    transitive = getattr(dep_ref, "declaring_parent", None)
+    if getattr(dep_ref, "is_local", False) and transitive and anchored:
+        # A transitive edge's own path is relative to the package declaring it;
+        # the command runs from the project, so name the anchored directory (#7561).
+        return _project_relative_command_path(anchored), ""
     if getattr(dep_ref, "is_local", False) and getattr(dep_ref, "local_path", None):
         display = dep_ref.local_path
     elif hasattr(dep_ref, "to_display_reference"):
@@ -577,6 +583,16 @@ def _dependency_parts_for_skill_subpath(dep_ref) -> tuple[str, str]:
         display = getattr(dep_ref, "repo_url", "")
     base, separator, reference = str(display).partition("#")
     return base.rstrip("/"), f"{separator}{reference}" if separator else ""
+
+
+def _project_relative_command_path(anchored: str) -> str:
+    """Spell an anchored local identity as a path ``apm install`` reads as local."""
+    path = anchored.rstrip("/")
+    if path.startswith(("./", "../")) or any(
+        flavour(path).is_absolute() for flavour in (PurePosixPath, PureWindowsPath)
+    ):
+        return path
+    return f"./{path}"
 
 
 def _reinstall_spec(dep_ref) -> str:
