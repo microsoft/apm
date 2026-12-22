@@ -24,7 +24,6 @@ _AGENT = "---\nname: helper\ndescription: helper\n---\n"
 
 def test_install_reports_each_source_link_once_even_on_reinstall(lifecycle_world: World) -> None:
     world = lifecycle_world
-    world.env["COLUMNS"] = "400"
     factory = LocalPackageFactory(world.root / "context-links")
     package = factory.create("shared")
     body = (
@@ -56,6 +55,7 @@ def test_install_reports_each_source_link_once_even_on_reinstall(lifecycle_world
             "Referenced file not found: ../context/missing.context.md" in line for line in warnings
         )
         assert sum("(in link 'ctx')" in line for line in warnings) == 2
+        assert sum("occurrence 2" in line for line in warnings) == 1
         assert any("(in link 'caf?')" in line for line in warnings)
         after = LifecycleStateSnapshot.capture(world.project, targets=_TARGETS)
         if flags:

@@ -22,7 +22,10 @@ import os
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from apm_cli.compilation.link_resolver import MissingContextLink
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,7 @@ class PluginReplay:
     complete: bool
     verified_hashes: tuple[tuple[str, str], ...] = ()
     plan: Any = field(default=None, compare=False)
+    missing_contexts: tuple[tuple[Path, str, list[MissingContextLink]], ...] = ()
 
 
 def replay_allowed(ctx: Any) -> bool:
@@ -151,14 +155,17 @@ def _plan(ctx: Any, source: Any, materialization: Any) -> Any:
 def _proven_replay(
     ctx: Any, dep_key: str, image: Path, seal: Any, row: Any, plan: Any, package_info: Any
 ) -> PluginReplay | None:
+    from apm_cli.compilation.link_resolver import UnifiedLinkResolver
     from apm_cli.install.deployed_paths import deployed_path_entry
     from apm_cli.integration.skill_preflight import skill_destinations
+    from apm_cli.utils.content_hash import content_hash_of_bytes
+    from apm_cli.utils.paths import portable_relpath
     from apm_cli.utils.realpath import resolve_path
 
     project_root = Path(ctx.project_root)
     targets = list(plan.target_selection.targets)
     root = resolve_path(image)
-    expected: dict[str, tuple[Path, Path, str]] = {}  # entry -> (dest, skills root, digest)
+    expected: dict[str, tuple[Path, Path, Path, str]] = {}
     skill_dirs: set[str] = set()
     for target in plan.projection_targets:
         skills, files = skill_destinations(
@@ -175,17 +182,21 @@ def _proven_replay(
             if digest is None:
                 return None  # CG3: an unmappable member never replays partly
             entry = deployed_path_entry(destination, project_root, targets)
-            expected[entry] = (destination, skill_dir.parent, digest)
+            expected[entry] = (source_file, destination, skill_dir.parent, digest)
     # RP2: the seal-derived set equals the lock's set exactly; the lock never adds a path.
     if set(row.deployed_files) != set(expected) | skill_dirs:
         return None
     # RP1/P7: every deployed file holds the sealed bytes (a rendered member never does).
     recorded: dict[str, str] = {}
-    for entry, (path, scope, digest) in expected.items():
-        lock_hash = _holds(path, scope, digest)
-        if lock_hash is None:
+    resolver = UnifiedLinkResolver(project_root)
+    missing = []
+    for entry, (source_file, path, scope, digest) in expected.items():
+        data = _verified_bytes(path, scope, digest)
+        if data is None:
             return None
-        recorded[entry] = lock_hash
+        recorded[entry] = content_hash_of_bytes(data)
+        if misses := resolver.retained_context_links(source_file, data):
+            missing.append((path, portable_relpath(source_file, project_root), misses))
     return PluginReplay(
         dep_key=dep_key,
         targets=frozenset(target.name for target in plan.projection_targets),
@@ -195,18 +206,13 @@ def _proven_replay(
         complete=plan.source_plan.skill_discovery_complete is True,
         verified_hashes=tuple(sorted(recorded.items())),
         plan=plan,
+        missing_contexts=tuple(missing),
     )
 
 
-def _holds(path: Path, skills_root: Path, digest: str) -> str | None:
-    """The lock hash of *path* if it is a regular file, unlinked below *skills_root*,
-    whose raw bytes hash to the sealed *digest*; else None.
-
-    Both digests come from one read: the raw sha256 the seal binds and the
-    line-ending-normalized one :func:`compute_file_hash` records (apm#1952).
-    """
+def _verified_bytes(path: Path, skills_root: Path, digest: str) -> bytes | None:
+    """Verify once for both the normalized lock hash and the retained link check."""
     from apm_cli.integration.skill_layout import linked_below
-    from apm_cli.utils.content_hash import content_hash_of_bytes
 
     try:
         info = os.lstat(path)
@@ -223,7 +229,7 @@ def _holds(path: Path, skills_root: Path, digest: str) -> str | None:
         data = handle.read()
     if hashlib.sha256(data).hexdigest() != digest:
         return None
-    return content_hash_of_bytes(data)
+    return data
 
 
 def _drop_claimed(
@@ -304,6 +310,10 @@ def record_replay(
     if dep_key in ctx.package_verified_hashes:
         raise RuntimeError(f"{dep_key} was replayed twice in one run")
     ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read
+    # A rejected or shadowed replay never owns its candidate's warnings.
+    if ctx.diagnostics is not None:
+        for target, source, misses in replay.missing_contexts:
+            ctx.diagnostics.context_links(target, source, misses)
     if replay.complete:
         ctx.package_completed_reintegrations[dep_key] = CompletedReintegration(
             owner=dep_key,

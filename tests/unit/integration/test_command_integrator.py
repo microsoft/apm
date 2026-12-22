@@ -58,6 +58,34 @@ def _make_package(project_root, prompts):
     return mock_info
 
 
+@pytest.mark.parametrize("name", ["claude", "gemini"])
+def test_command_reuses_prompt_on_write_and_adoption(tmp_path, monkeypatch, name):
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.utils.diagnostics import CATEGORY_WARNING, DiagnosticCollector
+
+    target = KNOWN_TARGETS[name]
+    (tmp_path / target.root_dir).mkdir()
+    text = "---\ndescription: '[guide](guide.context.md)'\n---\n\n  [doc](doc.context.md)\n"
+    package = _make_package(tmp_path, {"test.prompt.md": text})
+
+    def reread(source):
+        pytest.fail(f"command reopened the parsed prompt: {source}")
+
+    monkeypatch.setattr("apm_cli.integration.command_integrator.load_frontmatter", reread)
+    for expected in (1, 0):
+        diagnostics = DiagnosticCollector()
+        result = CommandIntegrator().integrate_commands_for_target(
+            target, package, tmp_path, diagnostics=diagnostics
+        )
+        assert result.files_integrated == expected
+        messages = [d.message for d in diagnostics.by_category()[CATEGORY_WARNING]]
+        assert len(messages) == 2
+        for path in ("guide.context.md", "doc.context.md"):
+            assert any(path in msg for msg in messages)
+        if name == "claude":
+            assert result.target_paths[0].read_text().endswith("---\n\n[doc](doc.context.md)")
+
+
 class TestCommandIntegratorSyncIntegration:
     """Tests for sync_integration method (nuke-and-regenerate)."""
 

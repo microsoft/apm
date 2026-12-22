@@ -3538,7 +3538,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/integration/command_integrator.py",
         old=(
             "expected_content=self._rendered_command(\n"
-            "                    prompt_file, target_path, mapping, target.name\n"
+            "                    prompt_file, target_path, mapping, target.name, original, post\n"
             "                ),"
         ),
         new="expected_content=None,",

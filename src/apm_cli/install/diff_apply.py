@@ -590,7 +590,7 @@ def _verify_staged(
     from apm_cli.install.exec_gate import exec_policy_from_discovery, stale_exec_decisions
 
     if not noop_diff.sources_scan_clean(stage_root, lock):
-        raise Decline("source scan findings")
+        raise Decline("security scan findings")
     stale, indeterminate = stale_exec_decisions(
         lock,
         stage_root / APM_MODULES_DIR,
@@ -764,7 +764,7 @@ def try_apply(
         with quiet():
             _refuse_target_policy(project_root, fetch)
         if not noop_diff.sources_scan_clean(project_root, lock):
-            raise Decline("source scan findings")
+            raise Decline("security scan findings")
         from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
         from apm_cli.core.scope import InstallScope
         from apm_cli.policy.ci_checks import resolve_audit_scope

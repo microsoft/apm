@@ -43,7 +43,6 @@
     "src/apm_cli/install/verdict_policy.py": 1,
     "src/apm_cli/install/withheld_merged_hooks.py": 2,
     "src/apm_cli/integration/_hook_dropped_targets.py": 2,
-    "src/apm_cli/integration/base_integrator.py": 1,
     "src/apm_cli/integration/cleanup.py": 1,
     "src/apm_cli/integration/command_integrator.py": 2,
     "src/apm_cli/integration/config_file_provenance.py": 3,

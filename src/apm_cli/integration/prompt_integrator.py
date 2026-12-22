@@ -16,12 +16,25 @@ from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_relpath
 from apm_cli.utils.sealed_probe import read_package_text
 from apm_cli.utils.sealed_probe import reraise_integrity as _reraise_integrity
-from apm_cli.utils.yaml_io import load_frontmatter, loads_frontmatter
+from apm_cli.utils.yaml_io import loads_frontmatter
 
 if TYPE_CHECKING:
+    import frontmatter
+
     from apm_cli.integration.cleanup import DeploymentEvidence
     from apm_cli.integration.targets import TargetProfile
     from apm_cli.utils.diagnostics import DiagnosticCollector
+
+
+def read_deployment_prompt(source: Path) -> tuple[str, frontmatter.Post | None]:
+    """Keep body offsets for diagnostics. The writer handles malformed frontmatter."""
+    text = ""
+    try:
+        text = read_package_text(source)
+        return text, loads_frontmatter(text, preserve_body=True)
+    except Exception as exc:
+        _reraise_integrity(exc)
+        return text, None
 
 
 class PromptIntegrator(BaseIntegrator):
@@ -377,12 +390,8 @@ class PromptIntegrator(BaseIntegrator):
                     continue
                 original, rendered = prepared
             else:
-                try:
-                    _meta = load_frontmatter(str(source_file)).metadata
-                except Exception as exc:
-                    _reraise_integrity(exc)
-                    _meta = {}
-                if _is_workflow_shape(_meta):
+                _, post = read_deployment_prompt(source_file)
+                if post is not None and _is_workflow_shape(post.metadata):
                     files_skipped += 1
                     continue
 

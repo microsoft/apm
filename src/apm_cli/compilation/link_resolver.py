@@ -151,6 +151,18 @@ def _missing_link_message(path: str, label: str) -> str:
     return f"Referenced file not found: {path} (in link '{label}')"
 
 
+def _yaml_link_positions(raw: str, value: str) -> dict[int, int]:
+    """Pair opening brackets in a decoded scalar with their authored positions."""
+    # Double-quoted YAML can escape '[' itself. Skip escaped backslashes.
+    pattern = r"\["
+    if raw.startswith(('"', "&", "!")) and raw.endswith('"'):
+        pattern = r"\[|\\\\|\\(?:x5|u005|U0000005)[bB]"
+    decoded = [i for i, ch in enumerate(value) if ch == "["]
+    authored = [m.start() for m in re.finditer(pattern, raw) if m[0] != "\\\\"]
+    # The node's prefix may include a tag, an anchor and comments.
+    return dict(zip(reversed(decoded), reversed(authored), strict=False))
+
+
 def is_external_url(path: str) -> bool:
     """Whether a link target is an external URL the resolver never rewrites.
 
@@ -304,6 +316,15 @@ class UnifiedLinkResolver:
             miss.link_index -= ctx.link_count
         return rendered
 
+    def retained_context_links(self, source: Path, data: bytes) -> list[MissingContextLink]:
+        """Check verbatim Markdown using the bytes already verified for adoption or replay."""
+        from apm_cli.deps.carried_license import is_license_file_name
+        from apm_cli.utils.sealed_probe import decode_package_text
+
+        if source.suffix != ".md" or b"](" not in data or is_license_file_name(source.name):
+            return []
+        return self.missing_context_links(decode_package_text(data, errors="replace"), source)
+
     def missing_context_links(self, content: str, source: Path) -> list[MissingContextLink]:
         """Check text deployed verbatim, with the same lookup as a normal install."""
         missing = []
@@ -329,19 +350,14 @@ class UnifiedLinkResolver:
 
         start = len(original) - len(body)
         found = []
-        if fields and (original.find("](", 0, start) >= 0 or original.find("\\", 0, start) >= 0):
-            for left, right, value in frontmatter_value_spans(original, fields):
-                if original[left] in "\"'":
-                    left += 1
-                cursor = left
-                for miss in self.missing_context_links(value, source):
-                    # YAML may escape part or all of a link. The decoded field
-                    # determines what is deployed; its raw spelling only locates it.
-                    link = f"[{miss.label}]({miss.path})"
-                    pos = original.find(link, cursor, right)
-                    if pos >= 0:
-                        cursor = pos + len(link)
-                    miss.position = pos if pos >= 0 else left + miss.position
+        header = original[:start]
+        if fields and ("](" in header or "\\" in header):
+            for left, right, value in frontmatter_value_spans(header, fields):
+                if not (misses := self.missing_context_links(value, source)):
+                    continue
+                offsets = _yaml_link_positions(header[left:right], value)
+                for miss in misses:
+                    miss.position = left + offsets[miss.position]
                     found.append(miss)
         if missing is None:
             missing = self.missing_context_links(body, source)

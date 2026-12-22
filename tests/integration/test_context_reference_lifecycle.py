@@ -931,7 +931,7 @@ def test_a_bare_suffixed_link_in_a_global_instruction_is_named_missing(
     assert "[bare](arch.context.md#intro)" in rendered, rendered
 
 
-# A block-mode policy, so every install below runs with policy enforcement on.
+# Exercise the full pipeline with policy enforcement on.
 _POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
 
 
@@ -950,20 +950,9 @@ def _deployed_copies(project: Path, name: str) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize("target", ["copilot", "cursor"])
-def test_locked_git_install_reports_missing_context_on_reuse_and_restore(
-    tmp_path: Path, apm_binary_path: Path, target: str
-) -> None:
-    """Bare install can reuse the deployment or restore the entire package from cache."""
+def _git_rule(tmp_path: Path, target: str, rule: str) -> tuple[LocalPackage, dict]:
     packages, env = _world(tmp_path)
     source = packages.create("shared", targets=(target,))
-    if target == "cursor":
-        # The link only appears once the converter decodes the YAML string.
-        rule = '---\napplyTo: "**"\ndescription: "\\u005bctx](missing.context.md)"\n---\nRule.\n'
-        output = ".cursor/rules/rules.mdc"
-    else:
-        rule = "---\napplyTo: '**'\n---\nSee [ctx](missing.context.md).\n"
-        output = ".github/instructions/rules.instructions.md"
     packages.add_instruction(source, "rules", rule)
     repos = LocalGitRepositoryFactory(tmp_path / "repos", env=env)
     repo = repos.create("shared", source_tree=source.root)
@@ -973,6 +962,46 @@ def test_locked_git_install_reports_missing_context_on_reuse_and_restore(
     project = packages.create(
         "consumer", targets=(target,), dependencies=({"git": url, "ref": "main"},)
     )
+    return project, env
+
+
+def test_missing_context_does_not_force_a_git_reinstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Losing the target must not rewrite a previously resolved link."""
+    rule = "---\napplyTo: '**'\n---\nSee [ctx](guide.context.md).\n"
+    project, env = _git_rule(tmp_path, "copilot", rule)
+    guide = project.root / "guide.context.md"
+    guide.write_text("# Guide\n", encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    env["APM_INSTALL_FAST_PATH"] = "trace"
+    first = runner.run(("install",), cwd=project.root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    deployed = project.root / ".github/instructions/rules.instructions.md"
+    assert b"[ctx](../../guide.context.md)" in deployed.read_bytes()
+    guide.unlink()
+    before = LifecycleStateSnapshot.capture(project.root, targets=("copilot",))
+    again = runner.run(("install",), cwd=project.root, env=env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "install fast path: no-op" in again.stderr
+    after = LifecycleStateSnapshot.capture(project.root, targets=("copilot",))
+    assert after.files == before.files
+    assert after.lockfile_bytes == before.lockfile_bytes
+
+
+@pytest.mark.parametrize("target", ["copilot", "cursor"])
+def test_policy_install_reports_missing_context_on_reuse_and_restore(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A policy-enforced install checks both retained and restored Git instructions."""
+    if target == "cursor":
+        # The link only appears once the converter decodes the YAML string.
+        rule = '---\napplyTo: "**"\ndescription: "\\u005bctx](missing.context.md)"\n---\nRule.\n'
+        output = ".cursor/rules/rules.mdc"
+    else:
+        rule = "---\napplyTo: '**'\n---\nSee [ctx](missing.context.md).\n"
+        output = ".github/instructions/rules.instructions.md"
+    project, env = _git_rule(tmp_path, target, rule)
     deployed = project.root / output
     runner = ApmLifecycleRunner((str(apm_binary_path),))
     warnings = {}
@@ -981,7 +1010,7 @@ def test_locked_git_install_reports_missing_context_on_reuse_and_restore(
     for step in ("install", "reuse", "restore"):
         if step == "restore":
             deployed.unlink()
-        result = runner.run(("install",), cwd=project.root, env=env)
+        result = _install(runner, project, env)
         assert result.returncode == 0, result.stdout + result.stderr
         assert b"[ctx](missing.context.md)" in deployed.read_bytes()
         after = LifecycleStateSnapshot.capture(project.root, targets=(target,))
@@ -993,6 +1022,27 @@ def test_locked_git_install_reports_missing_context_on_reuse_and_restore(
     (warning,) = warnings["install"]
     assert "rules.instructions.md: Referenced file not found: missing.context.md" in warning
     assert warnings["reuse"] == warnings["restore"] == [warning], warnings
+
+
+def test_install_reports_only_the_final_owner_of_a_deployed_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A local rule can supersede a dependency after the dependency was written."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = packages.create("consumer", targets=("copilot", "claude"))
+    shared = packages.create("shared")
+    header = "---\napplyTo: '**'\n---\n"
+    packages.add_instruction(shared, "same", header + "[ctx](missing.context.md)\n")
+    packages.add_instruction(project, "same", header + "Local rule.\n")
+    packages.add_relative_dependency(project, shared)
+
+    for _ in range(2):
+        result = _install(runner, project, env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        copies = _deployed_copies(project.root, "same")
+        assert len(copies) == 2 and all(text.endswith("Local rule.\n") for text in copies.values())
+        assert not any("Referenced file not found" in line for line in _said(result))
 
 
 def test_install_counts_authored_links_across_rule_conversions(
@@ -1025,9 +1075,38 @@ def test_install_counts_authored_links_across_rule_conversions(
         assert rule.read_text(encoding="utf-8").count(link) == 2
         reported = [line for line in warnings if f"{name}.instructions.md" in line]
         assert len(reported) == (2 if description in header else 1), warnings
+        assert reported[0].endswith("(in link 'ctx')"), reported
         if description in header:
-            position = ("---\n" + header).index(description) + description.index(link) + 1
-            assert any(f"(position {position})" in line for line in reported), reported
+            assert "occurrence 2" in reported[1], reported
+
+
+def test_install_counts_source_positions_across_prompt_transformations(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot preserves the authored spelling. Claude decodes YAML and maps inputs."""
+    packages, env = _world(tmp_path)
+    project = packages.create("consumer", targets=("copilot", "claude"))
+    shared = packages.create("shared")
+    prompt = (
+        '---\ndescription: "\\u0041 [lab\\u0065l](guide.context.md) [path](n\\u0065xt.context.md)"\n'
+        "input: [ticket]\n---\nSee [ticket](${input:ticket}.context.md)\n"
+    )
+    packages.add_prompt(shared, "review", prompt)
+    packages.add_relative_dependency(project, shared)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    for _ in range(2):
+        result = _install(runner, project, env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        copies = _deployed_copies(project.root, "review")
+        assert copies[".github/prompts/review.prompt.md"] == prompt
+        assert "[label](guide.context.md)" in copies[".claude/commands/review.md"]
+        assert "[path](next.context.md)" in copies[".claude/commands/review.md"]
+        assert "[ticket]($ticket.context.md)" in copies[".claude/commands/review.md"]
+        warnings = [line for line in _said(result) if "Referenced file not found" in line]
+        assert len(warnings) == 3, warnings
+        assert sum("(in link 'path')" in line for line in warnings) == 1
+        assert sum("guide.context.md" in line for line in warnings) == 1
+        assert sum("ticket" in line for line in warnings) == 1
 
 
 @pytest.mark.parametrize(
@@ -1107,6 +1186,8 @@ def test_install_keeps_link_positions_when_one_target_drops_the_description(
     warnings = [line for line in _said(result) if "Referenced file not found" in line]
     assert len(warnings) == len(set(warnings)) == 2, warnings
     assert all("review.prompt.md" in line for line in warnings)
+    assert warnings[0].endswith("(in link 'ctx')")
+    assert "occurrence 2" in warnings[1]
 
 
 @pytest.mark.parametrize("target", ["copilot", "claude", "kiro"])
@@ -1127,14 +1208,15 @@ def test_install_reports_links_even_when_retaining_verbatim_files(
     skill.write_bytes(skill_text.replace("\n", "\r\n").encode("ascii"))
     packages.add_relative_dependency(project, shared)
 
+    initial = None
     for _ in range(2):
         result = _install(runner, project, env)
         assert result.returncode == 0, result.stdout + result.stderr
         warnings = [line for line in _said(result) if "Referenced file not found" in line]
         assert len(warnings) == 3, warnings
-        # Retained CRLF bytes must give the same position as the first render.
-        skill_warning = next(line for line in warnings if "SKILL.md" in line)
-        assert f"(position {skill_text.index(link) + 1})" in skill_warning
+        if initial is not None:
+            assert sorted(warnings) == initial
+        initial = sorted(warnings)
         for name in ("review.prompt.md", "helper.agent.md", "SKILL.md"):
             assert any(
                 f"{name}: Referenced file not found: missing.context.md" in line

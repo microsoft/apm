@@ -21,16 +21,14 @@ from apm_cli.integration import write_seam
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.console import _rich_info, _rich_warning
-from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
     escapes_through_user_link,
     has_symlink_component,
 )
-from apm_cli.utils.paths import is_within, relative_to, stored_alias
+from apm_cli.utils.paths import is_within, portable_relpath, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
-from apm_cli.utils.sealed_files import member_digest
 
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
@@ -297,23 +295,6 @@ def _kept_reason(proven_edit: bool) -> str:
         "it differs from what APM renders and there is no local deployment "
         "receipt or locked render proving APM wrote it, so it may hold local edits"
     )
-
-
-def _matching_sealed_bytes(target: Path, source: Path) -> bytes | None:
-    """Return *target* bytes if they match the sealed member *source* (#5838).
-
-    The seal serves those bytes (hashing only a member whose file changed since it
-    was sealed), so an unchanged member is compared without hashing either file.
-    """
-    from apm_cli.utils.sealed_probe import verified_bytes
-
-    try:
-        if not target.is_file():
-            return None
-        data = target.read_bytes()
-        return data if data == verified_bytes(source) else None
-    except OSError:
-        return None
 
 
 def _user_link_row(target_path: Path) -> str | None:
@@ -839,15 +820,9 @@ class BaseIntegrator:
                     raise IsADirectoryError(
                         errno.EISDIR, os.strerror(errno.EISDIR), str(target_file)
                     )
-                # A sealed image member is judged by its verified digest, never re-read (#5838).
-                sealed_digest = member_digest(source_file)
-                matched = None
-                if unchanged:
-                    matched = (
-                        self._matching_source_bytes(target_file, source_file)
-                        if sealed_digest is None
-                        else _matching_sealed_bytes(target_file, source_file)
-                    )
+                matched = (
+                    self._matching_source_bytes(target_file, source_file) if unchanged else None
+                )
                 if matched is not None:
                     self._check_retained_links(source_file, target_file, matched, diagnostics)
                 if (
@@ -1007,31 +982,18 @@ class BaseIntegrator:
         target_path: Path, source_path: Path, *, lf_normalized_deploy: bool = False
     ) -> bytes | None:
         """Keep the bytes already compared for diagnostics on a verbatim adoption."""
-        try:
-            if not target_path.exists() or not source_path.exists():
-                return None
-            # Cheap pre-check: reject obvious symlinks so we never even
-            # attempt the open. Race-free verification follows below via
-            # O_NOFOLLOW.
-            if target_path.is_symlink() or source_path.is_symlink():
-                return None
-            try:
-                target_bytes = _read_bytes_no_follow(target_path)
-                # A sealed member compares as its verified bytes (#5838); a member
-                # changed after its seal raises the refusal, never adopted.
-                from apm_cli.utils.sealed_probe import verified_bytes
+        from apm_cli.utils.sealed_probe import verified_bytes
 
-                source_bytes = verified_bytes(source_path)
-                if source_bytes is None:
-                    source_bytes = _read_bytes_no_follow(source_path)
-            except _SymlinkRaceError:
-                # The path turned into a symlink between the pre-check
-                # and the open() -- treat as non-identical so the caller
-                # falls through to ``check_collision`` and the file is
-                # NOT adopted. Silent (no diagnostic) because adopt is
-                # an optimisation; the user-authored skip path is the
-                # safe fallback.
+        try:
+            if not target_path.exists() or target_path.is_symlink():
                 return None
+            # Ask the seal first: a synthesized member need not exist on disk (#5838).
+            source_bytes = verified_bytes(source_path)
+            if source_bytes is None:
+                if not source_path.exists() or source_path.is_symlink():
+                    return None
+                source_bytes = _read_bytes_no_follow(source_path)
+            target_bytes = _read_bytes_no_follow(target_path)
             if lf_normalized_deploy:
                 # Only compare against what write_text_lf would have emitted (#1889).
                 with suppress(UnicodeDecodeError):  # Non-UTF-8 files only match verbatim.
@@ -1039,7 +1001,7 @@ class BaseIntegrator:
                         "utf-8"
                     )
             return target_bytes if target_bytes == source_bytes else None
-        except OSError:
+        except OSError:  # Includes a symlink race. Fall back to the normal collision check.
             return None
 
     @staticmethod
@@ -1217,13 +1179,13 @@ class BaseIntegrator:
                 target_path, source_file, lf_normalized_deploy=self._LF_NORMALIZED_DEPLOY
             )
             identical = matched is not None
-        plan = self._overwrite_plan
+        # Only differing bytes contest a path; identical ones stay shared (#6610, #5048).
+        if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=not identical):
+            self._missing_contexts.pop(target_path, None)
+            return True, False
         if identical:
-            if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=False):
-                self._missing_contexts.pop(target_path, None)
-                return True, False
             target_paths.append(target_path)
-            if plan is not None:
+            if self._overwrite_plan is not None:
                 # Planning records only files it would keep, and an identical
                 # file is never kept: its receipt cannot change the plan (#4381).
                 return True, False
@@ -1237,18 +1199,12 @@ class BaseIntegrator:
                 return True, False
             # A managed file already holding the final render is APM's bytes:
             # record the receipt the skipped rewrite would have (#4184, #3701).
-            if plan is None and managed_files and rel_path.replace("\\", "/") in managed_files:
+            if managed_files and rel_path.replace("\\", "/") in managed_files:
                 self.note_rendered_write(target_path)
             return True, True
-        # Only differing bytes contest a path; identical ones stay shared (#6610, #5048).
-        if self._lost_same_name_claim(
-            target_path, rel_path, diagnostics, contested=True
-        ) or self.check_collision(
+        kept = self.check_collision(
             target_path, rel_path, managed_files, force, diagnostics=diagnostics
-        ):
-            self._missing_contexts.pop(target_path, None)
-            return True, False
-        kept = self.keeps_unproven_file(
+        ) or self.keeps_unproven_file(
             target_path,
             source_file,
             rel_path,
@@ -1756,7 +1712,6 @@ class BaseIntegrator:
 
         self.link_resolver = UnifiedLinkResolver(project_root)
         self.link_resolver.user_scope = links_at_user_scope() or self.install_user_scope()
-        self._link_package = package_info
         self._link_scope = (target, skill_pairing, skill_targets) if target is not None else None
         try:
             install_path = Path(package_info.install_path)
@@ -1930,33 +1885,26 @@ class BaseIntegrator:
 
     def _check_retained_links(self, source: Path, target: Path, data: bytes, diagnostics) -> None:
         """Verbatim prompts and skills can skip rendering on reinstall (#7252)."""
-        if diagnostics is None or not self.link_resolver or source.suffix != ".md":
+        if diagnostics is None or not self.link_resolver or self._overwrite_plan is not None:
             return
-        from apm_cli.deps.carried_license import is_license_file_name
-        from apm_cli.utils.sealed_probe import decode_package_text
-
-        if not is_license_file_name(source.name) and b"](" in data:
-            text = decode_package_text(data, errors="replace")
-            self._map_source_links(source, target, text, text, verbatim=True)
+        self._missing_contexts.pop(target, None)
+        if misses := self.link_resolver.retained_context_links(source, data):
+            self._missing_contexts[target] = (source, misses)
 
     def _report_missing_contexts(
         self, target: Path, diagnostics: "DiagnosticCollector | None"
     ) -> None:
         """Only a written or identically retained render can warn (#7252)."""
         pending = self._missing_contexts.pop(target, None)
-        if not pending or diagnostics is None or self._overwrite_plan is not None:
+        if diagnostics is None or self._overwrite_plan is not None:
+            return
+        if not pending or not self.link_resolver:
+            diagnostics.context_links(target)
             return
         source, misses = pending
-        root = Path(self._link_package.install_path)
-        path = source.relative_to(root) if source.is_relative_to(root) else source
-        for miss in misses:
-            diagnostics.warn_once(
-                printable_ascii_text(
-                    f"{path.as_posix()}: {miss.message} (position {miss.position + 1})"
-                ),
-                package=printable_ascii_text(self._link_package.package.name),
-                key=f"context-link:{source}:{miss.position}",
-            )
+        diagnostics.context_links(
+            target, portable_relpath(source, self.link_resolver.base_dir), misses
+        )
 
     def resolve_links(
         self,

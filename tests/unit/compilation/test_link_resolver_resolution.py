@@ -544,6 +544,21 @@ def test_an_external_replay_root_renders_where_install_deployed_it(tmp_path: Pat
 class TestMissingInstallContexts:
     """#7252: only a miss in install's context lookup produces a warning."""
 
+    def test_yaml_escapes_preserve_authored_link_positions(self, tmp_path: Path) -> None:
+        source = _instruction(tmp_path, "shared")
+        resolver = _registered(tmp_path, _shipped(tmp_path, "shared"))
+        text = (
+            "---\ndescription: &info # [comment]\n"
+            '  "\\u005bfirst](guide.context.md) [ok](arch.context.md) '
+            '[path](g\\u0075ide.context.md) [last](guide.context.md)"\n---\n'
+        )
+        misses = resolver.source_context_links(source, text, "", ("description",), [])
+        assert [(m.label, m.position) for m in misses] == [
+            ("first", text.index("\\u005b")),
+            ("path", text.index("[path]")),
+            ("last", text.index("[last]")),
+        ]
+
     def test_collects_misses_during_the_existing_lookup(self, tmp_path: Path, monkeypatch) -> None:
         source = _instruction(tmp_path, "shared")
         resolver = _registered(tmp_path, _shipped(tmp_path, "shared"))

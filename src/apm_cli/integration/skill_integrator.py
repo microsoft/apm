@@ -559,8 +559,8 @@ class SkillIntegrator(BaseIntegrator):
             if self.link_resolver is None:
                 self._skill_can_complete = False
             self._resolve_markdown_links_in_skill_bundle(source, destination, copied)
-        if self._missing_contexts:
-            for path in copied:
+        for path in copied:
+            if path.suffix == ".md":
                 self._report_missing_contexts(path, diagnostics)
         written_hashes = {entry(path): compute_file_hash(path) for path in copied}
         if any(before.get(key) != digest for key, digest in written_hashes.items()):

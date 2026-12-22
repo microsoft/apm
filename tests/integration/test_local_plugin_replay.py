@@ -168,6 +168,35 @@ def test_an_unchanged_plugin_replays_without_planning(world: _World) -> None:
         assert world.deployed(name) == world.source(name)
 
 
+def test_replay_rechecks_missing_context_links_without_replanning(world: _World) -> None:
+    """#7252: the skill is unchanged, but its referenced project file can appear."""
+
+    def warnings(output: str) -> list[str]:
+        return [line for line in output.splitlines() if "Referenced file not found" in line]
+
+    link = "[guide](guide.context.md)"
+    _plugin(world.plugins / "alpha", "alpha", body=f"{link} and {link}\n[readme](../README.md)\n")
+    world.manifest(["alpha"])
+    first, _ = world.install()
+    assert first.returncode == 0, first.stdout + first.stderr
+    expected = warnings(first.stdout)
+    assert len(expected) == 2, first.stdout + first.stderr
+    assert all(
+        "alpha-s0/SKILL.md: Referenced file not found: guide.context.md" in line
+        for line in expected
+    )
+
+    for present in (False, True):
+        if present:
+            (world.consumer / "guide.context.md").write_text("# Guide\n", encoding="ascii")
+        before = world.state()
+        again, calls = world.install()
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert _planned(calls) == (0, 0), calls
+        assert world.state() == before
+        assert warnings(again.stdout) == ([] if present else expected)
+
+
 def test_a_plugin_added_later_deploys_while_the_first_replays(world: _World) -> None:
     """Replay never masks a new package: the added plugin deploys, the first one replays."""
     _converged(world, ["alpha"])
@@ -328,7 +357,7 @@ def test_a_skill_directory_another_package_deploys_takes_the_full_path(world: _W
 def test_a_shadowed_unchanged_plugin_never_keeps_the_skill_owner(world: _World, same: bool) -> None:
     """#5832: a declared native skill wins over an unchanged depth-2 plugin's same-name skill,
     in the deployed bytes and in the lockfile's owner, even when the plugin would replay."""
-    _plugin(world.plugins / "alpha", "alpha")
+    _plugin(world.plugins / "alpha", "alpha", body="[old](old.context.md)\n")
     mid = world.plugins / "mid"
     mid.mkdir()
     (mid / "apm.yml").write_text(
@@ -348,6 +377,8 @@ def test_a_shadowed_unchanged_plugin_never_keeps_the_skill_owner(world: _World, 
     again, _calls = world.install()
 
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    if not same:
+        assert "Referenced file not found: old.context.md" not in again.stdout
     assert (world.consumer / _SKILLS / "alpha-s0" / "SKILL.md").read_bytes() == body
     folder = (_SKILLS / "alpha-s0").as_posix()
     owners = {
