@@ -777,3 +777,40 @@ def test_named_skill_keeps_every_declared_field(
     text = manifest.read_text(encoding="utf-8")
     expected = {**_DECLARED_FIELDS, "ref": ref, "skills": ["alpha", "beta"]}
     assert load_yaml(manifest)["dependencies"]["apm"] == [expected], text
+
+
+_CORP = "https://git.corp.test"
+
+
+@pytest.mark.parametrize(
+    ("request_", "skills", "registry", "updated"),
+    [
+        ("acme/c", ("beta",), False, {"skills": ["b", "beta"]}),
+        ("acme/c", ("beta",), True, {"skills": ["b", "beta"]}),
+        ("acme/c", (), True, None),
+        ("ACME/c", ("beta",), False, "new"),
+        ("ACME/c", ("beta",), True, "new"),
+    ],
+    ids=["named", "named-registry", "reset-registry", "other-casing", "other-casing-registry"],
+)
+def test_skill_request_matches_a_non_github_repository_casing_exactly(
+    tmp_path: Path, request_: str, skills: tuple[str, ...], registry: bool, updated: object
+) -> None:
+    """#7632 review: only a GitHub host folds owner/repo casing; on another host
+    ``Acme/C`` and ``acme/c`` are two sources. ``--skill`` (named or '*') on one never
+    rewrites the other, and a request in a third casing rewrites neither."""
+    manifest = tmp_path / "apm.yml"
+    other = {"git": f"{_CORP}/Acme/C", "ref": "1.0.0", "skills": ["a"]}
+    target = {"git": f"{_CORP}/acme/c", "ref": "1.0.0", "skills": ["b"]}
+    declared = [dict(other), dict(target)]
+    _install_skills(manifest, declared, f"{_CORP}/{request_}#1.0.0", skills, registry)
+
+    text = manifest.read_text(encoding="utf-8")
+    entries = load_yaml(manifest)["dependencies"]["apm"]
+    assert entries[0] == other, text
+    if updated == "new":
+        assert entries[1] == target and len(entries) == 3, text
+        assert not any(isinstance(e, dict) and "id" in e for e in entries), text
+    else:
+        expected = {k: v for k, v in target.items() if k != "skills"}
+        assert entries[1:] == [{**expected, **(updated or {})}], text

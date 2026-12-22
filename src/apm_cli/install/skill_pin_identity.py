@@ -87,12 +87,16 @@ def declared_skill_pin_requests(
 
 
 def same_declared_package(existing_ref: Any, dep_ref: Any) -> bool:
-    """Whether *existing_ref* declares *dep_ref*'s package: its host and repository
-    in any casing (a host may keep it); its port, prefix and virtual path exactly."""
+    """Whether *existing_ref* declares *dep_ref*'s package: on a GitHub host its host
+    and repository in any casing (an enterprise host may keep it); its port, prefix
+    and virtual path exactly. Any other host matches on its exact identity."""
     if existing_ref.get_identity() == dep_ref.get_identity():
         return True
+    from apm_cli.utils.github_host import default_host, is_github_hostname
+
     return (
-        (existing_ref.host or "").lower() == (dep_ref.host or "").lower()
+        is_github_hostname(existing_ref.host or default_host())
+        and (existing_ref.host or "").lower() == (dep_ref.host or "").lower()
         and existing_ref.port == dep_ref.port
         and existing_ref.artifactory_prefix == dep_ref.artifactory_prefix
         and (existing_ref.repo_url or "").lower() == (dep_ref.repo_url or "").lower()
