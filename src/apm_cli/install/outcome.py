@@ -291,6 +291,19 @@ def service_pending_count(ctx: Any) -> int:
     return len(getattr(ctx, "service_candidate_keys", None) or ())
 
 
+def service_verdict_pending(result: InstallResult | None) -> bool:
+    """Whether the #2796 verdict waits on what the services stage configured (#7559).
+
+    Only a run that skipped a target-excluded plugin and holds a server declaration
+    does; any other run never reads the staged lockfile for it.
+    """
+    return bool(
+        result is not None
+        and result.service_pending_count
+        and agent_plugin_target_excluded_count(result.diagnostics)
+    )
+
+
 def settle_service_deployments(result: InstallResult, owners: frozenset[str]) -> None:
     """Replace the pending server declarations with what the services stage configured.
 

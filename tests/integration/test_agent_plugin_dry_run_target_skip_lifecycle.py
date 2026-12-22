@@ -621,7 +621,10 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     assert installed.returncode == 1, _evidence(installed)
     assert text.isascii(), _evidence(installed)
     assert "enforcement=block" in text, _evidence(installed)
-    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    # The policy preflight refuses an untrusted transitive server before any package
+    # is integrated, so no skip line is reached.
+    skips = 0 if failure == _TRANSITIVE_REFUSED else 1
+    assert len(_lines(installed, _SKIP)) == skips, _evidence(installed)
     assert failure in text, _evidence(installed)
     assert _tree_bytes(project) == before, _evidence(installed)
     assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
