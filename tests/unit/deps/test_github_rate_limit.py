@@ -10,6 +10,7 @@ from apm_cli.deps.github_rate_limit import (
     GitHubThrottleError,
     classify_github_throttle,
     github_throttle_error,
+    listing_repo_url,
 )
 
 pytestmark = pytest.mark.unit
@@ -125,3 +126,20 @@ def test_body_signals_never_classify_an_auth_or_permission_403(message: str) -> 
     assert classify_github_throttle(403, {}, message=message) is None
     response = SimpleNamespace(status_code=403, headers={}, text=message)
     assert github_throttle_error(response, "github.com", read_body=True) is None
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "expected"),
+    [
+        ("GitHub.COM", None, "https://github.com/owner/repo.git"),
+        ("github.com", None, "https://github.com/owner/repo.git"),
+        ("GHES.Example.COM", 8443, "https://ghes.example.com:8443/owner/repo.git"),
+        ("::1", 8443, "https://[::1]:8443/owner/repo.git"),
+    ],
+)
+def test_the_listing_probe_url_folds_the_host_case_as_before(
+    host: str, port: int | None, expected: str
+) -> None:
+    """A host written in capitals asks the same URL, and keys the same memo, as its
+    lowercase form (#7236 keeps main's case folding here)."""
+    assert listing_repo_url(host, port, "owner/repo.git") == expected

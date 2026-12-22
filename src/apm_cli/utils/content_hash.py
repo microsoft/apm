@@ -854,6 +854,38 @@ def compute_file_hash(file_path: Path) -> str:
     return f"sha256:{canonical_digest(file_path.read_bytes())}"
 
 
+def hash_of_identity(file_path: Path, identity: object) -> str | None:
+    """:func:`compute_file_hash` of *file_path*, read through one open handle whose
+    fstat identity is *identity* (``(st_dev, st_ino)`` from the caller's stat);
+    ``None`` when the path now names another file or is not a regular file.
+    A file swapped after it was judged is never hashed in its place (#7480)."""
+    from apm_cli.utils.path_security import open_regular_file
+
+    try:
+        with open_regular_file(file_path) as handle:
+            found = os.fstat(handle.fileno())
+            if isinstance(identity, tuple) and (found.st_dev, found.st_ino) != identity:
+                return None
+            return content_hash_of_bytes(handle.read())
+    except OSError:
+        return None
+
+
+def names_identity(file_path: Path, identity: object) -> bool:
+    """Whether *file_path* still names the file *identity* (``(st_dev, st_ino)``)
+    names: a hard-link alias reusing a digest read through another path (#7480)."""
+    from apm_cli.utils.path_security import open_regular_file
+
+    if not isinstance(identity, tuple):
+        return True  # no inode: the memo is keyed by this path itself
+    try:
+        with open_regular_file(file_path) as handle:  # a link leaf is refused, as when hashing
+            found = os.fstat(handle.fileno())
+    except OSError:
+        return False
+    return (found.st_dev, found.st_ino) == identity
+
+
 def exact_hash_of_bytes(raw: bytes) -> str:
     """Hash *raw* as is, without line-ending normalization (#4863).
 

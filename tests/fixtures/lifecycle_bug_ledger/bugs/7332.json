@@ -1,0 +1,19 @@
+{
+  "issue": 7332,
+  "pr": 7340,
+  "fixed_in": "Unreleased",
+  "summary": "apm pack --format claude-plugin wrote the author's apm.yml MCP servers into the bundle's .mcp.json, which has no place for targets:, so a server limited to Claude was configured for every consumer target (Cursor, Copilot CLI) by apm install <bundle>, silently. Pack now records each limited server's targets in the bundle lock's existing mcp_configs field (core/plugin_manifest.packed_mcp_target_limits, bundle/lockfile_enrichment), and the bundle install merges it into the server it parses from .mcp.json (bundle/local_bundle.packed_mcp_targets, install/local_bundle_handler._parse_legacy_bundle_mcp_servers), so the existing targets narrowing applies. No new lockfile field; the consumer lock records its own baseline.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/integration/test_bundle_mcp_targets_lifecycle.py::test_a_packed_claude_only_server_stays_out_of_other_targets",
+    "tests/integration/test_bundle_mcp_targets_lifecycle.py::test_a_bundle_of_unlimited_servers_carries_no_mcp_configs",
+    "tests/integration/test_bundle_mcp_targets_lifecycle.py::test_the_apm_yml_route_limits_the_same_server_the_same_way"
+  ],
+  "why_missed": "The MCP targets cells (#2606) ran only the apm.yml route, and the pack cells checked that a Claude-excluded server is left out of the plugin; no cell packed a server limited TO Claude and installed the bundle into a project with more targets, so the bundle route's lost limit passed every oracle (law: a server reaches only the targets it is authorized for).",
+  "negative_control": "On main e029bc00 src with these tests, both scope cells fail: the install prints srv-claude -> Claude Code, Cursor, Copilot CLI and writes it to .cursor/mcp.json (and ~/.copilot/mcp-config.json at -g). The unlimited-server and apm.yml-route controls pass on main and on the fix. Mutation: drop the limits merge in _parse_legacy_bundle_mcp_servers (spec = dict(cfg)) -> both scope cells red on assert 'srv-claude -> Claude Code (configured)' in output, while the bundle lock still carries the row."
+}

@@ -1,0 +1,168 @@
+lockfile_version: '4'
+apm_version: <VERSION>
+manifest_targets:
+- claude
+- copilot
+dependencies:
+- repo_url: _local/producer
+  name: producer
+  version: 1.0.0
+  package_type: apm_package
+  deployed_files:
+  - .agents/skills/s0
+  - .agents/skills/s0/SKILL.md
+  - .agents/skills/s1
+  - .agents/skills/s1/SKILL.md
+  - .claude/hooks/producer/scripts/check.sh
+  - .claude/skills/s0
+  - .claude/skills/s0/SKILL.md
+  - .claude/skills/s1
+  - .claude/skills/s1/SKILL.md
+  - .copilot/hooks/producer-pre.json
+  - .copilot/hooks/scripts/producer/scripts/check.sh
+  deployed_file_hashes:
+    .agents/skills/s0/SKILL.md: sha256:df5f512308fa50308aa0192d0ddc7c180421868119a117e2df9e6efd41d91447
+    .agents/skills/s1/SKILL.md: sha256:42a5bbc2821af413eea1ae87577ed1be24d4d76384bb8d40abbff0c9bc6e33cb
+    .claude/hooks/producer/scripts/check.sh: sha256:306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb
+    .claude/skills/s0/SKILL.md: sha256:df5f512308fa50308aa0192d0ddc7c180421868119a117e2df9e6efd41d91447
+    .claude/skills/s1/SKILL.md: sha256:42a5bbc2821af413eea1ae87577ed1be24d4d76384bb8d40abbff0c9bc6e33cb
+    .copilot/hooks/producer-pre.json: sha256:19e4485bc2b92a28fbebcf2b0d9674189299bb2b916b7a3f47ebb967b6176550
+    .copilot/hooks/scripts/producer/scripts/check.sh: sha256:306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb
+  source: local
+  local_path: <PRODUCER>
+  content_hash: sha256:223053c5839ea68247371f9281ed2993ddf9b23c6db094524bbd499ec61e34b5
+deployments:
+- kind: project-relative
+  target: claude
+  value: .claude/hooks/producer/scripts/check.sh
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: sha256:306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb
+- kind: project-relative
+  target: claude
+  value: .claude/skills/s0
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: null
+- kind: project-relative
+  target: claude
+  value: .claude/skills/s0/SKILL.md
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: sha256:df5f512308fa50308aa0192d0ddc7c180421868119a117e2df9e6efd41d91447
+- kind: project-relative
+  target: claude
+  value: .claude/skills/s1
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: null
+- kind: project-relative
+  target: claude
+  value: .claude/skills/s1/SKILL.md
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: sha256:42a5bbc2821af413eea1ae87577ed1be24d4d76384bb8d40abbff0c9bc6e33cb
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/s0
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: null
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/s0/SKILL.md
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: sha256:df5f512308fa50308aa0192d0ddc7c180421868119a117e2df9e6efd41d91447
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/s1
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: null
+- kind: project-relative
+  target: copilot
+  value: .agents/skills/s1/SKILL.md
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: sha256:42a5bbc2821af413eea1ae87577ed1be24d4d76384bb8d40abbff0c9bc6e33cb
+- kind: project-relative
+  target: copilot
+  value: .copilot/hooks/producer-pre.json
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: sha256:19e4485bc2b92a28fbebcf2b0d9674189299bb2b916b7a3f47ebb967b6176550
+- kind: project-relative
+  target: copilot
+  value: .copilot/hooks/scripts/producer/scripts/check.sh
+  runtime: null
+  scope: user
+  owners:
+  - <PRODUCER>
+  active_owner: <PRODUCER>
+  content_hash: sha256:306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb
+- kind: uri
+  target: mcp
+  value: echo-srv
+  runtime: claude
+  scope: user
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:4a3eaa430c8fed0de68cd0acd1d22811c63d312226ea3b520ced40246a65b5e6
+- kind: uri
+  target: mcp
+  value: echo-srv
+  runtime: copilot
+  scope: user
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:3f039c263e818cad7d459964af9868a296e9a50ad2f86c16b00526d624f7bf1d
+mcp_servers:
+- echo-srv
+mcp_configs:
+  echo-srv:
+    name: echo-srv
+    transport: stdio
+    args:
+    - hi
+    registry: false
+    command: echo
+mcp_target_servers:
+  claude:
+  - echo-srv
+  copilot:
+  - echo-srv
+mcp_config_provenance:
+  echo-srv: producer

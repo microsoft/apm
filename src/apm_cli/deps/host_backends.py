@@ -41,6 +41,7 @@ from ..core.host_providers import (
     classify_host_provider,
     host_backend_factory,
     register_host_backend,
+    url_authority,
 )
 from ..models.dependency.host_virtual import repository_path_segments
 from ..utils.github_host import (
@@ -180,7 +181,7 @@ class _GitHubFamilyBase:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = self._url_host(dep_ref)
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def _url_host(self, dep_ref: DependencyReference) -> str:
@@ -362,7 +363,7 @@ class GitLabBackend:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = getattr(dep_ref, "host", None) or self.host_info.host
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def build_commits_api_url(self, dep_ref: DependencyReference, ref: str) -> str | None:
@@ -435,7 +436,7 @@ class GenericGitBackend:
     def build_clone_http_url(self, dep_ref: DependencyReference) -> str:
         port = getattr(dep_ref, "port", None)
         host = getattr(dep_ref, "host", None) or self.host_info.host
-        netloc = f"{host}:{port}" if port else host
+        netloc = url_authority(host, port)
         return f"http://{netloc}/{dep_ref.repo_url}.git"
 
     def build_commits_api_url(self, dep_ref: DependencyReference, ref: str) -> str | None:
@@ -452,7 +453,7 @@ class GenericGitBackend:
     ) -> list[str]:
         # Gitea/Gogs Contents API: /api/v1/repos/{owner}/{repo}/contents/{file_path}?ref={ref}
         # Some legacy deployments only expose v3 (mirroring GitHub) -- try both.
-        host = self.host_info.host
+        host = url_authority(self.host_info.host, self.host_info.port)
         return [
             f"https://{host}/api/v1/repos/{owner}/{repo}/contents/{file_path}?ref={ref}",
             f"https://{host}/api/v3/repos/{owner}/{repo}/contents/{file_path}?ref={ref}",
@@ -475,6 +476,94 @@ register_host_backend("generic", GenericGitBackend)
 def _host_type_for_backend_dispatch(dep_ref: DependencyReference | None) -> str | None:
     """Return a structural host_type from dependency-like refs."""
     return getattr(dep_ref, "host_type", None)
+
+
+def https_port_of(dep_ref: object) -> int | None:
+    """The port of *dep_ref*'s HTTPS API origin: an SSH port never names one (#7253)."""
+    if getattr(dep_ref, "explicit_scheme", None) == "ssh":
+        return None
+    return getattr(dep_ref, "port", None)
+
+
+def ssh_flag_moves_port(dep_ref, *, prefer_ssh: bool) -> bool:
+    """Whether ``--ssh`` sends *dep_ref* to the host's default SSH port (#7304).
+
+    Only a shorthand ``host:PORT/owner/repo`` (no scheme) naming a port: that port is
+    an HTTPS port. A declared ``ssh://host:PORT``, a portless reference, Azure DevOps
+    (#7288) and an install without the preference keep their current form.
+    """
+    from ..utils.github_host import is_azure_devops_hostname
+
+    return (
+        prefer_ssh
+        and getattr(dep_ref, "explicit_scheme", None) is None
+        and getattr(dep_ref, "port", None) is not None
+        and not is_azure_devops_hostname(getattr(dep_ref, "host", None) or "")
+    )
+
+
+def ssh_port_reference(dep_ref, *, prefer_ssh: bool):
+    """The reference whose port an SSH clone URL carries (#7304): without its port when
+    :func:`ssh_flag_moves_port`, else *dep_ref* unchanged."""
+    if ssh_flag_moves_port(dep_ref, prefer_ssh=prefer_ssh):
+        from dataclasses import replace
+
+        return replace(dep_ref, port=None)
+    return dep_ref
+
+
+def noted_ssh_reference(dep_ref):
+    """A transport-unknown lock row on a (host, port) an ``ssh://`` source of this run
+    declared is that SSH dependency: its plan is SSH alone (#7253 G3-b)."""
+    if dep_ref is None or getattr(dep_ref, "transport_unknown", False) is not True:
+        return dep_ref
+    from ..core.ssh_origins import is_ssh_host_port
+
+    if not is_ssh_host_port(dep_ref.host, https_port_of(dep_ref)):
+        return dep_ref
+    from dataclasses import replace
+
+    return replace(dep_ref, explicit_scheme="ssh", transport_unknown=False)
+
+
+def anonymous_https_transport(dep_ref: object) -> bool:
+    """Whether HTTPS requests of *dep_ref* carry nothing configured for the host (#7253).
+
+    Its port came from an ``ssh://`` URL, an ``ssh://`` source of this run declared
+    its host and port, or it is a lock row on an explicit port whose declared scheme
+    was not recovered (``transport_unknown``).
+    """
+    from ..core.ssh_origins import is_ssh_host_port
+
+    port = getattr(dep_ref, "port", None)
+    return (
+        ssh_derived_https_port(dep_ref)
+        or (getattr(dep_ref, "transport_unknown", False) is True and bool(port))
+        or is_ssh_host_port(getattr(dep_ref, "host", None), port)
+    )
+
+
+def ssh_derived_https_port(dep_ref: object) -> bool:
+    """Whether an HTTPS Git URL of *dep_ref* carries a port taken from its SSH URL.
+
+    The documented ``--allow-protocol-fallback`` clone keeps the declared port on
+    both schemes; such a request goes anonymously, since nothing names
+    that port as an HTTPS origin (#7253).
+    """
+    return (
+        getattr(dep_ref, "explicit_scheme", None) == "ssh"
+        and getattr(dep_ref, "port", None) is not None
+    )
+
+
+def https_api_reference(dep_ref: DependencyReference) -> DependencyReference:
+    """*dep_ref* as its HTTPS API origin sees it: an SSH dependency's port is an SSH
+    port and never names an HTTPS one, so the API keeps the default port (#7253)."""
+    if getattr(dep_ref, "explicit_scheme", None) != "ssh" or getattr(dep_ref, "port", None) is None:
+        return dep_ref
+    from dataclasses import replace
+
+    return replace(dep_ref, port=None)
 
 
 def backend_for(
@@ -505,7 +594,8 @@ def backend_for(
     host_type = _host_type_for_backend_dispatch(dep_ref)
     if dep_ref is not None and dep_ref.host:
         host = dep_ref.host
-        port = getattr(dep_ref, "port", None)
+        # The API origin: an SSH dependency's port is never an HTTPS port (#7253).
+        port = https_port_of(dep_ref)
     else:
         host = fallback_host or default_host()
         port = None

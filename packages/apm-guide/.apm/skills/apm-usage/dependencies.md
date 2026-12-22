@@ -149,6 +149,8 @@ fallback enabled with `--allow-protocol-fallback`).
 - Use the `ssh://` form to specify an SSH port
   (e.g. `ssh://git@host:7999/owner/repo.git`). The SCP shorthand
   `git@host:path` **cannot** carry a port -- the `:` is the path separator.
+  `apm install` keeps that `ssh://` URL in `apm.yml` (`git:` form). An entry
+  written before 1.0.1 as `host:PORT/...` was lossy: re-add it with its `ssh://` URL.
 - For HTTPS, prefer a full URL or object form when entering a custom port.
   APM may write the dependency to `apm.yml` as
   `host:PORT/owner/repo[#ref]`; the parser accepts this shorthand and
@@ -205,7 +207,10 @@ Cross-protocol retry remains off unless `--allow-protocol-fallback`,
 `APM_ALLOW_PROTOCOL_FALLBACK=1`, or
 `apm config set allow-protocol-fallback true` enables it.
 The selected protocol also governs remote tag enumeration when APM resolves a
-Git-source semver range.
+Git-source semver range. It also governs the install checks: under SSH, APM checks that the
+repository exists over SSH (a private github.com repository installs with an
+SSH key and no token), and the `--update` access check of a non-GitHub host
+runs over SSH too.
 
 Match local `git clone` behavior by configuring `insteadOf` once:
 
@@ -687,8 +692,10 @@ package-content validation still apply. The actual package shape -- APM package
 time. See [install validation](commands.md#install-validation-chain-virtual-subdirectory-packages).
 
 Compatibility-only `.codex-plugin/plugin.json` uses the same local or pinned
-Git dependency syntax, not a new reference format. Use `-g --target codex`
-with the entire bundle and its executable types approved. See the
+Git dependency syntax, not a new reference format. Use `-g --target codex`;
+with the executables gate on, approve the entire bundle first (with the gate
+off, the default, it registers without an approval; a bundle that ships `bin/`
+also needs `--trust-bin` in a non-interactive run). See the
 [native Codex contract](https://microsoft.github.io/apm/consumer/installing-from-marketplaces/#codex-compatibility-bundles-through-apm)
 for exact version, scope, and measured-platform limits. Do not select a skill subset. Native
 transport generations never replace the original dependency pin or publisher

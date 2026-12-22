@@ -51,6 +51,10 @@ _USER_WIDE = {
     "windsurf": (".codeium/windsurf/mcp_config.json", "mcpServers"),
     "hermes": (".hermes/config.yaml", "mcp_servers"),
 }
+_REFUSED_SUMMARY = (
+    "Dry run completed: policy would refuse this install, so nothing would be "
+    "installed or configured"
+)
 _NOTICE_RE = re.compile(re.escape(_LEAD) + r" (\S+) \((\w+): srv\)\.")
 
 
@@ -227,3 +231,211 @@ def test_a_target_with_a_project_mcp_file_prints_no_user_wide_line(
         "srv"
         in json.loads((world.consumer / ".cursor" / "mcp.json").read_text("utf-8"))["mcpServers"]
     )
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and not p.is_symlink()
+    }
+
+
+def _deny_srv(world: _World, enforcement: str, scope: str) -> tuple[str, ...]:
+    """Point the run at a policy whose ``mcp.deny`` names ``srv``; return its policy args."""
+    world.policy.write_text(
+        _POLICY.replace("enforcement: block", f"enforcement: {enforcement}")
+        + "mcp:\n  deny:\n    - srv\n",
+        encoding="ascii",
+    )
+    if scope == "project":
+        return ("--policy", str(world.policy))
+    # --policy is refused with -g; user scope reads the configured policy source.
+    configured = world.run(world.consumer, "config", "set", "policy-source", str(world.policy))
+    assert configured.returncode == 0, _evidence(configured)
+    return ()
+
+
+def _windsurf_install(world: _World, route: str, scope: str) -> tuple[str, ...]:
+    """The install argv for *route* x *scope*, every run targeting Windsurf (no policy yet:
+    the bundle is packed first, under a policy that admits its server)."""
+    server = [{**_SERVER, "args": ["--stdio"]}]
+    if route == "bundle":
+        world.manifest(world.consumer, "consumer", ["windsurf"], [])
+        source: tuple[str, ...] = (str(world.bundle()),)
+    else:
+        source = ()
+        if scope == "user":
+            apm_home = Path(world.env.get("APM_HOME") or world.home / ".apm")
+            apm_home.mkdir(parents=True, exist_ok=True)
+            world.manifest(apm_home, "user", ["windsurf"], server)
+        else:
+            world.manifest(world.consumer, "consumer", ["windsurf"], server)
+    scope_flag = ("-g",) if scope == "user" else ()
+    return ("install", *scope_flag, *source, "--target", "windsurf")
+
+
+_ROUTES = [("bundle", "project"), ("bundle", "user"), ("apm.yml", "project"), ("apm.yml", "user")]
+
+
+@pytest.mark.parametrize(("route", "scope"), _ROUTES)
+def test_a_dry_run_names_no_mcp_write_a_block_policy_refuses(
+    tmp_path: Path, apm_binary_path: Path, route: str, scope: str
+) -> None:
+    """#7353: under a block-mode ``mcp.deny`` the real install writes nothing, so its
+    dry run lists neither the user-wide config nor a server to configure. #7426: its
+    summary says the install would be refused and counts nothing."""
+    world = _World(tmp_path, apm_binary_path)
+    self_config, original = world.seed_user_config("windsurf")
+    args = (*_windsurf_install(world, route, scope), *_deny_srv(world, "block", scope))
+    before = _tree(world.consumer)
+
+    dry = world.run(world.consumer, *args, "--dry-run")
+
+    assert dry.returncode == 0, _evidence(dry)
+    output = _words(dry)
+    # One line per policy finding, though two gates judge srv in a preview (#7353).
+    assert output.count("Would be blocked by policy: srv") == 1, _evidence(dry)
+    assert "user-wide MCP config" not in output, _evidence(dry)
+    assert "Would configure MCP server" not in output, _evidence(dry)
+    # The summary matches the real outcome below: refused, nothing written.
+    assert output.count(_REFUSED_SUMMARY) == 1, _evidence(dry)
+    assert "Dry run completed: would" not in output, _evidence(dry)
+    assert "Would deploy" not in output, _evidence(dry)
+    assert self_config.read_bytes() == original
+    assert _tree(world.consumer) == before
+
+    real = world.run(world.consumer, *args)
+
+    assert real.returncode == 1, _evidence(real)
+    assert "denied by pattern" in _words(real), _evidence(real)
+    assert self_config.read_bytes() == original
+    assert _tree(world.consumer) == before
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_verbose_bundle_dry_run_under_block_shows_only_the_refusal(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#7426 (QL): ``--dry-run --verbose`` on a blocked bundle names no file it would
+    deploy before (or after) the refusal; the refusal prints once, as the real run
+    refuses and writes nothing."""
+    world = _World(tmp_path, apm_binary_path)
+    self_config, original = world.seed_user_config("windsurf")
+    args = (*_windsurf_install(world, "bundle", scope), *_deny_srv(world, "block", scope))
+    before = _tree(world.consumer)
+
+    dry = world.run(world.consumer, *args, "--dry-run", "--verbose")
+
+    assert dry.returncode == 0, _evidence(dry)
+    output = _words(dry)
+    assert output.count(_REFUSED_SUMMARY) == 1, _evidence(dry)
+    assert "would deploy" not in output.lower(), _evidence(dry)
+    assert self_config.read_bytes() == original
+    assert _tree(world.consumer) == before
+
+    real = world.run(world.consumer, *args)
+
+    assert real.returncode == 1, _evidence(real)
+    assert self_config.read_bytes() == original
+    assert _tree(world.consumer) == before
+
+
+def test_a_dry_run_records_a_transitive_server_refusal_the_real_run_makes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7426 (QL): under block with ``mcp.trust_transitive: false`` the real install
+    refuses a transitive MCP server (consumer -> mid -> pkg-srv); the dry run names it
+    once and says the install would be refused, never "would install"."""
+    world = _World(tmp_path, apm_binary_path)
+    package = world.source.parent / "pkg-srv"
+    package.mkdir()
+    world.manifest(package, "pkg-srv", ["windsurf"], [{**_SERVER, "args": ["--stdio"]}])
+    mid = world.source.parent / "mid"
+    (mid / ".apm" / "skills" / "m").mkdir(parents=True)
+    (mid / ".apm" / "skills" / "m" / "SKILL.md").write_text(
+        "---\nname: m\ndescription: m\n---\n# m\n", encoding="ascii"
+    )
+    middle = {"name": "mid", "version": "1.0.0"}
+    middle["dependencies"] = {"apm": [os.path.relpath(package, mid)]}
+    (mid / "apm.yml").write_text(yaml.safe_dump(middle), encoding="utf-8")
+    data = {"name": "consumer", "version": "1.0.0", "targets": ["windsurf"]}
+    data["dependencies"] = {"apm": [os.path.relpath(mid, world.consumer)]}
+    (world.consumer / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    world.policy.write_text(_POLICY + "mcp:\n  trust_transitive: false\n", encoding="ascii")
+    self_config, original = world.seed_user_config("windsurf")
+    args = ("install", "--target", "windsurf", "--policy", str(world.policy))
+    before = _tree(world.consumer)
+
+    dry = world.run(world.consumer, *args, "--dry-run")
+
+    assert dry.returncode == 0, _evidence(dry)
+    output = _words(dry)
+    assert output.count("Would be blocked by policy: srv -- transitive server") == 1, _evidence(dry)
+    assert output.count(_REFUSED_SUMMARY) == 1, _evidence(dry)
+    assert "Dry run completed: would" not in output, _evidence(dry)
+    assert _tree(world.consumer) == before
+
+    real = world.run(world.consumer, *args)
+
+    assert real.returncode == 1, _evidence(real)
+    assert "mcp.trust_transitive is false" in _words(real), _evidence(real)
+    assert self_config.read_bytes() == original
+    assert _tree(world.consumer) == before
+
+
+@pytest.mark.parametrize(("route", "scope"), _ROUTES)
+def test_a_warn_policy_dry_run_plans_the_user_wide_write_the_real_run_makes(
+    tmp_path: Path, apm_binary_path: Path, route: str, scope: str
+) -> None:
+    """Control: a warn-mode ``mcp.deny`` lets the install write ``srv``, so the dry
+    run names that write and the real run makes it."""
+    world = _World(tmp_path, apm_binary_path)
+    self_config, original = world.seed_user_config("windsurf")
+    args = (*_windsurf_install(world, route, scope), *_deny_srv(world, "warn", scope))
+
+    dry = world.run(world.consumer, *args, "--dry-run")
+
+    assert dry.returncode == 0, _evidence(dry)
+    output = _words(dry)
+    assert output.count("Policy warning: srv") == 1, _evidence(dry)
+    assert _REFUSED_SUMMARY not in output, _evidence(dry)
+    planned = "Would deploy" if route == "bundle" else "Dry run completed: would"
+    assert planned in output, _evidence(dry)
+    if route == "bundle":
+        assert "Would configure MCP server srv for: windsurf" in output, _evidence(dry)
+    else:
+        assert "MCP dependencies (1): [i] - srv (stdio)" in output, _evidence(dry)
+    listed = f"{self_config.absolute().as_posix()} (user-wide MCP config: every workspace reads it)"
+    assert (listed in output) == (scope == "project"), _evidence(dry)
+    assert self_config.read_bytes() == original
+
+    real = world.run(world.consumer, *args)
+
+    assert real.returncode == 0, _evidence(real)
+    assert "srv" in _load("windsurf", self_config.read_text(encoding="utf-8"))["mcpServers"]
+
+
+def test_a_dry_run_plans_no_mcp_config_for_a_target_without_mcp(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7353: Grok Build has no MCP adapter, so the real run writes no MCP config for
+    it; the dry run names none either."""
+    world = _World(tmp_path, apm_binary_path)
+    bundle = world.bundle()
+    world.manifest(world.consumer, "consumer", ["grok-build"], [])
+    args = ("install", str(bundle), "--target", "grok-build", "--policy", str(world.policy))
+
+    dry = world.run(world.consumer, *args, "--dry-run")
+
+    assert dry.returncode == 0, _evidence(dry)
+    assert "Would configure MCP server" not in _words(dry), _evidence(dry)
+
+    real = world.run(world.consumer, *args)
+
+    written = [
+        p
+        for p in (*world.consumer.rglob("*.json"), *world.home.rglob("*.json"))
+        if "mcp" in p.name.lower() and "srv" in p.read_text("utf-8", errors="replace")
+    ]
+    assert written == [], (_evidence(real), written)

@@ -117,7 +117,8 @@ def test_swapped_marketplace_ref_is_refused_every_time(
         output = " ".join((refused.stdout + refused.stderr).split())
         assert f"ref changed: was 'main', now '{swapped}'" in output, _evidence(refused)
         assert "refusing to install" in output, _evidence(refused)
-        assert "run 'apm update' to accept the new ref" in output, _evidence(refused)
+        update = "apm update -g" if scope else "apm update"  # the scope's own form (#7365)
+        assert f"run '{update}' to accept the new ref" in output, _evidence(refused)
         assert json.loads(world.pins.read_text(encoding="utf-8")) == {_PIN_KEY: "main"}
         assert world.snapshot() == before, "I7: a refused install changed durable state"
 

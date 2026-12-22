@@ -264,7 +264,7 @@ class RegistryConfig:
             if dep.source == "local":
                 continue
             host = dep.host or "github.com"
-            host_info = AuthResolver.classify_host(host)
+            host_info = AuthResolver.classify_host(host, port=dep.port)
             if host_info.kind in ("github", "ghe_cloud", "ghes"):
                 conflicts.append(dep)
         return conflicts

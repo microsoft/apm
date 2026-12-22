@@ -26,7 +26,7 @@ from ...core.deployment_ledger import DeploymentLedgerCodec
 from ...core.deprecations import deprecation_message
 from ...core.project_name import DEFAULT_BOOTSTRAP_PROJECT_NAME
 from ...core.target_catalog import target_all_exclusion_help, target_help_fragment
-from ...core.target_detection import TargetParamType
+from ...core.target_detection import TargetParamType, merge_repeated_target_option
 from ...deps.lock_parent_placement import installed_manifest_children, place_legacy_lock_parents
 from ...deps.lockfile import LockedDependency, LockfileConflictError
 from ...deps.lockfile_regular import LockfileNotRegularError
@@ -802,6 +802,9 @@ def _show_scope_deps(scope_label, apm_dir, logger, console, has_rich, insecure_o
 )
 def list_packages(global_, show_all, insecure_only, output_format="text"):
     """Show all installed APM dependencies with context files and agent workflows."""
+    from ...core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     logger = CommandLogger("deps-list")
 
     if output_format.lower() == "json":
@@ -1048,6 +1051,9 @@ def _build_dep_tree(apm_dir):
 )
 def tree(global_):
     """Display dependencies in hierarchical tree format using lockfile."""
+    from ...core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     logger = CommandLogger("deps-tree")
 
     try:
@@ -1216,7 +1222,9 @@ def clean(dry_run: bool, yes: bool):
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         f"Target platform (comma-separated). {target_help_fragment('update')} "
@@ -1273,6 +1281,7 @@ def update(packages, verbose, force, target, parallel_downloads, global_, legacy
     """
     from ...core.auth import AuthResolver
     from ...core.command_logger import InstallLogger
+    from ...core.remediation import bind_remedy_scope
     from ...utils.console import _rich_warning
     from ..install import (
         _APM_IMPORT_ERROR,
@@ -1283,6 +1292,7 @@ def update(packages, verbose, force, target, parallel_downloads, global_, legacy
     # Soft-deprecation (issue #1525): `apm update` is now a strict superset
     # of this command. Kept working for one release; removed in the next
     # breaking release.
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     _rich_warning(deprecation_message("deps-update"), symbol="warning")
 
     logger = InstallLogger(verbose=verbose, partial=bool(packages))

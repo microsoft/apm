@@ -1336,6 +1336,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
     _enter_user_link_policy(ctx, global_)
+    from ...core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     from .._helpers import note_ignored_policy_variable
 
     note_ignored_policy_variable(user_scope=global_)

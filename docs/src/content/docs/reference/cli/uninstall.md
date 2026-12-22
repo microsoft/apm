@@ -348,7 +348,9 @@ When it changes the user lockfile, it keeps the previous `apm.yml` and lockfile 
 `~/.apm/previous/`: see [Roll back a user-scope update](../update/#roll-back-a-user-scope-update).
 It removes files through the dotfiles links `apm install -g` wrote through. A link on
 the way that now resolves nowhere (a loop, or a missing target) is refused before any
-change and named: point it back at its directory, then retry.
+change and named: point it back at its directory, then retry. The same holds for a
+linked hook config holding APM's entries (such as `~/.gemini/settings.json`): point it
+back at its file, then retry.
 
 Uninstalling a package that is not installed exits 1, names it, and changes nothing.
 
