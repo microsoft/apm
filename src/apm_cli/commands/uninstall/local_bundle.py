@@ -1126,7 +1126,7 @@ def _left_records(records: Any, slug_of: Any, plain: Any) -> list[dict]:
 
     seen: set = set()
     left = []
-    for record in records or ():
+    for record in records if isinstance(records, list) else ():  # a malformed event: none
         owner = slug_of(record.get("_apm_source")) if isinstance(record, dict) else None
         if owner is None:
             continue
