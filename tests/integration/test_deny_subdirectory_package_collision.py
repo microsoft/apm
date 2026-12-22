@@ -1,4 +1,4 @@
-"""A deny of a name that is a subdirectory package and a bundle path names that package.
+"""A deny of a name that is an installed package and a bundle path names both meanings.
 
 PROMISE: P-INV-I4 -- a deny reaches what the user named; when a name has two
 meanings the refusal prints one command per meaning, and each runs as printed
@@ -100,3 +100,46 @@ def test_the_printed_package_command_denies_the_subdirectory_package(
     ran, ran_output = _apm(apm_engine_command, env, project, *shlex.split(package_command)[1:])
     assert ran.returncode == 0, (package_command, ran_output)
     assert _denied(project) == [_PACKAGE], (package_command, _denied(project))
+
+
+def test_a_package_name_that_is_also_a_bundle_path_is_refused_naming_both(
+    tmp_path: Path, apm_engine_command
+) -> None:
+    """An installed package known by its own name (``hooky``, from ``acme/hooky``) and a
+    bundle installed from ``./hooky``: ``apm deny hooky`` is refused with nothing
+    written; each printed command, run verbatim, denies its own meaning."""
+    env = IsolatedApmEnvironment.create(tmp_path / "world", base_env=os.environ)
+    project = env.work_root / "project"
+    (project / "hooky").mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: demo\nversion: 1.0.0\ndependencies:\n  apm: ['acme/hooky#v1']\n", encoding="utf-8"
+    )
+    (project / "apm.lock.yaml").write_text(
+        "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+        f"  - repo_url: acme/hooky\n    resolved_ref: v1\n    resolved_commit: '{'a' * 40}'\n",
+        encoding="utf-8",
+    )
+    installed = project / "apm_modules" / "acme" / "hooky"
+    (installed / ".apm" / "hooks").mkdir(parents=True)
+    (installed / "apm.yml").write_text("name: hooky\nversion: 1.0.0\n", encoding="utf-8")
+    (installed / ".apm" / "hooks" / "pre.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    entry = {
+        "approval_key": _BUNDLE_KEY,
+        "exec_types": ["hook"],
+        "source": os.path.realpath(project / "hooky"),
+    }
+    (project / "apm_modules" / ".local-bundle-pending.json").write_text(
+        json.dumps({"bundles": {"p-exec": entry}}), encoding="utf-8"
+    )
+    manifest = (project / "apm.yml").read_bytes()
+
+    refused, output = _apm(apm_engine_command, env, project, "deny", "hooky")
+
+    assert refused.returncode == 1, output
+    assert (project / "apm.yml").read_bytes() == manifest, output
+    printed = _PRINTED.findall(" ".join(output.partition("Run: ")[2].split()))
+    assert len(printed) == 2, output
+    for command in printed:
+        ran, ran_output = _apm(apm_engine_command, env, project, *shlex.split(command)[1:])
+        assert ran.returncode == 0, (command, ran_output)
+    assert sorted(_denied(project)) == sorted(["acme/hooky", _BUNDLE_KEY]), printed

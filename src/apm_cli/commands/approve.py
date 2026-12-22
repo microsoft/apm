@@ -1024,7 +1024,7 @@ def _bundle_paths_as_keys(
     collisions: list[tuple[str, list[str]]] = []
     for spec in specs:
         keys = _recorded_bundle_keys(spec, recorded) if recorded else []
-        dependency = _installed_dependency_spelling(manifest, spec, recorded) if keys else None
+        dependency = _package_meaning(manifest, spec, recorded) if keys else None
         if dependency is not None:
             collisions.append((spec, [dependency, *keys]))
         resolved.extend(keys or [spec])
@@ -1064,6 +1064,22 @@ def _refuse_ambiguous_specs(
             symbol="error",
         )
     sys.exit(1)
+
+
+def _package_meaning(manifest: Path, spec: str, recorded: Sequence) -> str | None:
+    """The installed package *spec* also names, spelled to select only it, or ``None``.
+
+    A spec names a package as ``apm uninstall``'s selector does (a lock row) or as
+    the deny path does (``_find_declaration``: an installed package's own name).
+    """
+    dependency = _installed_dependency_spelling(manifest, spec, recorded)
+    if dependency is not None:
+        return dependency
+    declaration = _find_declaration(_scan_installed_packages(manifest), spec)
+    if declaration is None:
+        return None
+    identity = _identity(declaration)
+    return _installed_dependency_spelling(manifest, identity, recorded) or identity
 
 
 def _installed_dependency_spelling(manifest: Path, spec: str, recorded: Sequence) -> str | None:
