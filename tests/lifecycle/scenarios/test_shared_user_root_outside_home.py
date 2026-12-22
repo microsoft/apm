@@ -303,3 +303,125 @@ def test_a_run_selecting_only_claude_installs_into_a_shared_root_outside_home(
     assert installed.returncode == 0, text
     assert _REFUSAL not in text, text
     assert (shared / "skills" / "p-hooked" / "SKILL.md").is_file(), text
+
+
+def _untargeted(world: World, package: Path) -> None:
+    """A user manifest naming no targets: the selection comes from elsewhere."""
+    (world.apm_home / "apm.yml").write_text(
+        f"name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - {package}\n"
+        f"executables:\n  allow:\n    {package}: {{hooks: true}}\n",
+        encoding="ascii",
+    )
+
+
+def test_audit_judges_the_targets_the_lockfile_records(lifecycle_world: World) -> None:
+    """With no targets in the user manifest, audit selects the targets the lockfile
+    records (its canonical read-only selection), not every harness found: after
+    ``install -g --target claude`` into the shared folder outside HOME, ``audit --ci``
+    is not refused."""
+    world = lifecycle_world
+    package = _package(world)
+    shared, _roots = _fresh_shared(world, package)
+    _untargeted(world, package)
+    installed = driver.run(world, ("install", "--target", "claude"), scope="user")
+    assert installed.returncode == 0, _said(installed)
+
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    text = _said(audited)
+    assert _REFUSAL not in text, text
+    assert (shared / "skills" / "p-hooked" / "SKILL.md").is_file(), text
+
+
+def test_a_json_audit_refusal_is_one_json_error_document(lifecycle_world: World) -> None:
+    """``audit --ci -f json`` keeps its output contract when refused: one JSON error
+    document on stdout, the line on stderr, exit 1, nothing written."""
+    import json
+
+    world = lifecycle_world
+    _package_dir, shared, roots = _relocated(world)
+    before = _durable(roots)
+
+    audited = driver.run(world, ("audit", "--ci", "-f", "json"), scope="apm-home")
+
+    assert audited.returncode == 1, _said(audited)
+    document = json.loads(audited.stdout)
+    assert document["ok"] is False and document["errors"], audited.stdout
+    assert _REFUSAL not in audited.stdout, audited.stdout  # the detail stays on stderr
+    assert audited.stderr.count(_REFUSAL) == 1, audited.stderr
+    assert f"both point at {shared.resolve()}" in audited.stderr, audited.stderr
+    assert _durable(roots) == before, _said(audited)
+
+
+def test_an_mcp_install_excluding_copilot_configures_only_claude(lifecycle_world: World) -> None:
+    """``--exclude`` is applied (the canonical runtime exclusion) before the shared-root
+    check: an MCP install selecting Claude and Copilot but excluding Copilot writes only
+    Claude's server entry and is not refused."""
+    world = lifecycle_world
+    _shared, _roots = _fresh_shared(world, _package(world))
+
+    argv = ("install", "--target", "claude,copilot", "--exclude", "copilot")
+    argv += ("--mcp", "p-srv", "--", "node", "srv.js")
+    installed = driver.run(world, argv, scope="user")
+
+    text = _said(installed)
+    assert _REFUSAL not in text, text
+    assert installed.returncode == 0, text
+    assert "p-srv" in (world.apm_home / "apm.yml").read_text(encoding="ascii"), text
+
+
+@pytest.mark.parametrize(
+    ("saved", "folder_exists", "refused"),
+    [("claude", True, False), ("claude,copilot", False, True)],
+    ids=["saved-claude", "saved-claude-copilot"],
+)
+def test_the_saved_target_default_decides_the_selection(
+    lifecycle_world: World, saved: str, folder_exists: bool, refused: bool
+) -> None:
+    """With no targets in the user manifest, the saved ``apm config target`` default is
+    the selection (the canonical effective-target decision): a saved ``claude`` installs
+    into the shared folder outside HOME; a saved ``claude,copilot`` is refused even
+    before that folder exists, writing nothing."""
+    world = lifecycle_world
+    package = _package(world)
+    shared, roots = _fresh_shared(world, package)
+    _untargeted(world, package)
+    configured = driver.run(world, ("config", "set", "target", saved))
+    assert configured.returncode == 0, _said(configured)
+    if not folder_exists:
+        shared.rmdir()
+        roots.pop("shared")
+    before = _durable(roots)
+
+    installed = driver.run(world, ("install",), scope="user")
+
+    if refused:
+        text = _refused(installed, shared)
+        assert _durable(roots) == before, text
+        assert not shared.exists(), text
+    else:
+        text = _said(installed)
+        assert installed.returncode == 0 and _REFUSAL not in text, text
+        assert (shared / "skills" / "p-hooked" / "SKILL.md").is_file(), text
+
+
+def test_each_scopes_audit_names_only_its_own_recorded_targets(lifecycle_world: World) -> None:
+    """Control for the recorded-target fix (QL 12:06): a project install for Copilot and
+    a user install for Claude, neither manifest naming targets; the user audit judges
+    only Claude and the project audit only Copilot."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    package = _package(world)
+    _untargeted(world, package)
+    (world.project / "apm.yml").write_text(
+        f"name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n    - {package}\n"
+        f"executables:\n  allow:\n    {package}: {{hooks: true}}\n",
+        encoding="ascii",
+    )
+    project = driver.run(world, ("install", "--target", "copilot"))
+    user = driver.run(world, ("install", "--target", "claude"), scope="user")
+    assert (project.returncode, user.returncode) == (0, 0), _said(project) + _said(user)
+
+    user_audit = _said(driver.run(world, ("audit", "--ci", "-v"), scope="apm-home"))
+    project_audit = _said(driver.run(world, ("audit", "--ci", "-v")))
+    assert ".claude/" in user_audit and ".github/" not in user_audit, user_audit
+    assert ".github/" in project_audit and ".claude/" not in project_audit, project_audit

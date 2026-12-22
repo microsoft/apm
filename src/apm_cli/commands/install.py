@@ -1216,7 +1216,12 @@ def install(  # noqa: PLR0913
         from ..integration.user_root_paths import refuse_shared_root_at_entry
 
         manifest_at_entry = get_manifest_path(_entry_scope)
-        refuse_shared_root_at_entry(selection, manifest_at_entry, user_scope=global_)
+        refuse_shared_root_at_entry(
+            selection,
+            manifest_at_entry,
+            user_scope=global_,
+            exclude=exclude if mcp_name else None,
+        )
         commit_gate.refuse_denied_install_entry(
             _entry_scope,
             no_policy=no_policy,

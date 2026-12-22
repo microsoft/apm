@@ -1007,11 +1007,23 @@ class DeploymentLedgerCodec(RowProjection):
 
     @staticmethod
     def recorded_target_names(
-        lockfile: LockFile, *, scope: str, supported_targets: Collection[str]
+        lockfile: LockFile,
+        *,
+        scope: str,
+        supported_targets: Collection[str],
+        own_scope_lock: bool = False,
     ) -> tuple[str, ...]:
-        """Project concrete target identities from recorded deployment state."""
+        """Project concrete target identities from recorded deployment state.
+
+        A row for another scope is never counted, except that in *scope*'s own lock
+        (*own_scope_lock*: the user lock, rows scoped in memory from their paths) an
+        inferred scope is no evidence against *scope* (#7543, ``locator_in_scope``)."""
         rows = _deployment_queries.recorded_rows(lockfile) or ()
-        targets = {r.locator.target for r in rows if r.locator.scope == scope}
+        if own_scope_lock:
+            in_scope = DeploymentLedgerCodec.locator_in_scope
+            targets = {r.locator.target for r in rows if in_scope(r.locator, scope)}
+        else:
+            targets = {r.locator.target for r in rows if r.locator.scope == scope}
         return tuple(sorted(targets.intersection(supported_targets)))
 
     @staticmethod

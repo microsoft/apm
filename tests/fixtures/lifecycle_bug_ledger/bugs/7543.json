@@ -22,8 +22,13 @@
     "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_a_refused_install_writes_nothing_in_any_root[plugin-folder]",
     "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_no_pre_install_script_runs_before_the_refusal",
     "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_an_mcp_install_is_refused_before_any_write",
-    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_a_run_selecting_only_claude_installs_into_a_shared_root_outside_home"
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_a_run_selecting_only_claude_installs_into_a_shared_root_outside_home",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_audit_judges_the_targets_the_lockfile_records",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_a_json_audit_refusal_is_one_json_error_document",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_an_mcp_install_excluding_copilot_configures_only_claude",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_the_saved_target_default_decides_the_selection[saved-claude]",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_the_saved_target_default_decides_the_selection[saved-claude-copilot]"
   ],
   "why_missed": "Relocated-root cells ran one root outside HOME, or two separate roots, or (#7334) one shared root outside HOME asserted as supported; no cell compared that shared-outside layout with v1.0.0, which refused it.",
-  "negative_control": "On main 9d92b892 src the two refusal cells are red (install -g and uninstall -g exit 0 and write into the shared folder); with refuse_shared_root_outside_home returning early (owner mutant) the same two are red; the three controls (one root outside HOME, a root shared inside HOME, Claude and Codex sharing a folder outside HOME) are green on main, under the mutant and on this head."
+  "negative_control": "On main 9d92b892 src the two refusal cells are red (install -g and uninstall -g exit 0 and write into the shared folder); with refuse_shared_root_outside_home returning early (owner mutant) the same two are red; the three controls (one root outside HOME, a root shared inside HOME, Claude and Codex sharing a folder outside HOME) are green on main, under the mutant and on this head. Review folds (QL 11:32, L2 11:35/12:06): at 2726042d the five fold cells fail (audit refused after install -g --target claude because the user lock's recorded targets were not counted; the JSON audit refusal printed no JSON document; --exclude copilot with --mcp refused; a saved claude default refused; a saved claude,copilot default passed before the shared folder existed); test_each_scopes_audit_names_only_its_own_recorded_targets passes there and here."
 }

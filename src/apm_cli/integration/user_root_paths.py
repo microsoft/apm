@@ -253,31 +253,73 @@ def refuse_shared_root_outside_home(target_names) -> None:
         )
 
 
-def refuse_shared_root_at_entry(cli_target, manifest_path: Path, *, user_scope: bool) -> None:
-    """Refuse, at a user-scope command's entry and before any write, the shared root
-    :func:`refuse_shared_root_outside_home` names, judged on the command's effective
-    selection: *cli_target* (``--target``), else the targets *manifest_path* declares,
-    else the harnesses found at user scope (#7543). Exits 1 with the one line; a
-    project-scope command (*user_scope* false) is never judged.
-
-    Cost: none unless both CLAUDE_CONFIG_DIR and COPILOT_HOME are set.
-    """
+def _shared_pair_configured(user_scope: bool) -> bool:
+    """Whether the refusal can apply at all: a user-scope command with both variables set."""
     variables = (
         USER_ROOT_VARIABLES[name].env_var for pair in _REFUSED_SHARED_PAIRS for name in pair
     )
-    if not user_scope or not all(os.environ.get(variable, "").strip() for variable in variables):
-        return
+    return user_scope and all(os.environ.get(variable, "").strip() for variable in variables)
+
+
+def _refuse_names(names) -> None:
+    """Exit 1 with the one line when *names* hold a refused pair on one outside folder."""
     import click
 
-    from apm_cli.integration.targets import active_targets_user_scope
     from apm_cli.utils.path_security import PathTraversalError
 
-    selection = cli_target or _declared_targets(manifest_path)
     try:
-        names = [p.name for p in active_targets_user_scope(selection, create_config=False)]
         refuse_shared_root_outside_home(names)
     except PathTraversalError as exc:
         raise click.ClickException(str(exc)) from None
+
+
+def refuse_shared_root_at_entry(
+    cli_target, manifest_path: Path, *, user_scope: bool, exclude: str | None = None
+) -> None:
+    """Refuse, at a user-scope install, update or uninstall entry and before any write,
+    the shared root :func:`refuse_shared_root_outside_home` names (#7543).
+
+    The selection judged is the command's canonical effective target decision:
+    ``--target``, else the targets *manifest_path* declares, else the saved
+    ``apm config target`` default, else the harnesses found at user scope. *exclude*
+    (an MCP-only install's ``--exclude``) is applied by the canonical runtime exclusion
+    first. Exits 1 with the one line; a project-scope command is never judged.
+
+    Cost: none unless both CLAUDE_CONFIG_DIR and COPILOT_HOME are set.
+    """
+    if not _shared_pair_configured(user_scope):
+        return
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.target_detection import resolve_effective_target_decision
+    from apm_cli.integration.targets import active_targets_user_scope
+
+    try:
+        decision = resolve_effective_target_decision(
+            manifest_path.parent,
+            explicit_target=cli_target,
+            manifest_target=_declared_targets(manifest_path),
+            user_scope=True,
+            auto_detect=False,
+            create_config=False,
+        )
+    except TargetResolutionError:
+        return  # the command's own target checks report it
+    names = [p.name for p in active_targets_user_scope(decision.value, create_config=False)]
+    if exclude:
+        from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
+
+        names = filter_excluded_mcp_runtimes(names, exclude)
+    _refuse_names(names)
+
+
+def refuse_shared_root_for_audit(project_root: Path, *, user_scope: bool) -> None:
+    """The same refusal for ``apm audit``, judged on the canonical read-only audit
+    target selection (the declared targets, else those the lockfile records, #7543)."""
+    if not _shared_pair_configured(user_scope):
+        return
+    from apm_cli.integration.targets import resolve_audit_targets
+
+    _refuse_names([p.name for p in resolve_audit_targets(project_root, user_scope=True)])
 
 
 def _declared_targets(manifest_path: Path) -> str | list[str] | None:
