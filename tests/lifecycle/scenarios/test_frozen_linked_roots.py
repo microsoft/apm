@@ -533,9 +533,9 @@ _UNRESOLVED = re.compile(r"^\s+- (\S+): unsafe or unresolved deployed path$", re
 def test_a_locked_file_swapped_for_a_dangling_link_is_refused_alike(
     lifecycle_world: World,
 ) -> None:
-    """A deployed skill replaced by a link to nothing is unresolved, never missing:
-    --frozen refuses before deploying, and audit --ci's content-integrity check names
-    the same path the same way (I3). Red on 3d5bbac6: the verifier stat'ed through the
+    """A deployed skill replaced by a link to nothing is unresolved, never skipped:
+    --frozen refuses before deploying, audit --ci fails naming the path, and its
+    content-integrity check names it unresolved, as --frozen does (I3). Red on 3d5bbac6: the verifier stat'ed through the
     link, skipped it as missing, and --frozen went on to deploy."""
     world = lifecycle_world
     world.env.pop("APM_HOME", None)
@@ -561,7 +561,10 @@ def test_a_locked_file_swapped_for_a_dangling_link_is_refused_alike(
     assert not skill.exists(), output
     assert _tree(world.root) == before, output
 
-    audit = driver.run(world, ["audit", "--ci", "-f", "json"], scope="apm-home")
+    audit = driver.run(world, ["audit", "--ci"], scope="apm-home")
+    assert audit.returncode == 1, _text(audit)
+    assert listed[0] in _text(audit), _text(audit)
+    audit = driver.run(world, ["audit", "--ci", "--no-fail-fast", "-f", "json"], scope="apm-home")
     assert audit.returncode == 1, _text(audit)
     checks = {check["name"]: check for check in json.loads(audit.stdout)["checks"]}
     integrity = checks["content-integrity"]
