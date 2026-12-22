@@ -159,17 +159,25 @@ def test_a_linked_home_installs_verifies_and_audits_alike(
     assert _state(real) == written, frozen.output
 
 
-@pytest.mark.parametrize("real", ["home", "real home"], ids=["home", "spaced-real-home"])
+@pytest.mark.parametrize(
+    ("real", "crlf"),
+    [("home", False), ("real home", False), ("home", True)],
+    ids=["home", "spaced-real-home", "crlf-checkout"],
+)
 def test_a_lock_the_earlier_link_rule_wrote_is_kept_by_frozen_until_its_step(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real: str, crlf: bool
 ) -> None:
     """A user lock the link rule before #7410 wrote through a linked HOME: --frozen,
     in-process, keeps it (one kept line naming the step, no byte written) and audit
     --ci passes; the printed ``apm install -g --no-frozen`` then renders today's links
     once, and --frozen verifies them. A real HOME whose name holds a space (common on
-    Windows) writes link targets with that space; they pair whole."""
+    Windows) writes link targets with that space; they pair whole. A CRLF checkout of
+    the earlier render (git autocrlf) pairs like its LF bytes."""
     alias, real = _linked_home(tmp_path, monkeypatch, real=real)
     _child(alias, "install", "-g", preload=_EARLIER_LINK_ROOT)
+    if crlf:
+        skill = real / _SKILL
+        skill.write_bytes(skill.read_bytes().replace(b"\n", b"\r\n"))
     written = _state(real)
 
     frozen = _apm("install", "-g", "--frozen")
@@ -238,3 +246,48 @@ def test_a_codex_agent_the_earlier_link_rule_wrote_is_kept_by_frozen_and_audit(
     assert (agent.read_bytes(), (real / ".apm" / "apm.lock.yaml").read_bytes()) == before
     kept = [line for line in frozen.output.splitlines() if "kept unchanged" in line]
     assert len(kept) == 1 and "p-agent.toml" in kept[0], frozen.output
+
+
+def test_a_linked_apm_home_with_an_external_claude_root_keeps_an_earlier_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dotfiles-linked ``~/.apm`` and a ``CLAUDE_CONFIG_DIR`` outside HOME: a user lock
+    the link rule before #7410 wrote is kept by --frozen (no byte written) and audit
+    --ci passes (QL 09:55 probe A)."""
+    root = tmp_path.resolve()
+    home = root / "home"
+    dots = home / "dots" / "apm"
+    dots.mkdir(parents=True)
+    (home / ".apm").symlink_to(dots, target_is_directory=True)
+    claude = root / "claude-root"
+    claude.mkdir()
+    package = _package(root)
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        },
+        dots / "apm.yml",
+    )
+    for key in _RELOCATIONS:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("APM_CACHE_DIR", str(root / "cache"))
+    monkeypatch.setenv("APM_NON_INTERACTIVE", "1")
+    monkeypatch.setenv("APM_NO_UPDATE_CHECK", "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.chdir(home)
+    _child(home, "install", "-g", preload=_EARLIER_LINK_ROOT)
+    skill = claude / "skills" / _LINKED / "SKILL.md"
+    assert skill.is_file()
+    before = {p: p.read_bytes() for p in (skill, dots / "apm.lock.yaml")}
+
+    frozen = _apm("install", "-g", "--frozen")
+    audited = _apm("audit", "--ci", "--no-policy", cwd=home / ".apm")
+
+    assert frozen.exit_code == 0, frozen.output
+    assert audited.exit_code == 0, audited.output
+    assert {p: p.read_bytes() for p in before} == before, frozen.output
