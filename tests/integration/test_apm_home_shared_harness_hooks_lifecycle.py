@@ -335,3 +335,30 @@ def test_controls_stay_as_on_main(tmp_path: Path, apm_binary_path: Path, separat
         assert "Disabled APM's hooks" not in again.stdout + again.stderr
     assert _codex(homes) == codex
     homes.assert_a_clean()
+
+
+def test_a_project_without_its_lockfile_still_retires_a_dropped_targets_hooks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Project-scope control (QL 00:22): a project has one installation, so with no
+    lockfile a dropped codex target's hooks are still retired, exactly as on main."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    pkg = _hooked(tmp_path, "p-pkg", "echo p-guard")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    manifest = world.project / "apm.yml"
+    write(
+        manifest, f"name: p\nversion: 1.0.0\ntargets: [codex]\ndependencies:\n  apm:\n    - {pkg}\n"
+    )
+    world.apm("install")
+    hooks = world.project / ".codex/hooks.json"
+    assert "echo p-guard" in hooks.read_text(encoding="utf-8")
+    (world.project / "apm.lock.yaml").unlink()
+    write(
+        manifest,
+        f"name: p\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - {pkg}\n",
+    )
+
+    narrowed = world.apm("install")
+    said = narrowed.stdout + narrowed.stderr
+    assert said.isascii() and "Kept APM's hooks" not in said, said
+    assert not hooks.exists() or "echo p-guard" not in hooks.read_text(encoding="utf-8"), said
