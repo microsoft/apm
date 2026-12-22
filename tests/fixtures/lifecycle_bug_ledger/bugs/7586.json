@@ -1,6 +1,6 @@
 {
   "issue": 7586,
-  "pr": 0,
+  "pr": 7622,
   "fixed_in": "Unreleased",
   "summary": "When a policy source chosen with APM_POLICY_SOURCE or the policy-source config key could not be loaded, the install refusal said 'a named --policy source must load', a flag the user never passed, and a reason ending in a period left '.)' in the line. policy/selected_source.py explicit_source_kind now says how the source was chosen, from the label the same module gives a selected source, and _block_on_explicit_source drops the reason's final period. The --policy wording is unchanged.",
   "failure_modes": [
