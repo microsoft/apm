@@ -704,20 +704,10 @@ def _stage_bundle_executables(
 
 
 def bundle_source(bundle_arg: str) -> str:
-    """The absolute path a bundle argument spells (a link kept as spelled): install
-    records it, deny matches it with :func:`bundle_source_matches`."""
+    """The resolved path a bundle argument names: install records it, deny matches it."""
     import os
 
-    return os.path.abspath(os.path.expanduser(bundle_arg))
-
-
-def bundle_source_matches(recorded: str, bundle_arg: str) -> bool:
-    """Whether *bundle_arg* names the path an install recorded: as spelled (a link since
-    removed or repointed) or as resolved (the same file under another spelling)."""
-    import os
-
-    spelled = bundle_source(bundle_arg)
-    return recorded == spelled or os.path.realpath(recorded) == os.path.realpath(spelled)
+    return os.path.realpath(os.path.expanduser(bundle_arg))
 
 
 def _bundle_owner_key(bundle_info) -> str:
