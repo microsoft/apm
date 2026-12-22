@@ -276,6 +276,9 @@ class APMFileHandler:
 
             # Every read below, _turned_personal included, judges the edit (#7468).
             invalidate_apm_yml_cache_entry(Path(changed_file))
+        from ...install.checkout_listing import forget_checkout_listing
+
+        forget_checkout_listing()  # the edit may have added files git lists (#7446)
         if _turned_personal(self.cli_target):
             self.logger.warning(_PERSONAL_TARGET)
             return

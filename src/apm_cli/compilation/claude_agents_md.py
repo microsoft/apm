@@ -24,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ..utils.path_security import PathTraversalError, ensure_path_within
 from ..utils.paths import portable_relpath
@@ -493,7 +493,11 @@ def without_team_claude_rules(primitives, base_dir: Path):
 
 
 def pin_directory_placements(
-    placement_map: dict, base_dir: Path, warn_fn, source_dir: Path | None = None
+    placement_map: dict,
+    base_dir: Path,
+    warn_fn,
+    source_dir: Path | None = None,
+    ignored=None,
 ) -> dict:
     """Place each directory instruction in exactly ``<dir>/AGENTS.md``.
 
@@ -501,7 +505,8 @@ def pin_directory_placements(
     back to a parent; for Claude that would load directory guidance in every
     session. A directory that does not exist in the source project
     (*source_dir*, which ``apm compile --root`` separates from the output
-    *base_dir*) gets no file and a warning.
+    *base_dir*) gets no file and a warning; so does one *ignored* reports as
+    git-ignored and untracked, which only some checkouts hold (#7446).
     """
     pinned: dict[Path, list] = {}
     moved: list = []
@@ -513,7 +518,8 @@ def pin_directory_placements(
                 moved.append(instruction)
     for instruction in moved:
         prefix = directory_scope(instruction.apply_to)
-        if ((source_dir or base_dir) / prefix).is_dir():
+        held = not (ignored is not None and ignored(PurePosixPath(prefix).parts))
+        if held and ((source_dir or base_dir) / prefix).is_dir():
             pinned.setdefault(base_dir / prefix, []).append(instruction)
         else:
             warn_fn(

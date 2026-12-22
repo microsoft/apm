@@ -1,0 +1,30 @@
+{
+  "issue": 7446,
+  "pr": 7478,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile counted files git ignores and does not track (a generated public/ folder) when it decided instruction coverage and placement, so a committed AGENTS.md compiled where those files exist was judged out of date by apm audit --ci (agents-md-current) in a checkout without them. The compile inventory that compile placement and the audit's dry-run compile share now reads the ignored, untracked paths from one batched git ls-files and placement skips them; a tracked file still counts inside an ignored folder; non-git projects are unchanged.",
+  "failure_modes": [
+    "portability",
+    "outcome"
+  ],
+  "properties": [
+    "portability.byte_deterministic",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_an_ignored_generated_folder_never_changes_the_compiled_bytes",
+    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_the_printed_compile_remedy_converges_with_the_ignored_folder_present",
+    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_tracked_file_inside_an_ignored_folder_still_places",
+    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_project_that_is_not_a_git_repository_is_unchanged",
+    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_an_ignore_file_with_no_matches_changes_nothing",
+    "tests/integration/test_compile_inventory_git_ignored.py::test_a_shared_compile_lists_the_checkout_once",
+    "tests/integration/test_compile_inventory_git_ignored.py::test_a_project_not_yet_committed_inside_a_repository_keeps_every_file",
+    "tests/integration/test_compile_inventory_git_ignored.py::test_an_ignored_subtree_under_an_untracked_folder_is_skipped",
+    "tests/integration/test_compile_inventory_git_ignored.py::test_an_untracked_folder_costs_a_second_listing_only_when_it_holds_sources",
+    "tests/integration/test_compile_inventory_git_ignored.py::test_an_ignored_primitive_in_an_untracked_apm_folder_never_compiles",
+    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_an_apply_to_folder_git_ignores_never_receives_the_placement",
+    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_claude_directory_rule_for_an_ignored_folder_is_never_pinned_there"
+  ],
+  "why_missed": "Every compile and agents-md-current cell built its project in one checkout and judged it in the same checkout, so byte_deterministic was never crossed with a checkout that lacks untracked files; no cell gitignored a folder that matched an applyTo pattern.",
+  "negative_control": "With main 6f0a7b47's context_optimizer.py swapped in, the ignored-folder and printed-remedy cells fail (public/AGENTS.md is written; main's CLI exits 1 on audit --ci after rm -rf public/ with 'AGENTS.md is out of date'); the tracked-file, non-git and no-match controls for copilot, claude and codex pass on main and on this fix. On bbb8ca67 a Claude-only project with applyTo 'public/**' and an ignored public/ still got public/AGENTS.md and public/CLAUDE.md: the Claude pin step (pin_directory_placements) checked only that the folder exists. That row fails there and passes once the pin consults the same inventory ignore result."
+}

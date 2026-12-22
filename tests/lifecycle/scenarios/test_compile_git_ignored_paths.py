@@ -1,0 +1,243 @@
+"""``apm compile`` places instructions only by files every checkout has (#7446).
+
+PROMISE: P-OWN-compile-nested-git-boundary -- compile placement and coverage skip
+paths git ignores and does not track (a generated ``public/``), through the one
+compile inventory that ``apm compile`` and ``apm audit --ci``'s ``agents-md-current``
+both read, so a checkout with the folder writes the same bytes as one without it and
+``audit --ci`` passes in CI; a file git tracks still counts inside an ignored-looking
+folder; a project that is not a git repository is unchanged (source: #7446 scope
+record v2, issuecomment 7910206097).
+PROMISE: P-INV-I2 -- on a stale AGENTS.md the printed ``apm compile`` remedy, run
+verbatim, converges and a second compile changes no bytes.
+
+CELL: OP=compile|audit GATE=ci SCOPE=project TGT=codex|claude|copilot
+POLICY=allow (served) | admin-file (non-git) IGNORED=public|none TRACKED=force-added
+GIT=repo|none.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.lifecycle.scenarios._kit import Scenario
+from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.services import policy_documents
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-OWN-compile-nested-git-boundary", "P-INV-I2"),
+]
+
+_PACKAGE = "p-skill"
+_HTML_RULE = "Use semantic HTML."
+_CONTEXT_FILES = ("AGENTS.md", "CLAUDE.md")
+
+
+def _git(world, *args: str) -> None:
+    subprocess.run(
+        ("git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(world.project), *args),
+        env=world.env,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _admin_policy(world) -> None:
+    """Policy on without a git remote: the admin policy file governs the project."""
+    path = world.root / "admin" / "admin-policy.yml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(yaml.safe_dump(policy_documents()["allow"]), encoding="utf-8")
+    world.env["APM_TEST_ADMIN_POLICY_FILE"] = str(path)
+
+
+def _project(world, target: str = "codex", *, git: bool = True, ignore: str = "public/\n"):
+    """A project with a root rule, a Python rule and an HTML rule; public/ holds HTML."""
+    assert target in KNOWN_TARGETS, target
+    if git:
+        use_policy(world, "allow")
+    else:
+        _admin_policy(world)
+    scenario = Scenario(
+        world, [_PACKAGE], kinds={_PACKAGE: ("skill",)}, targets=(target,), policy="allow"
+    )
+    project = world.project
+    rules = project / ".apm" / "instructions"
+    rules.mkdir(parents=True)
+    for name, applies, body in (
+        ("general", "**", "Be concise."),
+        ("python", "**/*.py", "Use type hints."),
+        ("html", "**/*.html", _HTML_RULE),
+    ):
+        (rules / f"{name}.instructions.md").write_text(
+            f"---\ndescription: {name}\napplyTo: '{applies}'\n---\n\n{body}\n", encoding="ascii"
+        )
+    (project / "src").mkdir()
+    (project / "src" / "app.py").write_text("x = 1\n", encoding="ascii")
+    (project / "main.py").write_text("y = 2\n", encoding="ascii")
+    (project / ".gitignore").write_text(ignore, encoding="ascii")
+    for folder in ("public", "public/a", "public/b"):
+        (project / folder).mkdir(parents=True, exist_ok=True)
+        (project / folder / "index.html").write_text("<html></html>\n", encoding="ascii")
+    scenario.run(f"install {_PACKAGE}")
+    return scenario
+
+
+def _context_files(root: Path) -> dict[str, bytes]:
+    """Every compiled context file in the project, by relative path."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for name in _CONTEXT_FILES
+        for path in sorted(root.rglob(name))
+        if ".git" not in path.relative_to(root).parts
+    }
+
+
+def _row(output: str, name: str) -> dict | None:
+    return next((c for c in json.loads(output)["checks"] if c["name"] == name), None)
+
+
+def test_an_ignored_generated_folder_never_changes_the_compiled_bytes(lifecycle_world):
+    """#7446 repro: compile with public/ present equals compile without it, and
+    ``audit --ci`` passes after ``rm -rf public/`` (main: exit 1, AGENTS.md out of date)."""
+    scenario = _project(lifecycle_world)
+    project = lifecycle_world.project
+    scenario.run("compile")
+    with_public = _context_files(project)
+    scenario.run("audit --ci", read_only=True, exit=0)
+
+    shutil.rmtree(project / "public")  # what a CI checkout holds
+    audited = scenario.run("audit --ci -f json", read_only=True, exit=0)  # main: exit 1
+    recompiled = scenario.run("compile")
+
+    assert _row(audited.result.stdout, "agents-md-current")["passed"] is True, audited.output
+    assert "AGENTS.md" in with_public, with_public
+    assert not [path for path in with_public if path.startswith("public/")], with_public
+    assert recompiled.changed == frozenset(), recompiled.changed
+    assert _context_files(project) == with_public
+    scenario.finish()
+
+
+def test_the_printed_compile_remedy_converges_with_the_ignored_folder_present(lifecycle_world):
+    """A stale AGENTS.md: the printed remedy, run verbatim, passes the audit; a second
+    compile changes no bytes, and nothing is written inside the ignored folder."""
+    scenario = _project(lifecycle_world)
+    project = lifecycle_world.project
+    scenario.run("compile")
+    rule = project / ".apm" / "instructions" / "general.instructions.md"
+    rule.write_text(rule.read_text(encoding="ascii") + "Be precise.\n", encoding="ascii")
+
+    audited = scenario.run("audit --ci -f json", read_only=True, exit=1)
+    remedy = _row(audited.result.stdout, "agents-md-current")["remediation"]["command"]
+    assert remedy == "apm compile", audited.result.stdout
+
+    scenario.run(remedy.removeprefix("apm "))  # the printed hint, verbatim
+    scenario.run("audit --ci", read_only=True, exit=0)
+    again = scenario.run("compile")
+
+    assert again.changed == frozenset(), again.changed
+    assert not [p for p in _context_files(project) if p.startswith("public/")]
+    scenario.finish()
+
+
+def test_a_tracked_file_inside_an_ignored_folder_still_places(lifecycle_world):
+    """Control (tracked wins): a force-added public/index.html counts, as on main."""
+    scenario = _project(lifecycle_world)
+    _git(lifecycle_world, "add", "-f", "public/index.html")
+    scenario.run("compile")
+
+    public = lifecycle_world.project / "public"
+
+    assert _HTML_RULE in (public / "AGENTS.md").read_text(encoding="ascii")
+    assert not (public / "a" / "AGENTS.md").exists()
+    assert not (public / "b" / "AGENTS.md").exists()
+    scenario.run("audit --ci", read_only=True, exit=0)
+    scenario.finish()
+
+
+def test_a_project_that_is_not_a_git_repository_is_unchanged(lifecycle_world):
+    """Control (non-git): every file counts, so public/ places the HTML rule, as on main."""
+    scenario = _project(lifecycle_world, git=False)
+    assert not (lifecycle_world.project / ".git").exists()
+    scenario.run("compile")
+
+    placed = _context_files(lifecycle_world.project)
+
+    assert _HTML_RULE in placed["public/AGENTS.md"].decode("ascii"), placed
+    scenario.run("audit --ci", read_only=True, exit=0)
+    scenario.finish()
+
+
+def test_an_apply_to_folder_git_ignores_never_receives_the_placement(lifecycle_world):
+    """``applyTo: 'public/**/*.html'`` names the ignored folder itself: compile writes the
+    same bytes with and without public/, and ``audit --ci`` agrees (#7478 review)."""
+    scenario = _project(lifecycle_world)
+    project = lifecycle_world.project
+    rule = project / ".apm" / "instructions" / "site.instructions.md"
+    rule.write_text(
+        "---\ndescription: site\napplyTo: 'public/**/*.html'\n---\n\nShip static pages.\n",
+        encoding="ascii",
+    )
+    scenario.run("compile")
+    with_public = _context_files(project)
+
+    shutil.rmtree(project / "public")
+    audited = scenario.run("audit --ci", read_only=True, exit=0)
+    recompiled = scenario.run("compile")
+
+    assert audited.result.returncode == 0, audited.output
+    assert not (project / "public").exists()
+    assert recompiled.changed == frozenset(), recompiled.changed
+    assert _context_files(project) == with_public
+    assert not [path for path in with_public if path.startswith("public/")], with_public
+    scenario.finish()
+
+
+def test_a_claude_directory_rule_for_an_ignored_folder_is_never_pinned_there(lifecycle_world):
+    """Claude pins each directory rule compile renders to ``<dir>/AGENTS.md``; for the
+    ignored public/, ``applyTo: 'public/**'`` is placed as for a checkout without it (a
+    warning, no file), so no AGENTS.md or CLAUDE.md lands in public/ and the compiled
+    bytes match a checkout without public/ (bbb8ca67 wrote both into public/)."""
+    scenario = _project(lifecycle_world, "claude")
+    project = lifecycle_world.project
+    rule = project / ".apm" / "instructions" / "site.instructions.md"
+    rule.write_text(
+        "---\ndescription: site\napplyTo: 'public/**'\n---\n\nShip static pages.\n",
+        encoding="ascii",
+    )
+    compiled = scenario.run("compile")
+    with_public = _context_files(project)
+
+    shutil.rmtree(project / "public")  # what a CI checkout holds
+    recompiled = scenario.run("compile")
+
+    assert not [path for path in with_public if path.startswith("public/")], with_public
+    assert "applyTo 'public/**' names no directory" in compiled.output, compiled.output
+    assert recompiled.changed == frozenset(), recompiled.changed
+    assert _context_files(project) == with_public
+    scenario.finish()
+
+
+@pytest.mark.parametrize("target", ["copilot", "claude", "codex"])
+def test_an_ignore_file_with_no_matches_changes_nothing(lifecycle_world, target):
+    """Control: when git ignores none of the project's files, removing .gitignore
+    leaves every compiled byte as it was."""
+    scenario = _project(lifecycle_world, target, ignore="*.log\n")
+    project = lifecycle_world.project
+    scenario.run("compile")
+    compiled = _context_files(project)
+
+    (project / ".gitignore").unlink()
+    again = scenario.run("compile")
+
+    assert again.result.returncode == 0, again.output
+    assert again.changed == frozenset(), again.changed
+    assert _context_files(project) == compiled
+    scenario.finish()
