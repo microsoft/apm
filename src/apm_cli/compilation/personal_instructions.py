@@ -70,6 +70,7 @@ def compile_personal_instructions(
     resolve_links: bool = True,
     with_constitution: bool = True,
     withheld: Iterable[str] = (),
+    harnesses: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Write the team's instructions for each personal harness; returns the paths written.
 
@@ -89,9 +90,9 @@ def compile_personal_instructions(
         name_unreadable(unreadable, warn)  # nothing personal is written until it reads
         return []
     refused = set(withheld)
-    personal = tuple(
-        h for h in _personal_harnesses(project_root, explicit_target) if h not in refused
-    )
+    if harnesses is None:  # else the split the compile froze before its scripts (#7520)
+        harnesses = _personal_harnesses(project_root, explicit_target)
+    personal = tuple(h for h in harnesses if h not in refused)
     if not personal:
         return []
     from apm_cli.integration.targets import KNOWN_TARGETS

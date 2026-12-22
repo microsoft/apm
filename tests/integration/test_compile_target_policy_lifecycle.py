@@ -281,6 +281,57 @@ def test_a_pre_compile_script_that_adds_a_refused_target_is_refused(
     assert str(policy) in " ".join(_text(status).split()), _text(status)
 
 
+def _personal_target_with_script(tmp_path: Path, binary: Path, rules: str | None, script: bool):
+    """A developer checkout with team ``targets: [copilot]`` and, when *script*, a trusted
+    pre-compile script that adds claude to ``targets:``."""
+    scenario, project, _ = _world(tmp_path, binary, rules=rules)
+    _on_a_developer_box(scenario)
+    lifecycle = (
+        'lifecycle:\n  pre-compile:\n    - type: command\n      run: "./gen.sh"\n' if script else ""
+    )
+    write(project / "apm.yml", f"name: proj\nversion: 1.0.0\ntargets: [copilot]\n{lifecycle}")
+    if script:
+        write(project / "gen.sh", _GEN_SCRIPT)
+        (project / "gen.sh").chmod(0o755)
+    _git(project, scenario.env, "init", "-q")
+    _git(project, scenario.env, "add", "-A")
+    _git(project, scenario.env, "commit", "-q", "-m", "team")
+    if script:
+        scenario.run("lifecycle", "trust", cwd=project)
+    return scenario, project
+
+
+@pytest.mark.parametrize("rules", [None, _ALLOW_COPILOT], ids=["no-policy", "policy-refuses"])
+def test_a_pre_compile_script_cannot_turn_a_personal_target_into_a_silent_skip(
+    tmp_path: Path, apm_binary_path: Path, rules: str | None
+) -> None:
+    """``compile -t claude`` beside team ``targets: [copilot]``, while a pre-compile script
+    adds claude to ``targets:``: the team/personal split is the one taken before the
+    script, so CLAUDE.local.md is written with main's line and bytes (28a08457 wrote
+    nothing and printed nothing). The policy still judges the edited apm.yml: when it
+    refuses claude, compile exits 1 and writes nothing."""
+    scenario, project = _personal_target_with_script(tmp_path, apm_binary_path, rules, True)
+
+    result = scenario.run("compile", "-t", "claude", cwd=project, expect=None)
+
+    assert "targets: [copilot, claude]" in (project / "apm.yml").read_text(encoding="ascii")
+    if rules is not None:
+        assert result.returncode == 1, _text(result)
+        assert [line.strip() for line in _text(result).splitlines()].count(_REFUSAL) == 1
+        assert _compiled(project) == [], _text(result)
+        return
+    assert result.returncode == 0, _text(result)
+    wrote = "[i] Wrote the team's instructions for your claude to CLAUDE.local.md (kept out of git)"
+    assert [line.strip() for line in _text(result).splitlines()].count(wrote) == 1, _text(result)
+    control, control_project = _personal_target_with_script(
+        tmp_path / "control", apm_binary_path, None, False
+    )
+    control.run("compile", "-t", "claude", cwd=control_project)
+    assert (project / "CLAUDE.local.md").read_bytes() == (
+        control_project / "CLAUDE.local.md"
+    ).read_bytes(), _text(result)
+
+
 def test_watch_under_a_warn_policy_warns_once_at_startup(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
