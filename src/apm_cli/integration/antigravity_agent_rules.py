@@ -21,9 +21,16 @@ from apm_cli.utils.yaml_io import frontmatter_scalar_texts
 
 ANTIGRAVITY_AGENTS_REF = "Ref: https://antigravity.google/docs/subagents"
 
-# The standard tool names of the hooks doc's "Supported tools" list. The
-# subagents doc warns that an unmapped or misspelled name in 'tools' may hang
-# the subagent, so only these names are deployed.
+# The standard tool names of the hooks doc's "Supported tools" list
+# (checked 2026-12-22). The subagents doc warns that an unmapped or misspelled
+# name in 'tools' may hang the subagent, so only these names are deployed.
+#
+# hook_native_formats.ANTIGRAVITY_TOOL_NAMES answers a different question:
+# which tool names a hook matcher can fire on. It also keeps names an earlier
+# version of the same page listed (list_dir, grep_search, read_url_content,
+# ...), which agy 1.6.2 still exposes in its tool registry, and lacks the MCP
+# resource tools added since. test_antigravity_agent_rules pins the exact
+# difference, so a change to either list has to be made on purpose.
 ANTIGRAVITY_AGENT_TOOLS: frozenset[str] = frozenset(
     {
         "read_file",
