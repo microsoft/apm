@@ -11,7 +11,7 @@ OWNER: apm_cli.compilation.git_ignored.GitIgnored
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -74,11 +74,25 @@ def test_case_twins_stay_apart_on_a_case_sensitive_checkout() -> None:
     assert listing.covers_directory(("Lib", "public"))
 
 
-def _disk(monkeypatch, present: set[Path]) -> list[str]:
-    """The checkout answers ``lstat`` for *present* only; returns the paths asked.
-    Compared as strings: Windows ``Path`` equality ignores case."""
+_ROOTS = ("tmp", "windows", "posix")
+
+
+def _root(kind: str, tmp_path: Path) -> PurePath:
+    """The probe only joins and ``lstat``s, so pure roots show each OS's path rules
+    on any host: Windows ``Path`` equality ignores case, POSIX does not."""
+    return {
+        "tmp": tmp_path,
+        "windows": PureWindowsPath(r"C:\proj"),
+        "posix": PurePosixPath("/proj"),
+    }[kind]
+
+
+def _disk(monkeypatch, root: PurePath, *present: str) -> list[str]:
+    """The checkout answers ``lstat`` only for the relative names *present* under
+    *root*; returns the paths asked, as strings. Never a set of, or ``==`` on, paths:
+    Windows would fold ``lib/x`` and ``LIB/X`` into one."""
     asked: list[str] = []
-    spelled = {str(path) for path in present}
+    spelled = {str(root / name) for name in present}
 
     def lexists(path) -> bool:
         asked.append(str(path))
@@ -88,30 +102,34 @@ def _disk(monkeypatch, present: set[Path]) -> list[str]:
     return asked
 
 
+@pytest.mark.parametrize("kind", _ROOTS)
 def test_the_probe_folds_when_the_project_root_finds_a_path_under_another_case(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, kind: str
 ) -> None:
-    listed = frozenset({"lib/page.html", "src/a.py"})
-    asked = _disk(monkeypatch, {tmp_path / "lib/page.html", tmp_path / "LIB/PAGE.HTML"})
+    root = _root(kind, tmp_path)
+    asked = _disk(monkeypatch, root, "lib/page.html", "LIB/PAGE.HTML")
 
-    assert _folding(tmp_path, listed) is True
-    assert asked == [str(tmp_path / "lib/page.html"), str(tmp_path / "LIB/PAGE.HTML")]
+    assert _folding(root, frozenset({"lib/page.html", "src/a.py"})) is True
+    assert asked == [str(root / "lib/page.html"), str(root / "LIB/PAGE.HTML")]
 
 
+@pytest.mark.parametrize("kind", _ROOTS)
 def test_the_probe_keeps_exact_spelling_when_the_project_root_is_case_sensitive(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, kind: str
 ) -> None:
-    listed = frozenset({"lib/page.html", "src/a.py"})
-    asked = _disk(monkeypatch, {tmp_path / "lib/page.html"})
+    root = _root(kind, tmp_path)
+    asked = _disk(monkeypatch, root, "lib/page.html")
 
-    assert _folding(tmp_path, listed) is False
-    assert asked == [str(tmp_path / "lib/page.html"), str(tmp_path / "LIB/PAGE.HTML")]
+    assert _folding(root, frozenset({"lib/page.html", "src/a.py"})) is False
+    assert asked == [str(root / "lib/page.html"), str(root / "LIB/PAGE.HTML")]
 
 
+@pytest.mark.parametrize("kind", _ROOTS)
 def test_the_probe_defaults_to_exact_spelling_when_no_listed_path_is_on_disk(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, kind: str
 ) -> None:
-    asked = _disk(monkeypatch, set())
+    root = _root(kind, tmp_path)
+    asked = _disk(monkeypatch, root)
 
-    assert _folding(tmp_path, frozenset({"gone.txt", "1/2"})) is False
-    assert asked == [str(tmp_path / "gone.txt")]
+    assert _folding(root, frozenset({"gone.txt", "1/2"})) is False
+    assert asked == [str(root / "gone.txt")]
