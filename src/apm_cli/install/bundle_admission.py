@@ -708,8 +708,7 @@ def _classify_bundle(source: Path) -> tuple[Any, str | None]:
         from ..core.remediation import BUNDLE_METADATA_UNREADABLE
 
         return None, (
-            f"Cannot read local bundle {source}: {exc}\n"
-            f"{BUNDLE_METADATA_UNREADABLE.sentence()}"
+            f"Cannot read local bundle {source}: {exc}\n{BUNDLE_METADATA_UNREADABLE.sentence()}"
         )
 
 
