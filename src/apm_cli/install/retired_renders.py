@@ -370,16 +370,8 @@ def _alias_prefixes_for(home: str, apm_home_text: str) -> list[tuple[str, str]]:
 
 
 def _target(folder: str, link: str) -> str | None:
-    """The path *link* names from the real *folder*: only the leading '..' a relative
-    path starts with are taken, each naming the real parent. A '.', an empty segment or
-    a '..' after a name could fold away a symbolic link, so such a link names nothing."""
+    """The path *link* names from *folder*, its '..' taken as written; never resolved."""
     if "://" in link or link.startswith(("/", "\\", "mailto:")):
-        return None
-    parts = link.replace("\\", "/").split("/")
-    up = 0
-    while up < len(parts) and parts[up] == "..":
-        up += 1
-    if any(part in ("", ".", "..") for part in parts[up:]):
         return None
     return os.path.normpath(os.path.join(folder, link))
 
