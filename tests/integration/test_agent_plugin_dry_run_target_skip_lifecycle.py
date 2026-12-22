@@ -717,6 +717,40 @@ def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
         assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_an_auto_detected_install_counts_no_earlier_run_row(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """An install whose targets are auto-detected names no runtime it reconciles,
+    so a server row an earlier run recorded cannot satisfy #2796 beside the skipped
+    plugin: it refuses with no changed byte, exactly as v1.0.0 (#7635). The earlier
+    run declared ``targets:``; the project then drops the declaration and keeps the
+    harness directory detection reads."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, target, with_plugin=True)
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii").replace(f"targets:\n  - {target}\n", ""),
+        encoding="ascii",
+    )
+    (project / f".{target}").mkdir(exist_ok=True)
+    before = _tree_bytes(project)
+
+    rerun = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+
+    assert rerun.returncode == 1, _evidence(rerun)
+    assert rerun.stdout.isascii() and rerun.stderr.isascii(), _evidence(rerun)
+    assert len(_lines(rerun, _REFUSAL)) == 1, _evidence(rerun)
+    assert _tree_bytes(project) == before, _evidence(rerun)
+
+
 _POST_INSTALL = (
     "lifecycle:\n  post-install:\n    - type: command\n      run: touch post-install-ran\n"
 )
