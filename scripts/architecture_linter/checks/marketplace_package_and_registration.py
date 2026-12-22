@@ -194,7 +194,7 @@ def _check_package_projection(provider: FactsProvider) -> tuple[Violation, ...]:
             "src/apm_cli/install/native_plugin_admission.py",
             (
                 "expected_hash = compute_package_hash(replay_path, framed=lock_dep.content_hash_framed)",
-                "candidate, expected_hash, carried, framed=lock_dep.content_hash_framed",
+                "intact = verify_locked_row(candidate, lock_dep, lockfile)",
             ),
             "Native cache verification must hash the canonical replay image",
         )

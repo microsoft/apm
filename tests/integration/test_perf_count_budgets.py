@@ -47,7 +47,7 @@ import sys
 import tempfile
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -64,6 +64,7 @@ from tests.fixtures.perf.count_budgets import (
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
     NATIVE_JOURNEYS,
+    NESTED_JOURNEYS,
     OVERLAY_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
@@ -797,6 +798,50 @@ def native_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
             shutil.rmtree(work, ignore_errors=True)
 
 
+@pytest.fixture(scope="module")
+def nested_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """A converged project whose package holds its own subfolder package, installed again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_plugin_noop_journey(
+            work,
+            list(apm_engine_command),
+            NESTED_JOURNEYS[0],
+            # A loose target: both packages deploy files, so the lock proves the no-op.
+            ("opencode",),
+            fast_path=_NOOP_ATTESTED,
+            tree=_nested_package_tree,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _nested_package_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
+    """The plugin world's ``kit`` as an APM package declaring its plugins/sub folder."""
+    tree = _claude_plugin_tree(root, targets)
+    kit = tree.packages["kit"]
+    shutil.move(kit / ".claude-plugin", kit / "plugins" / "sub" / ".claude-plugin")
+    shutil.move(kit / "skills", kit / "plugins" / "sub" / "skills")
+    (kit / ".apm" / "skills" / "kit-own").mkdir(parents=True)
+    write_lf(
+        kit / ".apm" / "skills" / "kit-own" / "SKILL.md",
+        "---\nname: kit-own\ndescription: kit-own\n---\nKit.\n",
+    )
+    dump_yaml(
+        {"name": "kit", "version": "1.0.0", "dependencies": {"apm": [{"path": "./plugins/sub"}]}},
+        kit / "apm.yml",
+    )
+    return tree
+
+
+@pytest.mark.parametrize("journey", NESTED_JOURNEYS)
+def test_nested_journey_stays_within_its_count_budget(journey: str, nested_runs) -> None:
+    """#7330: nesting is judged from the lock rows in memory; the no-op reads nothing more."""
+    result, replayed, observed = nested_runs[journey]
+    assert replayed, result.stderr[-3000:]
+    _assert_within_budget(journey, result, replayed, observed)
+
+
 def _claude_plugin_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
     """One Claude-format git plugin ``kit`` and a consumer of it on *targets*."""
     recipe = TreeRecipe(name="plugin-1", packages=1, owner="perf-plugin", targets=targets)
@@ -833,6 +878,7 @@ def _run_plugin_noop_journey(
     *,
     fast_path: str = _NOOP_REPLAY,
     replay_journey: str | None = None,
+    tree: Callable[[Path, tuple[str, ...]], TreeFixture] | None = None,
 ) -> dict[str, tuple]:
     """Converge the plugin project, then count a repeat install that takes *fast_path*.
 
@@ -847,7 +893,7 @@ def _run_plugin_noop_journey(
     the child in APM_PERF_SPAWN_LOG, which a git child's environment copy keys,
     so a per-run path makes each replay's environment differ (#6824).
     """
-    tree = _claude_plugin_tree(work / "plugin", targets)
+    tree = (tree or _claude_plugin_tree)(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
         project = tree.project
         if "claude" in targets:
@@ -864,7 +910,8 @@ def _run_plugin_noop_journey(
         )
         assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
         lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
-        assert "package_type: marketplace_plugin" in lock, lock
+        nested = "virtual_path: plugins/sub" in lock
+        assert nested or "package_type: marketplace_plugin" in lock, lock
         runs: dict[str, tuple] = {}
         identity = _root_identity(project)
         for index, overlay in enumerate(overlays):

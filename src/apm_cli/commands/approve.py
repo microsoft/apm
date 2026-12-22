@@ -1965,7 +1965,9 @@ def scan_installed_executable_packages(manifest: Path) -> list:
                         install_path=str(package_dir),
                         lock_key=locked.get_unique_key(),
                         depth=locked.depth,
-                        content_verified=installed_content_matches_lock(locked, package_dir),
+                        content_verified=installed_content_matches_lock(
+                            locked, package_dir, lockfile
+                        ),
                         native_plugin=native,
                     )
                 )
