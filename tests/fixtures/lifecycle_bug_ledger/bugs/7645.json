@@ -14,7 +14,10 @@
     "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_requests_keep_an_explicit_git_entry_on_git[named]",
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_request_keeps_an_explicit_git_entry_on_git[reset]",
     "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_requests_keep_an_explicit_git_entry_on_git[reset-upgrade]",
-    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_reset_on_a_git_entry_applies_the_requested_version"
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_reset_on_a_git_entry_applies_the_requested_version",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_reset_matches_a_virtual_path_exactly",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_reset_keeps_every_declared_source_coordinate",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_reset_matches_a_port_and_prefix_exactly"
   ],
   "why_missed": "Skill-pin cells covered named --skill against an explicit git: entry but not the '*' reset, which takes a separate branch writing a plain-string entry; no cell asserted the entry shape or the download host after a reset under a default registry.",
   "negative_control": "At 42b58a2a src the [reset] cells fail: the registry download /apm/v1/packages/acme/skills/versions/1.0.0/download is requested and apm.yml holds 'acme/skills#1.0.0'. The [named] cells pass there and at the fold head."

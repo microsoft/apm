@@ -594,7 +594,7 @@ def apply_cli_skill_pin(
         return
     if skill_subset_from_cli:
         dep_ref.skill_subset = None
-        from apm_cli.install.skill_pin_identity import explicit_git_entry
+        from apm_cli.install.skill_pin_identity import explicit_git_entry, reset_git_entry
 
         explicit_git = (  # v1.0.0 without a default registry: the shorthand
             explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
@@ -605,9 +605,9 @@ def apply_cli_skill_pin(
             # An explicit ``git:`` entry stays on Git, as a named --skill keeps it
             # (#7645): '*' drops only its skills, in its own object form.
             dep_ref.source = "git"
-            git = builtins.str(explicit_git["git"]).split("#", 1)[0]
-            entry = {"git": git, "ref": dep_ref.reference or explicit_git.get("ref")}
-            apm_yml_entries[dep_ref.to_canonical()] = entry
+            apm_yml_entries[dep_ref.to_canonical()] = reset_git_entry(
+                explicit_git, dep_ref.reference
+            )
         else:
             apm_yml_entries[dep_ref.to_canonical()] = dep_ref.to_apm_yml_entry()
         if logger:

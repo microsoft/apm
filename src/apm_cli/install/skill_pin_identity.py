@@ -87,15 +87,29 @@ def declared_skill_pin_requests(
 
 
 def same_declared_package(existing_ref: Any, dep_ref: Any) -> bool:
-    """Whether *existing_ref* declares *dep_ref*'s package: its repository coordinates
-    in any casing (a host may keep it), its virtual path exactly."""
+    """Whether *existing_ref* declares *dep_ref*'s package: its host and repository
+    in any casing (a host may keep it); its port, prefix and virtual path exactly."""
     if existing_ref.get_identity() == dep_ref.get_identity():
         return True
     return (
         (existing_ref.host or "").lower() == (dep_ref.host or "").lower()
+        and existing_ref.port == dep_ref.port
+        and existing_ref.artifactory_prefix == dep_ref.artifactory_prefix
         and (existing_ref.repo_url or "").lower() == (dep_ref.repo_url or "").lower()
         and (existing_ref.virtual_path or "") == (dep_ref.virtual_path or "")
     )
+
+
+def reset_git_entry(declared: dict, reference: str | None) -> dict:
+    """*declared* ``git:`` entry reset to its full bundle: its source coordinates kept,
+    its ``skills``, ``targets`` and ``alias`` dropped, *reference* as its ref if given."""
+    entry = {k: v for k, v in declared.items() if k not in ("skills", "targets", "alias")}
+    if reference:
+        entry["git"] = builtins.str(entry["git"]).split("#", 1)[0]
+        entry["ref"] = reference
+    if entry.get("ref") is None:
+        entry.pop("ref", None)
+    return entry
 
 
 def explicit_git_entry(

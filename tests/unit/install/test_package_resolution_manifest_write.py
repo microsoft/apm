@@ -584,13 +584,23 @@ _GIT = {"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}
     [
         (False, [{"git": "acme/c"}], "acme/c#1.0.0", ("beta",)),  # R3 no ref, named
         (False, [{"git": "acme/c"}], "acme/c#1.0.0", ()),  # R3 no ref, '*'
+        (False, [{"git": "acme/c"}], "acme/c", ()),  # R3 no ref anywhere, '*'
         (False, [{"git": "acme/c#1.0.0"}], "acme/c#1.0.0", ("beta",)),  # R4 inline, named
         (False, [{"git": "acme/c#1.0.0"}], "acme/c#2.0.0", ()),  # R4 inline, '*' + new ref
         (True, [_GIT], "Acme/C#1.0.0", ("beta",)),  # R5 GHES casing, named
         (True, [_GIT], "Acme/C#1.0.0", ()),  # R5 GHES casing, '*'
         (True, [], "github.com/acme/c#1.0.0", ("beta",)),  # R7 non-default host
     ],
-    ids=["r3-named", "r3-reset", "r4-named", "r4-reset-ref", "r5-named", "r5-reset", "r7"],
+    ids=[
+        "r3-named",
+        "r3-reset",
+        "r3-reset-noref",
+        "r4-named",
+        "r4-reset-ref",
+        "r5-named",
+        "r5-reset",
+        "r7",
+    ],
 )
 def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
     tmp_path: Path,
@@ -623,6 +633,8 @@ def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
         assert "git" in entries[0], text
         if not skills and request_.endswith("#2.0.0"):
             assert entries[0] == {"git": "acme/c", "ref": "2.0.0"}, text
+        if not skills and "#" not in request_:
+            assert entries[0] == {"git": "acme/c"}, text
 
 
 def test_skill_pin_keeps_a_declared_non_default_registry(tmp_path: Path) -> None:
@@ -671,3 +683,79 @@ def test_skill_reset_matches_a_virtual_path_exactly(tmp_path: Path) -> None:
     assert {"git": "acme/c/skills/foo", "ref": "1.0.0"} in entries, text
     assert len(entries) == 2, text
     assert not any(isinstance(e, dict) and "id" in e for e in entries), text
+
+
+_DECLARED_FIELDS = {
+    "git": "acme/c",
+    "path": "skills/x",
+    "ref": "1.0.0",
+    "alias": "cx",
+    "skills": ["alpha"],
+    "targets": ["claude"],
+}
+
+
+@pytest.mark.parametrize(
+    ("declared", "request_", "expected"),
+    [
+        (
+            _DECLARED_FIELDS,
+            "acme/c/skills/x#1.0.0",
+            {"git": "acme/c", "path": "skills/x", "ref": "1.0.0"},
+        ),
+        (
+            {"git": "https://git.corp.test:9443/acme/c", "ref": "1.0.0", "skills": ["alpha"]},
+            "https://git.corp.test:9443/acme/c#1.0.0",
+            {"git": "https://git.corp.test:9443/acme/c", "ref": "1.0.0"},
+        ),
+        (
+            {
+                "git": "https://art.corp.test/artifactory/github/acme/c",
+                "ref": "1.0.0",
+                "skills": ["a"],
+            },
+            "https://art.corp.test/artifactory/github/acme/c#1.0.0",
+            {"git": "https://art.corp.test/artifactory/github/acme/c", "ref": "1.0.0"},
+        ),
+    ],
+    ids=["path", "port", "prefix"],
+)
+def test_skill_reset_keeps_every_declared_source_coordinate(
+    tmp_path: Path, declared: dict, request_: str, expected: dict
+) -> None:
+    """#7632 review: under a default registry, ``--skill '*'`` on a declared ``git:``
+    entry keeps its source coordinates (path, host, port, prefix, ref) and drops only
+    its ``skills``, ``targets`` and ``alias``."""
+    manifest = tmp_path / "apm.yml"
+    _install_skills(manifest, [dict(declared)], request_, ())
+
+    text = manifest.read_text(encoding="utf-8")
+    assert load_yaml(manifest)["dependencies"]["apm"] == [expected], text
+
+
+@pytest.mark.parametrize(
+    ("kept", "reset"),
+    [
+        ("https://git.corp.test:8443/acme/c", "https://git.corp.test:9443/acme/c"),
+        (
+            "https://art.corp.test/artifactory/github/acme/c",
+            "https://art.corp.test/artifactory/mirror/acme/c",
+        ),
+    ],
+    ids=["port", "prefix"],
+)
+def test_skill_reset_matches_a_port_and_prefix_exactly(
+    tmp_path: Path, kept: str, reset: str
+) -> None:
+    """#7632 review: a ``git:`` entry on another port or repository prefix of the same
+    host is another source; ``--skill '*'`` on one never rewrites the other."""
+    manifest = tmp_path / "apm.yml"
+    other = {"git": kept, "ref": "1.0.0", "skills": ["a"]}
+    target = {"git": reset, "ref": "1.0.0", "skills": ["b"]}
+    _install_skills(manifest, [dict(other), dict(target)], f"{reset}#1.0.0", ())
+
+    text = manifest.read_text(encoding="utf-8")
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        other,
+        {"git": reset, "ref": "1.0.0"},
+    ], text

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from apm_cli.config import _invalidate_config_cache
+from apm_cli.models.apm_package import APMPackage
 from apm_cli.utils.yaml_io import dump_yaml_roundtrip, load_yaml
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-consumer-manifest-rewrite")]
@@ -76,5 +77,9 @@ def test_skill_pin_on_a_catalog_string_resolution_stays_off_the_registry(
         )
 
     text = manifest.read_text(encoding="utf-8")
-    (entry,) = load_yaml(manifest)["dependencies"]["apm"]
+    data = load_yaml(manifest)
+    (entry,) = data["dependencies"]["apm"]
     assert not (isinstance(entry, dict) and "id" in entry), text
+    package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
+    (loaded,) = package.get_apm_dependencies()
+    assert loaded.source != "registry", text

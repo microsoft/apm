@@ -14,7 +14,7 @@
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_routes_shorthand_to_default_registry",
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_keeps_registry_sub_path",
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_matches_mixed_case_under_an_enterprise_default_host",
-    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_on_a_catalog_string_resolution_stays_off_the_registry",
+    "tests/unit/install/test_skill_pin_catalog_source.py::test_skill_pin_on_a_catalog_string_resolution_stays_off_the_registry",
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_in_other_casing_keeps_a_declared_git_entry",
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_requests_never_move_a_declared_or_named_source_to_the_registry",
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_keeps_a_declared_non_default_registry"
