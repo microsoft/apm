@@ -98,6 +98,10 @@ def _differs_from_default(value: object, default: object) -> bool:
 
 def _restriction_problem(fm: dict) -> str | None:
     rejected = restriction_keys(fm, FOREIGN_RESTRICTION_FIELDS)
+    # Gemini's 'kind: remote' (A2A) agent has no Antigravity form; 'local' is
+    # the plain agent and is dropped like any other foreign key.
+    if fm.get("kind", "local") != "local":
+        rejected.append(f"kind: {fm['kind']!r}")
     rejected += [
         f"{k}: {str(fm[k]).lower() if isinstance(fm[k], bool) else repr(fm[k])}"
         for k, default in ANTIGRAVITY_UNCARRIED_DEFAULTS.items()

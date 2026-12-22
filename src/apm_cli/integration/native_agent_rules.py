@@ -8,13 +8,20 @@ deployment of that agent instead of being dropped silently.
 from __future__ import annotations
 
 # Keys from other clients' agent formats whose loss would widen the agent's
-# access: agent-scoped MCP servers, Claude deny lists, permission modes, hooks
-# and worktree isolation (https://code.claude.com/docs/en/sub-agents), and
-# OpenCode permission rules (https://opencode.ai/docs/agents/).
+# access or change its type: agent-scoped MCP servers, Claude deny lists,
+# permission modes, hooks and worktree isolation
+# (https://code.claude.com/docs/en/sub-agents), OpenCode permission rules
+# (https://opencode.ai/docs/agents/), and Gemini CLI's agent-scoped
+# ``mcp_servers`` and remote (A2A) agent keys
+# (https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/core/subagents.md).
 FOREIGN_RESTRICTION_FIELDS: frozenset[str] = frozenset(
     {
         "mcpServers",
         "mcp-servers",
+        "mcp_servers",
+        "agent_card_url",
+        "agent_card_json",
+        "auth",
         "disallowedTools",
         "disallowed-tools",
         "permissionMode",
