@@ -101,7 +101,6 @@ from .project_config import (
     read_project_policy_hash_pin,
 )
 from .schema import ApmPolicy
-from .selected_source import current_selection_origin
 
 logger = logging.getLogger(__name__)
 
@@ -1258,6 +1257,8 @@ def _fetch_from_url(
                 f"Refusing HTTP redirect ({resp.status_code}) from {safe_url} to {location}"
             )
         elif resp.status_code != 200:
+            from .selected_source import current_selection_origin
+
             selected = current_selection_origin() if _SELECTED_CHAIN.get() else None
             fetch_error = raw_policy_fetch_error(resp.status_code, url, safe_url, selected)
         else:
