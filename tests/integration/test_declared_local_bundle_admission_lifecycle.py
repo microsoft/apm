@@ -334,12 +334,7 @@ def test_required_hashes_judge_an_installed_lockless_bundle_in_audit_as_install_
     assert reason[0] in sarif.stdout, _evidence(sarif)
 
 
-def test_required_hashes_keep_passing_a_local_package_that_is_not_a_bundle(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """Control: a local source package (apm.yml, no plugin.json) under required hashes
-    installs and audits clean as before."""
-    world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
+def _plain_package(world: _World) -> None:
     package = world.project / "pkg"
     (package / ".apm" / "instructions").mkdir(parents=True)
     (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
@@ -347,10 +342,109 @@ def test_required_hashes_keep_passing_a_local_package_that_is_not_a_bundle(
         "---\napplyTo: '**'\n---\nUse pkg.\n", encoding="ascii"
     )
     world.manifest(world.project, deps=["./pkg"], gate=False, targets=["claude"])
+
+
+def _audit_json(world: _World) -> CommandResult:
+    return world.apm(world.project, "audit", "--ci", "--no-fail-fast", "-f", "json")
+
+
+def test_required_hashes_keep_passing_a_local_package_that_is_not_a_bundle(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: a local source package (apm.yml, no plugin.json) under required hashes
+    installs and audits clean; the check names only what it checked."""
+    world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
+    _plain_package(world)
     installed = world.apm(world.project, "install")
     assert installed.returncode == 0, _evidence(installed)
 
-    audit_json = world.apm(world.project, "audit", "--ci", "--no-fail-fast", "-f", "json")
+    audit_json = _audit_json(world)
 
-    assert _hash_check(audit_json)["passed"] is True, _evidence(audit_json)
-    assert _LOCKLESS not in audit_json.stdout + audit_json.stderr, _evidence(audit_json)
+    check = _hash_check(audit_json)
+    assert check["passed"] is True, _evidence(audit_json)
+    assert check["message"] == "1 local package(s) are not hash-checked", _evidence(audit_json)
+
+
+def test_required_hashes_name_a_packed_local_bundle_they_checked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A lock holding only an unchanged packed bundle passes and says so, no "All"."""
+    world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
+    cwd, argv, _root = _scope(world, "project", gate=False)
+    installed = world.apm(cwd, *argv)
+    assert installed.returncode == 0, _evidence(installed)
+
+    audit_json = _audit_json(world)
+
+    check = _hash_check(audit_json)
+    assert check["passed"] is True, _evidence(audit_json)
+    assert check["message"] == "1 local bundle(s) match their packed manifests", _evidence(
+        audit_json
+    )
+
+
+def test_required_hashes_fail_a_local_row_they_cannot_resolve(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A locked local row whose declaring parent is gone fails the check by name."""
+    world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
+    _plain_package(world)
+    installed = world.apm(world.project, "install")
+    assert installed.returncode == 0, _evidence(installed)
+    lock_path = world.project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    assert isinstance(lock, dict), lock_path
+    rows = [row for row in lock["dependencies"] if row.get("source") == "local"]
+    assert len(rows) == 1, lock
+    rows[0]["resolved_by"] = "ghost/parent"
+    dump_yaml(lock, lock_path)
+
+    audit_json = _audit_json(world)
+
+    check = _hash_check(audit_json)
+    assert audit_json.returncode == 1, _evidence(audit_json)
+    assert check["passed"] is False, _evidence(audit_json)
+    assert check["message"].startswith("Cannot resolve local dependency './pkg'"), _evidence(
+        audit_json
+    )
+
+
+def test_a_local_bundle_that_cannot_be_read_fails_install_and_audit_alike(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A declared bundle whose plugin.json turned unreadable after install is refused
+    by install, and the required-hashes audit names the same line."""
+    world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
+    cwd, argv, _root = _scope(world, "project", gate=False)
+    installed = world.apm(cwd, *argv)
+    assert installed.returncode == 0, _evidence(installed)
+    (world.bundle / "plugin.json").write_text("{not json", encoding="ascii")
+
+    install = world.apm(cwd, *argv)
+    audit_json = _audit_json(world)
+
+    headline = f"Cannot read local bundle {world.bundle.resolve()}:"
+    refused = [line.removeprefix("[x] ") for line in install.stderr.splitlines()]
+    line = next((text for text in refused if text.startswith(headline)), None)
+    assert install.returncode == 1 and line, _evidence(install)
+    check = _hash_check(audit_json)
+    assert check["passed"] is False and line in check["details"], _evidence(audit_json)
+
+
+def test_optional_hashes_list_a_lockless_local_bundle_as_unchecked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """With hashes optional, the passed check still names a bundle it could not verify."""
+    world = _World(tmp_path, apm_binary_path)
+    (world.bundle / "apm.lock.yaml").unlink()
+    cwd, argv, _root = _scope(world, "project", gate=False)
+    installed = world.apm(cwd, *argv)
+    assert installed.returncode == 0, _evidence(installed)
+
+    audit_json = _audit_json(world)
+
+    check = _hash_check(audit_json)
+    assert check["passed"] is True, _evidence(audit_json)
+    assert check["details"] == [
+        f"{world.bundle.resolve()}: no apm.lock.yaml, integrity not checked"
+    ], _evidence(audit_json)

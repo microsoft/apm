@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -621,15 +622,11 @@ def declared_bundle_refusal(source: Path, *, warn: bool = True) -> str | None:
     """
     key = _bundle_key(source)
     if key not in _OUTCOMES:
-        from ..agent_plugins.errors import AgentPluginError
-        from ..bundle.local_bundle import detect_local_bundle
-
-        try:
-            info = detect_local_bundle(source) if source.is_dir() else None
-        except (AgentPluginError, OSError, ValueError):
-            info = None
+        info, refusal = _classify_bundle(source)
         _OUTCOMES[key] = (
-            (None, None) if info is None else bundle_integrity_outcome(info, _run_requires_hashes())
+            (refusal, None)
+            if info is None
+            else bundle_integrity_outcome(info, _run_requires_hashes())
         )
     refusal, warning = _OUTCOMES[key]
     if warning and warn and not _MUTED and key not in _WARNED:
@@ -640,31 +637,75 @@ def declared_bundle_refusal(source: Path, *, warn: bool = True) -> str | None:
     return refusal
 
 
-def locked_local_bundle_refusals(lockfile: Any, project_root: Path) -> list[str]:
-    """Install's refusal of each locked local bundle when org policy requires hashes.
+@dataclass(frozen=True)
+class LocalBundleReport:
+    """What the audit's hash check finds in a lockfile's local rows (one owner, one text)."""
 
-    A local row carries no package digest; a bundle among them is held to its
-    packed manifest instead, judged by :func:`bundle_integrity_outcome` as
-    install judges it. Local packages that are not bundles are not judged here.
+    refusals: list[str]
+    unchecked: list[str]
+    summary: str | None
+
+
+def locked_local_bundle_report(
+    lockfile: Any, project_root: Path, *, require_hashes: bool
+) -> LocalBundleReport:
+    """Judge each locked local row as install judges it: a bundle by its packed manifest.
+
+    A row that cannot be resolved or classified is refused under required hashes.
+    *summary* names only what was checked; ``None`` when no row is local.
     """
-    from ..agent_plugins.errors import AgentPluginError
-    from ..bundle.local_bundle import detect_local_bundle
-    from ..deps.path_anchoring import LocalResolutionError, resolve_local_dep_dirs
+    from ..deps.path_anchoring import (
+        LocalResolutionError,
+        build_local_parent_index,
+        resolve_local_dep_dir,
+    )
 
-    try:
-        sources = resolve_local_dep_dirs(lockfile, project_root)
-    except LocalResolutionError:
-        return []
-    refusals = []
-    for _key, source in sorted(sources.items()):
+    deps = lockfile.get_package_dependencies()
+    parent_index, resolved, local = build_local_parent_index(lockfile), {}, 0
+    refusals: list[str] = []
+    unchecked: list[str] = []
+    judged = 0
+    for dep in deps:
+        if not dep.is_local_source:
+            continue
+        local += 1
         try:
-            info = detect_local_bundle(source) if source.is_dir() else None
-        except (AgentPluginError, OSError, ValueError):
-            info = None
-        refusal = bundle_integrity_outcome(info, True)[0] if info is not None else None
+            source = resolve_local_dep_dir(
+                dep, lockfile, project_root, parent_index=parent_index, resolved_cache=resolved
+            )
+        except LocalResolutionError as exc:
+            refusals.append(f"Cannot resolve local dependency {dep.local_path!r}: {exc}")
+            continue
+        info, refusal = _classify_bundle(source)
+        if info is not None:
+            judged += 1
+            refusal, warning = bundle_integrity_outcome(info, require_hashes)
+            if warning:
+                unchecked.append(f"{source}: no apm.lock.yaml, integrity not checked")
         if refusal:
             refusals.append(refusal)
-    return refusals
+    if not local:
+        return LocalBundleReport(refusals if require_hashes else [], unchecked, None)
+    parts = []
+    if len(deps) > local:
+        parts.append("Remote locked dependencies carry required content hashes")
+    if judged:
+        parts.append(f"{judged} local bundle(s) match their packed manifests")
+    if local > judged:
+        parts.append(f"{local - judged} local package(s) are not hash-checked")
+    return LocalBundleReport(refusals if require_hashes else [], unchecked, "; ".join(parts))
+
+
+def _classify_bundle(source: Path) -> tuple[Any, str | None]:
+    """``(bundle info or None, refusal)``: the path route's directory rule, where a
+    directory it cannot read is refused rather than taken for a plain package."""
+    from ..agent_plugins.errors import AgentPluginError
+    from ..bundle.local_bundle import detect_local_bundle
+
+    try:
+        return (detect_local_bundle(source) if source.is_dir() else None), None
+    except (AgentPluginError, OSError, ValueError) as exc:
+        return None, f"Cannot read local bundle {source}: {exc}"
 
 
 def plugin_bundle_integrity(bundle_info: Any, logger: Any) -> IntegrityCheck:

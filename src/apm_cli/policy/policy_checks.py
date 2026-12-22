@@ -1535,16 +1535,20 @@ def _check_dependency_content_hashes(
     a project with no lockfile dependencies satisfies this rule vacuously.
     """
     check_name = "dependency-content-hashes"
+    from apm_cli.install.bundle_admission import locked_local_bundle_report
     from apm_cli.install.integrity import (
         enforce_require_hashes,
         require_hashes_enabled,
     )
 
+    root = project_root or Path.cwd()
     if not require_hashes_enabled(policy):
+        report = lockfile and locked_local_bundle_report(lockfile, root, require_hashes=False)
         return CheckResult(
             name=check_name,
             passed=True,
             message="Dependency content hashes not required by policy",
+            details=report.unchecked if report else [],
         )
     if lockfile is None:
         return CheckResult(
@@ -1574,26 +1578,19 @@ def _check_dependency_content_hashes(
             details=[str(exc)],
             rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
         )
-    from apm_cli.install.bundle_admission import locked_local_bundle_refusals
-
-    if refusals := locked_local_bundle_refusals(lockfile, project_root or Path.cwd()):
+    report = locked_local_bundle_report(lockfile, root, require_hashes=True)
+    if report.refusals:
         return CheckResult(
             name=check_name,
             passed=False,
-            message=refusals[0].splitlines()[0],
-            details=[line for refusal in refusals for line in refusal.splitlines()],
+            message=report.refusals[0].splitlines()[0],
+            details=[line for refusal in report.refusals for line in refusal.splitlines()],
             rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
         )
-    local = any(dep.source == "local" for dep in lockfile.get_package_dependencies())
     return CheckResult(
         name=check_name,
         passed=True,
-        message=(
-            "Remote locked dependencies carry required content hashes; local bundles match "
-            "their packed manifests"
-            if local
-            else "All locked dependencies carry required content hashes"
-        ),
+        message=report.summary or "All locked dependencies carry required content hashes",
     )
 
 
