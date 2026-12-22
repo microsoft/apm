@@ -30,8 +30,13 @@ from apm_cli.security.executables_support import (
     ExecDecision,
     LockedApproval,
     _deny_glob_match,
+    _is_content_bound_key,
     _readable_lockfile,
+    _strip_version,
     build_approval_key,
+    deny_decision,
+    denying_entry,
+    replacement_deny_names,
     trust_remedy,
 )
 from apm_cli.security.executables_support import (
@@ -326,16 +331,8 @@ class ExecTrustContext:
     # pinned grant as "any content"; only security/trust.py consumes them.
     project_items: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     user_items: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
-
-
-def _strip_version(package_key: str) -> str:
-    """Return the version-blind canonical name from an approval key."""
-    return package_key.split("#", 1)[0]
-
-
-def _is_content_bound_key(package_key: str) -> bool:
-    """Return whether an approval key identifies one exact content digest."""
-    return "@sha256:" in package_key
+    # Deny-only: declared names a consumer ``replace:`` rule points at each selected source.
+    replaced_names: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 # Placeholder tokens let glob deny patterns pass through DependencyReference
@@ -423,18 +420,7 @@ def _map_denies(
     exec_type: str,
 ) -> bool:
     """Return True if *deny_map* denies *exec_type* for any spelling of the package."""
-    if _map_grants(deny_map, package_key, exec_type):
-        return True
-    if not deny_map or _is_content_bound_key(package_key):
-        return False
-    identity = canonical_exec_identity(package_key)
-    return any(
-        isinstance(entry, dict)
-        and entry.get(exec_type, False) is True
-        and not _is_content_bound_key(stored_key)
-        and canonical_exec_identity(stored_key) == identity
-        for stored_key, entry in deny_map.items()
-    )
+    return denying_entry(deny_map, package_key, exec_type) is not None
 
 
 def _org_denies(ctx: ExecTrustContext, name: str, exec_type: str) -> tuple[bool, str | None]:
@@ -480,20 +466,11 @@ def resolve_exec_decision(
 
     name = _strip_version(package_key)
 
-    # 1. ORG deny ceiling (absolute).
-    denied, layer = _org_denies(ctx, name, exec_type)
-    if denied:
-        return ExecDecision(False, layer, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type))
-
-    # 2. USER deny / PROJECT deny (narrowing; both win over any grant).
-    if _map_denies(ctx.user_deny, package_key, exec_type):
-        return ExecDecision(
-            False, LAYER_USER_DENY, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type)
-        )
-    if _map_denies(ctx.project_deny, package_key, exec_type):
-        return ExecDecision(
-            False, LAYER_PROJECT_DENY, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type)
-        )
+    # 1/2. ORG deny ceiling (absolute), then USER and PROJECT deny (narrowing):
+    # each wins over any grant, for the key and every other name of its package.
+    denial = deny_decision(ctx, package_key, exec_type)
+    if denial is not None:
+        return denial
 
     enforce_active = name in ctx.org_enforce
 
@@ -1103,13 +1080,18 @@ def closed_exec_map(allow_map: object) -> object:
 def package_type_approved(allow_map: object, package_keys: Any, exec_type: str) -> bool:
     """Return the package-level approval of *exec_type* for any of *package_keys*.
 
-    Pinned items are not read here; ``security/trust.py`` admits them.
+    Pinned items are not read here; ``security/trust.py`` admits them. A deny on
+    any of the keys wins (they name the same bytes; see :func:`denied_exec_types`).
     """
     if exec_map_authorizes_all(allow_map):
         return True
     if not isinstance(allow_map, dict):
         return False
-    return any(is_package_approved(allow_map, key, exec_type) for key in package_keys)
+    keys = tuple(package_keys)
+    ctx = getattr(allow_map, "trust_context", None)
+    return any(is_package_approved(allow_map, key, exec_type) for key in keys) and not (
+        ctx is not None and len(keys) > 1 and denied_exec_types(ctx, keys, (exec_type,))
+    )
 
 
 def package_type_approvals(allow_map: object, package_keys: Any) -> dict[str, bool]:
@@ -1216,19 +1198,13 @@ def denied_exec_types(
     candidate_keys: list[str],
     exec_types: tuple[str, ...] | list[str],
 ) -> frozenset[str]:
-    """Return the exec types a deny layer refuses for every candidate key.
-
-    A type counts as denied only when no candidate key allows it and at least
-    one resolves to ``denied``; a default-deny (approvable) gate is not a deny.
-    """
-    denied: set[str] = set()
-    for exec_type in exec_types:
-        decisions = [resolve_exec_decision(ctx, key, exec_type) for key in candidate_keys]
-        if any(d.allowed for d in decisions):
-            continue
-        if any(d.trust_state == TRUST_DENIED for d in decisions):
-            denied.add(exec_type)
-    return frozenset(denied)
+    """Exec types a deny layer refuses for ANY candidate key (the keys name the same
+    bytes, so a deny wins over another key's allow; an approvable gate is no deny)."""
+    return frozenset(
+        t
+        for t in exec_types
+        if any(resolve_exec_decision(ctx, k, t).trust_state == TRUST_DENIED for k in candidate_keys)
+    )
 
 
 def build_effective_exec_map(
@@ -2047,6 +2023,7 @@ def build_exec_trust_context(
         user_deny=user_deny,
         project_items=project_items,
         user_items=user_items,
+        replaced_names=replacement_deny_names(data),
     )
 
 
