@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlparse
 
 import pytest
 
@@ -307,7 +308,12 @@ class TestShowScopeDeps:
         assert "Insecure APM Dependencies (Project):" in out
         assert "Origin" in out
         assert "owner/unsafe" in out
-        assert "http://bad" in out
+        # Table truncates origin column to 16 chars; parse row to satisfy CodeQL URL rules
+        row = next(line for line in out.splitlines() if "owner/unsafe" in line)
+        cell = next(tok for tok in row.split() if "://" in tok)
+        parsed = urlparse(cell)
+        assert parsed.scheme == "http"
+        assert parsed.hostname == "bad.examp"
 
     def test_none_installed_returns_early(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
