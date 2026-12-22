@@ -116,22 +116,70 @@ def reset_git_entry(declared: dict, reference: str | None) -> dict:
     return entry
 
 
-def keep_declared_git_fields(
+def keep_declared_fields(
     current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any, entries: dict
 ) -> None:
-    """A named ``--skill`` on a declared ``git:`` entry keeps every declared field
-    (#7664): only ``skills`` grows, and a ref the request names replaces the declared one."""
+    """A named ``--skill`` on a declared ``git:``, ``id:`` or local ``path:`` entry keeps
+    every declared field (#7664): only ``skills`` grows, and a ref or version the
+    request names replaces the declared one."""
+    version_key: str | None
     if dep_ref.source == "registry":
+        declared = declared_registry_entry(current_deps, dep_ref, dependency_reference_cls)
+        if declared is not None:  # the request's id and version; declared fields it lacks
+            entry = dep_ref.to_apm_yml_entry()
+            entry.update({k: v for k, v in declared.items() if k not in entry})
+            entries[dep_ref.to_canonical()] = entry
         return
-    declared = explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
+    if dep_ref.is_local:
+        declared = declared_local_entry(current_deps, dep_ref, dependency_reference_cls)
+        version_key = None
+    else:
+        declared = explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
+        version_key = "ref"
     if declared is None:
         return
     entry = builtins.dict(declared)
-    if dep_ref.reference:
-        entry["git"] = builtins.str(entry["git"]).split("#", 1)[0]
-        entry["ref"] = dep_ref.reference
+    if dep_ref.reference and version_key:
+        if version_key == "ref":
+            entry["git"] = builtins.str(entry["git"]).split("#", 1)[0]
+        entry[version_key] = dep_ref.reference
     entry["skills"] = sorted(dep_ref.skill_subset or ())
     entries[dep_ref.to_canonical()] = entry
+
+
+def declared_local_entry(
+    current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any
+) -> dict | None:
+    """The declared local ``path:`` object entry for *dep_ref*, or None."""
+    for entry in current_deps:
+        if not isinstance(entry, builtins.dict) or "path" not in entry:
+            continue
+        if "git" in entry or "id" in entry:
+            continue
+        try:
+            parsed = dependency_reference_cls.parse_from_dict(entry)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        if parsed.is_local and parsed.get_identity() == dep_ref.get_identity():
+            return entry
+    return None
+
+
+def declared_registry_entry(
+    current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any
+) -> dict | None:
+    """The declared ``id:`` object entry a registry-served *dep_ref* names, or None."""
+    wanted = _registry_identity(dep_ref)
+    for entry in current_deps:
+        if not isinstance(entry, builtins.dict) or "id" not in entry:
+            continue
+        try:
+            parsed = dependency_reference_cls.parse_from_dict(entry)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        if _registry_identity(parsed) == wanted:
+            return entry
+    return None
 
 
 def explicit_git_entry(

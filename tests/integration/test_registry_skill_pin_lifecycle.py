@@ -156,6 +156,37 @@ def test_skill_pins_install_from_the_default_registry(
     assert world.deployed() == {"alpha", "beta"}
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [{"alias": "kit", "targets": ["claude"]}, {}],
+    ids=["alias-targets", "control-plain"],
+)
+def test_named_skill_keeps_the_declared_registry_entry_fields(
+    tmp_path: Path, apm_binary_path: Path, extra: dict
+) -> None:
+    """A named ``--skill`` on a declared registry ``id:`` entry keeps alias and
+    targets and only grows ``skills``; the lock row stays a registry row either way."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+    declared = {"id": "acme/skills", "version": "^1.0.0", **extra, "skills": ["alpha"]}
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = [declared]
+    dump_yaml(manifest, world.project / "apm.yml")
+
+    with world.serve() as proxy:
+        world.install()
+        result = world.attempt(
+            "install", "--policy", str(world.policy), "acme/skills#^1.0.0", "--skill", "beta"
+        )
+        assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+        _assert_only_the_registry_was_contacted(world, proxy)
+
+    assert load_yaml(world.project / "apm.yml")["dependencies"]["apm"] == [
+        {**declared, "skills": ["alpha", "beta"]}
+    ]
+    (locked,) = LockFile.read(world.project / "apm.lock.yaml").get_all_dependencies()
+    assert locked.source == "registry"
+
+
 def test_control_the_install_without_a_skill_pin_is_unchanged(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

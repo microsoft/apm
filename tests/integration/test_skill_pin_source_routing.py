@@ -149,3 +149,72 @@ def test_another_host_matches_repository_casing_exactly(
     if skills:
         updated["skills"] = ["b", "beta"]
     assert load_yaml(manifest)["dependencies"]["apm"] == [other, updated], text
+
+
+_KEPT = {"alias": "cx", "targets": ["claude"], "skills": ["alpha"]}
+_OTHER = {"other": {"url": "https://other.example.test"}}
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "2.0.0"], ids=["same-version", "new-version"])
+@pytest.mark.parametrize(
+    ("declared", "request_", "registries"),
+    [
+        ({"id": "acme/c", "version": "1.0.0", **_KEPT}, "acme/c", {}),
+        ({"id": "acme/c", "registry": "other", "version": "1.0.0", **_KEPT}, "acme/c", _OTHER),
+        (
+            {"id": "acme/c", "path": "bundles/x", "version": "1.0.0", **_KEPT},
+            "acme/c/bundles/x",
+            {},
+        ),
+    ],
+    ids=["id-default", "id-other", "id-path"],
+)
+def test_named_skill_keeps_every_field_of_a_registry_entry(
+    tmp_path: Path, declared: dict, request_: str, registries: dict, version: str
+) -> None:
+    """#7664: a named ``--skill`` on a declared ``id:`` entry keeps its registry, path,
+    alias and targets; only ``skills`` grows, and a named version replaces ``version``."""
+    manifest = tmp_path / "apm.yml"
+    dump_yaml_roundtrip(
+        {
+            "name": "t",
+            "version": "1.0.0",
+            "registries": {**_REGISTRIES, **registries},
+            "dependencies": {"apm": [dict(declared)]},
+        },
+        manifest,
+    )
+    _validate_and_add_packages_to_apm_yml(
+        [f"{request_}#{version}"],
+        manifest_path=manifest,
+        skill_subset=("beta",),
+        skill_subset_from_cli=True,
+    )
+
+    text = manifest.read_text(encoding="utf-8")
+    expected = {**declared, "version": version, "skills": ["alpha", "beta"]}
+    assert load_yaml(manifest)["dependencies"]["apm"] == [expected], text
+
+
+@pytest.mark.parametrize("registry", [False, True], ids=["no-registry", "registry"])
+def test_named_skill_keeps_every_field_of_a_local_path_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry: bool
+) -> None:
+    """#7664: a named ``--skill`` on a declared local ``path:`` entry keeps its alias and
+    targets; only ``skills`` grows."""
+    package = tmp_path / "pkg"
+    for name in ("alpha", "beta"):
+        skill = package / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {name}\n---\n{name}\n", encoding="utf-8"
+        )
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    declared = {"path": "./pkg", **_KEPT}
+    manifest = _add(tmp_path, [dict(declared)], "./pkg", ("beta",), registry)
+
+    text = manifest.read_text(encoding="utf-8")
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        {**declared, "skills": ["alpha", "beta"]}
+    ], text
