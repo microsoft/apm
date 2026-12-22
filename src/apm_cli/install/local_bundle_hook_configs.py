@@ -15,7 +15,7 @@ from __future__ import annotations
 import contextlib
 import os
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 DISABLED_HOOKS_DIR = "disabled-hooks"
@@ -200,28 +200,73 @@ def script_row_slugs(project_root: Path, value: str, bases: Collection[str]) -> 
     ordered = sorted(bases, key=len, reverse=True)
     found = [_slug_after(rel, base, "/") for base in ordered if rel.startswith(base)]
     if not found:
+        # Longest resolved folder first: two roots' links may share one folder (#7372).
         key = config_key(project_root, value)
-        for base in ordered:
-            path = Path(base) if Path(base).is_absolute() else Path(project_root) / base
-            stem = os.path.normcase(os.path.realpath(path)) + os.sep
-            if key.startswith(stem):
-                found.append(_slug_after(key, stem, os.sep))
+        stems = sorted(
+            (
+                os.path.normcase(os.path.realpath(Path(project_root) / base)) + os.sep
+                for base in ordered
+            ),
+            key=len,
+            reverse=True,
+        )
+        found = [_slug_after(key, stem, os.sep) for stem in stems if key.startswith(stem)]
     return tuple(slug for slug in found if slug)
 
 
 def script_row_owner(
-    project_root: Path, value: str, bases: Collection[str], known: Collection[str] = ()
+    project_root: Path,
+    value: str,
+    bases: Collection[str],
+    known: Collection[str] = (),
+    runs: Callable[[str, str], bool] | None = None,
 ) -> str | None:
     """The one bundle a hook script row belongs to (#7334).
 
     Where Claude's ``hooks/`` and Copilot's ``hooks/scripts/`` share a root, a row
-    reads as a slug under each base. The most specific base names its owner, unless
-    only a less specific reading names a bundle in *known*: a Claude bundle named
-    ``scripts`` never claims another bundle's Copilot script, whatever it is named.
+    reads as a slug under each base. When two readings name bundles in *known*, the
+    one whose own hook entries run the row (*runs*) owns it; when both or neither do,
+    no bundle does, so no uninstall removes a script another bundle runs (#7373). Otherwise the
+    most specific base names its owner, unless only a less specific reading names a
+    bundle in *known*.
     """
     slugs = script_row_slugs(project_root, value, bases)
     folded = {os.path.normcase(slug) for slug in known}
-    return next((s for s in slugs if os.path.normcase(s) in folded), slugs[0] if slugs else None)
+    # One bundle may read under both bases (Claude's and Copilot's): it is one reading.
+    named = list(
+        {
+            os.path.normcase(slug): slug for slug in slugs if os.path.normcase(slug) in folded
+        }.values()
+    )
+    if runs is not None and len(named) > 1:
+        running = [slug for slug in named if runs(slug, value)]
+        # Both run it, or neither: no one bundle may remove it (#7373).
+        return running[0] if len(running) == 1 else None
+    return named[0] if named else (slugs[0] if slugs else None)
+
+
+def shared_script_rows(
+    project_root: Path, lock_paths, bases, known, runs, slug: str
+) -> list[tuple[str, bool]]:
+    """The script rows *slug* may claim that :func:`script_row_owner` gives no one bundle,
+    each with whether two or more of the bundles named by it run it (else none does).
+
+    An uninstall keeps them and names them: another installed bundle's hooks may run them.
+    """
+    folded = {os.path.normcase(name) for name in known}
+    rows = []
+    for value in sorted(lock_paths):
+        names = [
+            name
+            for name in script_row_slugs(project_root, value, bases)
+            if os.path.normcase(name) in folded
+        ]
+        named = {os.path.normcase(name) for name in names}
+        if len(named) > 1 and os.path.normcase(slug) in named:
+            if script_row_owner(project_root, value, bases, known, runs) is None:
+                running = runs is not None and sum(bool(runs(n, value)) for n in names) > 1
+                rows.append((value, running))
+    return rows
 
 
 def _slug_after(text: str, base: str, sep: str) -> str | None:

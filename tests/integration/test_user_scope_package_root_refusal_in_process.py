@@ -10,6 +10,7 @@ promises and the printed-step convergence live in the lifecycle module.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from tests.integration.test_user_scope_linked_root_uninstall_lifecycle import (
     _claude_root,
     _default_claude_root_codex_links_to,
     _hooked_bundle,
+    _recorded,
     _snapshot,
 )
 
@@ -182,3 +184,85 @@ def test_a_proven_bundle_names_its_files_for_removal(
     assert f"Remove the entries recorded for local bundle 'alpha' from {real}" in " ".join(
         result.output.split()
     )
+
+
+@pytest.mark.parametrize(
+    ("claude_name", "copilot_name"), [("a-much-longer-root", "cp"), ("zz", "cp")]
+)
+def test_a_script_two_roots_reach_through_one_hooks_folder_stays_its_bundles(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    claude_name: str,
+    copilot_name: str,
+) -> None:
+    """#7562: uninstalling Claude bundle 'scripts' keeps Copilot bundle 'other''s script
+    and its lock row, whatever the two roots are named."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    _write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(_write(tmp_path / "org-policy.yml", _POLICY)))
+    shared = home / "dotfiles/hooks"
+    shared.mkdir(parents=True)
+    claude_root, copilot_root = tmp_path / claude_name, tmp_path / copilot_name
+    for root in (claude_root, copilot_root):
+        root.mkdir(parents=True)
+        os.symlink(shared, root / "hooks", target_is_directory=True)
+    world.env["CLAUDE_CONFIG_DIR"], world.env["COPILOT_HOME"] = str(claude_root), str(copilot_root)
+    claude = _hooked_bundle(world, tmp_path, name="scripts", script_dir="bin")
+    world.apm("install", "-g", "--target", "claude", str(claude))
+    other = _hooked_bundle(world, tmp_path, name="other")
+    world.apm("install", "-g", "--target", "copilot", str(other))
+    kept = shared / "scripts/other/scripts/start.sh"
+    kept_bytes = kept.read_bytes()
+
+    result = _uninstall_here(world, monkeypatch, "scripts")
+
+    assert result.exit_code == 0, result.output
+    assert not (shared / "scripts/bin/start.sh").exists()
+    assert kept.read_bytes() == kept_bytes
+    assert any(p.name == "start.sh" and "other" in p.parts for p in map(Path, _recorded(home)))
+
+
+def test_a_damaged_recorded_hook_file_makes_its_bundle_a_possible_runner(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7387, fail closed: bundle 'bin''s recorded hook file was edited to an unreadable
+    shape. Reading which scripts it runs never crashes, and it counts as running the
+    shared script, so no uninstall releases or deletes it."""
+    from apm_cli.commands.uninstall.local_bundle import _resolve_scope
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+    from apm_cli.install.local_bundle_hook_entries import bundle_script_runner
+    from apm_cli.install.local_bundle_hook_trust import local_bundle_paths
+    from apm_cli.models.apm_package import clear_apm_yml_cache
+
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    _write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(_write(tmp_path / "org-policy.yml", _POLICY)))
+    root = tmp_path / "elsewhere/shared-root"
+    root.mkdir(parents=True)
+    world.env["CLAUDE_CONFIG_DIR"] = world.env["COPILOT_HOME"] = str(root)
+    claude = _hooked_bundle(world, tmp_path, name="scripts", script_dir="bin")
+    copilot = _hooked_bundle(world, tmp_path, name="bin", script_dir="")
+    world.apm("install", "-g", "--target", "claude", str(claude))
+    world.apm("install", "-g", "--target", "copilot", str(copilot))
+    shared = root / "hooks/scripts/bin/start.sh"
+    assert shared.is_file(), sorted(root.rglob("*"))
+    (root / "hooks/bin-hooks.json").write_text('{"hooks": ["damaged"]}', encoding="utf-8")
+    for key in _RELOCATIONS:
+        monkeypatch.delenv(key, raising=False)
+    for key, value in world.env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.chdir(world.env["HOME"])
+    clear_apm_yml_cache()
+    apm_dir = get_apm_dir(InstallScope.USER)
+    scope = _resolve_scope(InstallScope.USER, apm_dir / "apm.yml", None)
+    assert not isinstance(scope, str), scope
+    rows = local_bundle_paths(scope.lock_dir)
+    (row,) = [value for value in rows if value.endswith("scripts/bin/start.sh")]
+
+    runs = bundle_script_runner(scope.root, scope.targets, rows)
+
+    assert runs("bin", row) is True
+    assert shared.is_file()
