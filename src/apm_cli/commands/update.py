@@ -1549,7 +1549,12 @@ def _run_dep_update_locked(
             if reconcile_note:
                 logger.info(reconcile_note)
             elif (
-                not _cache_rehydration_required and not _restored_provenance and not has_pin_repairs
+                not _cache_rehydration_required
+                and not _restored_provenance
+                and not has_pin_repairs
+                # A resolved skills:/targets: selection the lock does not record:
+                # install would redeploy and record it, so update does too (#7507).
+                and not plan.selection_changes
             ):
                 # No changes to apply: pre-update runs as it always has.
                 _fire_pre_update()
