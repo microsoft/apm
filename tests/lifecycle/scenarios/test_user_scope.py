@@ -1110,7 +1110,7 @@ def _project_state(world) -> dict[str, bytes]:
     files = [world.project / "apm.lock.yaml"]
     for root in (".github", ".claude", ".agents"):
         files += sorted((world.project / root).rglob("*.md"))
-    return {str(path.relative_to(world.project)): path.read_bytes() for path in files}
+    return {path.relative_to(world.project).as_posix(): path.read_bytes() for path in files}
 
 
 def _link_away(path: Path, real: Path) -> None:
@@ -1191,30 +1191,22 @@ def test_a_project_through_linked_folders_keeps_the_bytes_it_had(lifecycle_world
     assert _project_state(world) == before, _said(frozen)
 
 
-_AUDIT_REPLAYS_A_LINKED_PROJECT_APM_MODULES = KnownFailure(
-    "#7506",
-    "audit --ci renders links from a linked project apm_modules unlike install",
-    r"audit --ci reported drift after a clean install",
-    kind="bug",
-)
-
-
-@_AUDIT_REPLAYS_A_LINKED_PROJECT_APM_MODULES.mark()
 def test_audit_agrees_with_an_install_through_a_linked_project_apm_modules(
     lifecycle_world,
 ) -> None:
-    """I3: right after a clean project install whose apm_modules is a symbolic link,
-    apm audit --ci finds no drift in the skills whose links leave their folder."""
+    """I3 (#7506): right after a clean project install whose apm_modules is a symbolic
+    link, apm audit --ci's drift check finds no drift in the skills whose links leave
+    their folder. (Its AGENTS.md check refuses an apm_modules linked outside the
+    project: #7508, closed as not planned.)"""
     world = lifecycle_world
     spec = _project_through(world, ("apm_modules",))
     installed = driver.run(world, ("install", spec), scope="project")
     assert installed.returncode == 0, _said(installed)
 
-    audited = driver.run(world, ("audit", "--ci"), scope="project")
+    audited = driver.run(world, ("audit", "--ci", "-f", "json", "--no-fail-fast"), scope="project")
 
-    assert audited.returncode == 0, (
-        f"audit --ci reported drift after a clean install: {_said(audited)}"
-    )
+    (drift,) = [c for c in json.loads(audited.stdout)["checks"] if c["name"] == "drift"]
+    assert drift["passed"], f"audit --ci reported drift after a clean install: {drift}"
 
 
 _REFUSAL_UNDER_A_LINKED_APM_HOME_WRITES = KnownFailure(
@@ -1371,65 +1363,156 @@ def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecyc
     )
 
 
-_PHANTOM_AGENT_SOURCE = KnownFailure(
-    "#7490",
-    "a linked ~/.apm makes install -g warn about a symlinked agent source that does not exist",
-    r"warned about a symlinked agent source",
-    kind="bug",
-)
+_AGENT = "---\nname: x\ndescription: A linked agent.\n---\n\nAct.\n"
 
 
-@_PHANTOM_AGENT_SOURCE.mark()
-def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world) -> None:
+@pytest.mark.parametrize("agents", ("absent", "linked", "skills-root-linked", "regular"))
+def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) -> None:
     """I9 (#7490): with ~/.apm a dotfiles link, installing a package with no agents
-    prints no symlinked-agent-source warning."""
+    prints no symlinked-agent-source warning; the link at ~/.apm is the user's APM home.
+    A real link at ~/.apm/agents still warns once, truthfully, and deploys nothing."""
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     spec = _publish_linked(world)
     dotfiles = world.root / "dotfiles" / "apm"
     dotfiles.parent.mkdir()
     shutil.move(str(world.apm_home), dotfiles)
     world.apm_home.symlink_to(dotfiles, target_is_directory=True)
+    if agents == "skills-root-linked":  # #7523: ~/.agents in dotfiles too
+        driver.seed_world_homes(world)
+        skills_root = world.root / "dotfiles" / "agents"
+        if (world.home / ".agents").exists():
+            shutil.move(str(world.home / ".agents"), skills_root)
+        else:
+            skills_root.mkdir()
+        (world.home / ".agents").symlink_to(skills_root, target_is_directory=True)
+    if agents == "regular":  # a real agents folder below the linked ~/.apm is named (I7)
+        (dotfiles / "agents").mkdir()
+        (dotfiles / "agents" / "x.agent.md").write_text(_AGENT, encoding="ascii")
+    if agents == "linked":
+        elsewhere = world.root / "agents-elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "x.agent.md").write_text(_AGENT, encoding="ascii")
+        (dotfiles / "agents").symlink_to(elsewhere, target_is_directory=True)
 
     installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
 
     said = _said(installed)
     assert installed.returncode == 0, said
-    assert "Skipped symlinked agent source" not in said, (
-        f"install -g warned about a symlinked agent source: {said}"
+    warned = said.count("Skipped symlinked agent source: .apm/agents.")
+    assert warned == (1 if agents in ("linked", "regular") else 0), (
+        f"install -g warned about a symlinked agent source {warned} time(s): {said}"
     )
+    assert "Skipped symlinked agent source" not in said.replace(
+        "Skipped symlinked agent source: .apm/agents.", ""
+    ), said
+    assert (world.apm_home / "agents").is_symlink() is (agents == "linked")
+    deployed = [p for p in world.home.rglob("x.agent.md") if dotfiles not in p.parents]
+    outside = [p for p in deployed if ".apm" not in p.relative_to(world.home).parts]
+    assert not outside, deployed  # a source behind the alias is named above, never dropped silently
 
 
-_AUDIT_REPLAYS_EXTERNAL_ROOTS_IN_SCRATCH = KnownFailure(
-    "#7481",
-    "audit --ci replays a dotfiles-linked harness root in scratch coordinates",
-    r"audit --ci reported drift after a clean install",
-    kind="bug",
-)
+def _external_harness_root(world, root: str) -> Path:
+    """Move a harness root into dotfiles outside HOME; return the skill file deployed there.
+
+    ``claude-linked``: ~/.claude a dotfiles link with CLAUDE_CONFIG_DIR explicitly set to
+    ~/.claude, as the world sets it (builder.py); the set variable makes the target an
+    external root, so its replay needs the frame (#7481);
+    ``claude-linked-in-home``: the same link into ~/dotfiles, inside HOME;
+    ``claude-config-dir``: CLAUDE_CONFIG_DIR names the dotfiles folder itself;
+    ``agents-linked``: ~/.agents a link, a root inside the user deploy root (control)."""
+    driver.seed_world_homes(world)
+    name, target = (".agents", "copilot") if root == "agents-linked" else (".claude", "claude")
+    dotfiles = world.home if root == "claude-linked-in-home" else world.root
+    real = dotfiles / "dotfiles" / name.lstrip(".")
+    real.parent.mkdir(exist_ok=True)
+    if (world.home / name).exists():
+        shutil.move(str(world.home / name), real)
+    else:
+        real.mkdir()
+    if root == "claude-config-dir":
+        world.env["CLAUDE_CONFIG_DIR"] = str(real)
+    else:
+        (world.home / name).symlink_to(real, target_is_directory=True)
+    manifest = world.apm_home / "apm.yml"
+    manifest.write_text(f"name: user\nversion: 1.0.0\ntargets: [{target}]\n", encoding="ascii")
+    return real / "skills" / _LINKED / "SKILL.md"
 
 
-@_AUDIT_REPLAYS_EXTERNAL_ROOTS_IN_SCRATCH.mark()
-def test_audit_agrees_with_an_install_through_a_linked_harness_root(lifecycle_world) -> None:
-    """I3 (#7481): right after a clean install through a dotfiles-linked ~/.claude,
-    apm audit --ci finds no drift in the skill whose links leave its folder."""
+def _with_harness(world, skill: Path) -> dict[str, Path]:
+    """Law C's world roots plus the real harness folder behind the link (or the
+    CLAUDE_CONFIG_DIR folder): a snapshot of HOME does not follow a linked root."""
+    roots = law_c.world_roots(world)
+    roots["harness"] = skill.parents[2]
+    return roots
+
+
+_EXTERNAL_ROOTS = ("claude-linked", "claude-linked-in-home", "claude-config-dir", "agents-linked")
+
+
+@pytest.mark.parametrize("root", _EXTERNAL_ROOTS)
+def test_audit_agrees_with_an_install_through_a_linked_harness_root(lifecycle_world, root) -> None:
+    """I3 (#7481): right after a clean install through a harness root in dotfiles
+    (a linked ~/.claude, CLAUDE_CONFIG_DIR naming the folder, a linked ~/.agents),
+    apm audit --ci finds no drift in the skill whose links leave its folder and writes
+    nothing; a real edit to that skill is still reported."""
     world = lifecycle_world
     use_policy(world, "allow")
+    _user_policy_on(world)
     spec = _publish_linked(world)
-    driver.seed_world_homes(world)
-    claude = world.root / "dotfiles" / "claude"
-    claude.parent.mkdir()
-    shutil.move(str(world.home / ".claude"), claude)
-    (world.home / ".claude").symlink_to(claude, target_is_directory=True)
-    manifest = world.apm_home / "apm.yml"
-    manifest.write_text("name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
+    skill = _external_harness_root(world, root)
     installed = driver.run(world, ("install", spec), scope="user")
     assert installed.returncode == 0, _said(installed)
+    assert skill.is_file(), _said(installed)
+    roots = _with_harness(world, skill)
+    before = law_c.capture(roots)
 
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
 
     assert audited.returncode == 0, (
         f"audit --ci reported drift after a clean install: {_said(audited)}"
     )
+    assert law_c.capture(roots) == before, _said(audited)
+    skill.write_text(skill.read_text(encoding="ascii") + "My own note.\n", encoding="ascii")
+    edited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert edited.returncode == 1, _said(edited)
+    assert f"skills/{_LINKED}/SKILL.md" in _said(edited), _said(edited)
+
+
+@pytest.mark.parametrize("root", ("claude-linked", "claude-config-dir"))
+def test_an_earlier_lock_in_an_external_harness_root_converges(lifecycle_world, root) -> None:
+    """Upgrade (#7481): a user lock the earlier link rule wrote into a dotfiles harness
+    root. --frozen and apm audit --ci agree on it (I3) and write nothing; a plain
+    install converges it, after which --frozen and audit pass and a rerun is a byte
+    no-op."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_linked(world)
+    skill = _external_harness_root(world, root)
+    earlier = driver.run(world, ("install", spec), scope="user", preload=_EARLIER_LINK_ROOT)
+    assert earlier.returncode == 0, _said(earlier)
+    assert skill.is_file(), _said(earlier)
+    roots = _with_harness(world, skill)
+    before = law_c.capture(roots)
+
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+
+    assert frozen.returncode in (0, 1) and frozen.returncode == audited.returncode, (
+        _said(frozen),
+        _said(audited),
+    )
+    assert not law_c.unexempt(before, law_c.capture(roots), result=frozen), _said(frozen)
+    plain = driver.run(world, ("install",), scope="user")
+    assert plain.returncode == 0, _said(plain)
+    assert driver.run(world, ("install", "--frozen"), scope="user").returncode == 0
+    assert driver.run(world, ("audit", "--ci"), scope="apm-home").returncode == 0
+    converged = law_c.capture(roots)
+    again = driver.run(world, ("install",), scope="user")
+    assert again.returncode == 0, _said(again)
+    assert not law_c.unexempt(converged, law_c.capture(roots), result=again), _said(again)
 
 
 # -- deployed states -------------------------------------------------------------------
