@@ -1037,6 +1037,12 @@ BUNDLE_INTEGRITY_FAILED = _entry(
     before="discard this copy",
     then="install the rebuilt bundle",
 )
+BUNDLE_METADATA_UNREADABLE = _entry(
+    "bundle-metadata-unreadable",
+    "apm install",
+    "install the repaired bundle",
+    before="repair the bundle's plugin.json",
+)
 BUNDLE_PACKAGES_UNRECORDED = _entry(
     "bundle-packages-unrecorded",
     "apm install <package>",

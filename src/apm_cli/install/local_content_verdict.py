@@ -150,6 +150,13 @@ def local_content_reasons(
                 observed_hash != expected_hash
                 and observed_hash.removeprefix("sha256:") != expected_hash
             ):
+                from apm_cli.install.bundle_admission import declared_bundle_refusal
+
+                # A bundle that fails its own packed manifest is named as install names it.
+                if refusal := declared_bundle_refusal(selected_source, warn=False):
+                    first, *rest = refusal.splitlines()
+                    reasons.extend((f"  - {first}", *(f"    {line}" for line in rest)))
+                    continue
                 reasons.append(
                     f"  - local dependency {declared.local_path!r} content differs "
                     "from its locked snapshot"

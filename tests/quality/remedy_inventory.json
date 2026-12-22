@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 869,
+  "unmapped_ceiling": 870,
   "ceiling_history": [
     {
       "from": 848,
@@ -26,6 +26,11 @@
       "from": 877,
       "to": 892,
       "reason": "Final absorb at #6417's merge of main 254ce183 (QL ruling, one time): 15 remedy sites main shipped before this gate, each to be mapped by #6617: commands/_update_json.py::_resolve_scope (apm self-update, apm self-update --check, apm update --dry-run --format json; #6369); commands/profile.py::apply_cmd, ::delete_cmd (apm profile reset {name}) and ::save_cmd (apm profile apply {name} --dry-run; #6358); personal/apply.py::_refuse_changed (apm profile apply {name}), personal/plan.py::_fill (apm profile reset {name}) and ::team_lockfile (apm install), personal/store.py::load_profile (apm profile save {name}; #6358); install/manifest_journal.py::unfinished_manifest_advice (apm install, apm install {packages}, apm update; #6398); integration/protected_sources.py::_warn_unresolved (apm install; #6553); mcp_env_reference.py::argument_variable_notice (apm install -g; #6557). #6589 moves uninstall/cli.py::_cleanup_stale_lsp to cli_steps.py (no count change); 'produced' joins the prose words ('apm update produced no report' is not a remedy). No row from #6417, #6575 or #6588. 14/906 mapped, 892 unmapped."
+    },
+    {
+      "from": 869,
+      "to": 870,
+      "reason": "#7604 (QL ruling, one time): install/bundle_admission.py::_classify_bundle (apm install, catalog bundle-metadata-unreadable) is executed verbatim by tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_local_bundle_that_cannot_be_read_fails_install_and_audit_alike; #7637 adds its journey step and lowers the ceiling back to 869."
     }
   ],
   "unrendered_catalog": [
@@ -3599,17 +3604,25 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
-      "command": "apm pack",
-      "placeholders": []
+      "id": "src/apm_cli/install/bundle_admission.py::_classify_bundle | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "bundle-metadata-unreadable"
+      ]
     },
     {
-      "id": "src/apm_cli/install/bundle_admission.py::plugin_bundle_integrity.check | apm pack",
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_integrity_outcome | apm pack",
       "command": "apm pack",
       "placeholders": [],
       "catalog": [
         "bundle-integrity-failed"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
+      "command": "apm pack",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/cache_pin.py::sync_markers_for_lockfile | apm install",

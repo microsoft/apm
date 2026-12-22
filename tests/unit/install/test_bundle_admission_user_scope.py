@@ -131,3 +131,45 @@ def test_a_created_outside_home_root_spelled_in_another_case_is_planned(
     configs = _planned_user_hook_configs(home, [codex], created_roots([other_case], home))
 
     assert configs == [f"{root.as_posix()}/hooks.json", f"{root.as_posix()}/apm-hooks.json"]
+
+
+def _packed_plugin(root: Path, script: bytes) -> Path:
+    import hashlib
+
+    from apm_cli.utils.yaml_io import dump_yaml
+
+    bundle = root / "hk"
+    (bundle / "hooks").mkdir(parents=True)
+    (bundle / "plugin.json").write_text('{"name": "hk"}', encoding="ascii")
+    (bundle / "hooks" / "hk.sh").write_bytes(script)
+    digest = hashlib.sha256(script).hexdigest()
+    lock = {"lockfile_version": "1", "pack": {"bundle_files": {"hooks/hk.sh": digest}}}
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    return bundle
+
+
+def test_each_install_run_judges_a_declared_bundle_afresh(tmp_path: Path) -> None:
+    """Two runs in one process: content changed between them is refused by the second,
+    and a lockless bundle meets the second run's policy, not the first's."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.bundle_admission import declared_bundle_refusal, use_run_policy
+
+    bundle = _packed_plugin(tmp_path, b"#!/bin/sh\necho packed\n")
+    use_run_policy(lambda: None)
+    assert declared_bundle_refusal(bundle, warn=False) is None
+
+    (bundle / "hooks" / "hk.sh").write_bytes(b"#!/bin/sh\necho Packed\n")
+    use_run_policy(lambda: None)
+    refusal = declared_bundle_refusal(bundle, warn=False)
+    assert refusal is not None and refusal.startswith("Bundle integrity check failed:")
+
+    (bundle / "apm.lock.yaml").unlink()
+    use_run_policy(lambda: None)
+    assert declared_bundle_refusal(bundle, warn=False) is None
+    required = SimpleNamespace(
+        security=SimpleNamespace(integrity=SimpleNamespace(require_hashes=True))
+    )
+    use_run_policy(lambda: required)
+    refusal = declared_bundle_refusal(bundle, warn=False)
+    assert refusal is not None and "requires integrity hashes" in refusal
