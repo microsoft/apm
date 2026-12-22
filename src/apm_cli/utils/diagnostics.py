@@ -174,6 +174,16 @@ class DiagnosticCollector:
                 replace(d, message=new) if d.message == old else d for d in self._diagnostics
             ]
 
+    def restate_warnings(self, restate: Callable[[str], str | None]) -> None:
+        """Replace each warning *restate* rewrites; it returns None to keep one as is."""
+        with self._lock:
+            self._diagnostics = [
+                replace(d, message=new)
+                if d.category == CATEGORY_WARNING and (new := restate(d.message)) is not None
+                else d
+                for d in self._diagnostics
+            ]
+
     def warn(
         self,
         message: str,

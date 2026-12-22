@@ -4745,10 +4745,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/template.py::agent_plugin_target_skip_message | apm install {...} --target {...}",
-      "command": "apm install {...} --target {...}",
+      "id": "src/apm_cli/install/template.py::agent_plugin_target_skip_message | apm install{scope} {...} --target {...}",
+      "command": "apm install{scope} {...} --target {...}",
       "placeholders": [
-        "{...}"
+        "{...}",
+        "{scope}"
       ]
     },
     {

@@ -517,6 +517,7 @@ def preflight_agent_plugin_dry_run(
                             exc,
                             targets=targets,
                             skill_subset=getattr(ctx, "skill_subset", None),
+                            user_scope=is_user_scope(getattr(ctx, "scope", None)),
                         ),
                     )
     return skips
@@ -641,11 +642,14 @@ def agent_plugin_target_skip_message(
     *,
     targets,
     skill_subset,
+    user_scope: bool = False,
 ) -> str:
     """Return the actionable target-exclusion diagnostic for one package.
 
     The one message both a real install and its ``--dry-run`` preview report
-    for an Agent Plugin the selected targets exclude (req-tg-011, #5781).
+    for an Agent Plugin the selected targets exclude (req-tg-011, #5781). At
+    user scope the printed step carries ``-g``, so it runs where it was printed
+    (#7561).
     """
     message = str(error)
     skill_name = _agent_plugin_skill_name_for_hint(package_info, skill_subset)
@@ -658,7 +662,8 @@ def agent_plugin_target_skip_message(
     dep_base, ref_suffix = _dependency_parts_for_skill_subpath(dep_ref)
     target_arg = _target_names_for_hint(targets)
     dependency = f"{dep_base}/skills/{skill_name}{ref_suffix}"
-    command = f"apm install {shlex.quote(dependency)} --target {shlex.quote(target_arg)}"
+    scope = " -g" if user_scope else ""
+    command = f"apm install{scope} {shlex.quote(dependency)} --target {shlex.quote(target_arg)}"
     shell_note = " (POSIX shell)" if shlex.quote(dependency) != dependency else ""
     return (
         f"{message} No selected target received this package. "
@@ -674,6 +679,7 @@ def _agent_plugin_target_skip_message(
 ) -> str:
     """Return the diagnostic for one materialized package a real install skips."""
     ctx = source.ctx
+    from apm_cli.core.scope import is_user_scope
     from apm_cli.install.harness_overlay import is_personal_target
 
     # The recovery command names the team's targets: a personal one (#6608)
@@ -685,6 +691,7 @@ def _agent_plugin_target_skip_message(
         error,
         targets=team,
         skill_subset=getattr(ctx, "skill_subset", None),
+        user_scope=is_user_scope(getattr(ctx, "scope", None)),
     )
 
 

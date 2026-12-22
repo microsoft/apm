@@ -323,6 +323,19 @@ TARGET_EXCLUDED_REFUSAL = (
 )
 
 
+def _hold_parked_plugin_steps(diagnostics: Any) -> None:
+    """A refused run rolls back, so a parked plugin's approve step cannot apply (#7561).
+
+    The plugin stays named; the only step left is the excluded plugin's, and the
+    install it lets succeed prints the approve step again, then resolving.
+    """
+    if diagnostics is None:
+        return
+    from apm_cli.security.trust import parked_plugin_held_message
+
+    diagnostics.restate_warnings(parked_plugin_held_message)
+
+
 def report_refusal_reason(logger: Any, result: InstallResult) -> None:
     """Name, once, the rule that failed the run (#2796, #7570); silent on success."""
     reason = getattr(result, "refusal_reason", None)
@@ -350,6 +363,7 @@ def finalize_install_result(
     if _only_target_excluded_plugins(result):
         result.refusal_reason = TARGET_EXCLUDED_REFUSAL
         result.disposition = InstallDisposition.FAILED
+        _hold_parked_plugin_steps(diagnostics)
     if (
         result.disposition is InstallDisposition.FAILED
         or diagnostic_error_count(diagnostics) > 0

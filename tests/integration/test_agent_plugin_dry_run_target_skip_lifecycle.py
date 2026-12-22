@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 
 import pytest
@@ -433,6 +434,83 @@ def test_a_skipped_plugin_beside_a_parked_codex_plugin_still_fails_at_user_scope
     frozen = runner.run(("install", "-g", "--frozen"), cwd=home, env=env)
     assert frozen.returncode == 1, _evidence(frozen)
     assert _home_tree(home) == before
+
+
+_HELD = "it stays parked until an install succeeds"
+
+
+@pytest.mark.requires_runtime_codex(min_version="0.163.0")
+def test_every_step_printed_beside_a_parked_codex_plugin_converges_at_user_scope(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g, the world of the parked-Codex cell above (#7561): the refused install rolls
+    back, so it names the parked plugin once with no approve step, which would find
+    nothing installed. Run verbatim from HOME, the excluded plugin's printed step
+    deploys its skill and prints the approve step; that approval, then install -g,
+    converge, and audit --ci agrees. HOME is snapshotted at every step."""
+    from tests.integration.test_codex_native_plugin_lifecycle import _source as codex_source
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.config_root.parent
+    (home / ".codex").mkdir(exist_ok=True)
+    seed = isolated.work_root / "seed"
+    _world(seed, "codex", deps=())
+    native = seed / "vendor" / "cx"
+    codex_source(native, "parked")
+    (isolated.config_root / "apm.yml").write_text(
+        "name: user\nversion: 0.1.0\ntargets: [codex]\n"
+        f"dependencies:\n  apm:\n    - {seed / 'vendor' / 'ap-kit'}\n    - {native}\n"
+        "executables:\n  allow:\n    other/approved:\n      hooks: true\n",
+        encoding="ascii",
+    )
+    policy = _policy_file(isolated.work_root)
+    configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=home, env=env)
+    assert configured.returncode == 0, _evidence(configured)
+    before = _home_tree(home)
+
+    refused = runner.run(("install", "-g"), cwd=home, env=env)
+
+    text = refused.stdout + refused.stderr
+    assert refused.returncode == 1, _evidence(refused)
+    assert "enforcement=block" in text, _evidence(refused)
+    assert text.isascii(), _evidence(refused)
+    assert "apm approve" not in text, _evidence(refused)
+    assert text.count(_HELD) == 1, _evidence(refused)
+    assert _home_tree(home) == before
+    step = shlex.split(_lines(refused, _SKIP)[0].split("use: apm ", 1)[1])
+    assert "-g" in step, _evidence(refused)
+
+    stepped = runner.run(tuple(step), cwd=home, env=env)
+
+    out = stepped.stdout + stepped.stderr
+    assert stepped.returncode == 0, _evidence(stepped)
+    assert out.isascii(), _evidence(stepped)
+    assert _HELD not in out, _evidence(stepped)
+    after_step = _home_tree(home)
+    assert after_step != before
+    assert any(path.endswith("kit-skill/SKILL.md") for path in after_step), _evidence(stepped)
+    approve = [
+        line.split("Re-approve: apm ", 1)[1]
+        for line in out.splitlines()
+        if "Re-approve: apm " in line
+    ]
+    assert len(approve) == 1, _evidence(stepped)
+
+    approved = runner.run(tuple(shlex.split(approve[0])), cwd=home, env=env)
+
+    assert approved.returncode == 0, _evidence(approved)
+    reinstalled = runner.run(("install", "-g"), cwd=home, env=env)
+    assert reinstalled.returncode == 0, _evidence(reinstalled)
+    assert "Parked native plugin" not in reinstalled.stdout + reinstalled.stderr
+    converged = _home_tree(home)
+    again = runner.run(("install", "-g"), cwd=home, env=env)
+    assert again.returncode == 0, _evidence(again)
+    assert _home_tree(home) == converged
+    audited = runner.run(("audit", "--ci"), cwd=isolated.config_root, env=env)
+    assert audited.returncode == 0, _evidence(audited)
+    assert _home_tree(home) == converged
 
 
 # A package that deploys no file, only a stdio MCP server for the selected target (#7559).

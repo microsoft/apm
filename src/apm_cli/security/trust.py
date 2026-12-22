@@ -1077,6 +1077,22 @@ def parked_plugin_message(
     )
 
 
+_PARKED_PLUGIN_PREFIX = "Parked native plugin "
+
+
+def parked_plugin_held_message(message: str) -> str | None:
+    """The parked-plugin warning of a run that deploys nothing and rolls back (#7561).
+
+    Its ``apm`` step names a package the rollback leaves uninstalled, so it cannot
+    apply yet: the plugin is named once, parked until an install succeeds, and the
+    next successful install prints the step again. Any other message: None.
+    """
+    head, _, step = message.partition("\n")
+    if not head.startswith(_PARKED_PLUGIN_PREFIX) or "apm " not in step:
+        return None
+    return f"{head}; it stays parked until an install succeeds"
+
+
 def hooks_package_admissible(
     allow_executables: Any, package_keys: tuple[str, ...], package_info: Any
 ) -> bool:
