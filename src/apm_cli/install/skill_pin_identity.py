@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import copy
+from collections.abc import Iterable
 from typing import Any
 
 from apm_cli.install import registry_wiring
@@ -50,3 +51,36 @@ def skill_pin_identity(
         if served and _registry_identity(existing_ref) == wanted:
             return existing_ref.get_identity()
     return identity
+
+
+def declared_skill_pin_requests(
+    packages: Iterable[str],
+    other_deps: builtins.list,
+    default_registry: str | None,
+    *,
+    dependency_reference_cls: Any,
+) -> builtins.list:
+    """Replace each request *other_deps* declares in another casing by that entry.
+
+    The other section is searched by plain identity, which misses a
+    registry-served declaration whose casing the enterprise host keeps.
+    """
+    requests: builtins.list = []
+    for package in packages:
+        declared: Any = package
+        for dep_ref in parsed_dependency_entries([package], dependency_reference_cls):
+            identity = skill_pin_identity(
+                dep_ref,
+                other_deps,
+                default_registry,
+                dependency_reference_cls=dependency_reference_cls,
+            )
+            if identity == dep_ref.get_identity():
+                continue
+            for entry in other_deps:
+                refs = parsed_dependency_entries([entry], dependency_reference_cls)
+                if any(ref.get_identity() == identity for ref in refs):
+                    declared = entry
+                    break
+        requests.append(declared)
+    return requests

@@ -396,6 +396,13 @@ def _resolve_package_references(
             if skill_subset and dep_ref.source == "registry":
                 # Routing can fold the casing; the install selects by this key.
                 canonical = dep_ref.to_canonical()
+                routed_identity = dep_ref.get_identity()
+                if identity in manifest_identities:
+                    # A later request in this batch may use the routed identity.
+                    manifest_identities.add(routed_identity)
+                    existing_identities.add(routed_identity)
+                else:
+                    identity = routed_identity
             if explicit_source:
                 requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
         except ValueError as e:
@@ -582,8 +589,18 @@ def _validate_and_add_packages_to_apm_yml(
     # ``default_host:``, and new entries strip only that host (req-mf-019).
     with manifest_host, project_marketplaces:
         dep_section, current_deps, other_deps = dependency_sections(data, dev=dev)
+        declared_requests = packages
+        if skill_subset:
+            from apm_cli.install.skill_pin_identity import declared_skill_pin_requests
+
+            declared_requests = declared_skill_pin_requests(
+                packages,
+                other_deps,
+                _default_registry_for_cli,
+                dependency_reference_cls=DependencyReference,
+            )
         cross_section = borrow_cross_section_declarations(
-            packages, current_deps, other_deps, dev=dev
+            declared_requests, current_deps, other_deps, dev=dev
         )
         existing_identities = _check_package_conflicts(current_deps)
 

@@ -867,7 +867,7 @@ class CrossSectionDeclarations:
 
     dev: bool
     moved: tuple[str, ...] = ()
-    borrowed: tuple[tuple[int, str], ...] = ()
+    borrowed: tuple[tuple[int, int, str], ...] = ()
 
 
 def borrow_cross_section_declarations(
@@ -893,7 +893,7 @@ def borrow_cross_section_declarations(
     )
 
     moved: builtins.list[str] = []
-    borrowed: builtins.list[tuple[int, str]] = []
+    borrowed: builtins.list[tuple[int, int, str]] = []
     for package in packages:
         declared = manifest_declarations_of(other_deps, [package])
         if not declared:
@@ -908,8 +908,8 @@ def borrow_cross_section_declarations(
             moved.append(identity)
         elif not already_declared:
             index = next(i for i, entry in enumerate(other_deps) if entry is declared[0])
+            borrowed.append((index, len(current_deps), identity))
             current_deps.append(declared[0])
-            borrowed.append((index, identity))
     return CrossSectionDeclarations(dev, tuple(moved), tuple(borrowed))
 
 
@@ -926,13 +926,11 @@ def settle_cross_section_declarations(
     A lent declaration that validation updated replaces the original at its
     position. Returns whether apm.yml must be written for these sections.
     """
-    from apm_cli.models.dependency.selection import manifest_declarations_of
-
     changed = bool(declarations.moved)
-    for index, identity in declarations.borrowed:
-        # Exactly one match: the lent entry, possibly replaced by validation.
-        declaration = manifest_declarations_of(current_deps, [other_deps[index]])[0]
-        current_deps.remove(declaration)
+    # Validation replaces entries in place, so a lent entry keeps its position even
+    # when routing changed its identity. Last first: a pop shifts only later ones.
+    for index, position, identity in reversed(declarations.borrowed):
+        declaration = current_deps.pop(position)
         if declaration != other_deps[index]:
             other_deps[index] = declaration
             changed = True

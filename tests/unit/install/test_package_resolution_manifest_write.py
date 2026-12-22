@@ -468,3 +468,61 @@ def test_skill_pin_without_a_default_registry_stays_on_git(tmp_path: Path) -> No
     data = load_yaml(manifest)
     package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
     assert package.get_apm_dependencies()[0].source != "registry", text
+
+
+_MIXED = "Acme/C#1.0.0"
+_FOLDED = "acme/c#1.0.0"
+_MIXED_ID = {"id": "Acme/C", "version": "1.0.0"}
+
+
+@pytest.mark.parametrize(
+    ("section", "declared", "requests", "expected_id"),
+    [
+        ("dependencies", [], [_MIXED, _FOLDED], "acme/c"),
+        ("dependencies", [_MIXED], [_FOLDED, _MIXED], "Acme/C"),
+        ("devDependencies", [_MIXED], [_MIXED], "Acme/C"),
+        ("devDependencies", [_MIXED], [_FOLDED], "acme/c"),
+        ("devDependencies", [_MIXED_ID], [_MIXED], "Acme/C"),
+    ],
+    ids=["batch-new", "batch-shorthand", "dev-shorthand", "dev-other-casing", "dev-id"],
+)
+def test_skill_pin_keeps_one_mixed_case_declaration_in_its_section(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    declared: list,
+    requests: list[str],
+    expected_id: str,
+) -> None:
+    """Casings the registry folds stay one entry, in the section that declares it."""
+    from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
+
+    monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
+    manifest = tmp_path / "apm.yml"
+    sections = {"dependencies": {"apm": ["acme/other#1.0.0"]}, "devDependencies": {"apm": []}}
+    sections[section]["apm"] = [*sections[section]["apm"], *declared]
+    dump_yaml_roundtrip(
+        {
+            "name": "test",
+            "version": "1.0.0",
+            "registries": {
+                "default": "internal",
+                "internal": {"url": "https://registry.example.test"},
+            },
+            **sections,
+        },
+        manifest,
+    )
+
+    _validate_and_add_packages_to_apm_yml(
+        requests, manifest_path=manifest, skill_subset=("alpha",), skill_subset_from_cli=True
+    )
+
+    pinned = {"id": expected_id, "version": "1.0.0", "skills": ["alpha"]}
+    data = load_yaml(manifest)
+    found = {
+        name: [entry for entry in data[name]["apm"] if entry != "acme/other#1.0.0"]
+        for name in ("dependencies", "devDependencies")
+    }
+    assert found == {"dependencies": [], "devDependencies": [], section: [pinned]}
+    assert "acme/other#1.0.0" in data["dependencies"]["apm"]
