@@ -676,6 +676,11 @@ def locked_local_bundle_report(
         except LocalResolutionError as exc:
             refusals.append(f"Cannot resolve local dependency {dep.local_path!r}: {exc}")
             continue
+        try:
+            source.stat()
+        except OSError as exc:
+            refusals.append(f"Cannot read local dependency {dep.local_path!r} at {source}: {exc}")
+            continue
         info, refusal = _classify_bundle(source)
         if info is not None:
             judged += 1
@@ -705,10 +710,13 @@ def _classify_bundle(source: Path) -> tuple[Any, str | None]:
     try:
         return (detect_local_bundle(source) if source.is_dir() else None), None
     except (AgentPluginError, OSError, ValueError) as exc:
-        return None, (
-            f"Cannot read local bundle {source}: {exc}\n"
+        # plugin.json is the bundle's own metadata; anything else (its lock) comes from pack.
+        step = (
             "Repair the bundle's plugin.json, then run the same install again."
+            if isinstance(exc, AgentPluginError)
+            else "Repack the bundle from its source, then run the same install again."
         )
+        return None, f"Cannot read local bundle {source}: {exc}\n{step}"
 
 
 def plugin_bundle_integrity(bundle_info: Any, logger: Any) -> IntegrityCheck:

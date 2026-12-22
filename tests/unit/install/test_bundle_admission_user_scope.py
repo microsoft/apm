@@ -173,3 +173,18 @@ def test_each_install_run_judges_a_declared_bundle_afresh(tmp_path: Path) -> Non
     use_run_policy(lambda: required)
     refusal = declared_bundle_refusal(bundle, warn=False)
     assert refusal is not None and "requires integrity hashes" in refusal
+
+
+def test_a_bundle_lock_with_a_malformed_pack_block_is_refused_by_name(tmp_path: Path) -> None:
+    """``pack: broken`` is a refusal naming the bundle, never an uncaught error."""
+    from apm_cli.install.bundle_admission import declared_bundle_refusal, use_run_policy
+
+    bundle = _packed_plugin(tmp_path, b"#!/bin/sh\necho packed\n")
+    (bundle / "apm.lock.yaml").write_text("lockfile_version: '1'\npack: broken\n", encoding="ascii")
+    use_run_policy(lambda: None)
+
+    refusal = declared_bundle_refusal(bundle, warn=False)
+
+    assert refusal is not None, refusal
+    assert refusal.startswith(f"Cannot read local bundle {bundle}: "), refusal
+    assert "invalid 'pack' block" in refusal, refusal
