@@ -448,7 +448,8 @@ def _run_linking_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     """install -g, audit --ci and install -g --frozen of 50 skills that each link to one
     shared document outside their folder (#7410: link text costs per path, not per link);
     then a frozen install where Claude and Copilot share one root (CLAUDE_CONFIG_DIR ==
-    COPILOT_HOME, outside HOME), whose lock keys resolve through the same memo."""
+    COPILOT_HOME) inside HOME, whose lock keys resolve through the same memo. A shared
+    root outside HOME is refused since #7620 (#7543)."""
     runs = _linking_journeys(
         work,
         apm,
@@ -503,7 +504,7 @@ def _linking_journeys(
         env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
         root = isolated.home / ".claude"
         if shared:
-            root = isolated.work_root / "shared-harness"
+            root = isolated.home / "shared-harness"
             env.update(CLAUDE_CONFIG_DIR=str(root), COPILOT_HOME=str(root))
             (root / "skills").mkdir(parents=True)
         else:
