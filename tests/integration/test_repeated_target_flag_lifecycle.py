@@ -289,3 +289,59 @@ def test_policy_judges_the_merged_repeated_target_set(
         root, apm_binary_path, family, _flags(family, "claude", "claude"), policy=_CLAUDE_ONLY
     )
     assert same.returncode == 0, _evidence(same)
+
+
+def test_mixed_comma_and_repeated_target_flags_merge(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``-t claude,codex --target cursor`` is ``-t claude,codex,cursor``."""
+    root = tmp_path / "world"
+    comma, _, comma_after = _run_form(
+        root, apm_binary_path, "install", ("-t", "claude,codex,cursor")
+    )
+    mixed, _, mixed_after = _run_form(
+        root, apm_binary_path, "install", ("-t", "claude,codex", "--target", "cursor")
+    )
+
+    assert comma.returncode == mixed.returncode == 0, _evidence(mixed)
+    assert _shown(mixed.stdout) == _shown(comma.stdout), _evidence(mixed)
+    assert _shown(mixed.stderr) == _shown(comma.stderr), _evidence(mixed)
+    assert mixed_after == comma_after
+
+
+def test_reversed_repeated_target_order_matches_the_comma_form(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``-t codex -t claude`` is ``-t codex,claude``: order is kept, not sorted."""
+    root = tmp_path / "world"
+    comma, _, comma_after = _run_form(root, apm_binary_path, "install", ("-t", "codex,claude"))
+    repeated, _, repeated_after = _run_form(
+        root, apm_binary_path, "install", _flags("install", "codex", "claude")
+    )
+
+    assert comma.returncode == repeated.returncode == 0, _evidence(repeated)
+    assert _shown(repeated.stdout) == _shown(comma.stdout), _evidence(repeated)
+    assert _shown(repeated.stderr) == _shown(comma.stderr), _evidence(repeated)
+    assert repeated_after == comma_after
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+def test_all_in_second_repeated_position_is_refused_like_the_comma_form(
+    tmp_path: Path, apm_binary_path: Path, family: str
+) -> None:
+    """``-t claude -t all`` is refused exactly as ``-t claude,all`` is."""
+    root = tmp_path / "world"
+    comma, comma_before, comma_after = _run_form(
+        root, apm_binary_path, family, _flags(family, "claude,all")
+    )
+    repeated, repeated_before, repeated_after = _run_form(
+        root, apm_binary_path, family, _flags(family, "claude", "all")
+    )
+
+    assert comma.returncode == 2, _evidence(comma)
+    assert repeated.returncode == comma.returncode, _evidence(repeated)
+    assert _shown(repeated.stdout) == _shown(comma.stdout), _evidence(repeated)
+    assert _shown(repeated.stderr) == _shown(comma.stderr), _evidence(repeated)
+    assert "all" in repeated.stderr, _evidence(repeated)
+    assert comma_after == comma_before
+    assert repeated_after == repeated_before
