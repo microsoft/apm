@@ -1565,6 +1565,7 @@ def _check_drift(
             deployment_root,
             lockfile,
             resolved_targets,
+            user_scope=user_scope,
         )
     )
     # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
