@@ -334,6 +334,30 @@ def test_a_pre_compile_script_cannot_turn_a_personal_target_into_a_silent_skip(
     ).read_bytes(), _text(result)
 
 
+def test_a_pre_compile_script_cannot_release_a_withheld_personal_harness(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Team copilot, a saved personal claude, allow [copilot] under block, and a trusted
+    pre-compile script that adds claude to ``targets:``: ``compile -t copilot`` withholds
+    CLAUDE.local.md with one [!] and still writes the team's AGENTS.md (99a4df95 printed
+    the [!] line, then wrote CLAUDE.local.md anyway)."""
+    scenario, project = _personal_target_with_script(
+        tmp_path, apm_binary_path, _ALLOW_COPILOT, True
+    )
+    scenario.run("targets", "add", "claude", "--local", cwd=project)
+
+    result = scenario.run("compile", "-t", "copilot", cwd=project, expect=None)
+
+    assert result.returncode == 0, _text(result)
+    assert "targets: [copilot, claude]" in (project / "apm.yml").read_text(encoding="ascii")
+    assert not (project / "CLAUDE.local.md").exists(), _text(result)
+    lines = [line.strip() for line in _text(result).splitlines()]
+    warned = [line for line in lines if line.startswith("[!]") and "claude" in line]
+    assert len(warned) == 1 and "Not writing CLAUDE.local.md" in warned[0], lines
+    assert not any("Wrote the team's instructions for your claude" in line for line in lines)
+    assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
+
+
 def test_watch_under_a_warn_policy_warns_once_at_startup(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

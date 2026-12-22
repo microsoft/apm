@@ -1123,15 +1123,18 @@ def _manifest_target(root: Path):
     )
 
 
-def _split_before_scripts(target, source_root: Path | None) -> tuple[str, ...] | None:
-    """The personal harnesses apm.yml selects before the pre-compile scripts run, or
-    ``None`` without a manifest yet (#7520)."""
+def _split_before_scripts(target, source_root: Path | None, logger) -> tuple[str, ...] | None:
+    """The personal harnesses apm.yml selects before the pre-compile scripts run, less
+    those the command's entry policy check withheld, or ``None`` without a manifest yet
+    (#7520): a later recheck that no longer sees one as personal never clears it."""
     from ...compilation.personal_instructions import personal_harnesses
+    from .target_policy import withheld_personal
 
     root = (source_root or Path(".")).resolve()
     if not manifest_file(root).exists():
         return None
-    return personal_harnesses(root, target)
+    withheld = withheld_personal(logger)
+    return tuple(name for name in personal_harnesses(root, target) if name not in withheld)
 
 
 def _team_compile_target(target, root: Path) -> tuple[object, bool]:
@@ -1956,7 +1959,7 @@ def compile(  # noqa: PLR0913 -- Click handler
         # re-enter it), so a concurrent `targets` change cannot land between them.
         with nullcontext() if dry_run else lifecycle_operation():
             team_target, personal_only = _team_compile_target(target, source_root)
-            personal_before_scripts = _split_before_scripts(target, source_root)
+            personal_before_scripts = _split_before_scripts(target, source_root, logger)
             if not personal_only:
                 _run_compilation(
                     logger,
