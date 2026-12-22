@@ -331,12 +331,15 @@ def verify_native_plugin_cache(
                 f"Native Agent Plugin {lock_dep.get_unique_key()} has no content hash; "
                 f"{NATIVE_PLUGIN_HASH_MISSING.clause()}"
             )
-    from apm_cli.install.nested_packages import verify_locked_row
+    from apm_cli.install.nested_packages import nested_rows_match_lock, verify_locked_row
 
     if not candidate.is_dir():
         intact = False
     elif not lock_dep.is_local_source:
-        intact = verify_locked_row(candidate, lock_dep, lockfile)
+        # The harness loads the whole plugin root, nested packages' folders included.
+        intact = verify_locked_row(candidate, lock_dep, lockfile) and nested_rows_match_lock(
+            candidate, lock_dep, lockfile
+        )
     else:
         intact = verify_locked_package(
             candidate, expected_hash, (), framed=lock_dep.content_hash_framed
