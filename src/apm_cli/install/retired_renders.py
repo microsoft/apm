@@ -82,7 +82,12 @@ def _copilot_hooks_nested_groups(values: Mapping[str, Any]) -> str:
 
 
 # A Markdown link's target, up to a fragment, a space or the closing parenthesis.
-_LINK_TARGET = re.compile(r"\]\(([^)\s#?]+)")
+def _link_target() -> re.Pattern[str]:
+    """The link owner's target pattern (``link_resolver.LINK_PATH_TARGET``), so a link
+    the renderer wrote pairs here whole, a spaced HOME included (#7410)."""
+    from apm_cli.compilation.link_resolver import LINK_PATH_TARGET
+
+    return LINK_PATH_TARGET
 
 
 def _earlier_link_spelling(values: Mapping[str, Any]) -> str:
@@ -92,7 +97,7 @@ def _earlier_link_spelling(values: Mapping[str, Any]) -> str:
     The earlier text depended on how HOME was spelled when it was written, so it is
     never re-rendered from inputs: :func:`_earlier_links` proves the pairing.
     """
-    parts = _LINK_TARGET.split(values["rendered"])
+    parts = _link_target().split(values["rendered"])
     links = values["links"]
     text = [parts[0]]
     for target, rest in zip(parts[1::2], parts[2::2], strict=True):
@@ -120,6 +125,9 @@ RETIRED_RENDERS: tuple[RetiredRender, ...] = (
     ),
 )
 LINK_SPELLING = RETIRED_RENDERS[1]
+# The files whose Markdown links the link rule renders: Markdown, and Codex agents,
+# whose ``.toml`` embeds the agent's Markdown body (#7410).
+LINK_SPELLING_SUFFIXES = frozenset({".md", ".toml"})
 
 # Scratch root -> {absolute rendered path -> inputs}, filled only during a replay
 # (or, for the live deploy root, during a frozen install).
@@ -389,8 +397,8 @@ def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] |
     lexical and physical forms. Nothing is normalized: a ``dir/..`` or ``./`` the
     earlier rule never wrote, or a target through any other symbolic link, is not it.
     """
-    new_parts = _LINK_TARGET.split(rendered)
-    old_parts = _LINK_TARGET.split(deployed)
+    new_parts = _link_target().split(rendered)
+    old_parts = _link_target().split(deployed)
     if len(new_parts) != len(old_parts) or new_parts[::2] != old_parts[::2]:
         return None
     prefixes = _alias_prefixes()
@@ -591,7 +599,7 @@ def mark_stale(
             else None
         )
         inputs = captured.get(str(claim[0])) if claim is not None else None
-        spelled = user_scope and claim is not None and claim[2].suffix == ".md"
+        spelled = user_scope and claim is not None and claim[2].suffix in LINK_SPELLING_SUFFIXES
         if (inputs is not None or spelled) and locked is None:
             # Once per audit, only when a capture or a user-scope Markdown file applies.
             locked = _locked_hashes(lock, deployment_root, external.values())
