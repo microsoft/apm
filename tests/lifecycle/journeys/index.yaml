@@ -7065,3 +7065,37 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 15
+    cmd: link .claude/skills to the team's skills folder; apm targets add claude --local; apm install withholds claude under one [!]
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 16
+    cmd: apm targets remove claude --local (step 15's remedy, as printed); apm install without the warning
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
