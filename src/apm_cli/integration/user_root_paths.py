@@ -226,32 +226,31 @@ def refuse_shared_root_outside_home(target_names) -> None:
     disagree on what each owns in it (#7543). Called once by user-scope target
     resolution, before any write. A single root outside HOME, a folder shared inside
     HOME, and any other pair of harnesses keep their behaviour.
-    Cost: one resolve per configured root and one identity compare per pair.
+    Cost: none unless both variables are set; then one resolve per root and one
+    identity compare.
     """
-    from apm_cli.utils.path_security import PathTraversalError
+    names = set(target_names)
+    for pair in _REFUSED_SHARED_PAIRS:
+        if not pair <= names:
+            continue
+        first, second = sorted(pair)
+        configured = (configured_user_root(first), configured_user_root(second))
+        if configured[0] is None or configured[1] is None:
+            continue
+        root, other = (resolve_configured_root(path) for path in configured)
+        if root != other and not _same_entry(root, other):
+            continue
+        if root.is_relative_to(Path.home().resolve(strict=False)):
+            continue
+        from apm_cli.utils.path_security import PathTraversalError
 
-    home = Path.home().resolve(strict=False)
-    outside: list[tuple[str, Path]] = []
-    for name in dict.fromkeys(target_names):
-        configured = configured_user_root(name)
-        if configured is None:
-            continue
-        root = resolve_configured_root(configured)
-        if root.is_relative_to(home):
-            continue
-        for other, seen in outside:
-            if frozenset({other, name}) not in _REFUSED_SHARED_PAIRS:
-                continue
-            if root == seen or _same_entry(root, seen):
-                first = USER_ROOT_VARIABLES[other].env_var
-                second = USER_ROOT_VARIABLES[name].env_var
-                raise PathTraversalError(
-                    f"{first} and {second} both point at {root}, a folder outside your "
-                    "home folder; two harnesses cannot share one user root there. Point "
-                    f"{first} and {second} at different folders, or keep them inside "
-                    "your home folder, then run the same command again."
-                )
-        outside.append((name, root))
+        variables = sorted(USER_ROOT_VARIABLES[name].env_var for name in pair)
+        raise PathTraversalError(
+            f"{variables[0]} and {variables[1]} both point at {root}, a folder outside your "
+            "home folder; two harnesses cannot share one user root there. Point "
+            f"{variables[0]} and {variables[1]} at different folders, or keep them inside "
+            "your home folder, then run the same command again."
+        )
 
 
 _MOVED_ROOT_LISTED = 5
