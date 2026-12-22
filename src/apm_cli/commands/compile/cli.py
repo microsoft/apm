@@ -1162,12 +1162,12 @@ def _compile_personal_instructions(
     with_constitution: bool = True,
     prepare=None,
     logger: CommandLogger | None = None,
-    frozen: tuple[str, ...] | None = None,
+    personal_before_scripts: tuple[str, ...] | None = None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
 
     *prepare* runs first under the same lock: the pre-compile scripts and project
-    check, when no team compile ran them (a personal-only ``--target``). *frozen* is the
+    check, when no team compile ran them (a personal-only ``--target``). *personal_before_scripts* is the
     personal harnesses taken before those scripts ran: a script that edits ``targets:``
     does not change them, as on main (#7520); the policy still judges the edited apm.yml
     before this render.
@@ -1196,7 +1196,7 @@ def _compile_personal_instructions(
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
         withheld=withheld_personal(logger),
-        harnesses=frozen,
+        harnesses=personal_before_scripts,
     )
 
 
@@ -1956,7 +1956,7 @@ def compile(  # noqa: PLR0913 -- Click handler
         # re-enter it), so a concurrent `targets` change cannot land between them.
         with nullcontext() if dry_run else lifecycle_operation():
             team_target, personal_only = _team_compile_target(target, source_root)
-            frozen = _split_before_scripts(target, source_root)
+            personal_before_scripts = _split_before_scripts(target, source_root)
             if not personal_only:
                 _run_compilation(
                     logger,
@@ -1994,7 +1994,7 @@ def compile(  # noqa: PLR0913 -- Click handler
                 with_constitution=with_constitution,
                 prepare=prepare,
                 logger=logger,
-                frozen=frozen,
+                personal_before_scripts=personal_before_scripts,
             )
 
     except ImportError as e:
