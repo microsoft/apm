@@ -707,18 +707,13 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
 
     console = _get_console()
     for gap in ci_result.not_run:  # the report's own unrun parts (#7358)
-        _rich_info(
-            printable_ascii_text(f"audit: not run -- {gap.subject}: {gap.reason}"), symbol="info"
-        )
+        _rich_info(printable_ascii_text(gap.line("audit")), symbol="info")
     for check in ci_result.checks:
         _render_coverage(check.coverage, CommandLogger("audit"))
         for note in check.notes:
             _rich_info(printable_ascii_text(note), symbol="info")
         for gap in check.not_run:  # never claimed as checked (#7358)
-            _rich_info(
-                printable_ascii_text(f"{check.name}: not run -- {gap.subject}: {gap.reason}"),
-                symbol="info",
-            )
+            _rich_info(printable_ascii_text(gap.line(check.name)), symbol="info")
 
     if console:
         try:

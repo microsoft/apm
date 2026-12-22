@@ -142,6 +142,10 @@ class NotRun:
     def to_json(self) -> dict[str, str]:
         return {"subject": self.subject, "reason": self.reason}
 
+    def line(self, name: str) -> str:
+        """The one ``not run`` line text and SARIF print for this part of *name*."""
+        return f"{name}: not run -- {self.subject}: {self.reason}"
+
     @classmethod
     def stop(cls, after: str, *, needs_lockfile: bool = False) -> NotRun:
         """The report-level part a stop leaves unexamined: every check after *after*."""
@@ -275,7 +279,7 @@ def _not_run_notifications(result: CIAuditResult) -> list[dict]:
     return [
         {
             "level": "note",
-            "message": {"text": f"{name}: not run -- {gap.subject}: {gap.reason}"},
+            "message": {"text": gap.line(name)},
             "descriptor": {"id": name},
         }
         for name, gap in parts
