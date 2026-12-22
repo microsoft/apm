@@ -595,20 +595,43 @@ def test_outside_git_a_github_folder_alone_is_judged_as_copilot(
     assert tree_digest(project) == before, _text(result)
 
 
+_ALLOW_CURSOR_CODEX = "compilation:\n  target:\n    allow: [cursor, codex]\n"
+
+
 @pytest.mark.parametrize(
-    ("folders", "remedy"),
-    [((".cursor", ".codex"), "apm compile --target codex,cursor"), ((".github",), None)],
-    ids=["allowed-folders-detected", "no-allowed-folder"],
+    ("rules", "folders", "remedy"),
+    [
+        (_ALLOW_CURSOR_CODEX, (".cursor", ".codex"), "codex,cursor"),
+        (_ALLOW_CURSOR_CODEX, (".github",), None),
+        ("compilation:\n  target:\n    enforce: all\n", (".github",), "*"),
+        (
+            "compilation:\n  target:\n    allow: [claude, copilot]\n    enforce: copilot\n",
+            (".claude", ".cursor"),
+            "claude,copilot",
+        ),
+        (
+            "compilation:\n  target:\n    allow: [cursor]\n    enforce: claude\n",
+            (".cursor", ".codex"),
+            None,
+        ),
+    ],
+    ids=[
+        "allowed-folders-detected",
+        "no-allowed-folder",
+        "enforce-all-github-only",
+        "allow-plus-enforce",
+        "nothing-can-pass",
+    ],
 )
 def test_outside_git_an_auto_detected_compile_names_the_allowed_targets(
-    tmp_path: Path, apm_binary_path: Path, folders: tuple[str, ...], remedy: str | None
+    tmp_path: Path, apm_binary_path: Path, rules: str, folders: tuple[str, ...], remedy: str | None
 ) -> None:
-    """Outside git, nothing chosen, allow [cursor, codex] under block: auto-detection
-    renders every harness, so compile refuses as #7438 promises (main wrote CLAUDE.md and
-    GEMINI.md). With allowed harness folders detected, it names them as a --target that,
-    run as printed, writes AGENTS.md only and leaves 'apm compile --check' clean; with
-    none, only the policy-status hint prints."""
-    rules = "compilation:\n  target:\n    allow: [cursor, codex]\n"
+    """Outside git, nothing chosen, under block: auto-detection renders every harness, so
+    a policy that refuses that set refuses the compile as #7438 promises (main wrote the
+    forbidden root files). The printed --target is the detected harnesses ``allow``
+    permits plus the targets ``enforce`` requires, judged by the same check first: run as
+    printed it compiles and leaves 'apm compile --check' clean. When no such selection
+    passes, no --target is printed and only the policy-status hint remains."""
     scenario, project, _ = _world(tmp_path, apm_binary_path, rules=rules)
     write(project / "apm.yml", "name: proj\nversion: 1.0.0\n")
     for folder in folders:
@@ -619,17 +642,22 @@ def test_outside_git_an_auto_detected_compile_names_the_allowed_targets(
 
     said = " ".join(_text(refused).split())
     assert refused.returncode == 1, said
-    assert "not in allowed list ['codex', 'cursor']" in said, said
+    assert "[x] Compile blocked by org policy (compilation target)" in said, said
     assert tree_digest(project) == before, said
     assert "Run `apm policy status`" in said, said
+    printed = re.findall(r"Run '(apm compile --target [^']+)'", said)
     if remedy is None:
-        assert "to compile only the targets the policy allows" not in said, said
+        assert printed == [], said
         return
-    assert said.count(f"Run '{remedy}' to compile only the targets the policy allows.") == 1
-    remedied = scenario.run(*remedy.split()[1:], cwd=project, expect=None)
+    assert len(printed) == 1, said
+    if remedy != "*":
+        assert printed[0] == f"apm compile --target {remedy}", said
+    remedied = scenario.run(*printed[0].split()[1:], cwd=project, expect=None)
     assert remedied.returncode == 0, _text(remedied)
     assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
-    assert not (project / "CLAUDE.md").exists() and not (project / "GEMINI.md").exists()
+    for root_file, harness in (("CLAUDE.md", "claude"), ("GEMINI.md", "gemini")):
+        if harness not in printed[0].split()[-1].split(","):
+            assert not (project / root_file).exists(), (root_file, _text(remedied))
     checked = scenario.run("compile", "--check", cwd=project, expect=None)
     assert checked.returncode == 0, _text(checked)
 
