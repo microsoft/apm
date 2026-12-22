@@ -252,7 +252,8 @@ def test_skill_requests_keep_an_explicit_git_entry_on_git(
         assert not fetched, fetched  # the registry is never asked
 
     entry = {"git": "acme/skills", "ref": ref}
-    assert world.declared() == [entry if expected is None else {**entry, "skills": expected}]
+    declared_now = load_yaml(world.project / "apm.yml")["dependencies"]["apm"]
+    assert declared_now == [entry if expected is None else {**entry, "skills": expected}]
     locked = world.locked()
     assert locked.source != "registry"
     assert locked.resolved_ref == ref

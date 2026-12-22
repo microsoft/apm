@@ -86,10 +86,22 @@ def declared_skill_pin_requests(
     return requests
 
 
+def same_declared_package(existing_ref: Any, dep_ref: Any) -> bool:
+    """Whether *existing_ref* declares *dep_ref*'s package: its repository coordinates
+    in any casing (a host may keep it), its virtual path exactly."""
+    if existing_ref.get_identity() == dep_ref.get_identity():
+        return True
+    return (
+        (existing_ref.host or "").lower() == (dep_ref.host or "").lower()
+        and (existing_ref.repo_url or "").lower() == (dep_ref.repo_url or "").lower()
+        and (existing_ref.virtual_path or "") == (dep_ref.virtual_path or "")
+    )
+
+
 def explicit_git_entry(
-    current_deps: builtins.list, identity: str, dependency_reference_cls: Any
+    current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any
 ) -> dict | None:
-    """The declared ``git:`` object entry for *identity*, or None."""
+    """The declared ``git:`` object entry for *dep_ref*'s package, or None."""
     for entry in current_deps:
         if not isinstance(entry, builtins.dict) or "git" not in entry:
             continue
@@ -97,7 +109,7 @@ def explicit_git_entry(
             parsed = dependency_reference_cls.parse_from_dict(entry)
         except (ValueError, TypeError, AttributeError, KeyError):
             continue
-        if parsed.get_identity().lower() == identity.lower():  # a host may keep casing
+        if same_declared_package(parsed, dep_ref):
             return entry
     return None
 
@@ -118,6 +130,6 @@ def declared_pin_ref(
     if match is not None:
         return match
     for existing_ref in parsed_dependency_entries(current_deps, dependency_reference_cls):
-        if existing_ref.source == "git" and existing_ref.get_identity().lower() == identity.lower():
+        if existing_ref.source == "git" and same_declared_package(existing_ref, dep_ref):
             return existing_ref
     return None

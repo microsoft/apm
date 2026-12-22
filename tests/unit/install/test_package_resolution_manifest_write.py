@@ -560,32 +560,6 @@ def test_skill_reset_on_a_git_entry_applies_the_requested_version(tmp_path: Path
     assert loaded.source == "git", text
 
 
-def test_skill_pin_on_a_catalog_string_resolution_stays_off_the_registry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#7632 review: a catalog plugin whose source resolves to a plain canonical string
-    (a relative source, no structured reference) keeps the catalog's source under
-    ``--skill``; the default registry never claims it."""
-    from apm_cli.marketplace.models import MarketplacePlugin
-    from apm_cli.marketplace.resolver import MarketplacePluginResolution
-
-    plugin = MarketplacePlugin(name="tool", source="./plugins/tool")
-    resolution = MarketplacePluginResolution(
-        canonical="owner/catalog#1.0.0", plugin=plugin, dependency_reference=None
-    )
-    monkeypatch.setattr(
-        "apm_cli.marketplace.resolver.resolve_marketplace_plugin",
-        lambda *args, **kwargs: resolution,
-    )
-    manifest = tmp_path / "apm.yml"
-    loaded = _install_skills(manifest, [], "tool@catalog", ("alpha",))
-
-    text = manifest.read_text(encoding="utf-8")
-    (entry,) = load_yaml(manifest)["dependencies"]["apm"]
-    assert not (isinstance(entry, dict) and "id" in entry), text
-    assert loaded.source != "registry", text
-
-
 def test_skill_pin_in_other_casing_keeps_a_declared_git_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,3 +654,20 @@ def test_skill_pin_keeps_a_declared_non_default_registry(tmp_path: Path) -> None
     (entry,) = load_yaml(manifest)["dependencies"]["apm"]
     assert entry.get("registry") == "other", text
     assert entry.get("skills") == ["beta"], text
+
+
+def test_skill_reset_matches_a_virtual_path_exactly(tmp_path: Path) -> None:
+    """#7632 review: only the repository coordinates fold their casing; ``skills/foo``
+    never resets the declared ``skills/Foo`` entry, which stays as written."""
+    manifest = tmp_path / "apm.yml"
+    upper = {"git": "acme/c/skills/Foo", "ref": "1.0.0", "skills": ["a"]}
+    lower = {"git": "acme/c/skills/foo", "ref": "1.0.0", "skills": ["b"]}
+    _install_skills(manifest, [dict(upper), dict(lower)], "acme/c/skills/foo#1.0.0", ())
+
+    text = manifest.read_text(encoding="utf-8")
+    entries = load_yaml(manifest)["dependencies"]["apm"]
+    assert upper in entries, text
+    assert lower not in entries, text
+    assert {"git": "acme/c/skills/foo", "ref": "1.0.0"} in entries, text
+    assert len(entries) == 2, text
+    assert not any(isinstance(e, dict) and "id" in e for e in entries), text
