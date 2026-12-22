@@ -290,12 +290,6 @@ _TIP = "Move the edited files aside, then run 'apm install -g' to restore the lo
 _ADVICE = ("could not be restored", "Close programs", "Deploy restore path")
 
 
-def _frozen(world: World) -> tuple[int, str, str]:
-    result = driver.run(world, ["install", "--frozen"], scope="user")
-    said = f"{result.stdout}\n{result.stderr}"
-    return result.returncode, said, " ".join(said.split())
-
-
 @pytest.mark.lifecycle_smoke  # record cells run in PR CI (#7473)
 @pytest.mark.parametrize("move", ["into-dotfiles", "out-of-dotfiles"])
 def test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing(
@@ -322,8 +316,10 @@ def test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing(
     before = _tree(*roots)
 
     for _ in range(3):  # the moved home renders the locked bytes: verified, nothing written
-        code, said, text = _frozen(world)
-        assert code == 0, text
+        frozen = driver.run(world, ["install", "--frozen"], scope="user")
+        said = f"{frozen.stdout}\n{frozen.stderr}"
+        text = " ".join(said.split())
+        assert frozen.returncode == 0, text
         assert said.isascii(), said
         assert "Deployed files verified against apm.lock.yaml." in text, text
         assert not any(line in text for line in _ADVICE), text
@@ -337,8 +333,10 @@ def test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing(
     deployed.write_bytes(deployed.read_bytes() + b"My own note.\n")
     edited = _tree(*roots)
     for _ in range(3):  # a refusal never accumulates state (receipts, markers, copies)
-        code, said, text = _frozen(world)
-        assert code == 1, text
+        refused = driver.run(world, ["install", "--frozen"], scope="user")
+        said = f"{refused.stdout}\n{refused.stderr}"
+        text = " ".join(said.split())
+        assert refused.returncode == 1, text
         assert said.isascii(), said
         assert "deployed files do not match the hashes recorded in apm.lock.yaml" in text, text
         assert not any(line in text for line in _ADVICE), text
