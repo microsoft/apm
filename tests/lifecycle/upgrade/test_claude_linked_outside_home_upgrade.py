@@ -97,7 +97,8 @@ def test_the_first_install_after_1_0_0_rewrites_a_linked_claude_in_place(
     assert upgraded.returncode == 0, said
     assert "Cleaned" not in said and "skipped" not in said, said
     text = deployed.read_text(encoding="ascii")
-    modules = os.path.relpath(world.apm_home / "apm_modules", dots / deployed.parent.name)
+    real_parent = dots / deployed.parent.name
+    modules = os.path.relpath(world.apm_home / "apm_modules", real_parent).replace(os.sep, "/")
     assert f"]({modules}/" in text, text
     assert os.path.isdir(os.path.join(deployed.parent, modules)), modules
     assert ("twice" in text) == (step == "version-move"), text
