@@ -385,7 +385,7 @@ def _resolve_package_references(
                 dependency_reference_cls=DependencyReference,
                 logger=logger,
             )
-            apply_cli_skill_pin(
+            kept_declaration = apply_cli_skill_pin(
                 dep_ref,
                 skill_subset,
                 skill_subset_from_cli,
@@ -424,7 +424,10 @@ def _resolve_package_references(
                     logger.error(reason)
                 continue
             dep_ref.allow_insecure = True
-            requested_entries[canonical] = dep_ref.to_apm_yml_entry()
+            if kept_declaration:  # a named --skill keeps the declared entry (#7664)
+                requested_entries[canonical]["allow_insecure"] = True
+            else:
+                requested_entries[canonical] = dep_ref.to_apm_yml_entry()
 
         scope_reject = user_scope_rejection_reason(dep_ref, scope)
         if scope_reject:
@@ -485,8 +488,7 @@ def _resolve_package_references(
                 # install <pkg>#<ref> alone changes only the entry's ref (#5154).
                 ref_only=bool(dep_ref.reference)
                 and not skill_subset_from_cli
-                and marketplace_dep_ref is None
-                and not dep_ref.is_insecure,
+                and marketplace_dep_ref is None,
             )
             if update_error:
                 _reject(invalid_outcomes, logger, package, update_error)

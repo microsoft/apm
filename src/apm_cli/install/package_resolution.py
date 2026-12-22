@@ -564,7 +564,7 @@ def apply_cli_skill_pin(
     dependency_reference_cls: Any,
     default_registry: str | None = None,
     logger: Any | None = None,
-) -> None:
+) -> bool | None:
     """Attach, merge, or reset a CLI ``--skill`` pin on ``dep_ref`` in place.
 
     With an explicit ``cli_subset``, merge it additively with any persisted
@@ -591,8 +591,9 @@ def apply_cli_skill_pin(
             identity,
             dependency_reference_cls=dependency_reference_cls,
         )
-        keep_declared_fields(current_deps, dep_ref, dependency_reference_cls, apm_yml_entries)
-        return
+        return keep_declared_fields(
+            current_deps, dep_ref, dependency_reference_cls, apm_yml_entries
+        )
     if skill_subset_from_cli:
         dep_ref.skill_subset = None
         from apm_cli.install.skill_pin_identity import explicit_git_entry, reset_git_entry
@@ -603,8 +604,7 @@ def apply_cli_skill_pin(
             else None
         )
         if explicit_git is not None:
-            # An explicit ``git:`` entry stays on Git, as a named --skill keeps it
-            # (#7645): '*' drops only its skills, in its own object form.
+            # An explicit ``git:`` entry stays on Git (#7645); '*' resets its bundle.
             dep_ref.source = "git"
             apm_yml_entries[dep_ref.to_canonical()] = reset_git_entry(
                 explicit_git, dep_ref.reference
@@ -814,6 +814,8 @@ def merge_structured_entry_into_current_deps(
             ):
                 return False
             if ref_only and (update := _ref_only_update(dep_entry, existing_ref, requested_ref)):
+                if requested_ref.is_insecure and not update.get("allow_insecure"):
+                    update = {**update, "allow_insecure": True}
                 if update is dep_entry:
                     return False
                 structured_entry = update

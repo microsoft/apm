@@ -118,10 +118,10 @@ def reset_git_entry(declared: dict, reference: str | None) -> dict:
 
 def keep_declared_fields(
     current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any, entries: dict
-) -> None:
+) -> bool:
     """A named ``--skill`` on a declared ``git:``, ``id:`` or local ``path:`` entry keeps
     every declared field (#7664): only ``skills`` grows, and a ref or version the
-    request names replaces the declared one."""
+    request names replaces the declared one. True when a declared entry was kept."""
     version_key: str | None
     if dep_ref.source == "registry":
         declared = declared_registry_entry(current_deps, dep_ref, dependency_reference_cls)
@@ -129,7 +129,7 @@ def keep_declared_fields(
             entry = dep_ref.to_apm_yml_entry()
             entry.update({k: v for k, v in declared.items() if k not in entry})
             entries[dep_ref.to_canonical()] = entry
-        return
+        return declared is not None
     if dep_ref.is_local:
         declared = declared_local_entry(current_deps, dep_ref, dependency_reference_cls)
         version_key = None
@@ -137,7 +137,7 @@ def keep_declared_fields(
         declared = explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
         version_key = "ref"
     if declared is None:
-        return
+        return False
     entry = builtins.dict(declared)
     if dep_ref.reference and version_key:
         if version_key == "ref":
@@ -145,6 +145,7 @@ def keep_declared_fields(
         entry[version_key] = dep_ref.reference
     entry["skills"] = sorted(dep_ref.skill_subset or ())
     entries[dep_ref.to_canonical()] = entry
+    return True
 
 
 def declared_local_entry(

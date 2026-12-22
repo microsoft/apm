@@ -218,3 +218,130 @@ def test_named_skill_keeps_every_field_of_a_local_path_entry(
     assert load_yaml(manifest)["dependencies"]["apm"] == [
         {**declared, "skills": ["alpha", "beta"]}
     ], text
+
+
+_HTTP = "http://git.corp.test/acme/c"
+
+
+@pytest.mark.parametrize("registry", [False, True], ids=["no-registry", "registry"])
+@pytest.mark.parametrize(
+    ("declared", "request_", "skills", "updated"),
+    [
+        ({"git": _HTTP}, f"{_HTTP}#1.0.0", ("beta",), {"skills": ["alpha", "beta"]}),
+        (
+            {"git": _HTTP},
+            f"{_HTTP}#2.0.0",
+            ("beta",),
+            {"ref": "2.0.0", "skills": ["alpha", "beta"]},
+        ),
+        ({"git": _HTTP}, f"{_HTTP}#2.0.0", None, {"ref": "2.0.0"}),
+    ],
+    ids=["named-same-ref", "named-new-ref", "plain-new-ref"],
+)
+@pytest.mark.parametrize("consented", [True, False], ids=["declared-consent", "flag-only"])
+def test_an_insecure_git_entry_keeps_every_declared_field(
+    tmp_path: Path,
+    declared: dict,
+    request_: str,
+    skills: tuple | None,
+    updated: dict,
+    registry: bool,
+    consented: bool,
+) -> None:
+    """#7664: ``install http://...#<ref>`` with ``--allow-insecure`` on a declared
+    ``git: http://...`` entry keeps alias, targets and ``allow_insecure``; a named
+    ``--skill`` only grows ``skills`` and a requested ref replaces ``ref``. The flag on
+    the command is the consent that writes ``allow_insecure: true``."""
+    consent = {"allow_insecure": True} if consented else {}
+    entry = {**declared, "ref": "1.0.0", **consent, **_KEPT}
+    manifest = tmp_path / "apm.yml"
+    data: dict = {"name": "t", "version": "1.0.0", "dependencies": {"apm": [dict(entry)]}}
+    if registry:
+        data["registries"] = _REGISTRIES
+    dump_yaml_roundtrip(data, manifest)
+    _validate_and_add_packages_to_apm_yml(
+        [request_],
+        manifest_path=manifest,
+        allow_insecure=True,
+        skill_subset=skills,
+        skill_subset_from_cli=bool(skills),
+    )
+
+    text = manifest.read_text(encoding="utf-8")
+    expected = {**entry, "allow_insecure": True, **updated}
+    assert load_yaml(manifest)["dependencies"]["apm"] == [expected], text
+
+
+@pytest.mark.parametrize("skills", [("beta",), None], ids=["named", "plain"])
+def test_an_insecure_git_entry_with_a_path_is_not_rewritten_by_a_url_request(
+    tmp_path: Path, skills: tuple | None
+) -> None:
+    """A ``git: http://...`` entry with ``path:`` cannot be named by an ``http://`` URL:
+    a URL with a sub-path is refused, so the declared entry stays byte-equal."""
+    entry = {"git": _HTTP, "path": "skills/x", "ref": "1.0.0", "allow_insecure": True, **_KEPT}
+    manifest = tmp_path / "apm.yml"
+    dump_yaml_roundtrip(
+        {"name": "t", "version": "1.0.0", "dependencies": {"apm": [entry]}}, manifest
+    )
+    before = manifest.read_bytes()
+    _, outcome = _validate_and_add_packages_to_apm_yml(
+        [f"{_HTTP}/skills/x#2.0.0"],
+        manifest_path=manifest,
+        allow_insecure=True,
+        skill_subset=skills,
+        skill_subset_from_cli=bool(skills),
+    )
+
+    assert "A subpath cannot be embedded in a git URL" in outcome.invalid[0][1]
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize("declared_consent", [False, True], ids=["undeclared", "declared"])
+@pytest.mark.parametrize("skills", [("beta",), None], ids=["named", "plain-new-ref"])
+def test_an_insecure_git_entry_without_consent_is_refused(
+    tmp_path: Path, skills: tuple | None, declared_consent: bool
+) -> None:
+    """``allow_insecure`` is written only with consent: a declared ``git: http://...``
+    entry without it, requested without ``--allow-insecure``, is refused and apm.yml
+    stays byte-equal, for a named ``--skill`` and a plain ``#ref`` alike. A declared
+    ``allow_insecure: true`` is no consent for this command either."""
+    consent = {"allow_insecure": True} if declared_consent else {}
+    entry = {"git": _HTTP, "ref": "1.0.0", **consent, **_KEPT}
+    manifest = tmp_path / "apm.yml"
+    dump_yaml_roundtrip(
+        {"name": "t", "version": "1.0.0", "dependencies": {"apm": [entry]}}, manifest
+    )
+    before = manifest.read_bytes()
+    _, outcome = _validate_and_add_packages_to_apm_yml(
+        [f"{_HTTP}#2.0.0"],
+        manifest_path=manifest,
+        skill_subset=skills,
+        skill_subset_from_cli=bool(skills),
+    )
+
+    assert outcome.valid == [], outcome
+    assert "HTTP dependency (unencrypted)" in outcome.invalid[0][1]
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("git", "request_"),
+    [
+        ("https://git.corp.test/acme/c", "https://git.corp.test/acme/c#1.0.0"),
+        ("acme/c", "acme/c#1.0.0"),
+    ],
+    ids=["https", "shorthand"],
+)
+def test_a_secure_git_entry_never_gains_allow_insecure(
+    tmp_path: Path, git: str, request_: str
+) -> None:
+    """A named ``--skill`` on an https or shorthand ``git:`` entry keeps it as declared and
+    never writes ``allow_insecure``."""
+    entry = {"git": git, "ref": "1.0.0", **_KEPT}
+    manifest = _add(tmp_path, [dict(entry)], request_, ("beta",), registry=False)
+
+    text = manifest.read_text(encoding="utf-8")
+    assert "allow_insecure" not in text, text
+    assert load_yaml(manifest)["dependencies"]["apm"] == [{**entry, "skills": ["alpha", "beta"]}], (
+        text
+    )
