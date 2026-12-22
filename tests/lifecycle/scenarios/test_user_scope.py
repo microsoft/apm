@@ -959,6 +959,41 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     assert "rendered by an older apm" not in _said(clean), _said(clean)
 
 
+@pytest.mark.parametrize("shape", ("agents", "commands"))
+def test_a_users_own_file_under_a_claude_linked_outside_home_is_never_overwritten(
+    lifecycle_world, monkeypatch, shape
+) -> None:
+    """#7597 D2: with ~/.claude linked outside HOME, a file the user wrote where a
+    package deploys, before any install and with no lock row, is skipped as the user's
+    and named once; install, a rerun and --frozen leave its bytes alone and never lock it."""
+    world = lifecycle_world
+    monkeypatch.delitem(world.env, "CLAUDE_CONFIG_DIR", raising=False)
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_dots_only(world, shape)
+    manifest = world.apm_home / "apm.yml"
+    manifest.write_text("name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
+    driver.seed_world_homes(world)
+    _link_claude(world, world.root / "dotfiles" / "claude")
+    rel = _DOTS_ROWS[shape]
+    users = world.home / rel
+    users.parent.mkdir(parents=True, exist_ok=True)
+    users.write_bytes(b"# my own, not APM's\n")
+    lock = world.apm_home / "apm.lock.yaml"
+
+    installed = driver.run(world, ("install", spec), scope="user")
+    said = _said(installed)
+    assert installed.returncode == 0, said
+    assert said.count("not managed by APM") == 1, said
+    assert users.read_bytes() == b"# my own, not APM's\n", said
+    assert f"{rel}:" not in lock.read_text(encoding="utf-8"), said
+    for argv in (("install",), ("install", "--frozen")):
+        again = driver.run(world, argv, scope="user")
+        assert again.returncode == 0, _said(again)
+        assert users.read_bytes() == b"# my own, not APM's\n", _said(again)
+        assert f"{rel}:" not in lock.read_text(encoding="utf-8"), _said(again)
+
+
 def _relock(world, rel: str) -> None:
     """Record *rel*'s current bytes as its locked hash, as one commit editing both would."""
     from apm_cli.utils.content_hash import compute_file_hash

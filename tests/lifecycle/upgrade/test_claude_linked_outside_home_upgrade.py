@@ -34,6 +34,9 @@ pytestmark = [
 ]
 
 PREVIOUS = "1.0.0"
+# Windows keeps refusing writes through a user's linked harness folder
+# (path_security.following_user_links), so the linked legs are POSIX-only.
+_POSIX_LINKS = pytest.mark.skipif(os.name == "nt", reason="user links are followed on POSIX only")
 _NEXT = "Read [the guide](../../docs/guide.md) twice.\n"
 
 
@@ -52,7 +55,14 @@ def _next_version(world, shape: str) -> str:
 
 @pytest.mark.parametrize("step", ("install", "version-move"))
 @pytest.mark.parametrize("shape", ("agents", "commands"))
-@pytest.mark.parametrize("dotfiles", ("outside-home", "in-home", "plain"))
+@pytest.mark.parametrize(
+    "dotfiles",
+    (
+        pytest.param("outside-home", marks=_POSIX_LINKS),
+        pytest.param("in-home", marks=_POSIX_LINKS),
+        "plain",
+    ),
+)
 def test_the_first_install_after_1_0_0_rewrites_a_linked_claude_in_place(
     lifecycle_world, monkeypatch, dotfiles, shape, step
 ) -> None:
