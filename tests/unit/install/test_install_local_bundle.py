@@ -1064,8 +1064,8 @@ class TestLocalBundlePathRouting:
             name
             for name, target in KNOWN_TARGETS.items()
             if "agents" in target.primitives
-            # Gemini agents are skipped instead; see the test below.
-            and target.primitives["agents"].format_id != "gemini_agent"
+            # Gemini and Antigravity agents are skipped instead; see the test below.
+            and target.primitives["agents"].format_id not in {"gemini_agent", "antigravity_agent"}
         ),
     )
     def test_only_codex_agents_are_rendered_across_agent_targets(
@@ -1306,25 +1306,32 @@ class TestLocalBundlePathRouting:
         assert result["deployed_files"] == [".claude/rules/py.md"]
         assert result["skipped"] == 1
 
-    def test_packed_markdown_agents_are_skipped_for_gemini_with_one_warning_each(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("target_name", "agents_dir", "format_id"),
+        [
+            ("gemini", ".gemini/agents", "gemini_agent"),
+            ("antigravity", ".agents/agents", "antigravity_agent"),
+        ],
+    )
+    def test_packed_markdown_agents_are_skipped_for_validated_targets_with_one_warning_each(
+        self, tmp_path: Path, target_name: str, agents_dir: str, format_id: str
     ) -> None:
-        """Bundle install cannot run the Gemini agent validation, so it skips (#2990)."""
+        """Bundle install cannot run the agent validation, so it skips (#2990)."""
         from apm_cli.utils.diagnostics import CATEGORY_WARNING
 
         bundle = _make_bundle(tmp_path / "src", pack_target="claude", files=_AGENT_FILES)
         project = _make_project(tmp_path / "dst")
 
-        result, diagnostics = _integrate_agents(bundle, project, KNOWN_TARGETS["gemini"])
+        result, diagnostics = _integrate_agents(bundle, project, KNOWN_TARGETS[target_name])
 
         assert result["deployed_files"] == []
         assert result["skipped"] == 2
-        assert not (project / ".gemini" / "agents").exists()
+        assert not (project / agents_dir).exists()
         warnings = sorted(w.message for w in diagnostics.by_category()[CATEGORY_WARNING])
         assert len(warnings) == 2
-        assert "'agents/lint.md' for target gemini" in warnings[0]
-        assert "'agents/rev.agent.md' for target gemini" in warnings[1]
-        assert all("gemini_agent (.md)" in message for message in warnings)
+        assert f"'agents/lint.md' for target {target_name}" in warnings[0]
+        assert f"'agents/rev.agent.md' for target {target_name}" in warnings[1]
+        assert all(f"{format_id} (.md)" in message for message in warnings)
 
     @pytest.mark.parametrize(
         "target_name",
