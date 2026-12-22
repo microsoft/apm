@@ -551,7 +551,7 @@ class SkillIntegrator(BaseIntegrator):
             on_member_skipped=self._skill_member_skipped,
             unchanged=unchanged,
             write_allowed=lambda path: _winners.member_write_allowed(
-                self, path, owner, destination.name, directory_entry
+                self, path, owner, destination.name, directory_entry, (source, destination)
             ),
             force=force or managed_files is None,
             diagnostics=diagnostics,
