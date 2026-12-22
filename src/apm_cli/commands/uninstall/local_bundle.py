@@ -762,7 +762,7 @@ def _root_link_items(
     # canonical owner's S4 candidate): it is unproven too, so it and its files stay.
     runs_placed = _placed_runner(created, root)
     held: list[Path] = []
-    retained: list[str] = []
+    retained: list[dict] = []
     for name in configs:
         doubtful: list[str] = []
         named = _apm_hook_handlers(root / name, sidecar, slug, doubtful, runs_placed, retained)
@@ -781,13 +781,13 @@ def _root_link_items(
     unproven += _unmatched_records(hook_docs, sidecar, slug)
     # Every hook the steps keep, in a merged config or a hook file of its own under hooks/
     # (a user's, another bundle's, or the bundle's edited one), keeps the files it runs.
-    if runs_placed(retained, root, by_name=False):
+    kept_doc = {"hooks": {"Stop": [{"hooks": retained}]}}
+    if _kept_hooks_run(kept_doc, root, created, runs_placed):
         unproven.append(f"a hook kept in {root} that runs a file local bundle '{slug}' placed")
     for doc in sorted((root / "hooks").glob("*.json")) if (root / "hooks").is_dir() else ():
         if str(Path(os.path.realpath(doc))) in created:
             continue
-        hooks = (_read_hook(doc) or {}).get("hooks")
-        if runs_placed(list(_commands(hooks)), doc.parent, by_name=False):
+        if _kept_hooks_run(_read_hook(doc) or {}, doc.parent, created, runs_placed, root):
             unproven.append(f"{doc} (it runs a file local bundle '{slug}' placed)")
     for config in held:
         unproven += _unmatched_records([config], sidecar, slug, where=config)
@@ -797,6 +797,24 @@ def _root_link_items(
     created = [] if unproven else created
     sidecar_step = str(sidecar) if has_ours or only_ours else None
     return created, merged, changed, sidecar_step, unproven + kept
+
+
+def _kept_hooks_run(
+    document: dict, folder: Path, placed: list[str], runs_placed: Any, root: Path | None = None
+) -> bool:
+    """Whether a hook *document* the steps keep runs a *placed* file (#7372): its commands,
+    read by the hook grammar owner (``command``, ``bash``, ``powershell``), by exact path,
+    folder or root-relative text; a handler's ``cwd`` is judged by the cwd owner."""
+    from ...install.hook_script_refs import hook_commands
+    from ...install.local_bundle_hook_cwd import runs_through_cwd
+
+    if not placed:
+        return False
+    base = root or folder
+    if runs_placed(hook_commands(document), folder, by_name=False):
+        return True
+    scripts = [Path(path).relative_to(base).as_posix() for path in placed]
+    return runs_through_cwd(document, base, scripts)
 
 
 def _unmatched_records(
@@ -969,7 +987,7 @@ def _apm_hook_handlers(
     slug: str,
     unproven: list[str] | None = None,
     runs_placed: Any = None,
-    retained: list[str] | None = None,
+    retained: list[dict] | None = None,
 ) -> tuple[bool, list[str]]:
     """``(every handler in *config* is APM's and it holds nothing else, APM's handlers)``;
     *unproven* receives each entry that may be *slug*'s but whose owner no record proves
@@ -1012,8 +1030,8 @@ def _apm_hook_handlers(
             for j, handler in enumerate(entry["hooks"] if nested else [entry], 1):
                 if owner != slug or j not in places:
                     theirs = True
-                    if retained is not None:  # a handler the steps keep, whoever owns it
-                        retained.extend(_commands(handler))
+                    if retained is not None and isinstance(handler, dict):
+                        retained.append(handler)  # a handler the steps keep, whoever owns it
                     continue
                 place = f"{event} entry {i}" + (f" handler {j}" if nested else "")
                 commands = list(_commands(handler))
@@ -1168,10 +1186,13 @@ def _fits(entry: Any, record: dict) -> set[int]:
 
 
 def _commands(node: Any):
-    """Every ``command`` string in a parsed hook config *node*."""
+    """Every command string in a parsed hook config *node*, under each key the hook
+    grammar runs (``command``, ``bash``, ``powershell``: ``HOOK_COMMAND_KEYS``)."""
+    from ...hook_contract import HOOK_COMMAND_KEYS
+
     if isinstance(node, dict):
         for key, value in node.items():
-            if key == "command" and isinstance(value, str):
+            if key in HOOK_COMMAND_KEYS and isinstance(value, str):
                 yield value
             else:
                 yield from _commands(value)
