@@ -6497,7 +6497,10 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-executable-item-admission",
         rule_id="install-deployment-executable-item-admission",
         path="src/apm_cli/commands/approve.py",
-        old="                declaration = native_declaration(declaration, package_dir)\n",
+        old=(
+            "                declaration = native_declaration(declaration, package_dir, "
+            "skill_hooks=True)\n"
+        ),
         new="                pass\n",
         intent="apm approve no longer sees a native plugin's root mcp.json types (#4042).",
     ),

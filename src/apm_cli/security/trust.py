@@ -751,11 +751,14 @@ def agent_plugin_exec_types(plugin_root: Path | None) -> tuple[str, ...]:
     return tuple(types)
 
 
-def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
+def native_plugin_exec_types(plugin_root: Path, *, skill_hooks: bool = False) -> tuple[str, ...]:
     """Executable types a natively loaded plugin declares (the native gate's union).
 
     The single source for every native path: install admission, lockfile
     status, ``apm approve`` and ``apm policy explain`` all read this set.
+    *skill_hooks* is the caller's gate answer (:func:`skill_hooks_gated`): with it,
+    a skill whose frontmatter declares hooks makes ``hooks`` a type; without it no
+    ``SKILL.md`` frontmatter is read (a gate-off install reads what it did before).
 
     cost: one walk per plugin root and seal in a read-only pass (the baseline
     audit checks), which every locked-decision consumer in it reuses
@@ -766,14 +769,21 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
 
     memo, key = exec_type_walk_memo(Path(plugin_root))
     if memo is None:
-        return _walk_native_plugin_exec_types(plugin_root)
-    found = memo.get(key)
+        return _walk_native_plugin_exec_types(plugin_root, skill_hooks=skill_hooks)
+    # A walk with the skill frontmatter scan also answers a caller that skips it.
+    found = memo.get((key, True))
+    if found is None and not skill_hooks:
+        found = memo.get((key, False))
     if found is None:
-        found = memo[key] = _walk_native_plugin_exec_types(plugin_root)
+        found = memo[(key, skill_hooks)] = _walk_native_plugin_exec_types(
+            plugin_root, skill_hooks=skill_hooks
+        )
     return found
 
 
-def _walk_native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
+def _walk_native_plugin_exec_types(
+    plugin_root: Path, *, skill_hooks: bool = False
+) -> tuple[str, ...]:
     import json
 
     from .executables import scan_package_executables
@@ -793,8 +803,13 @@ def _walk_native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
     for name, exec_type in markers.items():
         if (root / name).exists():
             found[exec_type] = None
-    if _publisher_skill_bins(root):
+    skills = _plugin_skill_roots(root)
+    if _publisher_skill_bins(skills):
         found["bin"] = None
+    # A skill frontmatter hook is a hooks item of the plugin (hook_item_files): a
+    # native plugin carrying one is gated, and parked, like one with hook files.
+    if skill_hooks and EXEC_TYPE_HOOKS not in found and _hooked_plugin_skill(root, skills):
+        found[EXEC_TYPE_HOOKS] = None
     for name in _PLUGIN_MANIFESTS:
         manifest = root / name
         if not manifest.is_file():
@@ -810,16 +825,14 @@ def _walk_native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
     return tuple(found)
 
 
-def _publisher_skill_bins(root: Path) -> bool:
-    """Whether a plugin ships a file in a skill's ``bin/`` (#6940 review).
+def _plugin_skill_roots(root: Path) -> list[Path]:
+    """The skill folders a native plugin deploys (#6940 review).
 
-    The package scan reads skill binaries under APM's ``.apm/skills/*/bin/``,
-    which a native plugin's sealed view excludes; the plugin's own skill roots
-    (the default ``skills/<skill>/`` or each supported manifest's declared ones,
-    nested or custom, unioned) are resolved by the parser's owner,
-    ``plugin_skill_dirs``, so the classifier and install read the same set.
+    The default ``skills/<skill>/`` or each supported manifest's declared ones,
+    nested or custom, unioned, resolved by the parser's owner ``plugin_skill_dirs``,
+    so the classifier and install read the same set.
 
-    cost: one manifest read plus one listing per skill root and per ``bin/``.
+    cost: one manifest read plus one listing per skill root.
     """
     import json
 
@@ -839,7 +852,19 @@ def _publisher_skill_bins(root: Path) -> bool:
     skills = {
         skill for manifest in manifests or [{}] for skill in plugin_skill_dirs(root, manifest)
     }
-    for skill in sorted(skills):
+    return sorted(skills)
+
+
+def _publisher_skill_bins(skills: list[Path]) -> bool:
+    """Whether a plugin ships a file in one of its *skills*' ``bin/`` (#6940 review).
+
+    The package scan reads skill binaries under APM's ``.apm/skills/*/bin/``,
+    which a native plugin's sealed view excludes, so the plugin's own skill roots
+    (:func:`_plugin_skill_roots`) are read here.
+
+    cost: one listing per ``bin/``.
+    """
+    for skill in skills:
         folder = skill / "bin"
         if not folder.is_dir() or folder.is_symlink():
             continue
@@ -922,7 +947,40 @@ def _trust_context(allow_executables: Any) -> ExecTrustContext | None:
     return ctx
 
 
-def _sealed_classification(plugin_root: Path) -> tuple[tuple[str, ...], str | None, str | None]:
+def _hooked_plugin_skill(root: Path, skills: list[Path]) -> bool:
+    """Whether a skill the plugin deploys declares hooks in its frontmatter.
+
+    The plugin's own skill folders (:func:`_plugin_skill_roots`, manifest paths
+    included) and every folder the split install reads (``hooked_skill_files``).
+    cost: one frontmatter read per ``SKILL.md``, shared per command with the deploy
+    plan (``skill_declares_hooks``); only when the caller's gate answer asks.
+    """
+    from apm_cli.utils.path_security import has_symlink_component
+
+    from .frontmatter_hooks import SKILL_FILE, hooked_skill_files, skill_declares_hooks
+
+    resolved = Path(root).resolve()
+    for skill in skills:
+        path = skill / SKILL_FILE
+        if skill_declares_hooks(path) and not has_symlink_component(resolved, path):
+            return True
+    return bool(hooked_skill_files(root))
+
+
+def skill_hooks_gated(allow_executables: Any) -> bool:
+    """The gate answer every native type-set caller passes as ``skill_hooks``.
+
+    True when the executables gate is on for *allow_executables* (an allow map,
+    its trust context or an :class:`ExecTrustContext`); a gate-off command reads
+    no skill frontmatter.
+    """
+    ctx = _trust_context(allow_executables)
+    return ctx is not None and ctx.gate_enabled
+
+
+def _sealed_classification(
+    plugin_root: Path, *, skill_hooks: bool = False
+) -> tuple[tuple[str, ...], str | None, str | None]:
     """``(exec types, APM-owned reference, why unverifiable)`` judged on the sealed bytes
     the copy publishes (:func:`~.trust_fingerprint.sealed_view`, #6825 review).
 
@@ -936,7 +994,8 @@ def _sealed_classification(plugin_root: Path) -> tuple[tuple[str, ...], str | No
 
     try:
         with sealed_view(plugin_root) as judged:
-            return native_plugin_exec_types(judged), apm_owned_reference(judged), None
+            types = native_plugin_exec_types(judged, skill_hooks=skill_hooks)
+            return types, apm_owned_reference(judged), None
     except (SealedImageChangedError, OSError) as exc:
         why = str(exc) or "a sealed member could not be verified"
         return (EXEC_TYPE_HOOKS, EXEC_TYPE_MCP), None, why
@@ -973,10 +1032,12 @@ def admit_native_plugin(
     - otherwise                            -> parked ``unapproved-executables``
     """
     ctx = _trust_context(allow_executables)
-    gate_on = ctx is not None and ctx.gate_enabled
+    gate_on = skill_hooks_gated(ctx)
     if not gate_on and not transitive:
         return Admission(True, None, LAYER_GATE_DISABLED)
-    exec_types, owned_reference, unverified = _sealed_classification(Path(plugin_root))
+    exec_types, owned_reference, unverified = _sealed_classification(
+        Path(plugin_root), skill_hooks=gate_on
+    )
     needs_trust = transitive and EXEC_TYPE_MCP in exec_types
     if not gate_on:
         if not needs_trust:
@@ -1034,13 +1095,15 @@ def admit_native_plugin(
     return Admission(False, REASON_UNAPPROVED, LAYER_DEFAULT_DENY, detail=detail)
 
 
-def native_declaration(declaration: Any, plugin_root: Path) -> Any:
-    """Return *declaration* as the native gate judges it: one plugin, its type set."""
+def native_declaration(declaration: Any, plugin_root: Path, *, skill_hooks: bool = False) -> Any:
+    """Return *declaration* as the native gate judges it: one plugin, its type set.
+
+    *skill_hooks*: the caller's gate answer (:func:`native_plugin_exec_types`).
+    """
     from dataclasses import replace
 
-    return replace(
-        declaration, native_plugin=True, native_exec_types=native_plugin_exec_types(plugin_root)
-    )
+    types = native_plugin_exec_types(plugin_root, skill_hooks=skill_hooks)
+    return replace(declaration, native_plugin=True, native_exec_types=types)
 
 
 def parked_plugin_message(
@@ -1823,7 +1886,10 @@ def package_pins(
         # The plugin pin admits the native install; item pins cover a split
         # install of the same package (best effort: an unpinnable item parks).
         split = package_pins(root, transitive=transitive, registry_resolver=registry_resolver)
-        return [native_plugin_pin(root), *(pin for pin in split if pin.fingerprint is not None)]
+        # Pins are shown and recorded only for consent (a prompt or apm approve),
+        # which judges skill frontmatter hooks as the split scan does.
+        pin = native_plugin_pin(root, skill_hooks=True)
+        return [pin, *(item for item in split if item.fingerprint is not None)]
     pins: list[PinnedItem] = []
     for hook_file in HookIntegrator().find_hook_files(root):
         # One read serves the commands shown and the pin that binds them (#6261).
@@ -1899,11 +1965,11 @@ def package_pins(
     return pins
 
 
-def native_plugin_pin(plugin_root: Path) -> PinnedItem:
+def native_plugin_pin(plugin_root: Path, *, skill_hooks: bool = False) -> PinnedItem:
     """The single whole-plugin item ``apm approve`` records for a native plugin."""
     from apm_cli.utils.content_hash import native_plugin_files
 
-    types = native_plugin_exec_types(plugin_root)
+    types = native_plugin_exec_types(plugin_root, skill_hooks=skill_hooks)
     try:
         files = len(native_plugin_files(plugin_root))
     except (OSError, ValueError):

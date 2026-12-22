@@ -30,6 +30,7 @@ from apm_cli.security.executables_support import (
     ExecDecision,
     LockedApproval,
     _deny_glob_match,
+    _readable_lockfile,
     build_approval_key,
     trust_remedy,
 )
@@ -605,20 +606,6 @@ def canonical_approval_spec(spec: str, lockfile: Any, *, selected_key: str | Non
 
 
 _CANONICALIZED_KEYS_NOTED: set[tuple[str, str]] = set()
-
-
-def _readable_lockfile(root: Path) -> Any:
-    """The scope's lockfile for store-key migration, or None when unreadable.
-
-    The lockfile's own reader reports a malformed or conflicted file to the
-    command that needs it; migration simply does not apply then.
-    """
-    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
-
-    try:
-        return LockFile.read(get_lockfile_path(root))
-    except (LockfileFormatError, OSError):
-        return None
 
 
 def canonicalize_store_keys(
@@ -1298,7 +1285,7 @@ def exec_trust_context_for_project(
         project_data=project_data,
         migrate_user_legacy=migrate_user_legacy,
         include_user=include_user,
-        lockfile=_readable_lockfile(manifest_path.parent),
+        lockfile=lambda: _readable_lockfile(manifest_path.parent),
     )
     if logger is not None:
         from .trust import warn_content_blind_grants_once
@@ -1975,6 +1962,8 @@ def build_exec_trust_context(
         policy: The merged org :class:`~apm_cli.policy.schema.ApmPolicy`
             (or ``None`` when no policy applies).
         project_data: Raw project ``apm.yml`` data (or ``None``).
+        lockfile: The scope's lockfile, or a callable that reads it; read only
+            when a grant key needs folding onto its package identity.
 
     The gate is enabled when ANY layer opts in: the project declares an
     ``executables``/``allowExecutables`` block (even empty), the user has a
@@ -1987,6 +1976,13 @@ def build_exec_trust_context(
     user_raw_allow, user_raw_deny = (
         load_user_executables(migrate_legacy=migrate_user_legacy) if include_user else ({}, {})
     )
+    # The lockfile only folds grant keys (#4189): with no grant, it is never read.
+    if lockfile is not None and (
+        project_raw_allow or project_raw_deny or user_raw_allow or user_raw_deny
+    ):
+        lockfile = lockfile() if callable(lockfile) else lockfile
+    else:
+        lockfile = None
     if lockfile is not None:
         project_raw_allow, project_raw_deny, user_raw_allow, user_raw_deny = (
             canonicalize_store_keys(grants, lockfile, store=store)
