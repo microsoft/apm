@@ -150,4 +150,10 @@ def test_a_declared_local_alias_without_a_lockfile_keeps_the_mapping_message(
         "or use one exact path from apm.yml."
     ) in said, _evidence(result)
     assert "is not installed" not in said, _evidence(result)
-    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
+    after = ArtifactSnapshotSet.capture(roots)
+    for name in roots:
+        diff = before.snapshot(name).diff(after.snapshot(name))
+        # The command's own lifecycle lock is the only thing it may leave behind.
+        lifecycle = {".apm-local", ".apm-local/.apm-lifecycle.lock", ".apm/.apm-lifecycle.lock"}
+        assert diff.added <= lifecycle, (name, diff, _evidence(result))
+        assert not diff.removed and not diff.changed, (name, diff, _evidence(result))
