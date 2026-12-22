@@ -1,0 +1,324 @@
+# PROBE ONLY, NOT FOR MERGE.
+# Evidence probe for #7372 (fixes #7355): a relocated CLAUDE_CONFIG_DIR that is a
+# Windows junction into a package folder. Runs the user's scenario with real `apm`
+# invocations for two builds in one job: the #7372 head 94cdb196 (from source) and
+# the released v1.0.0 Windows binary. A real symlink is the control layout.
+# This workflow lives only on probe/7372-junction-win and is closed, never merged.
+name: probe-7372-junction
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      HEAD_SHA: 94cdb1961f9770e7d283bb1b464763513ea37a67
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build (a) the #7372 head from source
+        shell: pwsh
+        run: |
+          $sha = git rev-parse HEAD
+          if ($sha -ne $env:HEAD_SHA) { throw "checkout is $sha, expected $env:HEAD_SHA" }
+          uv sync --frozen --python 3.12
+          $exe = (Resolve-Path .venv\Scripts\apm.exe).Path
+          & $exe --version
+          "APM_HEAD=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Fetch (b) the released v1.0.0 Windows binary
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "apm-v1.0.0"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          gh release download v1.0.0 -R microsoft/apm -p "apm-windows-x86_64.zip*" -D $dir
+          $zip = Join-Path $dir "apm-windows-x86_64.zip"
+          $expected = ((Get-Content "$zip.sha256" -Raw).Trim() -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($expected -ne $actual) { throw "sha256 mismatch: $actual != $expected" }
+          "v1.0.0 zip sha256 $actual (matches the release .sha256)"
+          Expand-Archive $zip -DestinationPath (Join-Path $dir "x") -Force
+          $exe = (Get-ChildItem (Join-Path $dir "x") -Recurse -Filter apm.exe | Select-Object -First 1).FullName
+          if (-not $exe) { throw "apm.exe not found in the release zip" }
+          & $exe --version
+          "APM_REL=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run the junction scenario for both builds
+        shell: python
+        run: |
+          import hashlib, json, os, shutil, subprocess, sys, traceback
+          from pathlib import Path
+
+          NAME = "alpha"
+          BUILDS = [("head-94cdb196", os.environ["APM_HEAD"]), ("v1.0.0", os.environ["APM_REL"])]
+          LAYOUTS = ["junction", "symlink-control"]
+          BASE = Path(os.environ["RUNNER_TEMP"]) / "probe7372"
+          OUT = BASE / "out"
+          shutil.rmtree(BASE, ignore_errors=True)
+          OUT.mkdir(parents=True)
+
+          USER_SETTINGS = {
+              "model": "user-choice",
+              "permissions": {"allow": ["Bash(ls)"]},
+              "env": {"USER_KEY": "mine"},
+              "hooks": {
+                  "SessionStart": [
+                      {"hooks": [{"type": "command", "command": "echo user-own-session-hook"}]}
+                  ],
+                  "PreToolUse": [
+                      {"matcher": "Bash", "hooks": [{"type": "command", "command": "hooks/user-own/scripts/mine.sh"}]}
+                  ],
+              },
+          }
+          SEED = {
+              "settings.json": json.dumps(USER_SETTINGS, indent=2) + "\n",
+              "README.md": "# my claude config\nuser-authored, not APM\n",
+              "hooks/user-own/scripts/mine.sh": "#!/bin/sh\necho mine\n",
+              "hooks/user-hook.sh": "#!/bin/sh\necho user hook next to APM's\n",
+              "hooks/alpha-notes.txt": "user notes beside the alpha folder\n",
+          }
+
+          def write(path, text):
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(text, encoding="utf-8", newline="\n")
+              return path
+
+          def snap(top):
+              found = {}
+              for dirpath, dirnames, filenames in os.walk(top, followlinks=False):
+                  for name in filenames:
+                      p = Path(dirpath) / name
+                      found[p.relative_to(top).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+              return dict(sorted(found.items()))
+
+          def apm(exe, args, env, cwd, log, step):
+              p = subprocess.run([exe, *args], env=env, cwd=cwd, capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=900)
+              (log / f"{step}.stdout.txt").write_text(p.stdout, encoding="utf-8")
+              (log / f"{step}.stderr.txt").write_text(p.stderr, encoding="utf-8")
+              print(f"--- [{step}] apm {' '.join(args)} -> rc={p.returncode}")
+              print(p.stdout[-6000:]); print(p.stderr[-6000:])
+              return p
+
+          def env_for(home, root):
+              env = dict(os.environ)
+              for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GH_TOKEN", "GITHUB_TOKEN"):
+                  env.pop(key, None)
+              env.update({
+                  "USERPROFILE": str(home), "HOME": str(home),
+                  "APPDATA": str(home / "AppData" / "Roaming"),
+                  "LOCALAPPDATA": str(home / "AppData" / "Local"),
+                  "NO_COLOR": "1", "PYTHONUTF8": "1",
+              })
+              if root is not None:
+                  env["CLAUDE_CONFIG_DIR"] = str(root)
+              return env
+
+          def make_bundle(exe, where):
+              """The user's bundle 'alpha': a SessionStart hook running scripts/start.sh."""
+              src = where / "src" / NAME
+              write(src / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: marker\n---\nHi.\n")
+              write(src / ".apm/hooks/start.json", json.dumps({"hooks": {"SessionStart": [
+                  {"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/scripts/start.sh"}]}]}}))
+              write(src / "scripts/start.sh", "#!/bin/sh\necho hi\n")
+              write(src / "apm.yml", f"name: {NAME}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+                    "targets: [claude]\ndependencies:\n  apm: []\n")
+              home = where / "packhome"; home.mkdir(parents=True)
+              env = env_for(home, None)
+              log = where / "packlog"; log.mkdir(parents=True)
+              a = apm(exe, ["install", "--no-policy"], env, src, log, "pack-install")
+              dist = where / "dist"
+              b = apm(exe, ["pack", "--format", "claude-plugin", "-o", str(dist)], env, src, log, "pack")
+              if a.returncode or b.returncode or not dist.is_dir():
+                  return None
+              (bundle,) = sorted(dist.iterdir())
+              return bundle
+
+          def link_kind(path):
+              try:
+                  st = os.lstat(path)
+              except OSError:
+                  return "missing"
+              if os.path.islink(path):
+                  return "symlink"
+              if getattr(os.path, "isjunction", lambda _p: False)(path):
+                  return "junction"
+              return "dir" if os.path.isdir(path) else "file"
+
+          def settings_user_content_kept(text):
+              """Whether every user-authored key and hook entry of the seed settings.json is still there."""
+              if text is None:
+                  return False, "settings.json missing"
+              try:
+                  now = json.loads(text)
+              except ValueError as exc:
+                  return False, f"settings.json not JSON: {exc}"
+              lost = []
+              for key, value in USER_SETTINGS.items():
+                  if key == "hooks":
+                      continue
+                  if now.get(key) != value:
+                      lost.append(f"key {key}")
+              hooks = now.get("hooks") or {}
+              for event, groups in USER_SETTINGS["hooks"].items():
+                  for group in groups:
+                      if group not in (hooks.get(event) or []):
+                          lost.append(f"hook entry {event}:{group['hooks'][0]['command']}")
+              return (not lost), ("all user keys and hook entries kept" if not lost else "; ".join(lost))
+
+          def scenario(build, exe, layout, bundle):
+              world = BASE / f"{build}-{layout}"
+              home = world / "home"; elsewhere = world / "elsewhere"
+              real = elsewhere / "claude-real"; link = home / "claude-link"
+              log = OUT / f"{build}-{layout}"; log.mkdir(parents=True)
+              for rel, text in SEED.items():
+                  write(real / rel, text)
+              home.mkdir(parents=True, exist_ok=True)
+              if layout == "junction":
+                  mk = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], capture_output=True, text=True)
+                  print(mk.stdout, mk.stderr)
+                  assert mk.returncode == 0, mk
+              else:
+                  os.symlink(str(real), str(link), target_is_directory=True)
+              write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+              env = env_for(home, link)
+              r = {"build": build, "layout": layout, "link_kind_before": link_kind(link),
+                   "root": str(link), "target": str(real), "real_of_root": os.path.realpath(link)}
+              s0 = snap(real)
+              inst = apm(exe, ["install", "-g", "--target", "claude", str(bundle)], env, world, log, "1-install")
+              s1 = snap(real)
+              write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")  # the folder becomes a package
+              s2 = snap(real)
+              apm_home = home / ".apm"
+              sidecar = real / "apm-hooks.json"
+              r["apm_hooks_json_after_install"] = sidecar.read_text(encoding="utf-8") if sidecar.is_file() else None
+              lock = apm_home / "apm.lock.yaml"
+              r["lock_after_install"] = lock.read_text(encoding="utf-8") if lock.is_file() else None
+              settings_before = (real / "settings.json").read_text(encoding="utf-8")
+              lock_before = snap(apm_home)
+              un = apm(exe, ["uninstall", "-g", NAME], env, world, log, "2-uninstall")
+              s3 = snap(real)
+              settings_after = (real / "settings.json").read_text(encoding="utf-8") if (real / "settings.json").is_file() else None
+              r["link_kind_after"] = link_kind(link)
+              r["link_still_to_target"] = os.path.realpath(link) == os.path.realpath(real)
+              r["apm_home_changed_by_uninstall"] = snap(apm_home) != lock_before
+              apm_placed = {k for k in s1 if k not in s0}
+              apm_merged = {k for k in s0 if k in s1 and s0[k] != s1[k]}
+              changes = []
+              for rel in sorted(set(s2) | set(s3)):
+                  if rel in s2 and rel not in s3:
+                      what = "removed"
+                  elif rel not in s2:
+                      what = "added"
+                  elif s2[rel] != s3[rel]:
+                      what = "rewritten"
+                  else:
+                      continue
+                  if rel in apm_placed:
+                      origin = "APM-written (placed by install -g)"
+                  elif rel in apm_merged:
+                      origin = "SHARED: user file APM merged entries into"
+                  elif rel == "apm.yml":
+                      origin = "NOT APM-written (the package's own apm.yml)"
+                  else:
+                      origin = "NOT APM-written (user/package file)"
+                  changes.append({"path": rel, "change": what, "origin": origin})
+              lost = []
+              for rel in list(SEED) + ["apm.yml"]:
+                  if rel == "settings.json":
+                      continue
+                  if s3.get(rel) != s2.get(rel):
+                      lost.append(f"{rel} ({'removed' if rel not in s3 else 'rewritten'})")
+              kept, why = settings_user_content_kept(settings_after)
+              if not kept:
+                  lost.append(f"settings.json user content: {why}")
+              out = " ".join((un.stdout + un.stderr).split())
+              r.update({
+                  "install_rc": inst.returncode, "uninstall_rc": un.returncode,
+                  "refusal": un.returncode != 0 and ("CLAUDE_CONFIG_DIR" in out or "package" in out.lower()),
+                  "uninstall_output": out[:3000],
+                  "apm_placed_at_install": sorted(apm_placed), "apm_merged_at_install": sorted(apm_merged),
+                  "changes_by_uninstall": changes,
+                  "settings_json_bytes_changed": settings_before != settings_after,
+                  "settings_json_user_content": why,
+                  "non_apm_content_lost": bool(lost), "non_apm_lost_detail": lost,
+                  "snapshots": {"seed": s0, "after_install": s1, "before_uninstall": s2, "after_uninstall": s3},
+                  "settings_json_before_uninstall": settings_before, "settings_json_after_uninstall": settings_after,
+              })
+              return r
+
+          results, errors = [], []
+          bundle = None
+          for build, exe in [BUILDS[1], BUILDS[0]]:
+              bundle = make_bundle(exe, BASE / f"pack-{build}")
+              if bundle:
+                  print(f"bundle packed with {build}: {bundle}")
+                  break
+          if bundle is None:
+              sys.exit("could not pack the alpha bundle with either build")
+          for build, exe in BUILDS:
+              for layout in LAYOUTS:
+                  try:
+                      results.append(scenario(build, exe, layout, bundle))
+                  except Exception:
+                      errors.append(f"{build}/{layout}: {traceback.format_exc()}")
+                      print(errors[-1])
+
+          (OUT / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+          lines = ["# #7372 junction probe (windows-latest)", "",
+                   f"bundle: `{bundle.name}`", ""]
+          for r in results:
+              lines += [f"## {r['build']} / {r['layout']} (root is a {r['link_kind_before']})", "",
+                        "| install -g rc | uninstall -g rc | refusal | link kept | non-APM content lost |",
+                        "|---|---|---|---|---|",
+                        f"| {r['install_rc']} | {r['uninstall_rc']} | {'yes' if r['refusal'] else 'no'} | "
+                        f"{r['link_kind_after']}, to target: {r['link_still_to_target']} | "
+                        f"{'YES' if r['non_apm_content_lost'] else 'NO'} |", "",
+                        "| file (under the junction target) | change by uninstall | origin |", "|---|---|---|"]
+              lines += [f"| {c['path']} | {c['change']} | {c['origin']} |" for c in r["changes_by_uninstall"]] or ["| (none) | | |"]
+              lines += ["", f"settings.json: bytes changed={r['settings_json_bytes_changed']}; {r['settings_json_user_content']}",
+                        f"non-APM lost: {r['non_apm_lost_detail'] or 'nothing'}",
+                        f"APM placed at install: {r['apm_placed_at_install']}",
+                        f"APM merged at install: {r['apm_merged_at_install']}",
+                        "", f"uninstall output: `{r['uninstall_output'][:1200]}`", ""]
+          def verdict(build):
+              rows = [r for r in results if r["build"] == build and r["layout"] == "junction"]
+              return ("YES" if rows[0]["non_apm_content_lost"] else "NO") if rows else "n/a"
+          lines += [f"**VERDICT (junction): non-APM content lost: {verdict('head-94cdb196')} "
+                    f"(v1.0.0: {verdict('v1.0.0')})**", ""]
+          if errors:
+              lines += ["## driver errors", "", "```", *errors, "```"]
+          text = "\n".join(lines)
+          (OUT / "results.md").write_text(text, encoding="utf-8")
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write(text + "\n")
+          if errors:
+              sys.exit(1)
+
+      - name: Upload snapshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-7372-junction
+          path: ${{ runner.temp }}/probe7372/out
+          if-no-files-found: warn
