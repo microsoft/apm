@@ -6,7 +6,7 @@ PROMISE: P-INV-I2 -- repeating a converged command changes no bytes.
 
 ~/.claude is a regular folder or a link to a dotfiles folder inside or outside HOME
 (the regular and in-HOME rows are the v1.0.0 parity controls), the package's
-agent, command, skill and hook script change upstream, and the next ``install -g`` rewrites
+agent, command, skill, hook script and JS hook module type change upstream, and the next ``install -g`` rewrites
 each in place through the one collision owner (``BaseIntegrator.collision_verdict``,
 reached by the agent/command writer, the skill preflight and writer and the hook
 bundle copier): never
@@ -17,6 +17,8 @@ bytes.
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 from pathlib import Path
 
@@ -44,6 +46,7 @@ _FILES = {
     ),
 }
 _HOOK = '{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "sh ./portable/run.sh"}]}]}}\n'
+_JS_HOOK = '{"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "node ./js/run.js"}]}]}}\n'
 _ROWS = {
     "hook script": ".claude/hooks/p-linked-update/portable/run.sh",
     "agent": ".claude/agents/helper.md",
@@ -60,6 +63,12 @@ def _bodies(version: str) -> dict[str, str]:
     bodies = {rel: f"{front}Body {version}.\n" for rel, front in _FILES.values()}
     bodies[".apm/hooks/portable.json"] = _HOOK
     bodies[".apm/hooks/portable/run.sh"] = f"#!/bin/sh\necho Body {version}.\n"
+    # A JS hook: its bundle root gets a package.json naming the Node module type, and
+    # the update turns that type to "module", so the copier rewrites it (#7597).
+    bodies[".apm/hooks/js.json"] = _JS_HOOK
+    bodies[".apm/hooks/js/run.js"] = f"console.log('Body {version}.');\n"
+    if version == "two":
+        bodies["package.json"] = '{"type": "module"}\n'
     return bodies
 
 
@@ -115,15 +124,17 @@ def test_an_upstream_update_under_a_linked_claude_rewrites_every_primitive_in_pl
         assert (dots / Path(rel).relative_to(".claude")).is_file(), kind
         assert f"{rel}: sha256:" in lock, f"{kind} lost its lock row:\n{lock}"
     assert mine.read_bytes() == b"# mine\n"
+    (metadata,) = re.findall(r"(\.claude/hooks/\S*package\.json): sha256:", lock)
+    assert json.loads((world.home / metadata).read_text(encoding="ascii")) == {"type": "module"}
 
     frozen = driver.run(world, ("install", "--frozen"), scope="user")
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert frozen.returncode == 0, _said(frozen)
     assert audited.returncode == 0, _said(audited)
-    before = [(world.home / rel).read_bytes() for rel in _ROWS.values()]
+    before = [(world.home / rel).read_bytes() for rel in (*_ROWS.values(), metadata)]
     before.append((world.apm_home / "apm.lock.yaml").read_bytes())
     rerun = driver.run(world, ("install",), scope="user")
     assert rerun.returncode == 0, _said(rerun)
-    after = [(world.home / rel).read_bytes() for rel in _ROWS.values()]
+    after = [(world.home / rel).read_bytes() for rel in (*_ROWS.values(), metadata)]
     after.append((world.apm_home / "apm.lock.yaml").read_bytes())
     assert after == before
