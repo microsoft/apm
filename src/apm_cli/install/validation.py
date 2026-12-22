@@ -164,7 +164,7 @@ def _local_path_failure_reason(dep_ref):
     if not (dep_ref.is_local and dep_ref.local_path):
         return None
     try:
-        read_local_package_source(dep_ref, Path.cwd())
+        read_local_package_source(dep_ref, Path.cwd(), judge_bundle=False)
     except LocalPackageError as exc:
         return str(exc)
     return None
@@ -256,7 +256,7 @@ def _local_path_no_markers_hint(local_dir, logger=None):
 def _validate_local_package(dep_ref, logger) -> bool:
     """Validate local files and directories through the copy path's admission owner."""
     try:
-        read_local_package_source(dep_ref, Path.cwd())
+        read_local_package_source(dep_ref, Path.cwd(), judge_bundle=False)
     except LocalPackageError:
         local = Path(dep_ref.local_path).expanduser()
         if local.is_dir():

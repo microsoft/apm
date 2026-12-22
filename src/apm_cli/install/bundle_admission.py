@@ -576,6 +576,13 @@ _RUN_POLICY: list = []
 # One integrity outcome per local bundle directory per run, whichever route judged it.
 _OUTCOMES: dict[str, tuple[str | None, str | None]] = {}
 _WARNED: set[str] = set()
+# Set by a cache-only replay: the audit reports a bundle's outcome, the replay does not.
+_MUTED: list[bool] = []
+
+
+def mute_bundle_warnings() -> None:
+    """Keep a replay of the install from printing bundle warnings."""
+    _MUTED[:] = [True]
 
 
 def use_run_policy(read: Callable[[], Any]) -> None:
@@ -583,6 +590,7 @@ def use_run_policy(read: Callable[[], Any]) -> None:
     once, lazily) and forget every earlier run's bundle outcome and warning."""
     _OUTCOMES.clear()
     _WARNED.clear()
+    _MUTED.clear()
     cache: list = []
 
     def once() -> Any:
@@ -624,12 +632,39 @@ def declared_bundle_refusal(source: Path, *, warn: bool = True) -> str | None:
             (None, None) if info is None else bundle_integrity_outcome(info, _run_requires_hashes())
         )
     refusal, warning = _OUTCOMES[key]
-    if warning and warn and key not in _WARNED:
+    if warning and warn and not _MUTED and key not in _WARNED:
         from ..utils.console import _rich_warning
 
         _WARNED.add(key)
         _rich_warning(warning, symbol="warning")
     return refusal
+
+
+def locked_local_bundle_refusals(lockfile: Any, project_root: Path) -> list[str]:
+    """Install's refusal of each locked local bundle when org policy requires hashes.
+
+    A local row carries no package digest; a bundle among them is held to its
+    packed manifest instead, judged by :func:`bundle_integrity_outcome` as
+    install judges it. Local packages that are not bundles are not judged here.
+    """
+    from ..agent_plugins.errors import AgentPluginError
+    from ..bundle.local_bundle import detect_local_bundle
+    from ..deps.path_anchoring import LocalResolutionError, resolve_local_dep_dirs
+
+    try:
+        sources = resolve_local_dep_dirs(lockfile, project_root)
+    except LocalResolutionError:
+        return []
+    refusals = []
+    for _key, source in sorted(sources.items()):
+        try:
+            info = detect_local_bundle(source) if source.is_dir() else None
+        except (AgentPluginError, OSError, ValueError):
+            info = None
+        refusal = bundle_integrity_outcome(info, True)[0] if info is not None else None
+        if refusal:
+            refusals.append(refusal)
+    return refusals
 
 
 def plugin_bundle_integrity(bundle_info: Any, logger: Any) -> IntegrityCheck:

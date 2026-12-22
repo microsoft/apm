@@ -12,6 +12,7 @@ SCOPE=project|user CONTENT=packed|changed GATE=policy-on,executables(on|off)
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -292,3 +293,64 @@ def test_a_declared_bundle_changed_after_deploy_fails_audit_frozen_and_install(
     assert _reason(audit) == _reason(again), _evidence(audit)
     assert _reason(frozen) == _reason(again), _evidence(frozen)
     assert world.deployed_scripts(root) == [_SCRIPT.encode("ascii")], _evidence(again)
+
+
+def _hash_check(result: CommandResult) -> dict:
+    report = json.loads(result.stdout)
+    return next(c for c in report["checks"] if c["name"] == "dependency-content-hashes")
+
+
+def test_required_hashes_judge_an_installed_lockless_bundle_in_audit_as_install_does(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Installed before org policy required hashes, a bundle with no apm.lock.yaml is
+    then refused by install and install --frozen; audit --ci fails with the same reason
+    in text, JSON and SARIF and never claims every locked dependency is hashed."""
+    world = _World(tmp_path, apm_binary_path)
+    (world.bundle / "apm.lock.yaml").unlink()
+    cwd, argv, _root = _scope(world, "project", gate=False)
+    installed = world.apm(cwd, *argv)
+    assert installed.returncode == 0, _evidence(installed)
+    world.policy.write_text(_POLICY + _REQUIRE_HASHES, encoding="ascii")
+
+    install = world.apm(cwd, *argv)
+    frozen = world.apm(cwd, "install", "--frozen")
+    audit = world.apm(cwd, "audit", "--ci", "--no-fail-fast")
+    audit_json = world.apm(cwd, "audit", "--ci", "--no-fail-fast", "-f", "json")
+    sarif = world.apm(cwd, "audit", "--ci", "--no-fail-fast", "-f", "sarif")
+
+    reason = _refusal_block(install, _LOCKLESS)
+    assert install.returncode == 1 and reason, _evidence(install)
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert _refusal_block(frozen, _LOCKLESS) == reason, _evidence(frozen)
+    for result in (audit, audit_json, sarif):
+        assert result.returncode == 1, _evidence(result)
+        assert "All locked dependencies" not in result.stdout + result.stderr, _evidence(result)
+    assert _LOCKLESS + " -- skipping" not in audit.stdout + audit.stderr, _evidence(audit)
+    audit_lines = [line.strip().removeprefix("- ") for line in audit.stderr.splitlines()]
+    assert reason[0] in audit_lines, _evidence(audit)
+    check = _hash_check(audit_json)
+    assert check["passed"] is False and reason[0] in check["details"], _evidence(audit_json)
+    assert reason[0] in sarif.stdout, _evidence(sarif)
+
+
+def test_required_hashes_keep_passing_a_local_package_that_is_not_a_bundle(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: a local source package (apm.yml, no plugin.json) under required hashes
+    installs and audits clean as before."""
+    world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
+    package = world.project / "pkg"
+    (package / ".apm" / "instructions").mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    (package / ".apm" / "instructions" / "pkg.instructions.md").write_text(
+        "---\napplyTo: '**'\n---\nUse pkg.\n", encoding="ascii"
+    )
+    world.manifest(world.project, deps=["./pkg"], gate=False, targets=["claude"])
+    installed = world.apm(world.project, "install")
+    assert installed.returncode == 0, _evidence(installed)
+
+    audit_json = world.apm(world.project, "audit", "--ci", "--no-fail-fast", "-f", "json")
+
+    assert _hash_check(audit_json)["passed"] is True, _evidence(audit_json)
+    assert _LOCKLESS not in audit_json.stdout + audit_json.stderr, _evidence(audit_json)

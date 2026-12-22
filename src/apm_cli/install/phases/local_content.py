@@ -237,8 +237,11 @@ class LocalPackageSource:
     content: bytes | None = None
 
 
-def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> LocalPackageSource:
-    """Admit local input before replacing a prior package or target output."""
+def read_local_package_source(
+    dep_ref: DependencyReference, base_dir: Path, *, judge_bundle: bool = True
+) -> LocalPackageSource:
+    """Admit local input before replacing a prior package or target output (a bundle's
+    integrity is judged unless *judge_bundle* is false: a shape check, before resolve)."""
     from apm_cli.deps._shared import has_marketplace_deployable_manifest
     from apm_cli.install.primitive_classification import (
         PrimitiveKind,
@@ -255,7 +258,7 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
         if local.is_dir():
             from apm_cli.install.bundle_admission import declared_bundle_refusal
 
-            if refusal := declared_bundle_refusal(local):
+            if judge_bundle and (refusal := declared_bundle_refusal(local)):
                 raise LocalPackageError(refusal)
             if (
                 manifest_file(local).exists()
@@ -376,6 +379,9 @@ def materialize_local_package_for_replay(
     dep_ref: DependencyReference, base_dir: Path, modules_dir: Path
 ) -> Path:
     """Write the package image install would copy into a scratch replay root."""
+    from apm_cli.install.bundle_admission import mute_bundle_warnings
+
+    mute_bundle_warnings()
     return materialize_local_package(dep_ref, dep_ref.get_install_path(modules_dir), base_dir)
 
 

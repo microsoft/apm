@@ -1524,8 +1524,7 @@ def _check_pinned_constraints(
 
 
 def _check_dependency_content_hashes(
-    lockfile,
-    policy: IntegrityPolicy,
+    lockfile, policy: IntegrityPolicy, *, project_root: Path | None = None
 ) -> CheckResult:
     """Check that persisted non-local dependencies carry required hashes.
 
@@ -1575,10 +1574,26 @@ def _check_dependency_content_hashes(
             details=[str(exc)],
             rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
         )
+    from apm_cli.install.bundle_admission import locked_local_bundle_refusals
+
+    if refusals := locked_local_bundle_refusals(lockfile, project_root or Path.cwd()):
+        return CheckResult(
+            name=check_name,
+            passed=False,
+            message=refusals[0].splitlines()[0],
+            details=[line for refusal in refusals for line in refusal.splitlines()],
+            rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
+        )
+    local = any(dep.source == "local" for dep in lockfile.get_package_dependencies())
     return CheckResult(
         name=check_name,
         passed=True,
-        message="All locked dependencies carry required content hashes",
+        message=(
+            "Remote locked dependencies carry required content hashes; local bundles match "
+            "their packed manifests"
+            if local
+            else "All locked dependencies carry required content hashes"
+        ),
     )
 
 
@@ -2004,8 +2019,7 @@ def run_policy_checks(
     # Fail-closed checks run before any fail-fast exit: enforcement: warn
     # downgrades the earlier violations, never these (FAIL_CLOSED_POLICY_CHECKS).
     hash_check = _check_dependency_content_hashes(
-        lock,
-        policy.security.integrity,
+        lock, policy.security.integrity, project_root=project_root
     )
     stop = fail_fast and not dep_result.passed
     if not stop and trust_check is not None:
