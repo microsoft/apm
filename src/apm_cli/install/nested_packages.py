@@ -43,6 +43,7 @@ class NestingIndex:
                 inner.append((key, parts))
         self._dirs: dict[str, set[str]] = {}
         self._below: dict[str, set[str]] = {}  # every nested row, at any depth
+        self._below_keys: dict[str, dict[str, str]] = {}  # nested row key -> its folder
         self._outer: dict[str, str] = {}
         for key, parts in inner:
             for depth in range(len(parts) - 1, 0, -1):
@@ -50,6 +51,7 @@ class NestingIndex:
                 if outer is not None and outer != key:
                     folder = "/".join(parts[depth:]) + "/"
                     self._below.setdefault(outer, set()).add(folder)
+                    self._below_keys.setdefault(outer, {}).setdefault(key, folder)
                     if key not in self._outer:
                         self._dirs.setdefault(outer, set()).add(folder)
                         self._outer[key] = outer
@@ -64,6 +66,11 @@ class NestingIndex:
         """The folder of every row nested in *key*'s package, at any depth: the
         ``.apm-pin`` markers a lock written before 1.0.1 never hashed."""
         return frozenset(self._below.get(key, ()))
+
+    def descendant_rows(self, key: str) -> dict[str, str]:
+        """Each row nested in *key*'s package, at any depth: its key and its
+        package-relative folder (the bytes *key*'s own hash leaves to that row)."""
+        return dict(self._below_keys.get(key, {}))
 
     def outer_of(self, key: str) -> str | None:
         """The package whose folder holds *key*'s, if any."""
@@ -261,6 +268,28 @@ def matches_pre_nested_hash(
         )
     except (OSError, ValueError):
         return False
+
+
+def nested_rows_match_lock(
+    package_path: Path, locked_dep: LockedDependency | None, lockfile: LockFile | None
+) -> bool:
+    """Whether every row *lockfile* nests in *locked_dep*'s package, at any depth,
+    still holds its locked bytes at its folder under *package_path*.
+
+    The outer row's hash leaves those folders to their own rows, so a verdict on
+    the whole installed package (``apm approve``) needs both. Cost: none for a
+    package with no nested rows; one tree hash per nested row otherwise.
+    """
+    index = lock_index(lockfile)
+    if index is None or locked_dep is None:
+        return True
+    for key, folder in index.descendant_rows(locked_dep.get_unique_key()).items():
+        nested = lockfile.dependencies.get(key)
+        if nested is None or getattr(nested, "is_local_source", False):
+            continue
+        if not matches_locked_hash(package_path / folder.rstrip("/"), nested, lockfile):
+            return False
+    return True
 
 
 def matches_locked_hash(

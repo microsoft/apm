@@ -1944,10 +1944,14 @@ def installed_content_matches_lock(
     expected = getattr(locked_dependency, "content_hash", None)
     if locked_dependency is None or not expected or locked_dependency.is_local_source:
         return True
-    from apm_cli.install.nested_packages import matches_locked_hash
+    from apm_cli.install.nested_packages import matches_locked_hash, nested_rows_match_lock
 
     try:
-        return matches_locked_hash(package_dir, locked_dependency, lockfile)
+        # The outer hash leaves nested packages' folders to their own rows (#7330),
+        # so the approved package's bytes are proved only when those rows match too.
+        return matches_locked_hash(
+            package_dir, locked_dependency, lockfile
+        ) and nested_rows_match_lock(package_dir, locked_dependency, lockfile)
     except (OSError, ValueError):
         return False
 
