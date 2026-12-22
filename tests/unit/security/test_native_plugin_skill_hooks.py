@@ -75,3 +75,33 @@ def test_without_the_gate_answer_no_skill_file_is_opened(
     assert [p for p in opened if p.endswith("SKILL.md")] == []
     assert native_plugin_exec_types(plugin, skill_hooks=True) == ("hooks",)
     assert [p for p in opened if p.endswith("SKILL.md")], opened
+
+
+@pytest.mark.parametrize(("gate", "types"), [("off", ()), ("on", ("hooks",))])
+def test_a_locked_native_row_reads_skill_files_only_with_the_gate_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gate: str, types: tuple[str, ...]
+) -> None:
+    """The locked-row scan ``install --dry-run`` and ``--frozen`` previews ask
+    (``withheld_executables``) passes its trust context: gate off, no ``SKILL.md`` is
+    opened (counted at ``os.open``); gate on, the skill hook is a ``hooks`` type."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.plan_admission import _declared_exec_types
+
+    plugin = _plugin(tmp_path / "plug", '{"name": "plug"}', "skills/hooked")
+    data = {"executables": {}} if gate == "on" else {}
+    trust = build_exec_trust_context(policy=None, project_data=data, include_user=False)
+    opened: list[str] = []
+    real_open = os.open
+
+    def counting_open(path, *args, **kwargs):
+        opened.append(os.fspath(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counting_open)
+    package_info = SimpleNamespace(install_path=str(plugin))
+    declared = _declared_exec_types(
+        package_info, "acme/plug", whole=True, skill_hooks=lambda: trust
+    )
+    assert declared[3] == types
+    assert bool([p for p in opened if p.endswith("SKILL.md")]) is (gate == "on"), opened

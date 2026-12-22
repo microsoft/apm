@@ -331,7 +331,7 @@ def withheld_executables(
                 continue
             try:
                 package_key, install, native, declared = _declared_exec_types(
-                    _build_package_info(dep, install_path), key
+                    _build_package_info(dep, install_path), key, skill_hooks=_trust_ctx
                 )
                 exec_types = _recorded_deployed_types(dep, declared)
                 verdicts = package_withheld_verdicts(

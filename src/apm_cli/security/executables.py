@@ -30,6 +30,7 @@ from apm_cli.security.executables_support import (
     ExecDecision,
     LockedApproval,
     _deny_glob_match,
+    _readable_lockfile,
     build_approval_key,
     trust_remedy,
 )
@@ -605,20 +606,6 @@ def canonical_approval_spec(spec: str, lockfile: Any, *, selected_key: str | Non
 
 
 _CANONICALIZED_KEYS_NOTED: set[tuple[str, str]] = set()
-
-
-def _readable_lockfile(root: Path) -> Any:
-    """The scope's lockfile for store-key migration, or None when unreadable.
-
-    The lockfile's own reader reports a malformed or conflicted file to the
-    command that needs it; migration simply does not apply then.
-    """
-    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
-
-    try:
-        return LockFile.read(get_lockfile_path(root))
-    except (LockfileFormatError, OSError):
-        return None
 
 
 def canonicalize_store_keys(
