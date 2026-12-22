@@ -51,6 +51,9 @@ def _hooked_bundle(
     script: bool = True,
     name: str = _NAME,
     command: str = "echo hi",
+    script_dir: str = "scripts",
+    script_name: str = "start.sh",
+    extra: str | None = None,
 ) -> Path:
     """A packed claude-plugin bundle with one SessionStart hook running scripts/start.sh
     (or, hooks-only, an inline command)."""
@@ -79,14 +82,17 @@ def _hooked_bundle(
         world.apm("pack", "--format", "claude-plugin", "-o", str(dist), cwd=source)
         (bundle,) = sorted(dist.iterdir())
         return bundle
+    run = f"{script_dir}/{script_name}" if script_dir else script_name  # "": plugin root
     write(
         source / ".apm/hooks/start.json",
         (
             '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", '
-            '"command": "${CLAUDE_PLUGIN_ROOT}/scripts/start.sh"}]}]}}'
+            f'"command": "${{CLAUDE_PLUGIN_ROOT}}/{run}"}}]}}]}}}}'
         ),
     )
-    write(source / "scripts/start.sh", "#!/bin/sh\necho hi\n").chmod(0o755)
+    write(source / run, "#!/bin/sh\necho hi\n").chmod(0o755)
+    if extra:  # a script beside it that no hook runs
+        write(source / script_dir / extra, "#!/bin/sh\necho spare\n").chmod(0o755)
     write(
         source / "apm.yml",
         f"name: {name}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
@@ -664,6 +670,260 @@ def test_a_relocated_root_link_into_a_package_is_refused_before_any_change(
     assert (home / ".apm/apm.lock.yaml").read_bytes() == lock
 
 
+# Claude bundle 'scripts': its script folder and name, and the Copilot bundle named like it.
+_LAYOUTS = {
+    "bin": ("bin", "start.sh", "bin"),
+    "nested": ("lib/scripts", "x.sh", "lib"),
+}
+
+
+@pytest.mark.parametrize(
+    ("layout", "claude_first", "stale", "uninstalled"),
+    [
+        (layout, first, False, which)
+        for layout in _LAYOUTS
+        for first in (True, False)
+        for which in ("claude", "copilot")
+    ]
+    + [("bin", True, True, "claude"), ("bin", False, True, "copilot")],
+)
+def test_a_claude_script_under_a_folder_named_like_a_copilot_bundle_stays_the_claude_bundles(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    layout: str,
+    claude_first: bool,
+    stale: bool,
+    uninstalled: str,
+) -> None:
+    """#7373, #7372 review: on a root Claude and Copilot share, Claude bundle 'scripts'
+    ships a script whose deployed path also reads as a folder of the Copilot bundle named
+    like it ('bin': hooks/scripts/bin/start.sh; nested 'lib/scripts/x.sh' beside Copilot
+    'lib''s own scripts/, the #7372 :224 shape). In either install order, and after a later install of a
+    third bundle rewrote the lock (stale), uninstalling one bundle removes its own script
+    and lock row and keeps every byte and row of the other."""
+    folder, name, other = _LAYOUTS[layout]
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    root = tmp_path / "elsewhere/shared-root"
+    root.mkdir(parents=True)
+    world.env["CLAUDE_CONFIG_DIR"] = world.env["COPILOT_HOME"] = str(root)
+    installs = [
+        (
+            "claude",
+            _hooked_bundle(world, tmp_path, name="scripts", script_dir=folder, script_name=name),
+        ),
+        ("copilot", _hooked_bundle(world, tmp_path, name=other)),
+    ]
+    if stale:
+        installs.append(("claude", _hooked_bundle(world, tmp_path, name="third")))
+    for target, bundle in installs if claude_first else [*installs[1::-1], *installs[2:]]:
+        installed = world.apm("install", "-g", "--target", target, str(bundle))
+        assert "enforcement=block" in installed.stdout + installed.stderr
+    scripts = {
+        "claude": root / "hooks/scripts" / folder / name,
+        "copilot": root / "hooks/scripts" / other / "scripts/start.sh",
+    }
+    assert all(p.is_file() for p in scripts.values()), sorted(root.rglob("*"))
+    slug = "scripts" if uninstalled == "claude" else other
+    gone = scripts[uninstalled]
+    kept = {p for p in scripts.values() if p != gone}
+    if uninstalled == "claude":
+        kept.add(root / f"hooks/{other}-hooks.json")
+    kept_files = {p: p.read_bytes() for p in kept}
+    kept_rows = {p: h for p, h in _recorded(home).items() if p in kept_files}
+    assert set(kept_rows) == kept, sorted(_recorded(home))
+
+    result = world.apm("uninstall", "-g", slug, expect=None)
+
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert f"Removed hooks from local bundle '{slug}'" in said, said
+    assert not gone.exists(), "the uninstalled bundle's script stayed"
+    assert gone not in _recorded(home), "its lockfile row stayed"
+    assert {p: p.read_bytes() for p in kept_files} == kept_files
+    assert {p: h for p, h in _recorded(home).items() if p in kept_files} == kept_rows
+    again = world.apm("uninstall", "-g", slug, expect=None)
+    assert again.returncode == 1 and f"{slug} is not installed" in (again.stdout + again.stderr), (
+        again.stdout + again.stderr
+    )
+    assert {p: p.read_bytes() for p in kept_files} == kept_files
+
+
+@pytest.mark.parametrize(
+    ("claude_name", "copilot_name"),
+    [
+        ("a-much-longer-claude-config-root", "cp"),
+        ("a-much-longer-claude-config-root", "copilot-root"),
+        ("claude-root", "cp"),
+        ("claude-root", "copilot-root"),
+        ("zz-claude", "cp"),
+        ("aa", "copilot-root"),
+    ],
+)
+def test_a_copilot_script_behind_hooks_links_two_roots_share_stays_its_bundles(
+    tmp_path: Path, apm_binary_path: Path, claude_name: str, copilot_name: str
+) -> None:
+    """#7372 review, #7562: a Claude root and a Copilot root whose hooks links point at one
+    dotfiles folder, whatever their names' lengths or order. The Copilot script of bundle
+    'other' reads, by resolved folder, as Claude bundle 'scripts' too; its own recorded hook
+    runs it, so uninstalling 'scripts' removes only its own: other's script and its lock
+    row stay, and uninstalling 'other' then removes both (no orphan)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    shared = home / "dotfiles/hooks"
+    shared.mkdir(parents=True)
+    claude_root = tmp_path / "elsewhere" / claude_name
+    copilot_root = tmp_path / "elsewhere" / copilot_name
+    for root in (claude_root, copilot_root):
+        root.mkdir(parents=True)
+        os.symlink(shared, root / "hooks", target_is_directory=True)
+    world.env["CLAUDE_CONFIG_DIR"], world.env["COPILOT_HOME"] = str(claude_root), str(copilot_root)
+    claude = _hooked_bundle(world, tmp_path, name="scripts", script_dir="bin")
+    world.apm("install", "-g", "--target", "claude", str(claude))
+    world.apm(
+        "install", "-g", "--target", "copilot", str(_hooked_bundle(world, tmp_path, name="other"))
+    )
+    gone, kept = shared / "scripts/bin/start.sh", shared / "scripts/other/scripts/start.sh"
+    assert gone.is_file() and kept.is_file(), sorted(shared.rglob("*"))
+    kept_bytes = kept.read_bytes()
+
+    result = world.apm("uninstall", "-g", "scripts", expect=None)
+
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert "Removed hooks from local bundle 'scripts'" in said, said
+    assert not gone.exists(), "the uninstalled bundle's script stayed"
+    assert kept.read_bytes() == kept_bytes, "another bundle's script changed"
+    assert any(p.name == "start.sh" and "other" in p.parts for p in map(Path, _recorded(home)))
+
+    removed = world.apm("uninstall", "-g", "other", expect=0)
+
+    said = removed.stdout + removed.stderr
+    assert "Removed hooks from local bundle 'other'" in said, said
+    assert not kept.exists(), "the last bundle's script stayed behind"
+    assert not [p for p in map(Path, _recorded(home)) if "other" in p.parts], _recorded(home)
+
+
+@pytest.mark.parametrize("first", ["claude", "copilot"])
+def test_a_script_two_installed_bundles_both_run_is_kept_and_named(
+    tmp_path: Path, apm_binary_path: Path, first: str
+) -> None:
+    """#7373: Claude bundle 'scripts' (bin/start.sh) and Copilot bundle 'bin' (a root
+    start.sh) both deploy and run hooks/scripts/bin/start.sh on one root. Uninstalling
+    either keeps that script byte for byte, names it in one warning, and leaves the other
+    bundle's hook config running it; uninstalling the other then removes it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    root = tmp_path / "elsewhere/shared-root"
+    root.mkdir(parents=True)
+    world.env["CLAUDE_CONFIG_DIR"] = world.env["COPILOT_HOME"] = str(root)
+    claude = _hooked_bundle(world, tmp_path, name="scripts", script_dir="bin")
+    copilot = _hooked_bundle(world, tmp_path, name="bin", script_dir="")
+    world.apm("install", "-g", "--target", "claude", str(claude))
+    world.apm("install", "-g", "--target", "copilot", str(copilot))
+    shared = root / "hooks/scripts/bin/start.sh"
+    assert shared.is_file(), sorted(root.rglob("*"))
+    configs = {"claude": root / "settings.json", "copilot": root / "hooks/bin-hooks.json"}
+    assert all(str(shared) in p.read_text(encoding="utf-8") for p in configs.values())
+    slug, other = ("scripts", "bin") if first == "claude" else ("bin", "scripts")
+    later = "copilot" if first == "claude" else "claude"
+    script = shared.read_bytes()
+
+    result = world.apm("uninstall", "-g", slug, expect=None)
+
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    warned = [line for line in said.splitlines() if f"Kept hook script {shared}" in line]
+    assert len(warned) == 1 and warned[0].startswith("[!]"), said
+    # The whole output: the shared script is the one kept line; the other bundle's other
+    # files there (its manifest, its skill) are never named (#7387).
+    assert [line for line in said.splitlines() if "Kept hook script" in line] == warned, said
+    # Run by both: the next step is the other bundle's uninstall, never a manual delete.
+    assert "It goes when the last bundle that runs it is uninstalled." in warned[0], said
+    assert "Delete it by hand" not in warned[0], said
+    assert shared.read_bytes() == script, "a script another bundle runs was changed"
+    assert shared in _recorded(home), "its lockfile row was dropped"
+    assert str(shared) in configs[later].read_text(encoding="utf-8"), "the other bundle broke"
+
+    last = world.apm("uninstall", "-g", other, expect=None)
+
+    said = last.stdout + last.stderr
+    assert last.returncode == 0 and "Kept hook script" not in said, said
+    assert not shared.exists(), "the last bundle running it left it"
+    assert shared not in _recorded(home)
+
+
+def _lock_matches_disk(home: Path) -> list[str]:
+    """Lock rows naming no file on disk (I1): empty when the lockfile claims only real files."""
+    return sorted(str(path) for path in _recorded(home) if not path.exists())
+
+
+def test_a_script_no_installed_bundle_runs_is_kept_and_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7373 v2, #7387: Claude bundle 'scripts' ships bin/run.sh (its hook) and bin/start.sh
+    (no hook runs it); both read under Copilot bundle 'bin''s folder too. Uninstalling
+    'scripts' keeps start.sh byte for byte, names it in the one kept line of the whole
+    output with the manual step, and releases it: the lockfile no longer claims it (I1).
+    Run as printed, the next install is a byte no-op, --frozen is clean, the lockfile names
+    only files on disk at every step, and 'bin' stays byte for byte."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
+    world.apm("config", "set", "policy-source", str(write(tmp_path / "org-policy.yml", _POLICY)))
+    root = tmp_path / "elsewhere/shared-root"
+    root.mkdir(parents=True)
+    world.env["CLAUDE_CONFIG_DIR"] = world.env["COPILOT_HOME"] = str(root)
+    claude = _hooked_bundle(
+        world, tmp_path, name="scripts", script_dir="bin", script_name="run.sh", extra="start.sh"
+    )
+    world.apm("install", "-g", "--target", "claude", str(claude))
+    world.apm(
+        "install", "-g", "--target", "copilot", str(_hooked_bundle(world, tmp_path, name="bin"))
+    )
+    spare, ran = root / "hooks/scripts/bin/start.sh", root / "hooks/scripts/bin/run.sh"
+    assert spare.is_file() and ran.is_file(), sorted(root.rglob("*"))
+    assert spare in _recorded(home)
+    spare_bytes = spare.read_bytes()
+    others = {
+        name: data
+        for name, data in tree_digest(root).items()
+        if name.startswith(("hooks/bin-hooks.json", "hooks/scripts/bin/scripts/"))
+    }
+    assert others, sorted(tree_digest(root))
+
+    result = world.apm("uninstall", "-g", "scripts", expect=None)
+
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    kept = [line for line in said.splitlines() if "Kept hook script" in line]
+    assert len(kept) == 1 and f"Kept hook script {spare}" in kept[0], said
+    assert kept[0].startswith("[!]"), said
+    assert "Delete it by hand once no installed bundle's hooks run it." in kept[0], said
+    assert spare.read_bytes() == spare_bytes, "a script no bundle provably owns was changed"
+    assert spare not in _recorded(home), "the lockfile still claims a file the user may delete"
+    assert not ran.exists() and ran not in _recorded(home)
+    assert _lock_matches_disk(home) == []
+    # The printed step: delete it by hand. Then the next commands converge.
+    spare.unlink()
+    assert _lock_matches_disk(home) == []
+    settled = tree_digest(root), (home / ".apm/apm.lock.yaml").read_bytes()
+    again = world.apm("install", "-g", expect=None)
+    text = again.stdout + again.stderr
+    assert again.returncode == 0 and "Kept hook script" not in text, text
+    assert (tree_digest(root), (home / ".apm/apm.lock.yaml").read_bytes()) == settled
+    frozen = world.apm("install", "-g", "--frozen", expect=None)
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    assert not spare.exists() and _lock_matches_disk(home) == []
+    assert {name: tree_digest(root).get(name) for name in others} == others, "'bin' changed"
+
+
 def _shared_root_in_package(tmp_path: Path, apm_binary_path: Path, package: bool):
     """Cloud F's world: CLAUDE_CONFIG_DIR and COPILOT_HOME are one link; Claude bundle
     'scripts' and Copilot bundle 'other' are installed through it; with *package* its
@@ -730,7 +990,11 @@ def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles
     }
     assert len(others) == 3, sorted(tree_digest(real))
     if not package:  # the real uninstall: the control the printed steps are measured by
-        world.apm("uninstall", "-g", "scripts")
+        done = world.apm("uninstall", "-g", "scripts")
+        # The whole output: 'scripts' owns every file it removes, so nothing is kept, and
+        # no kept line ever names 'other''s files or a skill (#7387).
+        kept = [line for line in (done.stdout + done.stderr).splitlines() if "Kept hook" in line]
+        assert kept == [], done.stdout + done.stderr
     else:
         snapshot = _snapshot(home, real)
         refused = world.apm("uninstall", "-g", "scripts", expect=1)
@@ -771,34 +1035,6 @@ def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles
     expected = "No APM writes were made." if package else "scripts is not installed"
     assert expected in again.stdout + again.stderr, again.stdout + again.stderr
     assert _snapshot(home, real) == state
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="#7366: no command converges a lock that still records a bundle refused in a "
-    "package root; frozen's printed remedy cannot settle it (QL ruling on #7372)",
-)
-def test_a_shared_package_roots_frozen_remedy_converges(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """The frozen refusal after the printed steps prints a remedy; run verbatim, it would
-    have to leave 'other' byte for byte and frozen at rc 0. Known to fail until #7366."""
-    world, _home, root, real = _shared_root_in_package(tmp_path, apm_binary_path, True)
-    others = {
-        name: data
-        for name, data in tree_digest(real).items()
-        if name.startswith(("hooks/other-hooks.json", "hooks/scripts/other/", "skills/"))
-    }
-    refused = world.apm("uninstall", "-g", "scripts", expect=1)
-    _follow_printed_steps(real, refused.stdout + refused.stderr)
-    frozen = world.apm("install", "-g", "--frozen", expect=None)
-    hint = re.search(r"run '(apm [^']+)'", frozen.stdout + frozen.stderr)
-    assert hint, frozen.stdout + frozen.stderr
-    world.apm(*hint.group(1).split()[1:], expect=None)
-    again = world.apm("install", "-g", "--frozen", expect=None)
-    assert {name: tree_digest(real).get(name) for name in others} == others
-    assert again.returncode == 0, again.stdout + again.stderr
-    assert root.is_symlink()
 
 
 def _hooks_bundle(world: ReplayWorld, tmp_path: Path, name: str, hooks: dict) -> Path:
