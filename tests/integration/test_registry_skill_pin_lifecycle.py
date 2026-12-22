@@ -24,7 +24,9 @@ from tests.integration.test_registry_redirect_origin_lifecycle import (
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_github_https_fixture import openssl_executable
+from tests.utils.local_package import LocalPackageFactory
 from tests.utils.local_package_registry import flat_registry_archive
 from tests.utils.local_scripted_https_proxy import ScriptedHttpsProxy, local_scripted_https_proxy
 
@@ -160,3 +162,52 @@ def test_control_the_install_without_a_skill_pin_is_unchanged(
     locked = world.locked()
     assert (locked.source, locked.version, locked.skill_subset) == ("registry", "1.0.0", [])
     assert world.deployed() == {"alpha", "beta", "gamma"}
+
+
+def test_control_without_a_default_registry_a_skill_pin_stays_on_git(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: with no default registry, ``--skill`` resolves from Git, as before: a
+    ``git:`` entry and a Git lock row."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "git", base_env=dict(os.environ))
+    sources = LocalPackageFactory(isolated.package_root)
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
+    package = sources.create("skills", version="1.0.0")
+    for name in ("alpha", "beta"):
+        sources.add_skill(package, name, f"---\nname: {name}\ndescription: {name}\n---\n{name}\n")
+    repo = repos.create("skills", source_tree=package.root)
+    repos.tag(repo, "v1.0.0", repos.commit(repo, message="seed"))
+    repos.install_url_rewrite(repo, "https://github.com/acme/skills")
+    policy = isolated.work_root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    (project / ".claude").mkdir()
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "0.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": []},
+        },
+        project / "apm.yml",
+    )
+    env = isolated.subprocess_env()
+    env["APM_NON_INTERACTIVE"] = "1"
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    result = runner.run(
+        ("install", "--policy", str(policy), "acme/skills#^1.0.0", "--skill", "alpha"),
+        cwd=project,
+        env=env,
+        scenario_id="install",
+    )
+
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, output
+    assert output.isascii(), output
+    (entry,) = load_yaml(project / "apm.yml")["dependencies"]["apm"]
+    assert isinstance(entry, dict) and "git" in entry and "id" not in entry, entry
+    (locked,) = LockFile.read(project / "apm.lock.yaml").get_all_dependencies()
+    assert locked.source != "registry", output
+    assert {p.name for p in (project / ".claude" / "skills").iterdir()} == {"alpha"}

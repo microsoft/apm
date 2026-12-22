@@ -137,7 +137,6 @@ from apm_cli.install.services import (
     _integrate_local_content,  # noqa: F401 -- re-exported; test_architecture_invariants checks importability
     _integrate_package_primitives,  # noqa: F401 -- re-exported; tests import/patch from apm_cli.commands.install
 )
-from apm_cli.install.skill_pin_identity import skill_pin_identity
 from apm_cli.install.summary import render_post_install_summary as _post_install_summary
 from apm_cli.install.transaction import (
     InstallTransaction,
@@ -369,6 +368,8 @@ def _resolve_package_references(
             identity = dep_ref.get_identity()
             explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
             if skill_subset and not explicit_source:
+                from apm_cli.install.skill_pin_identity import skill_pin_identity
+
                 identity = skill_pin_identity(
                     dep_ref,
                     current_deps,

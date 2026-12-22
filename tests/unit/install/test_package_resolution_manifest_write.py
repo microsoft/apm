@@ -447,3 +447,24 @@ def test_skill_pin_matches_mixed_case_under_an_enterprise_default_host(
     assert data["dependencies"]["apm"] == [expected]
     package = APMPackage.from_mapping(data, package_path=tmp_path, manifest_path=manifest)
     assert outcome.valid[0][0] == package.get_apm_dependencies()[0].to_canonical()
+
+
+def test_skill_pin_without_a_default_registry_stays_on_git(tmp_path: Path) -> None:
+    """Control: with no default registry, a ``--skill`` pin is written as before, on Git."""
+    from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
+
+    manifest = tmp_path / "apm.yml"
+    dump_yaml_roundtrip({"name": "test", "version": "1.0.0", "dependencies": {"apm": []}}, manifest)
+    with patch("apm_cli.commands.install._validate_package_exists", return_value=True):
+        _validate_and_add_packages_to_apm_yml(
+            ["acme/c#^1.0.0"],
+            manifest_path=manifest,
+            skill_subset=("alpha",),
+            skill_subset_from_cli=True,
+        )
+
+    text = manifest.read_text(encoding="utf-8")
+    assert "git:" in text and "id: acme/c" not in text, text
+    data = load_yaml(manifest)
+    package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
+    assert package.get_apm_dependencies()[0].source != "registry", text
