@@ -7,7 +7,9 @@ alias) are the user's and survive (source: install/package_resolution.py
 merge_structured_entry_into_current_deps).
 
 A bare ``apm install <pkg>`` (no ref) on that entry is already in apm.yml
-and leaves it unchanged; that contract is kept here as a control.
+and leaves it unchanged; that contract is kept here as a control. A named
+``--skill`` keeps every declared field too and only adds to ``skills`` (#7664);
+``--target`` selects where the run deploys, never the entry's ``targets``.
 """
 
 from __future__ import annotations
@@ -59,13 +61,24 @@ def _text(result) -> str:
         pytest.param(
             [f"{_SLUG}#v2.0.0", "--skill", "*"], [f"{_SLUG}#v2.0.0"], id="skill-reset-with-ref"
         ),
+        pytest.param([_SLUG, "--skill", "p-skill"], [_OBJECT], id="skill-named-keeps"),
+        pytest.param(
+            [f"{_SLUG}#v2.0.0", "--skill", "p-skill"],
+            [{**_OBJECT, "ref": "v2.0.0"}],
+            id="skill-named-with-ref-keeps",
+        ),
+        pytest.param(
+            [_SLUG, "--skill", "p-skill", "--target", "claude"],
+            [_OBJECT],
+            id="skill-named-target-keeps",
+        ),
     ],
 )
 def test_install_with_a_ref_changes_only_the_ref_of_an_object_entry(
     lifecycle_world, args: list, expected: list
 ) -> None:
     """``#v2.0.0`` keeps skills/targets/alias; a bare positional leaves the entry as is;
-    ``--skill '*'`` with a ref still resets the entry."""
+    ``--skill '*'`` with a ref still resets the entry; a named ``--skill`` keeps it."""
     world = lifecycle_world
     world.services.publish_revision(_SLUG, {"CHANGELOG.md": "v2\n"}, tag="v2.0.0")
     _declare_object_entry(world)

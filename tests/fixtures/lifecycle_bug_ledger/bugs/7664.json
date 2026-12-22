@@ -1,0 +1,20 @@
+{
+  "issue": 7664,
+  "pr": 7632,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <pkg> --skill <name> on a dependency apm.yml declares as a git: object rewrote the entry from the request: the declared alias and targets were dropped and the git value was re-formed (a path: key folded into the git string, an https URL turned scheme-free). A named --skill now keeps the declared entry as written, adds the named skill to skills, and replaces the ref only when the request names one (install/skill_pin_identity.keep_declared_git_fields, called from install/package_resolution.apply_cli_skill_pin). --target selects where the run deploys and never writes the entry's targets.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "routing.requests_keep_declared_origin"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_install_ref_update.py::test_install_with_a_ref_changes_only_the_ref_of_an_object_entry[skill-named-keeps]",
+    "tests/lifecycle/scenarios/test_install_ref_update.py::test_install_with_a_ref_changes_only_the_ref_of_an_object_entry[skill-named-with-ref-keeps]",
+    "tests/lifecycle/scenarios/test_install_ref_update.py::test_install_with_a_ref_changes_only_the_ref_of_an_object_entry[skill-named-target-keeps]",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_named_skill_keeps_every_declared_field"
+  ],
+  "why_missed": "The #5154 object-entry cells covered a ref update, a bare positional and the '*' reset, but no named --skill on an object entry; the skill-pin cells asserted only skills and source, never the declared alias, targets or path after a named pin.",
+  "negative_control": "At main 66fd5903 src the named cells fail: apm.yml holds the entry rebuilt from the request (alias and targets gone, path folded into git). The '*' and ref-update cells pass there and at the fold head."
+}
