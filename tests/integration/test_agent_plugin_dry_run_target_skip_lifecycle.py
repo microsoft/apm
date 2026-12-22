@@ -36,7 +36,11 @@ pytestmark = [
 
 _SKIP = "No selected target received this package"
 # The one line naming the #2796 rule when it fails a run (#7570).
-_REFUSAL = "No selected target received a package: every dependency is an Agent Plugin"
+_REFUSAL = (
+    "No selected target received a package: an Agent Plugin was skipped for the "
+    "selected targets and no other dependency deployed to them; run the step printed "
+    "for it above."
+)
 
 
 # Policy enforcement on (record #7512): block mode, denying nothing these cells install.
@@ -283,8 +287,9 @@ def test_an_install_whose_only_dependency_is_a_skipped_plugin_still_fails(
     assert installed.returncode == 1, _evidence(installed)
     assert "enforcement=block" in text, _evidence(installed)
     assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
-    # The rule is named once (#7570), and its printed step converges as printed.
-    assert len(_lines(installed, _REFUSAL)) == 1, _evidence(installed)
+    # The rule is named once, as this exact line (#7570), and its printed step
+    # converges as printed.
+    assert _lines(installed, _REFUSAL) == [f"[x] {_REFUSAL}"], _evidence(installed)
     assert "Installation failed" in text, _evidence(installed)
     assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
     assert not (project / "apm.lock.yaml").exists()
@@ -621,6 +626,89 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     assert _tree_bytes(project) == before, _evidence(installed)
     assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
     assert not (project / "apm_modules").exists(), _evidence(installed)
+
+
+def _configured_mcp_world(tmp_path: Path, apm_binary_path: Path, target: str):
+    """The plugin beside a direct MCP-only sibling, installed once: its server is
+    configured and the lockfile records it for the target."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, target, with_plugin=True)
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    return runner, env, project, policy, installed
+
+
+@pytest.mark.parametrize(
+    "command",
+    [("install", "--only=apm"), ("deps", "update"), ("update", "--yes")],
+    ids=["only-apm", "deps-update", "update"],
+)
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
+    tmp_path: Path, apm_binary_path: Path, target: str, command: tuple[str, ...]
+) -> None:
+    """After an install configured the MCP-only sibling's server beside the skipped
+    plugin, a run that reconciles no MCP server cannot count the row a prior run
+    recorded (#7570): ``install --only=apm`` reconciles none, and ``deps update`` and
+    ``update`` settle no services verdict. Each still refuses, as on main, and changes
+    no byte. Policy comes from ``apm config set`` for the commands without --policy."""
+    runner, env, project, policy, installed = _configured_mcp_world(
+        tmp_path, apm_binary_path, target
+    )
+    assert installed.returncode == 0, _evidence(installed)
+    assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
+    configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=project, env=env)
+    assert configured.returncode == 0, _evidence(configured)
+    before = _tree_bytes(project)
+
+    rerun = runner.run(_with_policy(command, policy), cwd=project, env=env)
+
+    text = rerun.stdout + rerun.stderr
+    assert rerun.returncode == 1, _evidence(rerun)
+    assert text.isascii(), _evidence(rerun)
+    assert len(_lines(rerun, _SKIP)) == 1, _evidence(rerun)
+    assert _tree_bytes(project) == before, _evidence(rerun)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_per_server_pin_admits_the_mcp_only_sibling_of_a_skipped_plugin(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """The executables gate is on and only a pin on the sibling's one server admits
+    it, with no package-wide mcp grant: the services stage configures it, so the
+    install beside the skipped plugin commits (#7570)."""
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.security.trust import package_pins, record_pins
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, target, with_plugin=True)
+    allow: dict = {}
+    identity = str(DependencyReference.parse("./vendor/mcp-only"))
+    record_pins(
+        allow, identity, ["mcp"], package_pins(project / "vendor" / "mcp-only", transitive=False)
+    )
+    assert isinstance(allow[identity]["mcp"], dict)
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii")
+        + "executables: "
+        + json.dumps({"allow": allow}, sort_keys=True)
+        + "\n",
+        encoding="ascii",
+    )
+
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])

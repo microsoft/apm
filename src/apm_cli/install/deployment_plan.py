@@ -568,26 +568,25 @@ def prepare_package_deployment(  # noqa: PLR0913
         )
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     claude = native_claude_plugin
-    _record_service_deployment(ctx, package_name, package_info, mcp=mcp, lsp=lsp)
+    _record_service_deployment(ctx, package_name, package_info)
     return PackageDeploymentPlan(
         selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck
     )
 
 
-def _record_service_deployment(
-    ctx: Any, package_name: str, package_info: Any, *, mcp: bool, lsp: bool
-) -> None:
-    """Note a package that declares approved MCP or LSP servers (#7559).
+def _record_service_deployment(ctx: Any, package_name: str, package_info: Any) -> None:
+    """Note a package that declares MCP or LSP servers (#7559).
 
     Reached only with a non-empty target selection. The note only holds the #2796
-    verdict for the services stage: the package counts once that stage reports it
-    configured a server entry on a selected target (install/outcome.py).
+    verdict for the services stage, whose admission alone judges grants and
+    per-server pins: the package counts once that stage reports it configured a
+    server entry on a selected target (install/outcome.py).
     """
     keys = getattr(ctx, "service_candidate_keys", None)
     package = getattr(package_info, "package", None)
     if keys is None or package is None or getattr(package, "agent_plugin", None) is not None:
         return
-    if (mcp and package.get_mcp_dependencies()) or (lsp and package.get_lsp_dependencies()):
+    if package.get_mcp_dependencies() or package.get_lsp_dependencies():
         keys.add(package_name)
 
 
