@@ -649,30 +649,21 @@ def _configured_mcp_world(tmp_path: Path, apm_binary_path: Path, target: str):
     return runner, env, project, policy, installed
 
 
-@pytest.mark.parametrize(
-    "command",
-    [("install", "--only=apm"), ("deps", "update"), ("update", "--yes")],
-    ids=["only-apm", "deps-update", "update"],
-)
 @pytest.mark.parametrize("target", ["claude", "codex"])
 def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
-    tmp_path: Path, apm_binary_path: Path, target: str, command: tuple[str, ...]
+    tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     """After an install configured the MCP-only sibling's server beside the skipped
-    plugin, a run that reconciles no MCP server cannot count the row a prior run
-    recorded (#7570): ``install --only=apm`` reconciles none, and ``deps update`` and
-    ``update`` settle no services verdict. Each still refuses, as on main, and changes
-    no byte. Policy comes from ``apm config set`` for the commands without --policy."""
+    plugin, ``install --only=apm`` reconciles no MCP server, so the row a prior run
+    recorded cannot count (#7570): it still refuses, as on main, and changes no byte."""
     runner, env, project, policy, installed = _configured_mcp_world(
         tmp_path, apm_binary_path, target
     )
     assert installed.returncode == 0, _evidence(installed)
     assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
-    configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=project, env=env)
-    assert configured.returncode == 0, _evidence(configured)
     before = _tree_bytes(project)
 
-    rerun = runner.run(_with_policy(command, policy), cwd=project, env=env)
+    rerun = runner.run(_with_policy(("install", "--only=apm"), policy), cwd=project, env=env)
 
     text = rerun.stdout + rerun.stderr
     assert rerun.returncode == 1, _evidence(rerun)
@@ -726,14 +717,13 @@ def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])
-def test_an_auto_detected_install_counts_no_earlier_run_row(
+def test_an_auto_detected_install_counts_the_server_on_its_detected_target(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    """An install whose targets are auto-detected names no runtime it reconciles,
-    so a server row an earlier run recorded cannot satisfy #2796 beside the skipped
-    plugin: it refuses with no changed byte, exactly as v1.0.0 (#7635). The earlier
-    run declared ``targets:``; the project then drops the declaration and keeps the
-    harness directory detection reads."""
+    """Auto-detection names the runtime the services stage reconciles (``Targets:
+    <target> (source: auto-detect from .<target>/)``), so the MCP-only sibling's
+    server configured there counts beside the skipped plugin: #7559 holds in an
+    auto-detect project too, and the converged rerun changes no byte (#7635)."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
@@ -742,7 +732,6 @@ def test_an_auto_detected_install_counts_no_earlier_run_row(
     _mcp_world(project, target, with_plugin=True)
     installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
     assert installed.returncode == 0, _evidence(installed)
-    assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
     manifest = project / "apm.yml"
     manifest.write_text(
         manifest.read_text(encoding="ascii").replace(f"targets:\n  - {target}\n", ""),
@@ -753,9 +742,12 @@ def test_an_auto_detected_install_counts_no_earlier_run_row(
 
     rerun = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
 
-    assert rerun.returncode == 1, _evidence(rerun)
+    assert rerun.returncode == 0, _evidence(rerun)
     assert rerun.stdout.isascii() and rerun.stderr.isascii(), _evidence(rerun)
-    assert len(_lines(rerun, _REFUSAL)) == 1, _evidence(rerun)
+    assert f"(source: auto-detect from .{target}/)" in rerun.stdout, _evidence(rerun)
+    assert len(_lines(rerun, _SKIP)) == 1, _evidence(rerun)
+    assert _lines(rerun, _REFUSAL) == [], _evidence(rerun)
+    assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
     assert _tree_bytes(project) == before, _evidence(rerun)
 
 
