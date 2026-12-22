@@ -926,6 +926,12 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     (kept,) = kept_lines
     assert kept.startswith(f"{', '.join(rels)}: links written by an apm older than 1.0.1"), kept
     assert "skipped" not in _said(frozen), _said(frozen)
+    # I3: audit names the same files as stale, with the user-scope refresh remedy.
+    reported = _said(audited)
+    assert reported.count("rendered by an older apm;") == len(rels), reported
+    for rel in rels:
+        assert f"{rel}: rendered by an older apm; " in reported, reported
+    assert "apm install -g" in reported, reported
     (step,) = re.findall(r"[Rr]un '(apm install -g --no-frozen)'", kept)
     argv = tuple(step.split()[1:]) if step_from == "kept" else ("install",)
     stepped = driver.run(world, argv, scope="user")
