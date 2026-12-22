@@ -829,6 +829,14 @@ def test_an_earlier_agent_or_query_link_still_verifies(lifecycle_world, shape) -
     assert "rendered by an older apm" not in _said(clean), _said(clean)
 
 
+_OUTSIDE_HOME_CLAUDE = KnownFailure(
+    "#7597",
+    "with ~/.claude linked outside HOME an earlier agent or command is judged the user's",
+    r"frozen kept no earlier spelling",
+    kind="bug",
+)
+
+
 def _publish_dots_only(world, shape: str) -> str:
     """An agents-only or commands-only package linking its own guide (#7410 R2)."""
     source = world.root / "p-dots"
@@ -848,16 +856,23 @@ def _publish_dots_only(world, shape: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("shape", "step_from"), (("agents", "kept"), ("commands", "kept"), ("agents", "plain"))
+    ("shape", "step_from", "dotfiles"),
+    (
+        ("agents", "kept", "in-home"),
+        ("commands", "kept", "in-home"),
+        ("agents", "plain", "in-home"),
+        pytest.param("commands", "kept", "outside-home", marks=_OUTSIDE_HOME_CLAUDE.mark()),
+    ),
 )
 def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place(
-    lifecycle_world, monkeypatch, shape, step_from
+    lifecycle_world, monkeypatch, shape, step_from, dotfiles
 ) -> None:
-    """#7410 R2: ~/.claude links to ~/dots/claude, and an agents-only or commands-only
-    package was written by the earlier link rule. --frozen keeps the file with one line
-    and audit --ci agrees; the printed step (or a plain install -g) then rewrites it in
-    place in ONE run: never cleaned as stale, never skipped as the user's, its lock row
-    kept, and --frozen, audit --ci and a rerun settle."""
+    """#7410 R2: ~/.claude links to ~/dots/claude (or a dotfiles folder outside HOME),
+    and an agents-only or commands-only package was written by the earlier link rule.
+    --frozen keeps the file with one line and audit --ci agrees; the printed step (or a
+    plain install -g) then rewrites it in place in ONE run: never cleaned as stale, never
+    skipped as the user's, its lock row kept, and --frozen, audit --ci and a rerun
+    settle."""
     world = lifecycle_world
     # The user's own setup: ~/.claude is found by name, not named in CLAUDE_CONFIG_DIR.
     monkeypatch.delitem(world.env, "CLAUDE_CONFIG_DIR", raising=False)
@@ -867,7 +882,8 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     manifest = world.apm_home / "apm.yml"
     manifest.write_text("name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
     driver.seed_world_homes(world)
-    claude, dots = world.home / ".claude", world.home / "dots" / "claude"
+    claude = world.home / ".claude"
+    dots = (world.home / "dots" if dotfiles == "in-home" else world.root / "dotfiles") / "claude"
     dots.parent.mkdir()
     if claude.exists():
         claude.rename(dots)
@@ -883,7 +899,9 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert frozen.returncode == 0, _said(frozen)
     assert audited.returncode == 0, _said(audited)
-    (kept,) = _kept_lines(frozen)
+    kept_lines = _kept_lines(frozen)
+    assert len(kept_lines) == 1, f"frozen kept no earlier spelling: {_said(frozen)}"
+    (kept,) = kept_lines
     assert kept.startswith(f"{rel}: links written by an apm older than 1.0.1"), kept
     assert "skipped" not in _said(frozen), _said(frozen)
     (step,) = re.findall(r"[Rr]un '(apm install -g --no-frozen)'", kept)
@@ -892,8 +910,9 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     said = _said(stepped)
     assert stepped.returncode == 0, said
     assert "Cleaned" not in said and "skipped" not in said, said
-    assert "](../../../.apm/apm_modules/" in deployed.read_text(encoding="ascii")
-    assert os.path.exists(os.path.join(deployed.parent, "../../../.apm/apm_modules"))
+    modules = os.path.relpath(world.apm_home / "apm_modules", dots / deployed.parent.name)
+    assert f"]({modules}/" in deployed.read_text(encoding="ascii")
+    assert os.path.isdir(os.path.join(deployed.parent, modules)), modules
     lock = world.apm_home / "apm.lock.yaml"
     assert f"{rel}: sha256:" in lock.read_text(encoding="utf-8")
     settled = driver.run(world, ("install", "--frozen"), scope="user")
