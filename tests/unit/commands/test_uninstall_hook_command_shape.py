@@ -12,6 +12,7 @@ import json
 import pytest
 
 from apm_cli.commands.uninstall.local_bundle import (
+    _entry_owners,
     _moves_or_hides,
     _placed_runner,
     _unmatched_records,
@@ -110,3 +111,9 @@ def test_a_malformed_event_is_skipped_not_walked(tmp_path) -> None:
     record = {**hooks["SessionStart"][0], "_apm_source": "local-bundle::nb-hooked"}
     sidecar.write_text(json.dumps({"SessionStart": [record], "SessionEnd": 1}), encoding="utf-8")
     assert _unmatched_records([config], sidecar, "nb-hooked") == []
+
+
+def test_a_malformed_recorded_event_names_no_owner_and_does_not_crash() -> None:
+    """A sidecar event that is not a list (``"SessionEnd": 1``) proves nothing (#7372)."""
+    hooks = {"SessionEnd": [], "SessionStart": [{"hooks": [{"type": "command", "command": "x"}]}]}
+    assert _entry_owners(hooks, {"SessionEnd": 1, "SessionStart": 1}) == {}
