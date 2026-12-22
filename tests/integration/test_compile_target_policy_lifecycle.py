@@ -337,13 +337,16 @@ def test_a_pre_compile_script_cannot_turn_a_personal_target_into_a_silent_skip(
 def test_a_pre_compile_script_cannot_release_a_withheld_personal_harness(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Team copilot, a saved personal claude, allow [copilot] under block, and a trusted
-    pre-compile script that adds claude to ``targets:``: ``compile -t copilot`` withholds
-    CLAUDE.local.md with one [!] and still writes the team's AGENTS.md (99a4df95 printed
-    the [!] line, then wrote CLAUDE.local.md anyway)."""
+    """Team copilot, a tracked CLAUDE.md, a saved personal claude, allow [copilot] under
+    block, and a trusted pre-compile script that adds claude to ``targets:``:
+    ``compile -t copilot`` withholds CLAUDE.local.md with one [!] and still writes the
+    team's AGENTS.md (99a4df95 printed the [!] line, then wrote CLAUDE.local.md anyway)."""
     scenario, project = _personal_target_with_script(
         tmp_path, apm_binary_path, _ALLOW_COPILOT, True
     )
+    write(project / "CLAUDE.md", "# My notes\n")
+    _git(project, scenario.env, "add", "CLAUDE.md")
+    _git(project, scenario.env, "commit", "-q", "-m", "notes")
     scenario.run("targets", "add", "claude", "--local", cwd=project)
 
     result = scenario.run("compile", "-t", "copilot", cwd=project, expect=None)
