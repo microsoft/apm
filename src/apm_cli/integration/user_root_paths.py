@@ -215,13 +215,17 @@ def resolve_configured_root(configured: Path) -> Path:
         raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
 
 
-def refuse_shared_root_outside_home(target_names) -> None:
-    """Refuse two selected harnesses whose configured user roots are one folder outside HOME.
+# The harness pairs v1.0.0 refused when their user roots name one folder outside HOME.
+_REFUSED_SHARED_PAIRS = frozenset({frozenset({"claude", "copilot"})})
 
-    Such a folder never worked: v1.0.0 refused any root outside HOME, and two
-    harnesses writing one foreign folder disagree on what each owns there
-    (#7543). Called once by user-scope target resolution, before any write. A
-    single root outside HOME, and a folder shared inside HOME, are accepted.
+
+def refuse_shared_root_outside_home(target_names) -> None:
+    """Refuse Claude and Copilot when their configured user roots are one folder outside HOME.
+
+    v1.0.0 never installed there, and the two harnesses writing one foreign folder
+    disagree on what each owns in it (#7543). Called once by user-scope target
+    resolution, before any write. A single root outside HOME, a folder shared inside
+    HOME, and any other pair of harnesses keep their behaviour.
     Cost: one resolve per configured root and one identity compare per pair.
     """
     from apm_cli.utils.path_security import PathTraversalError
@@ -236,6 +240,8 @@ def refuse_shared_root_outside_home(target_names) -> None:
         if root.is_relative_to(home):
             continue
         for other, seen in outside:
+            if frozenset({other, name}) not in _REFUSED_SHARED_PAIRS:
+                continue
             if root == seen or _same_entry(root, seen):
                 first = USER_ROOT_VARIABLES[other].env_var
                 second = USER_ROOT_VARIABLES[name].env_var

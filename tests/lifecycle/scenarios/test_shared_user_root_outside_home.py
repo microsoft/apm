@@ -80,33 +80,52 @@ def _point(world: World, claude: Path, copilot: Path) -> None:
     world.env["COPILOT_HOME"] = str(copilot)
 
 
-def test_claude_and_copilot_sharing_a_root_outside_home_are_refused(
-    lifecycle_world: World,
-) -> None:
-    """Installed with both roots in HOME, then both pointed at one folder outside it:
-    install, --frozen and audit refuse with one line and write nothing; the printed way
-    out (keep them inside the home folder) converges."""
-    world = lifecycle_world
+def _relocated(world: World) -> tuple[Path, Path, dict[str, Path]]:
+    """Installed with both roots in HOME, then both pointed at one folder outside it.
+
+    Returns the package, the shared folder and every root a refusal must leave as it
+    is: the project (user-scope commands run there), HOME, APM_HOME and the folder.
+    """
     use_policy(world, "allow")
-    _declare(world, _package(world))
+    package = _package(world)
+    _declare(world, package)
     installed = driver.run(world, ("install",), scope="user")
     assert installed.returncode == 0, _said(installed)
     shared = world.root / "outside" / "shared"
     _point(world, shared, shared)
-    roots = {"home": world.home, "shared": shared}
+    roots = {
+        "project": world.project,
+        "home": world.home,
+        "apm_home": world.apm_home,
+        "shared": shared,
+    }
+    return package, shared, roots
+
+
+def _refused(refused, shared: Path) -> str:
+    text = _said(refused)
+    assert refused.returncode == 1, text
+    assert text.count(_REFUSAL) == 1, text  # I9: one line; I3: the same answer
+    assert f"both point at {shared.resolve()}" in text, text
+    assert "Point CLAUDE_CONFIG_DIR and COPILOT_HOME at different folders" in text, text
+    return text
+
+
+def test_claude_and_copilot_sharing_a_root_outside_home_are_refused(
+    lifecycle_world: World,
+) -> None:
+    """install, --frozen and audit refuse with one line and write nothing; the printed
+    way out (keep both roots inside the home folder) converges."""
+    world = lifecycle_world
+    _package_dir, shared, roots = _relocated(world)
     before = _durable(roots)
 
-    refusals = [
-        driver.run(world, ("install",), scope="user"),
-        driver.run(world, ("install", "--frozen"), scope="user"),
-        driver.run(world, ("audit", "--ci"), scope="apm-home"),
-    ]
-    for refused in refusals:
-        text = _said(refused)
-        assert refused.returncode == 1, text
-        assert text.count(_REFUSAL) == 1, text  # I9: one line; I3: the same answer
-        assert f"both point at {shared.resolve()}" in text, text
-        assert "Point CLAUDE_CONFIG_DIR and COPILOT_HOME at different folders" in text, text
+    for argv, scope in (
+        (("install",), "user"),
+        (("install", "--frozen"), "user"),
+        (("audit", "--ci"), "apm-home"),
+    ):
+        text = _refused(driver.run(world, argv, scope=scope), shared)
         assert _durable(roots) == before, text  # I7: nothing written
 
     # The printed way out (keep both roots inside the home folder), then the same command.
@@ -117,6 +136,46 @@ def test_claude_and_copilot_sharing_a_root_outside_home_are_refused(
     frozen = driver.run(world, ("install", "--frozen"), scope="user")
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert (frozen.returncode, audited.returncode) == (0, 0), _said(frozen) + _said(audited)
+
+
+def test_uninstall_under_a_shared_root_outside_home_is_refused_then_converges(
+    lifecycle_world: World,
+) -> None:
+    """uninstall -g gets the same refusal and writes nothing; after the printed step
+    (the roots back inside HOME) the same uninstall succeeds."""
+    world = lifecycle_world
+    package, shared, roots = _relocated(world)
+    before = _durable(roots)
+
+    text = _refused(driver.run(world, ("uninstall", str(package)), scope="user"), shared)
+    assert _durable(roots) == before, text  # I7: nothing written
+
+    del world.env["CLAUDE_CONFIG_DIR"], world.env["COPILOT_HOME"]
+    removed = driver.run(world, ("uninstall", str(package)), scope="user")
+    assert removed.returncode == 0, _said(removed)
+    assert str(package) not in (world.apm_home / "apm.yml").read_text(encoding="utf-8")
+
+
+def test_another_pair_sharing_a_root_outside_home_installs_as_before(
+    lifecycle_world: World,
+) -> None:
+    """Only the pair v1.0.0 refused is refused: Claude and Codex on one folder outside
+    HOME install as main does."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    package = _package(world)
+    (world.apm_home / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, codex]\n"
+        f"dependencies:\n  apm:\n    - {package}\n"
+        f"executables:\n  allow:\n    {package}: {{hooks: true}}\n",
+        encoding="ascii",
+    )
+    shared = world.root / "outside" / "shared"
+    shared.mkdir(parents=True)
+    world.env["CLAUDE_CONFIG_DIR"] = world.env["CODEX_HOME"] = str(shared)
+    installed = driver.run(world, ("install",), scope="user")
+    assert installed.returncode == 0, _said(installed)
+    assert _REFUSAL not in _said(installed), _said(installed)
 
 
 @pytest.mark.parametrize("layout", ["one-outside", "shared-inside"])

@@ -2,7 +2,7 @@
   "issue": 7543,
   "pr": 7620,
   "fixed_in": "Unreleased",
-  "summary": "With CLAUDE_CONFIG_DIR and COPILOT_HOME naming one folder outside HOME, apm install -g wrote both harnesses into it and audit --ci then failed, a layout v1.0.0 never installed into (it refused any user root outside HOME). User-scope target resolution (integration/targets.resolve_targets) now asks one guard at the user-root owner (integration/user_root_paths.refuse_shared_root_outside_home), before any write: install -g, install -g --frozen and audit --ci refuse with one line naming the folder and both variables, and the way out (different folders, or inside HOME) converges. A single root outside HOME, and a folder shared inside HOME, install as before.",
+  "summary": "With CLAUDE_CONFIG_DIR and COPILOT_HOME naming one folder outside HOME, apm install -g wrote both harnesses into it and audit --ci then failed, a layout v1.0.0 never installed into (it refused any user root outside HOME). User-scope target resolution (integration/targets.resolve_targets) now asks one guard at the user-root owner (integration/user_root_paths.refuse_shared_root_outside_home), before any write: install -g, install -g --frozen, uninstall -g and audit --ci refuse with one line naming the folder and both variables, and the way out (different folders, or inside HOME) converges. Only the pair v1.0.0 refused (Claude and Copilot) is refused; a single root outside HOME, a folder shared inside HOME, and any other pair install as before.",
   "failure_modes": [
     "outcome",
     "transaction"
@@ -14,9 +14,11 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_claude_and_copilot_sharing_a_root_outside_home_are_refused",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_uninstall_under_a_shared_root_outside_home_is_refused_then_converges",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_another_pair_sharing_a_root_outside_home_installs_as_before",
     "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_one_root_outside_home_or_a_root_shared_inside_installs_as_before[one-outside]",
     "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_one_root_outside_home_or_a_root_shared_inside_installs_as_before[shared-inside]"
   ],
   "why_missed": "Relocated-root cells ran one root outside HOME, or two separate roots, or (#7334) one shared root outside HOME asserted as supported; no cell compared that shared-outside layout with v1.0.0, which refused it.",
-  "negative_control": "On main e59e5e08 src the refusal cell is red (install -g exits 0 and writes into the shared folder); with refuse_shared_root_outside_home returning early (owner mutant) it is red the same way; both controls are green on main, under the mutant and on this head."
+  "negative_control": "On main 9d92b892 src the two refusal cells are red (install -g and uninstall -g exit 0 and write into the shared folder); with refuse_shared_root_outside_home returning early (owner mutant) the same two are red; the three controls (one root outside HOME, a root shared inside HOME, Claude and Codex sharing a folder outside HOME) are green on main, under the mutant and on this head."
 }
