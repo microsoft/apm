@@ -216,7 +216,9 @@ apm install -g contoso/review-kit --target codex
 
 This needs Codex CLI 0.163.0 or later on `PATH` and works at user scope
 (`-g`); project scope fails. With the executables approval gate off (the
-default), APM registers it without an approval; with the gate on, it is parked
+default), APM registers it without an approval (a bundle that ships `bin/`
+also needs `--trust-bin` in a non-interactive run, or it is parked); with the
+gate on, it is parked
 until you approve it with `apm approve -g <package>`
 ([Approve hooks and MCP servers](../approve-executables/)). APM scans and
 copies the complete bundle, registers it through Codex's configuration

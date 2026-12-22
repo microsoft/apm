@@ -34,8 +34,10 @@ Use `apm install -g <package> --target codex` with Codex CLI **0.163.0 or later*
 on `PATH`. APM preserves the full `.codex-plugin/plugin.json` bundle and
 its manifest-referenced MCP resources, without loose skill/MCP registration
 or translation for other targets. With the executables approval gate off
-(the default), APM registers the bundle without an approval; with it on, the
-bundle is parked until `apm approve -g <package>` approves it. Either way,
+(the default), APM registers the bundle without an approval (a bundle that
+ships `bin/` also needs `--trust-bin` in a non-interactive run, or it is
+parked); with it on, the bundle is parked until `apm approve -g <package>`
+approves it. Either way,
 fresh registrations stay disabled and existing native settings are preserved.
 Native qualification was measured on macOS arm64 only.
 
