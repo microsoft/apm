@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -413,12 +414,15 @@ def test_a_local_bundle_that_cannot_be_read_fails_install_and_audit_alike(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """A declared bundle whose plugin.json turned unreadable after install is refused
-    by install, and the required-hashes audit fails naming the same reason."""
+    by install, and the required-hashes audit fails naming the same reason and a remedy
+    that, followed verbatim, makes install and audit --ci clean again."""
     world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
     cwd, argv, _root = _scope(world, "project", gate=False)
     installed = world.apm(cwd, *argv)
     assert installed.returncode == 0, _evidence(installed)
-    (world.bundle / "plugin.json").write_text("{not json", encoding="ascii")
+    manifest = world.bundle / "plugin.json"
+    packed_manifest = manifest.read_bytes()
+    manifest.write_text("{not json", encoding="ascii")
 
     install = world.apm(cwd, *argv)
     audit_json = _audit_json(world)
@@ -430,6 +434,19 @@ def test_a_local_bundle_that_cannot_be_read_fails_install_and_audit_alike(
     reason = check["message"].removeprefix(headline)
     assert "plugin.json" in reason, _evidence(audit_json)
     assert install.returncode == 1 and reason in install.stderr, _evidence(install)
+    remedy = check["details"][check["details"].index(check["message"]) + 1]
+    assert remedy == (
+        "Repair the bundle's plugin.json, then run 'apm install' to install the repaired bundle."
+    ), _evidence(audit_json)
+
+    manifest.write_bytes(packed_manifest)  # the remedy's manual step
+    command = re.search(r"run '([^']+)'", remedy)
+    assert command is not None, remedy
+    rerun = world.apm(cwd, *command.group(1).split()[1:])
+    audit = world.apm(cwd, "audit", "--ci")
+
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert audit.returncode == 0, _evidence(audit)
 
 
 def test_optional_hashes_list_a_lockless_local_bundle_as_unchecked(
