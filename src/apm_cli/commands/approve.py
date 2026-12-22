@@ -1039,7 +1039,7 @@ def _bundle_paths_as_keys(
     collisions: list[tuple[str, list[str]]] = []
     for spec in specs:
         keys = _recorded_bundle_keys(spec, recorded) if recorded else []
-        dependency = _installed_dependency_spelling(manifest, spec, recorded) if keys else None
+        dependency = _package_meaning(manifest, spec, recorded) if keys else None
         if dependency is not None:
             collisions.append((spec, [dependency, *keys]))
         resolved.extend(keys or [spec])
@@ -1056,7 +1056,12 @@ def _recorded_bundle_keys(spec: str, recorded: Sequence) -> list[str]:
     keys = [b.approval_key for b in recorded if b.source == bundle_source(spec)]
     if keys or not _is_bundle_path(spec):
         return keys
-    package_id, key = _bundle_identity(Path(spec)) or ("", "")
+    try:
+        package_id, key = _bundle_identity(Path(spec)) or ("", "")
+    except (OSError, ValueError) as exc:
+        # Unreadable (a link or special file inside): the miss path names every key.
+        _rich_warning(f"{spec}: the local bundle at this path cannot be read: {exc}")
+        return []
     legacy = [b.approval_key for b in recorded if b.source is None]
     if key in legacy:
         return [key]
@@ -1079,6 +1084,22 @@ def _refuse_ambiguous_specs(
             symbol="error",
         )
     sys.exit(1)
+
+
+def _package_meaning(manifest: Path, spec: str, recorded: Sequence) -> str | None:
+    """The installed package *spec* also names, spelled to select only it, or ``None``.
+
+    A spec names a package as ``apm uninstall``'s selector does (a lock row) or as
+    the deny path does (``_find_declaration``: an installed package's own name).
+    """
+    dependency = _installed_dependency_spelling(manifest, spec, recorded)
+    if dependency is not None:
+        return dependency
+    declaration = _find_declaration(_scan_installed_packages(manifest), spec)
+    if declaration is None:
+        return None
+    identity = _identity(declaration)
+    return _installed_dependency_spelling(manifest, identity, recorded) or identity
 
 
 def _installed_dependency_spelling(manifest: Path, spec: str, recorded: Sequence) -> str | None:
