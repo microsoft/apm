@@ -274,7 +274,8 @@ def nested_rows_match_lock(
     package_path: Path, locked_dep: LockedDependency | None, lockfile: LockFile | None
 ) -> bool:
     """Whether every row *lockfile* nests in *locked_dep*'s package, at any depth,
-    still holds its locked bytes at its folder under *package_path*.
+    still holds its locked bytes (and carried licence copies) at its folder under
+    *package_path*.
 
     The outer row's hash leaves those folders to their own rows, so a verdict on
     the whole installed package (``apm approve``) needs both. Cost: none for a
@@ -287,7 +288,7 @@ def nested_rows_match_lock(
         nested = lockfile.dependencies.get(key)
         if nested is None or getattr(nested, "is_local_source", False):
             continue
-        if not matches_locked_hash(package_path / folder.rstrip("/"), nested, lockfile):
+        if not verify_locked_row(package_path / folder.rstrip("/"), nested, lockfile):
             return False
     return True
 

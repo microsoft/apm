@@ -8,11 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from apm_cli.deps.carried_license import CarriedLicense
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install import nested_packages
 from apm_cli.policy.required_graph import LockEvidence
 from apm_cli.security.trust import installed_content_matches_lock
-from apm_cli.utils.content_hash import compute_package_hash
+from apm_cli.utils.content_hash import compute_file_hash, compute_package_hash
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-package-content-hash")]
 
@@ -146,6 +147,30 @@ def test_approve_refuses_a_package_whose_nested_package_changed(tmp_path: Path) 
 
     assert _approvable(modules, row, lock) is False
     assert _content_matches(modules, row, lock) is True  # the outer row's own bytes
+
+
+def test_approve_refuses_a_package_whose_nested_carried_licence_changed(tmp_path: Path) -> None:
+    """A nested row's carried licence copy sits in the folder the outer hash leaves
+    out, so approving the outer package verifies it against its own record too."""
+    modules = tmp_path / "apm_modules"
+    outer, current, _before_fix = _nested_tree(modules)
+    licence = outer / "plugins/sub/LICENSE"
+    licence.write_text("MIT\n", encoding="utf-8")
+    record = CarriedLicense(path="LICENSE", source="LICENSE", hash=compute_file_hash(licence))
+    row = _row("acme/repo", content_hash=current)
+    inner = _row(
+        "acme/repo/plugins/sub",
+        depth=2,
+        resolved_by="acme/repo",
+        carried_licenses=(record,),
+        content_hash=compute_package_hash(outer / "plugins/sub", exclude={"LICENSE"}, framed=True),
+    )
+    lock = _lock(row, inner)
+    assert _approvable(modules, row, lock) is True
+
+    licence.write_text("Proprietary\n", encoding="utf-8")
+
+    assert _approvable(modules, row, lock) is False
 
 
 def test_the_pre_fix_proof_never_accepts_a_tree_the_strict_walk_rejects(tmp_path: Path) -> None:
