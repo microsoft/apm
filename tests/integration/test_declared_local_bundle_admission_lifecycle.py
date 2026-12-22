@@ -463,3 +463,39 @@ def test_optional_hashes_list_a_lockless_local_bundle_as_unchecked(
     assert check["details"] == [
         f"{world.bundle.resolve()}: no apm.lock.yaml, integrity not checked"
     ], _evidence(audit_json)
+
+
+@pytest.mark.parametrize("damage", ["directory-removed", "pack-block-malformed"])
+def test_required_hashes_refuse_a_locked_bundle_gone_or_unreadable_by_name(
+    tmp_path: Path, apm_binary_path: Path, damage: str
+) -> None:
+    """After install, a removed bundle directory or a lock whose ``pack`` block is not
+    a mapping fails the required-hashes audit by name, in JSON and SARIF, never as a
+    pass or a crash; a broken lock names the repack step."""
+    world = _World(tmp_path, apm_binary_path, policy_extra=_REQUIRE_HASHES)
+    cwd, argv, _root = _scope(world, "project", gate=False)
+    installed = world.apm(cwd, *argv)
+    assert installed.returncode == 0, _evidence(installed)
+    if damage == "directory-removed":
+        shutil.rmtree(world.bundle)
+    else:
+        (world.bundle / "apm.lock.yaml").write_text(
+            "lockfile_version: '1'\npack: broken\n", encoding="ascii"
+        )
+
+    audit_json = _audit_json(world)
+    sarif = world.apm(cwd, "audit", "--ci", "--no-fail-fast", "-f", "sarif")
+
+    check = _hash_check(audit_json)
+    assert audit_json.returncode == 1 and check["passed"] is False, _evidence(audit_json)
+    assert sarif.returncode == 1 and check["message"] in sarif.stdout, _evidence(sarif)
+    if damage == "directory-removed":
+        expected = "Cannot read local dependency './dist/hk-1.0.0' at "
+        assert check["message"].startswith(expected), _evidence(audit_json)
+    else:
+        headline = f"Cannot read local bundle {world.bundle.resolve()}: "
+        assert check["message"].startswith(headline), _evidence(audit_json)
+        assert "invalid 'pack' block" in check["message"], _evidence(audit_json)
+        assert check["details"][1] == (
+            "Repack the bundle from its source, then run the same install again."
+        ), _evidence(audit_json)

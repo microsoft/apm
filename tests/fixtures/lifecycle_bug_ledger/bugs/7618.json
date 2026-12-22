@@ -15,7 +15,9 @@
     "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_required_hashes_name_a_packed_local_bundle_they_checked",
     "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_required_hashes_fail_a_local_row_they_cannot_resolve",
     "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_local_bundle_that_cannot_be_read_fails_install_and_audit_alike",
-    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_optional_hashes_list_a_lockless_local_bundle_as_unchecked"
+    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_optional_hashes_list_a_lockless_local_bundle_as_unchecked",
+    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_required_hashes_refuse_a_locked_bundle_gone_or_unreadable_by_name[directory-removed]",
+    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_required_hashes_refuse_a_locked_bundle_gone_or_unreadable_by_name[pack-block-malformed]"
   ],
   "why_missed": "The require_hashes audit cells used remote dependencies only; no cell installed a local bundle and then tightened the policy.",
   "negative_control": "On main 9d92b892 src test_required_hashes_judge_an_installed_lockless_bundle_in_audit_as_install_does fails (audit rc 0, 'All locked dependencies carry required content hashes'); the non-bundle control passes on main and head."
