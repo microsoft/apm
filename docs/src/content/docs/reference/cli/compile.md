@@ -524,11 +524,10 @@ output from an earlier compile) do not count as `applyTo` matches, so
 re-running `apm compile` on unchanged sources gives the same layout.
 Hand-authored context files without the marker still count.
 
-In a git repository, placement also skips the files git itself reports
-as ignored and untracked (for example a generated `public/` folder), so
-such a folder present in one checkout and absent in another does not
-change the output; a file git tracks always counts, even when an ignore
-rule matches it. Projects whose AGENTS.md was compiled with such files
+In a git repository, `apm compile` does not place output files in folders
+git ignores (for example a generated `public/` folder); a file git tracks
+still counts inside an ignored folder. Instructions that git ignores are
+still compiled. Projects whose AGENTS.md was compiled with such folders
 present re-run `apm compile` once.
 
 When a deployed file that `apm.lock.yaml` records links into `apm_modules/` and the

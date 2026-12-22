@@ -311,13 +311,21 @@ def _identity(path: Path) -> tuple[int, int] | None:
 
 
 def _git_says_ignored(root: Path, path: str) -> bool:
-    """The oracle: ``git check-ignore`` calls *path* ignored and untracked, and no index
-    entry, under any spelling, is that very entry on disk (with ``core.ignorecase`` off
-    on a case-insensitive disk git alone misses that a case-renamed file is tracked)."""
+    """The oracle: git calls *path* ignored and untracked through both of its own
+    commands (``check-ignore`` and ``ls-files -o -i``), and no index entry, under any
+    spelling, is that very entry on disk. Where git contradicts itself (core.ignorecase
+    set against the disk's case rules) the path counts, as on v1.0.0."""
     done = subprocess.run(
         ["git", "-C", str(root), "check-ignore", "-q", "--", path], capture_output=True
     )
     if done.returncode != 0:
+        return False
+    named = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "-o", "-i", "--exclude-standard", "--", path],
+        capture_output=True,
+        check=True,
+    ).stdout
+    if not named:
         return False
     listed = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "-c", "--", f":(icase){path}"],
@@ -374,6 +382,7 @@ def test_a_path_is_left_out_only_when_git_names_it_ignored(
     untracked (9843781a dropped tracked X: T-A with a sibling, T-B with a deleted
     probe candidate)."""
     path = _renamed_world(tmp_path, state, rename, sibling, candidate, ignorecase)
+    assert (tmp_path / path).exists(), path
 
     expected = _git_says_ignored(tmp_path, path)
     actual = git_ignored(tmp_path).covers_file(PurePosixPath(path).parts)
@@ -443,6 +452,7 @@ def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str, ignoreca
     ignored folder, counts; an NFD twin of an ignored NFC folder counts unless both
     names are one entry (macOS), exactly as git says."""
     path = _extra_world(tmp_path, row, ignorecase)
+    assert (tmp_path / path).exists(), path
 
     expected = _git_says_ignored(tmp_path, path)
     actual = git_ignored(tmp_path).covers_file(PurePosixPath(path).parts)
