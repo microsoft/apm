@@ -1070,6 +1070,155 @@ def test_linked_agents_and_apm_homes_install_and_audit_alike(lifecycle_world) ->
     _assert_links_reach(world, [world.home])
 
 
+def _homes_linked_after_install(world, *, link: bool = True) -> None:
+    """#7523: a user scope installed with plain ~/.agents and ~/.apm, both then moved
+    into a dotfiles folder and linked back (left regular without *link*)."""
+    use_policy(world, "allow")
+    spec = _publish_linked(world)
+    driver.seed_world_homes(world)
+    _user_policy_on(world)
+    installed = driver.run(world, ("install", spec, "--target", "copilot"), scope="user")
+    assert installed.returncode == 0, _said(installed)
+    for name in (".apm", ".agents") if link else ():
+        _link_away(world.home / name, world.root / "dotfiles" / name.lstrip("."))
+
+
+def test_linked_homes_moved_after_install_agree_and_the_step_converges(
+    lifecycle_world,
+) -> None:
+    """#7523 (I3): ~/.agents and ~/.apm moved into dotfiles after this apm installed.
+    install -g --frozen keeps the skill with one line and apm audit --ci calls it stale:
+    the same verdict from the one earlier-spelling owner. The printed step, run as
+    written, converges install, --frozen and audit, and a repeat changes no byte."""
+    world = lifecycle_world
+    _homes_linked_after_install(world)
+    written = _user_state(world)
+
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    # main: --frozen refuses ("no trustworthy local deployment baseline") while audit
+    # passes with a stale warning; after its tip, audit reports drift.
+    assert frozen.returncode == 0, _said(frozen)
+    assert audited.returncode == 0, _said(audited)
+    assert _user_state(world) == written, _said(frozen)
+    kept = _kept_lines(frozen)
+    assert len(kept) == 1 and "rendered by an older apm" in _said(audited), (
+        _said(frozen),
+        _said(audited),
+    )
+    (step,) = _KEPT_STEP.findall(kept[0])
+    stepped = driver.run(world, tuple(step.split()[1:]), scope="user")
+    assert stepped.returncode == 0, _said(stepped)
+    settled = driver.run(world, ("install", "--frozen"), scope="user")
+    assert settled.returncode == 0 and not _kept_lines(settled), _said(settled)
+    clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert clean.returncode == 0, _said(clean)
+    assert "rendered by an older apm" not in _said(clean), _said(clean)
+    before = _user_state(world)
+    again = driver.run(world, ("install", "--frozen"), scope="user")
+    assert again.returncode == 0, _said(again)
+    assert _user_state(world) == before, _said(again)
+    _assert_links_reach(world, [world.home])
+
+    # One link rule feeds install and the audit replay: a replay with its own (earlier)
+    # rule reports the converged state as drift.
+    split = driver.run(
+        world, ("audit", "--ci"), scope="apm-home", preload=_EARLIER_LINK_ROOT + _LINK_PROOF_OFF
+    )
+    assert split.returncode == 1, _said(split)
+    assert _LINKED_SKILL in _said(split), _said(split)
+    skill = world.home / _LINKED_SKILL
+    skill.write_text(skill.read_text(encoding="ascii") + "My own note.\n", encoding="ascii")
+    edited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert edited.returncode == 1, _said(edited)
+    assert _LINKED_SKILL in _said(edited), _said(edited)
+
+
+_BASELINE_REFUSAL = re.compile(
+    rf"(Skipped {re.escape(_LINKED_SKILL)}: no trustworthy local deployment baseline\. "
+    r".*?keeps edited files elsewhere\.)"
+)
+_SKILL_ASIDE = re.compile(
+    r"move (\S+/) aside \(or delete it if it holds no edits\), then run '([^']+)'"
+)
+
+
+@pytest.mark.parametrize("tamper", ("K0", "T2a", "T2b"))
+def test_an_earlier_home_moved_into_dots_gets_one_verdict_and_its_tip_converges(
+    lifecycle_world, tamper: str
+) -> None:
+    """#7523 (I3, A3's world): an earlier apm installs into a plain HOME; ~/.agents and
+    ~/.apm then move into ~/dots inside HOME behind links (T2a: ~/.agents re-pointed to
+    a byte-identical copy in ~/dots-b; T2b: to a copy outside HOME). install -g --frozen,
+    install -g and audit --ci reach ONE verdict on the skill whose links name its own
+    context file and a package document, and the tip printed for it converges all
+    three; a repeat --frozen changes no byte."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    spec = _publish_linked(world)
+    driver.seed_world_homes(world)
+    _user_policy_on(world)
+    earlier = driver.run(
+        world, ("install", spec, "--target", "copilot"), scope="user", preload=_EARLIER_LINK_ROOT
+    )
+    assert earlier.returncode == 0, _said(earlier)
+    for name in (".agents", ".apm"):
+        _link_away(world.home / name, world.home / "dots" / name.lstrip("."))
+    if tamper != "K0":
+        copy = (world.home / "dots-b" if tamper == "T2a" else world.root / "elsewhere") / "agents"
+        copy.parent.mkdir(parents=True)
+        shutil.copytree((world.home / ".agents").resolve(), copy, symlinks=True)
+        (world.home / ".agents").unlink()
+        (world.home / ".agents").symlink_to(copy, target_is_directory=True)
+
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    installed = driver.run(world, ("install",), scope="user")
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    verdicts = (frozen.returncode, installed.returncode, audited.returncode)
+    # 2220455b: 1/1/0 (frozen and install refuse, audit passes it as stale).
+    assert len(set(verdicts)) == 1, (verdicts, _said(frozen), _said(installed), _said(audited))
+
+    if verdicts[0] == 1:
+        refusal = _BASELINE_REFUSAL.search(_said(frozen))
+        assert refusal is not None, _said(frozen)
+        assert refusal.group(1) in _said(audited), _said(audited)
+        aside, command = _SKILL_ASIDE.search(refusal.group(1)).groups()
+        assert command == "apm install -g", refusal.group(1)
+        shutil.move(aside, world.root / "aside")
+        stepped = driver.run(world, ("install",), scope="user")
+    else:
+        kept = _kept_lines(frozen)
+        assert len(kept) == 1, _said(frozen)
+        (step,) = _KEPT_STEP.findall(kept[0])
+        stepped = driver.run(world, tuple(step.split()[1:]), scope="user")
+    assert stepped.returncode == 0, _said(stepped)
+    settled = driver.run(world, ("install", "--frozen"), scope="user")
+    assert settled.returncode == 0 and not _kept_lines(settled), _said(settled)
+    clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert clean.returncode == 0, _said(clean)
+    assert "rendered by an older apm" not in _said(clean), _said(clean)
+    before = _user_state(world)
+    again = driver.run(world, ("install", "--frozen"), scope="user")
+    assert again.returncode == 0, _said(again)
+    assert _user_state(world) == before, _said(again)
+    _assert_links_reach(world, [world.home])
+
+
+def test_regular_homes_keep_their_bytes_and_audit_clean(lifecycle_world) -> None:
+    """#7523 control: a regular ~/.apm and ~/.agents install, --frozen and audit --ci
+    exactly as before: no baseline refusal, the logical link text, no byte changed."""
+    world = lifecycle_world
+    _homes_linked_after_install(world, link=False)
+    before = _user_state(world)
+    assert b"](../../../.apm/apm_modules/" in before["skill"], before["skill"]
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    assert frozen.returncode == 0, _said(frozen)
+    audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+    assert audited.returncode == 0, _said(audited)
+    assert "deployment-baseline" not in _said(audited), _said(audited)
+    assert _user_state(world) == before, _said(audited)
+
+
 _CLAUDE_SKILL = f".claude/skills/{_LINKED}/SKILL.md"
 
 
@@ -1411,6 +1560,17 @@ def test_a_linked_apm_home_warns_about_no_agent_source(lifecycle_world, agents) 
     deployed = [p for p in world.home.rglob("x.agent.md") if dotfiles not in p.parents]
     outside = [p for p in deployed if ".apm" not in p.relative_to(world.home).parts]
     assert not outside, deployed  # a source behind the alias is named above, never dropped silently
+
+
+def test_linked_homes_moved_after_install_warn_about_no_agent_source(lifecycle_world) -> None:
+    """I9 (#7523, #7490): the user's own linked ~/.apm is no symlinked agent source."""
+    world = lifecycle_world
+    _homes_linked_after_install(world)
+    frozen = driver.run(world, ("install", "--frozen"), scope="user")
+    output = frozen.stdout + frozen.stderr
+    assert "Skipped symlinked agent source" not in output, (
+        f"install -g warned about a symlinked agent source: {_said(frozen)}"
+    )
 
 
 def _external_harness_root(world, root: str) -> Path:
