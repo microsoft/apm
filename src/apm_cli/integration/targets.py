@@ -757,7 +757,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     # Instructions/hooks are not offered at user scope because Antigravity
     # spreads them across heterogeneous ~/.gemini/ subdirs.
     # Compile family is "agents" (emits AGENTS.md, not GEMINI.md).
+    # Agents: .agents/agents/<name>.md, user ~/.gemini/config/agents/<name>.md,
+    # rendered and validated by AgentIntegrator (antigravity_agent).
     # Ref: https://antigravity.google/docs/cli-using
+    # Ref: https://antigravity.google/docs/subagents
     # Ref: https://antigravity.google/docs/skills
     # Ref: https://antigravity.google/docs/hooks
     # Ref: https://antigravity.google/docs/mcp
@@ -774,6 +777,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
                 "skill_standard",
             ),
             "hooks": PrimitiveMapping("", "hooks.json", "antigravity_hooks"),
+            "agents": PrimitiveMapping("agents", ".md", "antigravity_agent"),
         },
         auto_create=True,
         detect_by_dir=False,
