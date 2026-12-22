@@ -256,6 +256,7 @@ def test_a_case_only_rename_of_a_tracked_rule_still_compiles(lifecycle_world):
     scenario.run("compile")
 
     compiled = _context_files(project)
+    assert "Follow the guide." in (project / "src" / "AGENTS.md").read_text(encoding="utf-8")
     assert any(b"Follow the guide." in data for data in compiled.values()), sorted(compiled)
     scenario.finish()
 
@@ -289,6 +290,7 @@ def test_a_rule_whose_name_is_nfd_on_disk_still_compiles(lifecycle_world):
     scenario.run("compile")
 
     assert _placed(project) == ["src/AGENTS.md"], _context_files(project).keys()
+    assert "Class rule." in (project / "src" / "AGENTS.md").read_text(encoding="utf-8")
     scenario.finish()
 
 
@@ -301,6 +303,7 @@ def test_a_rule_for_a_non_ascii_folder_places_there(lifecycle_world):
     scenario.run("compile")
 
     assert _placed(project) == ["d\u00e9mo/AGENTS.md"], _context_files(project).keys()
+    assert "Class rule." in (project / "d\u00e9mo" / "AGENTS.md").read_text(encoding="utf-8")
     scenario.finish()
 
 
@@ -318,6 +321,7 @@ def test_a_folder_renamed_only_in_case_still_places_its_rule(lifecycle_world):
     scenario.run("compile")
 
     assert _placed(project) == ["lib/AGENTS.md"], _context_files(project).keys()
+    assert "Class rule." in (project / "lib" / "AGENTS.md").read_text(encoding="utf-8")
     scenario.finish()
 
 
