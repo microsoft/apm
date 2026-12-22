@@ -1079,8 +1079,8 @@ def test_an_earlier_dotfiles_lock_is_kept_until_its_one_step(lifecycle_world) ->
 
 def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecycle_world) -> None:
     """I7 (#7473): a refused --frozen under a linked ~/.apm changes no byte under HOME or
-    the linked APM_HOME (refused here: an earlier dotfiles lock, the proof that keeps
-    it switched off)."""
+    the linked APM_HOME and prints no restore advice (refused here: an earlier dotfiles
+    lock, the proof that keeps it switched off, a genuine post-deployment mismatch)."""
     world = lifecycle_world
     _, dotfiles = _dotfiles_state_by_the_earlier_rule(world)
     roots = {"home": world.home, "apm_home": dotfiles}
@@ -1088,11 +1088,14 @@ def test_a_refused_frozen_install_under_a_linked_apm_home_writes_nothing(lifecyc
 
     frozen = driver.run(world, ("install", "--frozen"), scope="user", preload=_LINK_PROOF_OFF)
 
-    assert frozen.returncode == 1, _said(frozen)
+    said = _said(frozen)
+    assert frozen.returncode == 1, said
     writes = law_c.writes(before, law_c.capture(roots))
     assert not law_c.unexempt(before, law_c.capture(roots), result=frozen), (
         f"the refusal changed {writes}"
     )
+    assert "could not be restored" not in said and "Close programs" not in said, said
+    assert "Deploy restore path" not in said, said
 
 
 _PHANTOM_AGENT_SOURCE = KnownFailure(

@@ -286,7 +286,14 @@ def _undo_dotfiles(world: World, real: Path) -> None:
 
 
 _DRIFT = re.compile(r"^\s*- (\S+): expected sha256:\S+, observed sha256:\S+$", re.MULTILINE)
-_TIP = "move the listed files aside, then run 'apm install --no-frozen -g'"
+_TIP = "Move the edited files aside, then run 'apm install -g' to restore the locked content."
+_ADVICE = ("could not be restored", "Close programs", "Deploy restore path")
+
+
+def _frozen(world: World) -> tuple[int, str, str]:
+    result = driver.run(world, ["install", "--frozen"], scope="user")
+    said = f"{result.stdout}\n{result.stderr}"
+    return result.returncode, said, " ".join(said.split())
 
 
 @pytest.mark.lifecycle_smoke  # record cells run in PR CI (#7473)
@@ -294,11 +301,12 @@ _TIP = "move the listed files aside, then run 'apm install --no-frozen -g'"
 def test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing(
     lifecycle_world: World, move: str
 ) -> None:
-    """PROMISE: P-INV-I7 -- a refused ``apm install -g --frozen`` leaves HOME, the
-    dotfiles target of ``~/.apm`` and the project byte for byte as they were, says the
-    deployed files were restored, and prints no restore advice. Its tip, run as
-    printed, converges and a second ``--frozen`` changes no byte (I2, I8).
-    ``out-of-dotfiles`` is the control: the same refusal under a plain ``~/.apm``."""
+    """PROMISE: P-INV-I7 -- moving ~/.apm into (or out of) a dotfiles link after
+    install keeps ``apm install -g --frozen`` green: rc 0, no byte under HOME, the
+    dotfiles target or the project changes, and no restore advice. A genuine edit to a
+    deployed file is then refused with rc 1, again changing no byte and printing no
+    restore advice; its tip, run as printed, converges and a second ``--frozen``
+    changes no byte (I2, I8). ``out-of-dotfiles`` is the plain ``~/.apm`` control."""
     world = lifecycle_world
     policy = world.root / "org-policy.yml"
     policy.write_text(_POLICY, encoding="utf-8")
@@ -313,25 +321,36 @@ def test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing(
     roots = (world.project, world.home, world.root / "dotfiles")
     before = _tree(*roots)
 
+    for _ in range(3):  # the moved home renders the locked bytes: verified, nothing written
+        code, said, text = _frozen(world)
+        assert code == 0, text
+        assert said.isascii(), said
+        assert "Deployed files verified against apm.lock.yaml." in text, text
+        assert not any(line in text for line in _ADVICE), text
+        assert _tree(*roots) == before
+
+    (deployed,) = [
+        path
+        for path in world.home.rglob("SKILL.md")
+        if "t-linked" in path.parts and ".apm" not in path.relative_to(world.home).parts
+    ]
+    deployed.write_bytes(deployed.read_bytes() + b"My own note.\n")
+    edited = _tree(*roots)
     for _ in range(3):  # a refusal never accumulates state (receipts, markers, copies)
-        refused = driver.run(world, ["install", "--frozen"], scope="user")
-        said = f"{refused.stdout}\n{refused.stderr}"
-        text = " ".join(said.split())
-        assert refused.returncode == 1, text
+        code, said, text = _frozen(world)
+        assert code == 1, text
         assert said.isascii(), said
         assert "deployed files do not match the hashes recorded in apm.lock.yaml" in text, text
-        assert "Deployed files restored to their previous state." in text, text
-        assert "could not be restored" not in text and "Close programs" not in text, text
-        assert "Deploy restore path" not in text, text
-        assert _tree(*roots) == before
+        assert not any(line in text for line in _ADVICE), text
+        assert _tree(*roots) == edited
 
     drifted = _DRIFT.findall(said)
     assert drifted and _TIP in text, said
     aside = world.root / "aside"
-    for rel in drifted:  # the tip, as printed: move the listed files aside ...
+    for rel in drifted:  # the tip, as printed: move the edited files aside ...
         (aside / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.move(world.home / rel, aside / rel)
-    _ok(world, ["install", "--no-frozen"], "user")  # ... then run the named command
+    _ok(world, ["install"], "user")  # ... then run the named command
     _ok(world, ["install", "--frozen"], "user")
     converged = _tree(*roots)
     _ok(world, ["install", "--frozen"], "user")
