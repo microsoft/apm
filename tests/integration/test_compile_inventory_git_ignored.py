@@ -11,11 +11,12 @@ from __future__ import annotations
 import shutil
 import subprocess
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
 from apm_cli.compilation.agents_compiler import AgentsCompiler, CompilationConfig
+from apm_cli.compilation.git_ignored import git_ignored
 from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.install.checkout_listing import share_checkout_listing
 
@@ -100,8 +101,9 @@ def test_a_project_inside_an_ignored_folder_keeps_every_file(tmp_path) -> None:
     assert not (root / "public" / "tracked" / "AGENTS.md").exists()
 
 
-def test_a_shared_compile_lists_the_checkout_once(tmp_path, monkeypatch) -> None:
-    """Placement and the tracked-path questions read one ``git ls-files``."""
+def test_a_shared_compile_asks_each_listing_once(tmp_path, monkeypatch) -> None:
+    """Two compiles and a tracked-path question in one invocation: one ignored listing
+    (``-i``) for placement and one tracked listing, each asked once."""
     from apm_cli.install.overlay_state import tracked_paths
 
     root = _project(tmp_path)
@@ -120,7 +122,8 @@ def test_a_shared_compile_lists_the_checkout_once(tmp_path, monkeypatch) -> None
         tracked = tracked_paths(root, ["public/tracked", "public/generated", "out"])
 
     listings = [argv for argv in spawns if "ls-files" in argv]
-    assert len(listings) == 1, listings
+    assert len([argv for argv in listings if "-i" in argv]) == 1, listings
+    assert len(listings) == 2, listings
     assert tracked == frozenset({"public/tracked"})
     assert not (root / "public" / "generated" / "AGENTS.md").exists()
 
@@ -177,16 +180,14 @@ def test_an_ignored_subtree_under_an_untracked_folder_is_skipped(tmp_path) -> No
 
 
 @pytest.mark.parametrize(
-    ("folder", "listings"),
-    [("newsrc", 2), (".codex", 1)],
-    ids=["untracked-source-folder", "apm-output-folder"],
+    "folder", ["newsrc", ".codex"], ids=["untracked-source-folder", "apm-output-folder"]
 )
-def test_an_untracked_folder_costs_a_second_listing_only_when_it_holds_sources(
-    tmp_path, monkeypatch, folder: str, listings: int
+def test_a_compile_with_an_untracked_folder_asks_git_once(
+    tmp_path, monkeypatch, folder: str
 ) -> None:
-    """A committed checkout with one untracked folder: a source folder (newsrc/, with a
-    file an applyTo matches) adds exactly one ``ls-files -o -i``; APM's own hidden
-    output folder (.codex/) adds none (#7478 review, the perf row stays at one)."""
+    """A committed checkout with one untracked folder, a source folder (newsrc/) or
+    APM's own output (.codex/): one batched ignored listing names its ignored public/,
+    with no second call (the perf row stays at one)."""
     root = tmp_path
     _git(root, "init", "-q")
     _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
@@ -212,7 +213,7 @@ def test_an_untracked_folder_costs_a_second_listing_only_when_it_holds_sources(
         share_checkout_listing()
         _compile(root)
 
-    assert len([argv for argv in spawns if "ls-files" in argv]) == listings, spawns
+    assert len([argv for argv in spawns if "ls-files" in argv]) == 1, spawns
     assert not (root / folder / "public" / "AGENTS.md").exists()
 
 
@@ -299,3 +300,116 @@ def test_an_ignored_twin_folder_never_hides_its_unignored_twin(tmp_path, kept, t
     assert b"Go rule." in with_twin
     assert (root / "AGENTS.md").read_bytes() == with_twin
     assert not (root / "src" / "AGENTS.md").exists()
+
+
+def _git_says_ignored(root: Path, path: str) -> bool:
+    """git's own verdict: ``check-ignore`` exits 0 only for an ignored, untracked path."""
+    done = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", "--", path], capture_output=True
+    )
+    return done.returncode == 0
+
+
+def _renamed_world(root: Path, state: str, rename: str, sibling: str, candidate: str) -> str:
+    """A committed checkout whose path X (*state*) was renamed in case only, as a file
+    or with its folder; returns X's spelling on disk. ``+Gone.md`` sorts before every
+    other path, so 9843781a's case probe asked it first; *candidate* deletes it."""
+    old, new = ("Page.md", "page.md") if rename == "file" else ("Doc/page.md", "doc/page.md")
+    _git(root, "init", "-q")
+    _write(root, "+Gone.md")
+    _write(root, "src/a.py")
+    _write(
+        root,
+        ".gitignore",
+        {"file": "page.md\n", "folder": "doc/\n"}[rename] if state == "ignored" else "*.log\n",
+    )
+    _write(root, old)
+    _git(root, "add", ".gitignore", "+Gone.md", "src/a.py", *([old] if state == "tracked" else []))
+    _git(root, "commit", "-q", "-m", "seed")
+    first = old.split("/")[0]
+    (root / first).rename(root / "renaming")
+    (root / "renaming").rename(root / new.split("/")[0])
+    if sibling == "sibling":
+        _write(root, str(PurePosixPath(new).with_name("notes.txt")))
+    if candidate == "deleted":
+        (root / "+Gone.md").unlink()
+    return new
+
+
+@pytest.mark.parametrize("candidate", ["live", "deleted"])
+@pytest.mark.parametrize("sibling", ["sibling", "alone"])
+@pytest.mark.parametrize("rename", ["file", "folder"])
+@pytest.mark.parametrize("state", ["tracked", "untracked", "ignored"])
+def test_a_path_is_left_out_only_when_git_names_it_ignored(
+    tmp_path, state: str, rename: str, sibling: str, candidate: str
+) -> None:
+    """The class table (#7478 review): after a case-only rename, on whatever file
+    system this runs, compile leaves X out exactly when git says it is ignored and
+    untracked (9843781a dropped tracked X: T-A with a sibling, T-B with a deleted
+    probe candidate)."""
+    path = _renamed_world(tmp_path, state, rename, sibling, candidate)
+
+    expected = _git_says_ignored(tmp_path, path)
+    actual = git_ignored(tmp_path).covers_file(PurePosixPath(path).parts)
+
+    assert actual == expected, f"expected={expected} actual={actual}"
+    assert expected == (state == "ignored")
+
+
+_NFC_NAME, _NFD_NAME = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
+
+
+def _extra_world(root: Path, row: str) -> str:
+    _git(root, "init", "-q")
+    _write(root, "src/a.py")
+    if row == "tracked-file-an-ignore-rule-matches":
+        _write(root, ".gitignore", "*.log\n")
+        _write(root, "build.log")
+        _git(root, "add", "-f", "build.log")
+        path = "build.log"
+    elif row in {"tracked-file-in-an-ignored-folder", "untracked-file-beside-it"}:
+        _write(root, ".gitignore", "public/\n")
+        _write(root, "public/keep.html")
+        _write(root, "public/gen.html")
+        _git(root, "add", "-f", "public/keep.html")
+        path = "public/keep.html" if row.startswith("tracked") else "public/gen.html"
+    elif row == "unignored-nfd-twin-of-an-ignored-nfc-folder":
+        _write(root, ".gitignore", f"{_NFC_NAME}/gen/\n")
+        _write(root, f"{_NFC_NAME}/gen/x.go")
+        if (root / _NFD_NAME).exists():
+            pytest.skip("NFC and NFD names are one entry on this file system")
+        _write(root, f"{_NFD_NAME}/gen/y.go")
+        path = f"{_NFD_NAME}/gen/y.go"
+    else:  # "nfd-name-on-disk-of-an-ignored-folder"
+        _write(root, ".gitignore", f"{_NFC_NAME}/gen/\n")
+        _write(root, f"{_NFD_NAME}/gen/x.go")
+        path = f"{_NFD_NAME}/gen/x.go"
+    _git(root, "add", ".gitignore", "src/a.py")
+    _git(root, "commit", "-q", "-m", "seed")
+    return path
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "tracked-file-an-ignore-rule-matches",
+        "tracked-file-in-an-ignored-folder",
+        "untracked-file-beside-it",
+        "unignored-nfd-twin-of-an-ignored-nfc-folder",
+        "nfd-name-on-disk-of-an-ignored-folder",
+    ],
+)
+def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str) -> None:
+    """Rows beside the class table: a tracked file an ignore rule matches, or inside an
+    ignored folder, counts; an NFD twin of an ignored NFC folder counts unless both
+    names are one entry (macOS), exactly as git says."""
+    path = _extra_world(tmp_path, row)
+
+    expected = _git_says_ignored(tmp_path, path)
+    actual = git_ignored(tmp_path).covers_file(PurePosixPath(path).parts)
+
+    assert actual == expected, f"expected={expected} actual={actual}"
+    assert not expected or row in {
+        "untracked-file-beside-it",
+        "nfd-name-on-disk-of-an-ignored-folder",
+    }

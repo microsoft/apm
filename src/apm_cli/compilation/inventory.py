@@ -96,33 +96,16 @@ class CompileInventory:
             _directory_positions={entry.path: index for index, entry in enumerate(directories)},
         )
 
-    def git_ignored(self, sources: frozenset[tuple[str, ...]] = frozenset()) -> GitIgnored:
-        """The paths git ignores and does not track under :attr:`root` (#7446).
+    def git_ignored(self) -> GitIgnored:
+        """The paths git names as ignored and untracked under :attr:`root` (#7446).
 
         Placement and coverage skip them, so a generated folder present in one
         checkout and absent in another never changes what ``apm compile`` writes.
-        Asked lazily and once per snapshot, from the compile's one checkout listing.
-        The first caller (primitive discovery) names its local *sources*: an untracked
-        folder holding one, or a file placement reads, is asked what git ignores in it.
+        Asked lazily and once per snapshot, from one batched git listing.
         """
         if not self._git_ignored:
-
-            def reads(parts: tuple[str, ...]) -> bool:
-                return any(source[: len(parts)] == parts for source in sources) or (
-                    self._holds_placement_files(parts)
-                )
-
-            self._git_ignored.append(git_ignored(self.root, reads))
+            self._git_ignored.append(git_ignored(self.root))
         return self._git_ignored[0]
-
-    def _holds_placement_files(self, parts: tuple[str, ...]) -> bool:
-        """Whether the folder at *parts* holds a file placement counts: one whose path has
-        no hidden folder (placement's own rule; APM output roots such as ``.codex/``)."""
-        for path in self.files_within(self.root.joinpath(*parts)):
-            relative = relative_to(path, self.root).parts
-            if not any(part.startswith(".") for part in relative):
-                return True
-        return False
 
     def git_ignored_sources(self, files: list[Path]) -> frozenset[Path]:
         """The local primitive *files* git ignores and does not track (#7446): one
@@ -135,7 +118,7 @@ class CompileInventory:
                 continue
         if not parts:
             return frozenset()
-        ignored = self.git_ignored(frozenset(parts.values()))
+        ignored = self.git_ignored()
         return frozenset(path for path, rel in parts.items() if ignored.covers_file(rel))
 
     def contains_directory(self, path: Path) -> bool:

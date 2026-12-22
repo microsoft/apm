@@ -325,6 +325,52 @@ def test_a_folder_renamed_only_in_case_still_places_its_rule(lifecycle_world):
     scenario.finish()
 
 
+def test_a_folder_renamed_in_case_beside_an_untracked_sibling_still_places(lifecycle_world):
+    """Git tracks Lib/page.html while the disk holds lib/ with an untracked notes.txt:
+    git never names lib/page.html as ignored, so the HTML rule places in lib/
+    (9843781a took the two spellings for twins and dropped the tracked file)."""
+    if not _case_insensitive(lifecycle_world.project):
+        pytest.skip("a case-only rename keeps both names on a case-sensitive file system")
+    scenario, project = _tracked_rule(
+        lifecycle_world, "page.instructions.md", "**/*.html", "Lib/page.html"
+    )
+    (project / "Lib").rename(project / "tmpdir")
+    (project / "tmpdir").rename(project / "lib")
+    (project / "lib" / "notes.txt").write_text("kept\n", encoding="ascii")
+    scenario.source_moved()
+
+    scenario.run("compile")
+
+    assert _placed(project) == ["lib/AGENTS.md"], _context_files(project).keys()
+    assert "Class rule." in (project / "lib" / "AGENTS.md").read_text(encoding="utf-8")
+    scenario.finish()
+
+
+def test_a_case_renamed_rule_compiles_when_another_tracked_file_is_deleted(lifecycle_world):
+    """A tracked +Gone.md (first in git's order) deleted from disk and a tracked rule
+    renamed only in case: the rule is not named as ignored, so it compiles (9843781a's
+    case probe asked the deleted file first, turned folding off and dropped the rule)."""
+    if not _case_insensitive(lifecycle_world.project):
+        pytest.skip("a case-only rename keeps both names on a case-sensitive file system")
+    scenario, project = _tracked_rule(
+        lifecycle_world, "Guide.instructions.md", "src/**", "src/app.py"
+    )
+    (project / "+Gone.md").write_text("gone\n", encoding="ascii")
+    _git(lifecycle_world, "add", "-A")
+    _git(lifecycle_world, "commit", "-q", "-m", "gone")
+    (project / "+Gone.md").unlink()
+    rules = project / ".apm" / "instructions"
+    (rules / "Guide.instructions.md").rename(rules / "tmp.md")
+    (rules / "tmp.md").rename(rules / "guide.instructions.md")
+    scenario.source_moved()
+
+    scenario.run("compile")
+
+    assert "Class rule." in (project / "src" / "AGENTS.md").read_text(encoding="utf-8")
+    assert _placed(project) == ["src/AGENTS.md"], _context_files(project).keys()
+    scenario.finish()
+
+
 def test_a_project_opened_through_a_linked_folder_places_as_before(lifecycle_world):
     """The project reached through a symlinked parent folder: git and compile see one
     checkout, so the tracked rule places as on main (control)."""

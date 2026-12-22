@@ -5,19 +5,25 @@ A generated folder such as ``public/`` exists in one checkout and not in another
 in each, and ``apm audit --ci`` (``agents-md-current``) judged a committed
 AGENTS.md stale. Placement and coverage read these paths through
 :meth:`CompileInventory.git_ignored`, so ``apm compile`` and the audit's dry-run
-compile agree in every checkout. A tracked file always counts, even inside an
-ignored-looking folder. Outside git (or when git cannot answer) nothing is
-ignored, so a project that is not a git repository compiles as before.
+compile agree in every checkout.
 
-cost: none of its own; it reads the compile's one checkout listing
-(:mod:`apm_cli.install.checkout_listing`), shared with personal detection.
+A path is left out only on positive evidence: git itself names it (or a folder
+holding it) as ignored and untracked. A tracked file always counts, even when an
+ignore rule matches it. Anything git does not name counts, as it did before, so a
+path spelled differently from git's listing is never dropped by inference. Outside
+git (or when git cannot answer) nothing is ignored, so a project that is not a git
+repository compiles as before.
+
+cost: one batched ``git ls-files`` per compile
+(:func:`apm_cli.install.checkout_listing.ignored_listing`); a path whose name is
+not in Unicode NFC costs two ``lstat`` calls to prove it is the entry git lists
+precomposed (macOS).
 """
 
 from __future__ import annotations
 
 import os
 import unicodedata
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -27,179 +33,104 @@ def _parts(path: str) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
-class Spelling:
-    """How git's listing and compile's paths meet. Exact bytes by default; a form is
-    normalised only where the checkout's file system aliases it (:func:`_aliases`): NFC
-    where git lists a precomposed name the disk holds decomposed (macOS), case-folded
-    where a case-only rename leaves git listing another case. A key under which git
-    lists two or more spellings names distinct entries, so it stays exact: no entry
-    git lists under its own spelling is hidden by another entry's ignore rule."""
-
-    nfc: bool = False
-    fold: bool = False
-    ambiguous: frozenset[tuple[str, ...]] = frozenset()
-
-    def _norm(self, parts: tuple[str, ...]) -> tuple[str, ...]:
-        if self.nfc:
-            parts = tuple(unicodedata.normalize("NFC", part) for part in parts)
-        return tuple(part.casefold() for part in parts) if self.fold else parts
-
-    def key(self, parts: tuple[str, ...]) -> tuple[str, ...]:
-        if not (self.nfc or self.fold):
-            return parts
-        normal = self._norm(parts)
-        for depth in range(1, len(parts) + 1):
-            if normal[:depth] in self.ambiguous:
-                return normal[: depth - 1] + parts[depth - 1 :]
-        return normal
-
-    def with_ambiguous(self, listed: frozenset[str]) -> Spelling:
-        if not (self.nfc or self.fold):
-            return self
-        spellings: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
-        for path in listed:
-            parts = _parts(path)
-            normal = self._norm(parts)
-            for depth in range(1, len(parts) + 1):
-                spellings.setdefault(normal[:depth], set()).add(parts[:depth])
-        ambiguous = frozenset(key for key, raw in spellings.items() if len(raw) > 1)
-        return Spelling(self.nfc, self.fold, ambiguous)
-
-
-@dataclass(frozen=True)
 class GitIgnored:
-    """What git lists under the compile root (POSIX parts); anything else is ignored."""
+    """What git reports as ignored under the compile root (POSIX parts)."""
 
-    kept_files: frozenset[tuple[str, ...]] = frozenset()
-    kept_dirs: frozenset[tuple[str, ...]] = frozenset()
-    other_dirs: frozenset[tuple[str, ...]] = frozenset()
-    listed: bool = False
-    spelling: Spelling = Spelling()
-    # Ignored files and folders inside an untracked folder git collapsed.
     ignored_files: frozenset[tuple[str, ...]] = frozenset()
     ignored_dirs: frozenset[tuple[str, ...]] = frozenset()
-
-    def _in_ignored_dir(self, parts: tuple[str, ...]) -> bool:
-        return any(parts[:depth] in self.ignored_dirs for depth in range(1, len(parts) + 1))
+    tracked: frozenset[tuple[str, ...]] = frozenset()
+    root: Path | None = None
 
     def __bool__(self) -> bool:
-        return self.listed
+        return bool(self.ignored_files or self.ignored_dirs)
 
-    def _in_other_dir(self, parts: tuple[str, ...]) -> bool:
-        return any(parts[:depth] in self.other_dirs for depth in range(1, len(parts) + 1))
+    def _under_ignored_dir(self, parts: tuple[str, ...], depth: int) -> bool:
+        return any(parts[:index] in self.ignored_dirs for index in range(1, depth + 1))
+
+    def _names_file(self, parts: tuple[str, ...]) -> bool:
+        if parts in self.tracked:
+            return False  # tracked wins, even when an ignore rule matches it
+        return parts in self.ignored_files or self._under_ignored_dir(parts, len(parts) - 1)
+
+    def _composed(self, parts: tuple[str, ...]) -> tuple[str, ...] | None:
+        """*parts* precomposed (NFC) as git on macOS lists it, or ``None`` when the
+        name is already NFC."""
+        if all(unicodedata.is_normalized("NFC", part) for part in parts):
+            return None
+        return tuple(unicodedata.normalize("NFC", part) for part in parts)
+
+    def _same_entry(self, parts: tuple[str, ...], composed: tuple[str, ...]) -> bool:
+        """Whether the decomposed name on disk is the very entry git lists precomposed
+        (same ``(st_dev, st_ino)``), so a real NFC twin (Linux) is never taken for it.
+        Asked only when the precomposed name hits a listed ignored entry."""
+        if self.root is None:
+            return False
+        here = _identity(self.root.joinpath(*parts))
+        return here is not None and here == _identity(self.root.joinpath(*composed))
 
     def covers_directory(self, parts: tuple[str, ...]) -> bool:
-        """Whether the directory at *parts* holds nothing git tracks or would add."""
-        if not self.listed or not parts:
+        """Whether git names the directory at *parts* (or one holding it) as ignored
+        and untracked; git never reports a folder that holds a tracked file that way."""
+        if not self or not parts:
             return False
-        parts = self.spelling.key(parts)
-        if parts in self.kept_dirs:
-            return False  # tracked wins, before any ignored match the fold may collide with
-        if self._in_ignored_dir(parts):
+        if self._under_ignored_dir(parts, len(parts)):
             return True
-        return not self._in_other_dir(parts)
+        composed = self._composed(parts)
+        return (
+            composed is not None
+            and self._under_ignored_dir(composed, len(composed))
+            and self._same_entry(parts, composed)
+        )
 
     def covers_file(self, parts: tuple[str, ...]) -> bool:
-        """Whether the file at *parts* is ignored and untracked."""
-        if not self.listed:
+        """Whether git names the file at *parts* (or a folder holding it) as ignored and
+        untracked. A tracked file is never covered."""
+        if not self or not parts:
             return False
-        parts = self.spelling.key(parts)
-        if parts in self.kept_files:
-            return False  # tracked wins, before any ignored match the fold may collide with
-        if parts in self.ignored_files or self._in_ignored_dir(parts[:-1]):
+        if self._names_file(parts):
             return True
-        return not self._in_other_dir(parts[:-1])
+        composed = self._composed(parts)
+        return (
+            composed is not None
+            and self._names_file(composed)
+            and self._same_entry(parts, composed)
+        )
 
 
 NOTHING_IGNORED = GitIgnored()
 
 
-def _visible(parts: tuple[str, ...]) -> bool:
-    return not any(part.startswith(".") for part in parts)
-
-
-def git_ignored(root: Path, probe: Callable[[tuple[str, ...]], bool] = _visible) -> GitIgnored:
-    """The ignored, untracked paths under *root*, from the compile's checkout listing.
-
-    :data:`NOTHING_IGNORED` outside a git work tree, when git cannot answer, when git
-    lists nothing under *root* (a project inside an ignored folder keeps every file), or
-    when the project folder itself is untracked (``? ./``, not committed yet). Inside a
-    collapsed untracked folder *probe* accepts (one placement reads: not a hidden
-    output folder such as ``.codex/``), one more batched call names what git ignores.
-    """
-    from apm_cli.install.checkout_listing import (
-        ListingUnknownError,
-        checkout_listing,
-        ignored_under,
-    )
-
+def _identity(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of *path*; ``None`` when it is missing or the volume
+    reports an inode of 0, which proves nothing."""
     try:
-        listing = checkout_listing(root)
-    except ListingUnknownError:
-        return NOTHING_IGNORED
-    if listing is None or not (listing.tracked or listing.other_files or listing.other_dirs):
-        return NOTHING_IGNORED
-    if any(not _parts(path) for path in listing.other_dirs):
-        return NOTHING_IGNORED  # `? ./`: the project folder itself is not committed yet
-    probed = sorted(
-        path.rstrip("/") for path in listing.other_dirs if probe(PurePosixPath(path).parts)
-    )
-    try:
-        ignored = ignored_under(root, probed) if probed else frozenset()
-    except ListingUnknownError:
-        return NOTHING_IGNORED
-    present = listing.tracked | listing.other_files | listing.other_dirs
-    spelling = _aliases(root, present).with_ambiguous(
-        present | frozenset(path.rstrip("/") for path in ignored)
-    )
-
-    def key(path: str) -> tuple[str, ...]:
-        return spelling.key(_parts(path.rstrip("/")))
-
-    other_dirs = frozenset(key(path) for path in listing.other_dirs)
-    kept_files = frozenset(key(path) for path in listing.tracked | listing.other_files)
-    kept_dirs = {parts[:depth] for parts in kept_files for depth in range(1, len(parts))}
-    kept_dirs |= {parts[:depth] for parts in other_dirs for depth in range(1, len(parts) + 1)}
-    return GitIgnored(
-        kept_files,
-        frozenset(kept_dirs),
-        other_dirs,
-        listed=True,
-        spelling=spelling,
-        ignored_files=frozenset(key(p) for p in ignored if not p.endswith("/")),
-        ignored_dirs=frozenset(key(p) for p in ignored if p.endswith("/")),
-    )
-
-
-def _other_form(path: str) -> str:
-    nfc = unicodedata.normalize("NFC", path)
-    return unicodedata.normalize("NFD", path) if nfc == path else nfc
-
-
-def _other_case(path: str) -> str:
-    swapped = path.swapcase()
-    return swapped if swapped.swapcase() == path else path
-
-
-def _aliases(root: Path, listed: frozenset[str]) -> Spelling:
-    """Which spellings the file system under *root* aliases (#7446 review): Unicode
-    forms and case, each proved by identity. cost: at most four ``lstat`` per compile,
-    two per form, and no git call."""
-    return Spelling(
-        nfc=_same_entry(root, listed, _other_form), fold=_same_entry(root, listed, _other_case)
-    )
-
-
-def _same_entry(root: Path, listed: frozenset[str], variant: Callable[[str], str]) -> bool:
-    """Whether the first listed path *variant* changes is the very entry the variant
-    names: the same ``(st_dev, st_ino)``. A real twin (another inode), an inode of 0 (a
-    volume that reports none proves nothing), a missing path or variant, or no
-    candidate at all keeps exact spelling."""
-    path = min((path for path in listed if variant(path) != path), default=None)
-    if path is None:
-        return False
-    try:
-        here, there = os.lstat(root / path), os.lstat(root / variant(path))
+        stat = os.lstat(path)
     except OSError:
-        return False
-    return bool(here.st_ino) and (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
+        return None
+    return (stat.st_dev, stat.st_ino) if stat.st_ino else None
+
+
+def git_ignored(root: Path) -> GitIgnored:
+    """The ignored, untracked paths under *root*, as git names them.
+
+    :data:`NOTHING_IGNORED` outside a git work tree, when git cannot answer, or when
+    the project folder itself is ignored (a project inside an ignored folder keeps
+    every file).
+    """
+    from apm_cli.install.checkout_listing import ListingUnknownError, ignored_listing
+
+    try:
+        listing = ignored_listing(root)
+    except ListingUnknownError:
+        return NOTHING_IGNORED
+    if listing is None:
+        return NOTHING_IGNORED
+    dirs = frozenset(_parts(path) for path in listing.dirs)
+    if () in dirs:
+        return NOTHING_IGNORED  # the project folder itself is ignored
+    return GitIgnored(
+        frozenset(_parts(path) for path in listing.files),
+        dirs,
+        frozenset(_parts(path) for path in listing.tracked),
+        root,
+    )
