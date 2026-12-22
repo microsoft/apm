@@ -200,6 +200,32 @@ def test_an_apply_to_folder_git_ignores_never_receives_the_placement(lifecycle_w
     scenario.finish()
 
 
+def test_a_claude_directory_rule_for_an_ignored_folder_is_never_pinned_there(lifecycle_world):
+    """Claude pins each directory rule to ``<dir>/AGENTS.md``; ``applyTo: 'public/**'`` for
+    the ignored public/ is placed as for a checkout without it (a warning, no file), so
+    no AGENTS.md or CLAUDE.md lands in public/ and the bytes match (bbb8ca67 wrote both)."""
+    scenario = _project(lifecycle_world, "claude")
+    project = lifecycle_world.project
+    rule = project / ".apm" / "instructions" / "site.instructions.md"
+    rule.write_text(
+        "---\ndescription: site\napplyTo: 'public/**'\n---\n\nShip static pages.\n",
+        encoding="ascii",
+    )
+    compiled = scenario.run("compile")
+    with_public = _context_files(project)
+
+    shutil.rmtree(project / "public")
+    audited = scenario.run("audit --ci", read_only=True, exit=0)
+    recompiled = scenario.run("compile")
+
+    assert not [path for path in with_public if path.startswith("public/")], with_public
+    assert "applyTo 'public/**' names no directory" in compiled.output, compiled.output
+    assert audited.result.returncode == 0, audited.output
+    assert recompiled.changed == frozenset(), recompiled.changed
+    assert _context_files(project) == with_public
+    scenario.finish()
+
+
 @pytest.mark.parametrize("target", ["copilot", "claude", "codex"])
 def test_an_ignore_file_with_no_matches_changes_nothing(lifecycle_world, target):
     """Control: when git ignores none of the project's files, removing .gitignore
