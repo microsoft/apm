@@ -206,8 +206,15 @@ def test_a_key_the_manifest_scopes_answer_to_is_never_called_absent(
     assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
     assert "is not installed" not in said, _evidence(result)
     if shape == "malformed":
+        # Pinned (QL 10:50): main's read error alone, no progress line before it.
         assert result.returncode == 1, _evidence(result)
-        assert "Failed to read apm.yml" in said, _evidence(result)
+        expected = (
+            f"[x] Failed to read apm.yml: {project.resolve() / 'apm.yml'}: 'dependencies.apm' on line 4 "
+            "must be a list, but it is a single value, so nothing in it would install. "
+            """Write it as a list: 'apm: ["../pkg"]', then retry."""
+        )
+        # Compared without whitespace: the terminal may wrap the long path anywhere.
+        assert "".join(said.split()) == "".join(expected.split()), _evidence(result)
 
 
 def test_a_local_spelled_path_on_disk_is_not_an_absent_key(
