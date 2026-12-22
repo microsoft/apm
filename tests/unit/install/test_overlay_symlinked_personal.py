@@ -50,7 +50,7 @@ def test_symlinked_skills_folder_withholds_only_the_personal_harness(tmp_path: P
     assert ctx.personal_targets == ()
     assert len(ctx.logger.warnings) == 1
     assert ".claude/skills" in ctx.logger.warnings[0]
-    assert "apm targets remove claude --local" in ctx.logger.warnings[0]
+    assert "remove claude from your personal targets" in ctx.logger.warnings[0]
 
 
 def test_regular_skills_folder_keeps_the_personal_harness(tmp_path: Path) -> None:

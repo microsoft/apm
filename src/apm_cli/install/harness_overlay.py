@@ -694,8 +694,8 @@ def withhold_symlinked_personal(ctx) -> tuple[str, ...]:
         for name, linked in withheld.items():
             ctx.logger.warning(
                 f"Not deploying personal harness {name}: {linked} is a symlink, so APM "
-                f"cannot write through it. Replace it with a regular directory, or run "
-                f"`apm targets remove {name} --local`."
+                f"cannot write through it. Replace it with a regular directory, or "
+                f"remove {name} from your personal targets for this clone."
             )
     return tuple(withheld)
 
