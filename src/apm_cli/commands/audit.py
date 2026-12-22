@@ -1968,6 +1968,10 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     # A user-scope audit reads through the links -g writes through, as -g does (#5578).
     ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
+    if is_user_workspace(project_root):  # Claude and Copilot on one folder outside HOME (#7543)
+        from ..integration.user_root_paths import refuse_shared_root_at_entry
+
+        refuse_shared_root_at_entry(None, project_root / "apm.yml")
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also
         # refuses to certify fields a newer APM wrote that it does not know (#5549).

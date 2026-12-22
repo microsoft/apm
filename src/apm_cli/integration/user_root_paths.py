@@ -253,6 +253,46 @@ def refuse_shared_root_outside_home(target_names) -> None:
         )
 
 
+def refuse_shared_root_at_entry(cli_target, manifest_path: Path) -> None:
+    """Refuse, at a user-scope command's entry and before any write, the shared root
+    :func:`refuse_shared_root_outside_home` names, judged on the command's effective
+    selection: *cli_target* (``--target``), else the targets *manifest_path* declares,
+    else the harnesses found at user scope (#7543). Exits 1 with the one line.
+
+    Cost: none unless both CLAUDE_CONFIG_DIR and COPILOT_HOME are set.
+    """
+    variables = (
+        USER_ROOT_VARIABLES[name].env_var for pair in _REFUSED_SHARED_PAIRS for name in pair
+    )
+    if not all(os.environ.get(variable, "").strip() for variable in variables):
+        return
+    import click
+
+    from apm_cli.integration.targets import active_targets_user_scope
+    from apm_cli.utils.path_security import PathTraversalError
+
+    selection = cli_target or _declared_targets(manifest_path)
+    try:
+        names = [p.name for p in active_targets_user_scope(selection, create_config=False)]
+        refuse_shared_root_outside_home(names)
+    except PathTraversalError as exc:
+        raise click.ClickException(str(exc)) from None
+
+
+def _declared_targets(manifest_path: Path) -> list[str] | None:
+    """The ``targets:`` (or ``target:``) a user manifest declares; ``None`` when unread."""
+    from apm_cli.models.manifest_io import load_manifest
+
+    try:
+        data = load_manifest(manifest_path) if manifest_path.is_file() else None
+    except Exception:  # the command's own manifest checks report it
+        return None
+    raw = (data.get("targets") or data.get("target")) if isinstance(data, dict) else None
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",")]
+    return [str(name) for name in raw] if isinstance(raw, list) and raw else None
+
+
 _MOVED_ROOT_LISTED = 5
 
 
