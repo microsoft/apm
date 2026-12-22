@@ -144,6 +144,14 @@ def is_external_url(path: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
+# The path part of each Markdown link target, as UnifiedLinkResolver.LINK_PATTERN reads
+# the whole target and _split_link_target leaves a ``#``/``?`` suffix outside it: the
+# one target spelling the renderer writes and the earlier-spelling proof pairs (#7410).
+# Whitespace is part of the path (a spaced HOME), so a ``"title"`` stays in it, as the
+# renderer leaves such a target unchanged.
+LINK_PATH_TARGET = re.compile(r"\]\(([^)#?]+)")
+
+
 class UnifiedLinkResolver:
     """Resolves markdown links across all APM operations.
 

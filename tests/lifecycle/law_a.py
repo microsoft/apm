@@ -234,6 +234,9 @@ def _through_home_links(
             respell.append((target.relative_to(real_root).as_posix() + "/", entry.name))
     if not respell:
         return files
+    # Longest physical prefix first: ``~/.agents -> ~/dots/agents`` inside ``~/.apm ->
+    # ~/dots`` spells its files by ``.agents``, whatever order HOME lists them in.
+    respell.sort(key=lambda pair: -len(pair[0]))
     spelled: dict[str, bytes] = {}
     for rel, data in files.items():
         for physical, name in respell:
