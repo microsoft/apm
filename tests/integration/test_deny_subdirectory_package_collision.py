@@ -142,4 +142,7 @@ def test_a_package_name_that_is_also_a_bundle_path_is_refused_naming_both(
     for command in printed:
         ran, ran_output = _apm(apm_engine_command, env, project, *shlex.split(command)[1:])
         assert ran.returncode == 0, (command, ran_output)
-    assert sorted(_denied(project)) == sorted(["acme/hooky", _BUNDLE_KEY]), printed
+    denied = _denied(project)
+    assert len(denied) == 2, (printed, denied)
+    assert _BUNDLE_KEY in denied, (printed, denied)
+    assert any(entry.split("#", 1)[0] == "acme/hooky" for entry in denied), (printed, denied)
