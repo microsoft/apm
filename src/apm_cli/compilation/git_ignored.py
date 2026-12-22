@@ -192,8 +192,9 @@ def _aliases(root: Path, listed: frozenset[str]) -> Spelling:
 
 def _same_entry(root: Path, listed: frozenset[str], variant: Callable[[str], str]) -> bool:
     """Whether the first listed path *variant* changes is the very entry the variant
-    names: the same ``(st_dev, st_ino)``. A real twin (another inode), a missing path or
-    variant, or no candidate at all keeps exact spelling."""
+    names: the same ``(st_dev, st_ino)``. A real twin (another inode), an inode of 0 (a
+    volume that reports none proves nothing), a missing path or variant, or no
+    candidate at all keeps exact spelling."""
     path = min((path for path in listed if variant(path) != path), default=None)
     if path is None:
         return False
@@ -201,4 +202,4 @@ def _same_entry(root: Path, listed: frozenset[str], variant: Callable[[str], str
         here, there = os.lstat(root / path), os.lstat(root / variant(path))
     except OSError:
         return False
-    return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
+    return bool(here.st_ino) and (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)

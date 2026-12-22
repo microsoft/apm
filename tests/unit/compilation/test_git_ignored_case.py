@@ -162,7 +162,7 @@ _BRANCHES = {
     "alias": ({0: (1, 7), 1: (1, 7)}, True, 2),
     "missing-variant": ({0: (1, 7)}, False, 2),
     "real-twin": ({0: (1, 7), 1: (1, 8)}, False, 2),
-    "fat-st_ino-0": ({0: (1, 0), 1: (1, 0)}, True, 2),
+    "fat-st_ino-0": ({0: (1, 0), 1: (1, 0)}, False, 2),
     "missing-path": ({}, False, 1),
 }
 
