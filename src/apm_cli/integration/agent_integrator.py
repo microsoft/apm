@@ -26,6 +26,11 @@ from apm_cli.install.primitive_classification import (
     classify_agent_source_file,
 )
 from apm_cli.integration import write_seam
+from apm_cli.integration.antigravity_agent_rules import (
+    ANTIGRAVITY_AGENTS_REF,
+    antigravity_agent_problem,
+    antigravity_name_conflict,
+)
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
 from apm_cli.integration.body_description import body_description
 from apm_cli.integration.claude_frontmatter import check_claude_tools, claude_tools_messages
@@ -359,14 +364,15 @@ class AgentIntegrator(BaseIntegrator):
         """``{target_path: source}`` this integrator may copy for *target*, else ``None``.
 
         The same directory and ``get_target_filename_for_target`` the agent
-        path uses; Kiro and Gemini agents are rendered, so they are ``None``.
+        path uses; Kiro, Gemini and Antigravity agents are rendered, so they are
+        ``None``.
         Whether a given agent is a byte copy is proven by its bytes, not
         assumed here.
         """
         mapping = target.primitives.get("agents")
         if not mapping:
             return {}
-        if mapping.format_id in ("kiro_agent", "gemini_agent"):
+        if mapping.format_id in ("kiro_agent", "gemini_agent", "antigravity_agent"):
             return None
         agents_dir = self._agents_dir(target, mapping, project_root)
         name = getattr(getattr(package_info, "package", None), "name", "")
@@ -437,7 +443,7 @@ class AgentIntegrator(BaseIntegrator):
         files_adopted = 0
         target_paths: list[Path] = []
         total_links_resolved = 0
-        gemini_names: dict[Path, dict[str, set[str]]] = {}
+        declared_names: dict[Path, dict[str, set[str]]] = {}
 
         for source_file in agent_files:
             # kiro_agent uses relative path from .apm/agents/ for identity.
@@ -475,7 +481,7 @@ class AgentIntegrator(BaseIntegrator):
                 diagnostics=diagnostics,
                 package_name=package_info.package.name,
                 plugin_mode=_needs_plugin_agent_mode(mapping, package_info),
-                gemini_names=gemini_names,
+                declared_names=declared_names,
             )
             if rendered is None:
                 files_skipped += 1
@@ -522,7 +528,7 @@ class AgentIntegrator(BaseIntegrator):
         diagnostics=None,
         package_name: str = "",
         plugin_mode: bool = False,
-        gemini_names: dict[Path, dict[str, set[str]]] | None = None,
+        declared_names: dict[Path, dict[str, set[str]]] | None = None,
     ) -> tuple[str | None, int]:
         """Render one agent for *format_id* without touching the filesystem.
 
@@ -530,7 +536,8 @@ class AgentIntegrator(BaseIntegrator):
         ``(rendered, links_resolved)``; ``rendered`` is ``None`` when the
         agent must be skipped (its renderer has already emitted the warning).
         *plugin_mode* applies to the verbatim-copy renderer only (#5845).
-        *gemini_names* is the per-run declared-name index for Gemini agents.
+        *declared_names* is the per-run declared-name index for Gemini and
+        Antigravity agents.
         """
         if format_id == "kiro_agent":
             rendered, ok = self._preflight_render_kiro_agent(
@@ -543,7 +550,15 @@ class AgentIntegrator(BaseIntegrator):
                 target_path,
                 diagnostics=diagnostics,
                 package_name=package_name,
-                name_index=gemini_names,
+                name_index=declared_names,
+            )
+        if format_id == "antigravity_agent":
+            return self._preflight_render_antigravity_agent(
+                source_file,
+                target_path,
+                diagnostics=diagnostics,
+                package_name=package_name,
+                name_index=declared_names,
             )
         if format_id == "codex_agent":
             rendered, links_resolved = self._render_codex_agent(
@@ -1526,6 +1541,71 @@ class AgentIntegrator(BaseIntegrator):
         body, links_resolved = self.resolve_links(body, source, target)
         # Gemini reads frontmatter with js-yaml (YAML 1.2), which turns plain
         # 1e3 or 0o17 into numbers; quoted values stay strings.
+        fm_text = yaml_to_str(out_fm, quote_strings=True)
+        return f"---\n{fm_text}---\n{body}", links_resolved
+
+    def _preflight_render_antigravity_agent(
+        self,
+        source: Path,
+        target: Path,
+        *,
+        diagnostics=None,
+        package_name: str = "",
+        name_index: dict[Path, dict[str, set[str]]] | None = None,
+    ) -> tuple[str | None, int]:
+        """Validate and render an Antigravity custom agent; return (rendered, links).
+
+        SINGLE OWNER of the Antigravity render+validate decision, run before any
+        adopt check, mkdir or write. On failure it returns ``(None, 0)`` after an
+        actionable warning and the caller leaves the target untouched.
+
+        The output keeps ``name`` (frontmatter value or file stem),
+        ``description``, and ``tools`` and ``model`` when the source declares
+        them. An omitted ``tools`` stays omitted: Antigravity then applies its
+        default tool set, and APM never synthesizes a list.
+        """
+        if source.is_symlink():
+            raise ValueError(f"Refusing to read symlink source: {source}")
+        stem = target.name[: -len(".md")]
+        fm: dict = {}
+        body = ""
+        problem = None
+        try:
+            post = loads_frontmatter(read_package_text(source), preserve_body=True)
+            fm, body = post.metadata, post.content
+        except yaml.YAMLError:
+            problem = "frontmatter is not valid YAML"
+        if problem is None:
+            problem = antigravity_agent_problem(fm, stem)
+        if problem is None:
+            problem = antigravity_name_conflict(target, stem, name_index)
+        if problem is not None:
+            if diagnostics is not None:
+                diagnostics.warn(
+                    message=(
+                        f"Antigravity agent {printable_ascii_text(source.name)}: "
+                        f"{printable_ascii_text(problem)} -- agent will not be deployed. "
+                        f"{ANTIGRAVITY_AGENTS_REF}"
+                    ),
+                    package=printable_ascii_text(package_name),
+                )
+            return None, 0
+
+        out_fm: dict = {"name": fm.get("name", stem), "description": fm["description"]}
+        for field in ("tools", "model"):
+            if field in fm:
+                out_fm[field] = fm[field]
+        AgentIntegrator._warn_dropped_fields(
+            [k for k in fm if k not in out_fm and k not in ("user-invocable", "visibility")],
+            source,
+            "Antigravity",
+            diagnostics,
+            package_name,
+        )
+        AgentIntegrator._warn_user_invocable_dropped(
+            fm, source, "Antigravity", diagnostics, package_name
+        )
+        body, links_resolved = self.resolve_links(body, source, target)
         fm_text = yaml_to_str(out_fm, quote_strings=True)
         return f"---\n{fm_text}---\n{body}", links_resolved
 
