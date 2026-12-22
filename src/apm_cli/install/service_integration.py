@@ -43,21 +43,23 @@ class ServiceIntegrationResult:
     lsp_count: int
     target_decision: EffectiveTargetDecision | None
 
-    def reconciled_runtimes(self, *, user_scope: bool) -> frozenset[str] | None:
+    def reconciled_runtimes(
+        self, *, user_scope: bool, runtime: str | None = None
+    ) -> frozenset[str]:
         """The MCP and LSP runtimes this reconciliation wrote or verified (#7635).
 
-        A narrowed ``--target`` leaves an earlier run's rows for the runtimes it did
-        not select in the lockfile; only these runtimes' rows are this run's. None
-        when no target decision was taken, so every recorded runtime is this run's.
+        A narrowed ``--target`` (or ``--runtime``) leaves an earlier run's rows for
+        the runtimes it did not select in the lockfile; only these runtimes' rows are
+        this run's. A run whose target decision names no runtime vouches for none, so
+        no row counts and the #2796 verdict is judged as on v1.0.0.
         """
+        if runtime:
+            return frozenset({runtime})
         decision = self.target_decision
         if decision is None:
-            return None
+            return frozenset()
         mcp = decision.runtime_targets_for_scope(user_scope=user_scope)
-        lsp = decision.lsp_targets
-        if mcp is None and lsp is None:
-            return None
-        return frozenset((*(mcp or ()), *(lsp or ())))
+        return frozenset((*(mcp or ()), *(decision.lsp_targets or ())))
 
 
 def run_service_integrations(  # noqa: PLR0913
@@ -336,14 +338,14 @@ def run_service_integrations(  # noqa: PLR0913
 
 
 def service_deploying_owners(
-    lock_path: Path, *, mcp: bool, lsp: bool, runtimes: frozenset[str] | None
+    lock_path: Path, *, mcp: bool, lsp: bool, runtimes: frozenset[str]
 ) -> frozenset[str]:
     """Declaring packages whose MCP or LSP servers reconciliation left on a target (#7559).
 
     Read from the lockfile the stage staged, or under ``--frozen`` verified: a
     server counts when a target lists it and its provenance names a dependency.
     Only the services this run's ``--only`` mode reconciles, on the *runtimes* it
-    reconciled (all when None), count: other rows are a prior run's (#7635). A root
+    reconciled, count: other rows are a prior run's (#7635). A root
     MCP server carries no provenance, a root
     LSP server names ``project:.`` and a local bundle names ``bundle:``: none counts.
     """
@@ -363,7 +365,7 @@ def service_deploying_owners(
         selected = {
             server
             for runtime, servers in target_servers.items()
-            if runtimes is None or runtime in runtimes
+            if runtime in runtimes
             for server in servers
         }
         for name in selected:
@@ -463,7 +465,7 @@ class ServiceReconciliation:
             mcp=mode is not InstallMode.APM,
             lsp=mode is InstallMode.ALL,
             runtimes=self.result.reconciled_runtimes(
-                user_scope=self._ctx.scope is InstallScope.USER
+                user_scope=self._ctx.scope is InstallScope.USER, runtime=self._ctx.runtime
             ),
         )
         settle_service_deployments(install_result, self.deploying_owners)
