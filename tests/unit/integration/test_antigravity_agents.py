@@ -12,6 +12,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -220,7 +221,10 @@ def test_antigravity_agent_rejected_with_warning_and_nothing_written(
     [message] = _warnings(diagnostics)
     assert expected in message
     assert "agent will not be deployed" in message
-    assert "https://antigravity.google/docs/subagents" in message
+    refs = [urlparse(url) for url in re.findall(r"https?://[^\s'\"]+", message)]
+    assert ("https", "antigravity.google", "/docs/subagents") in [
+        (ref.scheme, ref.hostname, ref.path) for ref in refs
+    ]
 
 
 def test_antigravity_tool_rejection_names_every_documented_tool(tmp_path: Path) -> None:
