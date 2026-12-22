@@ -71,6 +71,35 @@ def should_skip_github_probe_for_dep(dep_ref: Any, default_registry: str | None)
     return routes_unscoped_to_registry(dep_ref)
 
 
+def route_skill_pin_to_default_registry(
+    dep_ref: Any, existing_ref: Any | None, default_registry: str | None
+) -> None:
+    """Route a ``--skill`` shorthand in place as its string entry would route.
+
+    A skill pin needs an object entry. Without this, the shorthand is written as
+    a ``git:`` object, which the default registry never claims. ``registry_name``
+    stays unset, so the ``id:`` entry follows the default as the shorthand does.
+
+    Left alone: an existing entry the default does not claim (an explicit
+    ``git:``), an insecure URL, a missing version (``validate_registry_ref``
+    refuses it), and a non-default host, which an ``id:`` entry cannot carry.
+    """
+    if not should_skip_github_probe_for_dep(dep_ref, default_registry):
+        return
+    if existing_ref is not None and not should_skip_github_probe_for_dep(
+        existing_ref, default_registry
+    ):
+        return
+    if not dep_ref.reference or dep_ref.is_insecure:
+        return
+    from ..utils.github_host import default_host
+
+    host = (dep_ref.host or default_host()).lower()
+    if host != default_host().lower() or dep_ref.port or dep_ref.artifactory_prefix:
+        return
+    dep_ref.source = "registry"
+
+
 def validate_registry_ref(dep_ref: Any) -> tuple[bool, str]:
     """Return (True, "") if dep_ref.reference is a usable registry version selector.
 

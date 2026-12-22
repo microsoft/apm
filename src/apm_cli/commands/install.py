@@ -373,6 +373,7 @@ def _resolve_package_references(
                 dependency_reference_cls=DependencyReference,
                 logger=logger,
             )
+            explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
             apply_cli_skill_pin(
                 dep_ref,
                 skill_subset,
@@ -380,9 +381,10 @@ def _resolve_package_references(
                 current_deps,
                 requested_entries,
                 dependency_reference_cls=DependencyReference,
+                default_registry=None if explicit_source else default_registry,
                 logger=logger,
             )
-            if marketplace_dep_ref is not None or direct_virtual_resolved:
+            if explicit_source:
                 requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
         except ValueError as e:
             reason = str(e)

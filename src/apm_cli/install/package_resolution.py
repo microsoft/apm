@@ -557,6 +557,7 @@ def apply_cli_skill_pin(
     apm_yml_entries: dict,
     *,
     dependency_reference_cls: Any,
+    default_registry: str | None = None,
     logger: Any | None = None,
 ) -> None:
     """Attach, merge, or reset a CLI ``--skill`` pin on ``dep_ref`` in place.
@@ -572,6 +573,13 @@ def apply_cli_skill_pin(
 
     identity = dep_ref.get_identity()
     if cli_subset:
+        registry_wiring.route_skill_pin_to_default_registry(
+            dep_ref,
+            get_existing_dep_ref_for_identity(
+                current_deps, identity, dependency_reference_cls=dependency_reference_cls
+            ),
+            default_registry,
+        )
         dep_ref.skill_subset = normalize_and_merge_skill_subset(
             cli_subset,
             current_deps,

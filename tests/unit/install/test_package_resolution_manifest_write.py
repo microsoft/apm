@@ -276,3 +276,130 @@ def test_explicit_cli_ref_still_updates_the_kept_dev_declaration(tmp_path: Path)
 
     assert data["devDependencies"]["apm"] == ["acme/c#v2.0.0"]
     assert "acme/c#v2.0.0" not in (data.get("dependencies") or {}).get("apm", [])
+
+
+def _install_skills(
+    manifest: Path, declared: list, request: str, skills: tuple[str, ...]
+) -> DependencyReference:
+    """Install *request* with ``--skill`` under a default registry; return the reload."""
+    from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
+
+    dump_yaml_roundtrip(
+        {
+            "name": "test",
+            "version": "1.0.0",
+            "registries": {
+                "default": "internal",
+                "internal": {"url": "https://registry.example.test"},
+            },
+            "dependencies": {"apm": declared},
+        },
+        manifest,
+    )
+    with patch("apm_cli.commands.install._validate_package_exists", return_value=True):
+        _validate_and_add_packages_to_apm_yml(
+            [request],
+            manifest_path=manifest,
+            skill_subset=skills or None,
+            skill_subset_from_cli=True,
+        )
+    data = load_yaml(manifest)
+    package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
+    return package.get_apm_dependencies()[0]
+
+
+@pytest.mark.parametrize("declared", [[], ["acme/c#^1.0.0"]], ids=["new", "shorthand"])
+def test_skill_pin_routes_shorthand_to_default_registry(tmp_path: Path, declared: list) -> None:
+    """``--skill`` must not turn a default-registry shorthand into a Git dependency."""
+    manifest = tmp_path / "apm.yml"
+    loaded = _install_skills(manifest, declared, "acme/c#^1.0.0", ("alpha",))
+
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        {"id": "acme/c", "version": "^1.0.0", "skills": ["alpha"]}
+    ]
+    assert loaded.source == "registry"
+    assert loaded.registry_name == "internal"
+
+
+def test_skill_pin_keeps_registry_sub_path(tmp_path: Path) -> None:
+    """A sub-path shorthand keeps its path in the registry entry."""
+    manifest = tmp_path / "apm.yml"
+    loaded = _install_skills(manifest, [], "acme/c/bundles/x#1.0.0", ("alpha",))
+
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        {"id": "acme/c", "path": "bundles/x", "version": "1.0.0", "skills": ["alpha"]}
+    ]
+    assert loaded.source == "registry"
+
+
+def test_skill_pin_keeps_explicit_git_entry_on_git(tmp_path: Path) -> None:
+    """An explicit ``git:`` entry stays on Git although a default registry is active."""
+    manifest = tmp_path / "apm.yml"
+    loaded = _install_skills(
+        manifest, [{"git": "acme/c", "ref": "1.0.0"}], "acme/c#1.0.0", ("alpha",)
+    )
+
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        {"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}
+    ]
+    assert loaded.source == "git"
+
+
+def test_skill_pin_keeps_named_host(tmp_path: Path) -> None:
+    """An ``id:`` entry cannot carry a host, so a named host is never dropped."""
+    manifest = tmp_path / "apm.yml"
+    loaded = _install_skills(manifest, [], "gitlab.com/acme/c#1.0.0", ("alpha",))
+
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        {"git": "gitlab.com/acme/c", "ref": "1.0.0", "skills": ["alpha"]}
+    ]
+    assert loaded.host == "gitlab.com"
+
+
+def test_skill_reset_keeps_default_registry_shorthand(tmp_path: Path) -> None:
+    """``--skill '*'`` pins nothing, so the entry stays a shorthand."""
+    manifest = tmp_path / "apm.yml"
+    loaded = _install_skills(manifest, [], "acme/c#^1.0.0", ())
+
+    assert load_yaml(manifest)["dependencies"]["apm"] == ["acme/c#^1.0.0"]
+    assert loaded.source == "registry"
+
+
+def test_skill_pin_without_version_is_refused(tmp_path: Path) -> None:
+    """A registry-routed request without a version leaves apm.yml unchanged."""
+    from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
+
+    manifest = tmp_path / "apm.yml"
+    dump_yaml_roundtrip(
+        {
+            "name": "test",
+            "version": "1.0.0",
+            "registries": {"default": "r", "r": {"url": "https://registry.example.test"}},
+            "dependencies": {"apm": []},
+        },
+        manifest,
+    )
+    original = manifest.read_bytes()
+
+    _, outcome = _validate_and_add_packages_to_apm_yml(
+        ["acme/c"], manifest_path=manifest, skill_subset=("alpha",), skill_subset_from_cli=True
+    )
+
+    assert "version selector required" in outcome.invalid[0][1]
+    assert manifest.read_bytes() == original
+
+
+def test_skill_pin_keeps_a_structured_source_on_git(tmp_path: Path) -> None:
+    """A probed or catalog source is written as ``git:``; ``--skill`` does not reroute it."""
+    resolved = DependencyReference.parse("acme/c/skills/x#1.0.0")
+    with patch(
+        "apm_cli.commands.install.resolve_parsed_dependency_reference",
+        return_value=(resolved, True),
+    ):
+        manifest = tmp_path / "apm.yml"
+        loaded = _install_skills(manifest, [], "acme/c/skills/x#1.0.0", ("alpha",))
+
+    entry = load_yaml(manifest)["dependencies"]["apm"][0]
+    assert "id" not in entry
+    assert entry["skills"] == ["alpha"]
+    assert loaded.source == "git"
