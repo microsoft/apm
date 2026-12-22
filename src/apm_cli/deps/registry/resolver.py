@@ -19,17 +19,24 @@ import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from ...agent_plugins.errors import AgentPluginError
 from ...bundle.local_bundle import route_agent_plugin_package
-from ...models.apm_package import PackageInfo, validate_apm_package
+from ...core.scope import manifest_file
+from ...models.apm_package import (
+    PackageInfo,
+    invalidate_apm_yml_cache_entry,
+    validate_apm_package,
+)
 from ...models.dependency.reference import DependencyReference
 from ...models.dependency.types import GitReferenceType, ResolvedReference
 from ...utils.console import _rich_info
 from ...utils.credential_rendering import redact_url_userinfo
 from ...utils.realpath_win import release_held
+from ..carried_license import carry_licenses
 from .auth import (
     RegistryAuthContext,
     make_auth_context,
@@ -37,6 +44,7 @@ from .auth import (
 )
 from .client import RegistryClient, RegistryError, VersionEntry
 from .extractor import HashMismatchError, extract_archive, verify_sha256
+from .selection import SelectionNotFoundError, extract_selection
 from .semver import is_semver_range, pick_best
 
 
@@ -69,7 +77,11 @@ def split_registry_identity(repo_url: str) -> tuple[str, str]:
 
 
 def _clear_install_target(target_path: Path) -> None:
-    """Ensure *target_path* is empty (mirrors Git downloader retry semantics)."""
+    """Ensure *target_path* is empty (mirrors Git downloader retry semantics).
+
+    A replay can fill the target twice, so a cached manifest is dropped too.
+    """
+    invalidate_apm_yml_cache_entry(manifest_file(target_path))
     target_path.mkdir(parents=True, exist_ok=True)
     if not any(target_path.iterdir()):
         return
@@ -95,23 +107,44 @@ def _clean_up_rejected_target(target_path: Path) -> None:
         robust_rmtree(target_path, ignore_errors=True)
 
 
-def _package_info_from_extracted_registry_tree(
+def _install_archive(
     dep_ref: DependencyReference,
+    archive_bytes: bytes,
+    expected_digest: str,
     target_path: Path,
-    chosen: VersionEntry,
-    actual_hash: str,
-    client: RegistryClient,
-    owner: str,
-    repo: str,
+    *,
+    version: str,
+    resolved_url: str,
+    content_type: str | None,
+    whole_package: bool = False,
 ) -> tuple[PackageInfo, RegistryResolution]:
-    """Validate extracted tree, attach registry URL, return install metadata."""
-    if dep_ref.is_virtual and dep_ref.virtual_path and dep_ref.is_virtual_subdirectory():
-        sub = target_path / dep_ref.virtual_path
-        if not sub.exists():
-            raise RegistryResolutionError(
-                f"virtual sub-path {dep_ref.virtual_path!r} not found in "
-                f"package {dep_ref.repo_url!r} at version {chosen.version}"
+    """Extract what *dep_ref* selects, validate it, and return its install metadata.
+
+    The archive must hash to *expected_digest*. *whole_package* ignores a
+    ``path:`` and keeps every file, as APM 1.0.1 and earlier did.
+    """
+    _clear_install_target(target_path)
+    subpath = None if whole_package or not dep_ref.is_virtual else dep_ref.virtual_path
+    package_license = None
+    if subpath:
+        try:
+            actual_hash, package_license = extract_selection(
+                dep_ref,
+                subpath,
+                archive_bytes,
+                expected_digest,
+                target_path,
+                content_type=content_type,
             )
+        except SelectionNotFoundError as exc:
+            raise RegistryResolutionError(
+                f"virtual sub-path {subpath!r} not found in "
+                f"package {dep_ref.repo_url!r} at version {version}"
+            ) from exc
+    else:
+        actual_hash = extract_archive(
+            archive_bytes, expected_digest, target_path, content_type=content_type
+        )
 
     native_detection = None
     try:
@@ -134,31 +167,63 @@ def _package_info_from_extracted_registry_tree(
         raise RegistryResolutionError(
             f"registry archive for {dep_ref.repo_url!r} validated but produced no package metadata"
         )
-    resolved_url = client.archive_url(owner, repo, chosen.version)
     package.source = resolved_url
 
-    reg_resolution = RegistryResolution(
-        resolved_url=resolved_url,
-        resolved_hash=f"sha256:{actual_hash}",
-        version=chosen.version,
-    )
-
-    resolved_ref = ResolvedReference(
-        original_ref=dep_ref.reference or chosen.version,
-        ref_type=GitReferenceType.TAG,
-        ref_name=chosen.version,
-        resolved_commit=None,
-    )
-
+    # Licences are carried after validation, so normalization never duplicates one.
+    carried = ()
+    if subpath and dep_ref.is_virtual_subdirectory():
+        carried = carry_licenses(
+            target_path, repository_license=package_license, package_subpath=subpath
+        )
     package_info = PackageInfo(
         package=package,
         install_path=target_path,
-        resolved_reference=resolved_ref,
+        resolved_reference=ResolvedReference(
+            original_ref=dep_ref.reference or version,
+            ref_type=GitReferenceType.TAG,
+            ref_name=version,
+            resolved_commit=None,
+        ),
         installed_at=datetime.now().isoformat(),
         dependency_ref=dep_ref,
         package_type=validation_result.package_type,
+        carried_licenses=carried,
     )
-    return package_info, reg_resolution
+    resolution = RegistryResolution(
+        resolved_url=resolved_url,
+        resolved_hash=f"sha256:{actual_hash}",
+        version=version,
+    )
+    return package_info, resolution
+
+
+def _replay_selection(
+    install: Callable[..., tuple[PackageInfo, RegistryResolution]],
+    matches_lock: Callable[[PackageInfo], bool],
+) -> tuple[PackageInfo, RegistryResolution]:
+    """Place what the lock row recorded for a ``path:`` dependency.
+
+    A row from APM 1.0.1 or earlier recorded the whole package, also for a path
+    that cannot be selected on its own. Replay the whole package only when it
+    matches the row; an update narrows it. Otherwise the selection's own result,
+    or its error, stands.
+    """
+    error: RegistryResolutionError | AgentPluginError | None = None
+    try:
+        selected = install()
+        if matches_lock(selected[0]):
+            return selected
+    except (RegistryResolutionError, AgentPluginError) as exc:
+        error = exc
+    try:
+        whole = install(whole_package=True)
+        if matches_lock(whole[0]):
+            return whole
+    except (RegistryResolutionError, AgentPluginError) as exc:
+        error = error or exc
+    if error is not None:
+        raise error
+    return install()
 
 
 def _verify_moved_archive(
@@ -366,28 +431,16 @@ class RegistryPackageResolver:
             lambda: client.download_archive(owner, repo, chosen.version),
         )
 
-        _clear_install_target(target_path)
-
-        # extract_archive dispatches on Content-Type (with magic-bytes
-        # fallback) -- supports both zip (default) and legacy tar.gz.
-        # Hash check happens before any extraction.
-        actual_hash = extract_archive(
+        # Extraction dispatches on Content-Type (with magic-bytes fallback):
+        # both zip (default) and legacy tar.gz. The hash check comes first.
+        package_info, reg_resolution = _install_archive(
+            dep_ref,
             archive_bytes,
             chosen.digest,
             target_path,
+            version=chosen.version,
+            resolved_url=client.archive_url(owner, repo, chosen.version),
             content_type=content_type,
-        )
-
-        # Subdirectory virtual packages: registry serves the parent tarball;
-        # we extract the full tree then validate the requested sub-path exists.
-        package_info, reg_resolution = _package_info_from_extracted_registry_tree(
-            dep_ref,
-            target_path,
-            chosen,
-            actual_hash,
-            client,
-            owner,
-            repo,
         )
         self.last_resolutions[dep_ref.get_unique_key()] = reg_resolution
         return package_info
@@ -426,6 +479,7 @@ class RegistryPackageResolver:
         resolved_url: str,
         resolved_hash: str,
         version: str,
+        matches_lock: Callable[[PackageInfo], bool] | None = None,
     ) -> PackageInfo:
         """Fetch the locked version and verify it against the locked hash.
 
@@ -439,6 +493,10 @@ class RegistryPackageResolver:
         lockfile has full replay data and the manifest range still covers the
         locked version.  ``apm update`` bypasses this path entirely via
         ``update_refs=True``.
+
+        *matches_lock* tells whether installed files are the ones the lock row
+        records. It decides whether a ``path:`` dependency replays the selection
+        or, for an older row, the whole package.
         """
         client, fetch_url = self._lockfile_replay_client(dep_ref, resolved_url, version)
         try:
@@ -451,65 +509,21 @@ class RegistryPackageResolver:
                 dep_ref, version, archive_bytes, resolved_hash, resolved_url, fetch_url
             )
 
-        _clear_install_target(target_path)
-        actual_hash = extract_archive(
+        # Verify against the LOCKFILE hash, not the API digest.
+        install = partial(
+            _install_archive,
+            dep_ref,
             archive_bytes,
-            resolved_hash,  # verify against LOCKFILE hash, not API digest
+            resolved_hash,
             target_path,
+            version=version,
+            resolved_url=resolved_url,
             content_type=content_type,
         )
-
-        if dep_ref.is_virtual and dep_ref.virtual_path and dep_ref.is_virtual_subdirectory():
-            sub = target_path / dep_ref.virtual_path
-            if not sub.exists():
-                raise RegistryResolutionError(
-                    f"virtual sub-path {dep_ref.virtual_path!r} not found in "
-                    f"package {dep_ref.repo_url!r} at version {version}"
-                )
-
-        native_detection = None
-        try:
-            native_detection = route_agent_plugin_package(target_path)
-        except AgentPluginError:
-            _clean_up_rejected_target(target_path)
-            raise
-        validation_result = validate_apm_package(
-            target_path,
-            agent_plugin_detection=native_detection,
-        )
-        if not validation_result.is_valid:
-            errs = "\n  - ".join(validation_result.errors)
-            raise RegistryResolutionError(
-                f"registry archive for {dep_ref.repo_url!r} did not validate "
-                f"as an APM package:\n  - {errs}"
-            )
-        package = validation_result.package
-        if package is None:
-            raise RegistryResolutionError(
-                f"registry archive for {dep_ref.repo_url!r} validated but "
-                f"produced no package metadata"
-            )
-        package.source = resolved_url
-
-        reg_resolution = RegistryResolution(
-            resolved_url=resolved_url,
-            resolved_hash=f"sha256:{actual_hash}",
-            version=version,
-        )
-        resolved_ref = ResolvedReference(
-            original_ref=dep_ref.reference or version,
-            ref_type=GitReferenceType.TAG,
-            ref_name=version,
-            resolved_commit=None,
-        )
-        package_info = PackageInfo(
-            package=package,
-            install_path=target_path,
-            resolved_reference=resolved_ref,
-            installed_at=datetime.now().isoformat(),
-            dependency_ref=dep_ref,
-            package_type=validation_result.package_type,
-        )
+        if dep_ref.is_virtual and matches_lock is not None:
+            package_info, reg_resolution = _replay_selection(install, matches_lock)
+        else:
+            package_info, reg_resolution = install()
         self.last_resolutions[dep_ref.get_unique_key()] = reg_resolution
         return package_info
 

@@ -23,6 +23,7 @@ from apm_cli.deps.registry.resolver import (
     RegistryResolutionError,
 )
 from apm_cli.models.dependency.reference import DependencyReference
+from tests.utils.local_package_registry import flat_registry_archive
 
 pytestmark = pytest.mark.component
 
@@ -615,4 +616,132 @@ class TestDownloadFromLockfile:
                 resolved_url="https://reg.example.com/x",
                 resolved_hash="sha256:" + "a" * 64,
                 version="1.2.0",
+            )
+
+
+def _path_dep(path: str) -> DependencyReference:
+    dep = _make_dep("1.2.0")
+    dep.virtual_path = path
+    dep.is_virtual = True
+    return dep
+
+
+def _make_two_skill_archive(fmt: str) -> tuple[bytes, str, str]:
+    """Return an archive holding skills ``a`` and ``b`` plus one instruction."""
+    import zipfile
+
+    files = {
+        "apm.yml": "name: web-skills\nversion: 1.2.0\n",
+        ".apm/skills/a/SKILL.md": "---\nname: a\ndescription: a\n---\na\n",
+        ".apm/skills/b/SKILL.md": "---\nname: b\ndescription: b\n---\nb\n",
+        ".apm/instructions/i.instructions.md": "---\napplyTo: '**'\n---\ni\n",
+    }
+    buf = io.BytesIO()
+    if fmt == "zip":
+        with zipfile.ZipFile(buf, "w") as archive:
+            for name, text in files.items():
+                archive.writestr(name, text)
+        content_type = "application/zip"
+    else:
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name, text in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(text)
+                tar.addfile(info, io.BytesIO(text.encode()))
+        content_type = "application/gzip"
+    data = buf.getvalue()
+    return data, hashlib.sha256(data).hexdigest(), content_type
+
+
+class TestPathSelection:
+    """``path:`` places only the selected directory or file (#7643)."""
+
+    @staticmethod
+    def _client(fmt: str) -> tuple[MagicMock, str]:
+        data, digest, content_type = _make_two_skill_archive(fmt)
+        fake = MagicMock(spec=RegistryClient)
+        fake.list_versions.return_value = [
+            VersionEntry(version="1.2.0", digest=f"sha256:{digest}", published_at="2026-01-01")
+        ]
+        fake.download_archive.return_value = (data, content_type)
+        fake.fetch_from_url.return_value = (data, content_type)
+        return fake, digest
+
+    @pytest.mark.parametrize("fmt", ["zip", "tar.gz"])
+    @pytest.mark.parametrize(
+        ("path", "placed"),
+        [
+            (".apm/skills/a", "SKILL.md"),
+            (".apm/instructions/i.instructions.md", ".apm/instructions/i.instructions.md"),
+        ],
+    )
+    def test_fresh_download_and_replay_place_the_same_selection(
+        self, tmp_path: Path, fmt: str, path: str, placed: str
+    ) -> None:
+        fake, digest = self._client(fmt)
+        resolver = _make_resolver(fake)
+        dep = _path_dep(path)
+
+        resolver.download_package(dep, tmp_path / "fresh")
+        url = resolver.last_resolutions[dep.get_unique_key()].resolved_url
+        resolver.download_from_lockfile(
+            dep,
+            tmp_path / "replay",
+            resolved_url=url,
+            resolved_hash=f"sha256:{digest}",
+            version="1.2.0",
+        )
+
+        for target in (tmp_path / "fresh", tmp_path / "replay"):
+            assert (target / placed).is_file()
+            primitives = [p.name for p in target.rglob("*.md")]
+            assert primitives == [Path(placed).name]
+
+    def test_unrelated_locked_content_keeps_the_selection(self, tmp_path: Path) -> None:
+        """Only a hash of the whole package replays it; the caller reports the rest."""
+        fake, digest = self._client("zip")
+        resolver = _make_resolver(fake)
+
+        resolver.download_from_lockfile(
+            _path_dep(".apm/skills/a"),
+            tmp_path / "pkg",
+            resolved_url="https://reg.example.com/apm/v1/packages/acme/web-skills/versions/1.2.0/download",
+            resolved_hash=f"sha256:{digest}",
+            version="1.2.0",
+            matches_lock=lambda _package_info: False,
+        )
+
+        assert not (tmp_path / "pkg" / ".apm" / "skills" / "b").exists()
+
+    def test_the_whole_package_replay_reads_its_own_manifest(self, tmp_path: Path) -> None:
+        """The selection tried first leaves nothing in the manifest cache."""
+        manifest = "name: {}\nversion: 1.2.0\ndescription: fixture\n"
+        skill = "---\nname: a\ndescription: a\n---\na\n"
+        data = flat_registry_archive(
+            [
+                ("apm.yml", manifest.format("whole")),
+                (".apm/skills/a/SKILL.md", skill),
+                ("bundle/apm.yml", manifest.format("selected")),
+                ("bundle/.apm/skills/a/SKILL.md", skill),
+            ]
+        )
+        fake, _digest = self._client("zip")
+        fake.fetch_from_url.return_value = (data, "application/zip")
+
+        info = _make_resolver(fake).download_from_lockfile(
+            _path_dep("bundle"),
+            tmp_path / "pkg",
+            resolved_url="https://reg.example.com/apm/v1/packages/acme/web-skills/versions/1.2.0/download",
+            resolved_hash=f"sha256:{hashlib.sha256(data).hexdigest()}",
+            version="1.2.0",
+            matches_lock=lambda package_info: (package_info.install_path / "bundle").is_dir(),
+        )
+
+        assert info.package.name == "whole"
+
+    def test_missing_file_is_refused(self, tmp_path: Path) -> None:
+        fake, _digest = self._client("zip")
+        with pytest.raises(RegistryResolutionError, match=r"virtual sub-path .* not found"):
+            _make_resolver(fake).download_package(
+                _path_dep(".apm/instructions/absent.instructions.md"), tmp_path / "pkg"
             )
