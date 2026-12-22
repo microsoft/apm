@@ -246,7 +246,7 @@ def sync_markers_for_lockfile(
 
             for repo in unpinned:
                 _rich_warning(
-                    f"cache-pin: remote dep {repo!r} has no resolved_commit; "
+                    f"[!] cache-pin: remote dep {repo!r} has no resolved_commit; "
                     "drift cannot verify its cache freshness. "
                     f"{REMOTE_DEPENDENCY_UNPINNED.sentence()}"
                 )

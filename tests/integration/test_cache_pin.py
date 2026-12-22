@@ -186,6 +186,7 @@ def test_sync_markers_warns_on_remote_unpinned_dep(
 
     captured = capsys.readouterr()
     combined = captured.out + captured.err
+    assert "[!] cache-pin:" in combined
     assert "owner/repo" in combined
     assert "no resolved_commit" in combined
     assert "apm install" in combined
