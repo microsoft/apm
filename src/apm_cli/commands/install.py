@@ -1221,6 +1221,7 @@ def install(  # noqa: PLR0913
             manifest_at_entry,
             user_scope=global_,
             exclude=exclude if mcp_name else None,
+            mcp=bool(mcp_name),
         )
         commit_gate.refuse_denied_install_entry(
             _entry_scope,

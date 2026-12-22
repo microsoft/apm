@@ -425,3 +425,78 @@ def test_each_scopes_audit_names_only_its_own_recorded_targets(lifecycle_world: 
     project_audit = _said(driver.run(world, ("audit", "--ci", "-v")))
     assert ".claude/" in user_audit and ".github/" not in user_audit, user_audit
     assert ".github/" in project_audit and ".claude/" not in project_audit, project_audit
+
+
+def _harness_binaries(world: World) -> None:
+    """``claude`` and ``copilot`` on PATH, which MCP's runtime discovery selects."""
+    bin_dir = world.root / "harness-bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name in ("claude", "copilot"):
+        (bin_dir / name).write_text("#!/bin/sh\necho 1.0.0\n", encoding="ascii")
+        (bin_dir / name).chmod(0o755)
+    world.env["PATH"] = f"{bin_dir}{os.pathsep}{world.env.get('PATH', '')}"
+
+
+@pytest.mark.parametrize(
+    ("exclude", "refused"), [(None, True), ("claude", False)], ids=["both", "exclude-claude"]
+)
+def test_an_untargeted_mcp_install_judges_mcps_runtime_discovery(
+    lifecycle_world: World, exclude: str | None, refused: bool
+) -> None:
+    """With no declared or saved targets, ``install -g --mcp`` is judged on MCP's own
+    runtime discovery (binaries included), before any write: Claude and Copilot
+    discovered for one folder outside HOME is refused even before that folder exists;
+    excluding Claude leaves Copilot alone and installs."""
+    world = lifecycle_world
+    package = _package(world)
+    shared, roots = _fresh_shared(world, package)
+    _untargeted(world, package)
+    _harness_binaries(world)
+    if refused:
+        shared.rmdir()
+        roots.pop("shared")
+    before = _durable(roots)
+
+    argv = ("install", *(("--exclude", exclude) if exclude else ()))
+    argv += ("--mcp", "p-srv", "--", "node", "srv.js")
+    installed = driver.run(world, argv, scope="user")
+
+    if refused:
+        text = _refused(installed, shared)
+        assert _durable(roots) == before, text
+    else:
+        text = _said(installed)
+        assert installed.returncode == 0 and _REFUSAL not in text, text
+
+
+def test_uninstall_after_a_claude_only_install_is_not_refused(lifecycle_world: World) -> None:
+    """Uninstall judges what the lockfile records: after ``install -g --target claude``
+    into the shared folder outside HOME (no manifest targets), uninstalling the package
+    is not refused and removes Claude's files."""
+    world = lifecycle_world
+    package = _package(world)
+    shared, _roots = _fresh_shared(world, package)
+    _untargeted(world, package)
+    installed = driver.run(world, ("install", "--target", "claude"), scope="user")
+    assert installed.returncode == 0, _said(installed)
+
+    removed = driver.run(world, ("uninstall", str(package)), scope="user")
+
+    text = _said(removed)
+    assert removed.returncode == 0 and _REFUSAL not in text, text
+    assert not (shared / "skills" / "p-hooked").exists(), text
+
+
+def test_uninstall_judges_recorded_targets_not_the_saved_default(lifecycle_world: World) -> None:
+    """Both harnesses recorded, a saved ``claude`` default and no manifest targets: the
+    uninstall would clean both, so it is refused and writes nothing."""
+    world = lifecycle_world
+    package, shared, roots = _relocated(world)
+    _untargeted(world, package)
+    configured = driver.run(world, ("config", "set", "target", "claude"))
+    assert configured.returncode == 0, _said(configured)
+    before = _durable(roots)
+
+    text = _refused(driver.run(world, ("uninstall", str(package)), scope="user"), shared)
+
+    assert _durable(roots) == before, text

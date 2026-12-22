@@ -1975,9 +1975,7 @@ def audit(  # noqa: PLR0913 -- Click handler
     bind_remedy_scope(user_scope=user_scope)
     from ..integration.user_root_paths import refuse_shared_root_for_audit
 
-    # Claude and Copilot on one folder outside HOME, before any read or write (#7543);
-    # in --format json the refusal is the one JSON error document.
-    with _json_error_envelope(output_format):
+    with _json_error_envelope(output_format):  # one shared-root refusal (#7543)
         refuse_shared_root_for_audit(project_root, user_scope=user_scope)
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also

@@ -274,7 +274,12 @@ def _refuse_names(names) -> None:
 
 
 def refuse_shared_root_at_entry(
-    cli_target, manifest_path: Path, *, user_scope: bool, exclude: str | None = None
+    cli_target,
+    manifest_path: Path,
+    *,
+    user_scope: bool,
+    exclude: str | None = None,
+    mcp: bool = False,
 ) -> None:
     """Refuse, at a user-scope install, update or uninstall entry and before any write,
     the shared root :func:`refuse_shared_root_outside_home` names (#7543).
@@ -283,7 +288,9 @@ def refuse_shared_root_at_entry(
     ``--target``, else the targets *manifest_path* declares, else the saved
     ``apm config target`` default, else the harnesses found at user scope. *exclude*
     (an MCP-only install's ``--exclude``) is applied by the canonical runtime exclusion
-    first. Exits 1 with the one line; a project-scope command is never judged.
+    first. An MCP-only install (*mcp*) with no selection judges the canonical MCP
+    runtime discovery instead. Exits 1 with the one line; a project-scope command is
+    never judged.
 
     Cost: none unless both CLAUDE_CONFIG_DIR and COPILOT_HOME are set.
     """
@@ -304,6 +311,9 @@ def refuse_shared_root_at_entry(
         )
     except TargetResolutionError:
         return  # the command's own target checks report it
+    if mcp and decision.value is None:
+        _refuse_names(_discovered_mcp_targets(exclude))
+        return
     names = [p.name for p in active_targets_user_scope(decision.value, create_config=False)]
     if exclude:
         from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
@@ -312,9 +322,22 @@ def refuse_shared_root_at_entry(
     _refuse_names(names)
 
 
+def _discovered_mcp_targets(exclude: str | None) -> list[str]:
+    """The targets MCP's canonical user-scope runtime discovery selects (#7543)."""
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+    from apm_cli.integration.mcp_user_scope_runtimes import discover_user_scope_mcp_runtimes
+    from apm_cli.integration.targets import RUNTIME_TO_CANONICAL_TARGET
+
+    supported, _skipped = discover_user_scope_mcp_runtimes(
+        get_deploy_root(InstallScope.USER), exclude=exclude
+    )
+    return [RUNTIME_TO_CANONICAL_TARGET.get(name, name) for name in supported]
+
+
 def refuse_shared_root_for_audit(project_root: Path, *, user_scope: bool) -> None:
-    """The same refusal for ``apm audit``, judged on the canonical read-only audit
-    target selection (the declared targets, else those the lockfile records, #7543)."""
+    """The same refusal for ``apm audit`` and ``apm uninstall``, judged on the canonical
+    read-only selection of what is deployed: the declared targets, else those the
+    lockfile records, dropped ones included (#7543)."""
     if not _shared_pair_configured(user_scope):
         return
     from apm_cli.integration.targets import resolve_audit_targets

@@ -1344,9 +1344,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     note_ignored_policy_variable(user_scope=global_)
 
     manifest_path = get_manifest_path(scope)
-    from ...integration.user_root_paths import refuse_shared_root_at_entry
+    from ...integration.user_root_paths import refuse_shared_root_for_audit
 
-    refuse_shared_root_at_entry(None, manifest_path, user_scope=global_)  # #7543
+    refuse_shared_root_for_audit(manifest_path.parent, user_scope=global_)  # #7543
     apm_dir = require_current_cli(get_apm_dir(scope), command="apm uninstall")
     deploy_root = get_deploy_root(scope)
     root_pin = root_identity(deploy_root)  # before any change: the trusted root (#4851)
