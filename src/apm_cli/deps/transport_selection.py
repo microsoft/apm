@@ -130,6 +130,23 @@ def initial_transport_scheme(
     return "ssh" if cli_pref == ProtocolPreference.SSH else "https"
 
 
+def ssh_only_plan(dep_ref: DependencyReference | None, plan: TransportPlan) -> bool:
+    """Whether *plan* (computed with the ``insteadOf`` candidate) reaches *dep_ref* over SSH alone.
+
+    Such a plan sends no HTTPS request, so it needs no HTTPS credential: looking
+    one up would only run a credential helper for nothing. A rewrite of the SSH
+    URL to HTTPS makes an HTTPS attempt, which keeps its credential. Azure DevOps
+    keeps its credential chain (#7307).
+    """
+    attempts = list(getattr(plan, "attempts", None) or ())
+    if dep_ref is None or not attempts:
+        return False
+    is_ado = getattr(dep_ref, "is_azure_devops", None)
+    if callable(is_ado) and is_ado():
+        return False
+    return all(getattr(attempt, "scheme", None) == "ssh" for attempt in attempts)
+
+
 def contact_scheme(
     dep_ref: DependencyReference | None,
     cli_pref: ProtocolPreference | None = ProtocolPreference.NONE,
@@ -150,16 +167,6 @@ def contact_scheme(
 def ado_services_ssh(dep_ref: DependencyReference | None, cli_pref=None) -> bool:
     """Whether *dep_ref* is an Azure DevOps Services repository reached over SSH (#7307)."""
     return is_ado_services(dep_ref) and contact_scheme(dep_ref, cli_pref) == "ssh"
-
-
-def ado_downloader_options(dep_ref, protocol_pref, allow_fallback) -> dict:
-    """Downloader transport options for an Azure DevOps Services probe (#7307).
-
-    Other hosts keep the downloader's configured defaults, as before.
-    """
-    if not is_ado_services(dep_ref):
-        return {}
-    return {"protocol_pref": protocol_pref, "allow_fallback": allow_fallback}
 
 
 def is_ado_services(dep_ref: DependencyReference | None) -> bool:
