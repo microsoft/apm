@@ -10,9 +10,11 @@ import pytest
 
 from apm_cli.integration.agent_integrator import AgentIntegrator
 from apm_cli.integration.antigravity_agent_rules import (
+    ANTIGRAVITY_AGENT_TOOLS,
     is_antigravity_agent_model,
     is_antigravity_agent_tool,
 )
+from apm_cli.integration.hook_native_formats import ANTIGRAVITY_TOOL_NAMES
 from apm_cli.integration.targets import KNOWN_TARGETS
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("req-tg-009")]
@@ -86,3 +88,22 @@ def test_is_antigravity_agent_tool(value: object, valid: bool) -> None:
 )
 def test_is_antigravity_agent_model(value: object, valid: bool) -> None:
     assert is_antigravity_agent_model(value) is valid
+
+
+def test_agent_tools_and_hook_matcher_tools_differ_only_as_documented() -> None:
+    """Agent ``tools`` follow today's hooks page; hook matchers keep names agy 1.6.2
+    still exposes. Pin the difference so neither list drifts silently."""
+    assert {
+        "call_mcp_tool",
+        "list_resources",
+        "read_resource",
+    } == ANTIGRAVITY_AGENT_TOOLS - ANTIGRAVITY_TOOL_NAMES
+    assert {
+        "multi_replace_file_content",
+        "list_dir",
+        "find_by_name",
+        "grep_search",
+        "read_url_content",
+        "list_permissions",
+        "ask_permission",
+    } == ANTIGRAVITY_TOOL_NAMES - ANTIGRAVITY_AGENT_TOOLS
