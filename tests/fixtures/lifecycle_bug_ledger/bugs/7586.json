@@ -1,0 +1,17 @@
+{
+  "issue": 7586,
+  "pr": 7649,
+  "fixed_in": "Unreleased",
+  "summary": "The install refusal for an explicit policy source that could not be loaded always said 'a named --policy source must load', even when APM_POLICY_SOURCE or the policy-source config key chose the source, and it printed a period directly before ')'. outcome_routing._block_on_explicit_source now asks selected_source.source_selection, which reads the routed source label, and strips the reason's trailing period.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "The explicit-source refusal cells only selected the source with --policy, so no cell read the refusal for a source chosen by APM_POLICY_SOURCE or the policy-source config key.",
+  "regression_tests": [
+    "tests/integration/test_policy_source_refusal_names_selection_lifecycle.py"
+  ],
+  "negative_control": "mutation: make source_selection return 'a named --policy source' for every source -> the APM_POLICY_SOURCE, config-key and credentialed-URL cells fail on the follow-on clause, while the --policy control stays green."
+}
