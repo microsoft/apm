@@ -439,15 +439,27 @@ def test_a_skipped_plugin_beside_a_parked_codex_plugin_still_fails_at_user_scope
 _HELD = "it stays parked until an install succeeds"
 
 
-@pytest.mark.requires_runtime_codex(min_version="0.163.0")
+@pytest.mark.parametrize(
+    "through_install",
+    [
+        pytest.param(False, id="to-approve"),
+        # The approved install registers the bundle with the real codex runtime.
+        pytest.param(
+            True,
+            id="to-audit",
+            marks=pytest.mark.requires_runtime_codex(min_version="0.163.0"),
+        ),
+    ],
+)
 def test_every_step_printed_beside_a_parked_codex_plugin_converges_at_user_scope(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, through_install: bool
 ) -> None:
     """-g, the world of the parked-Codex cell above (#7561): the refused install rolls
     back, so it names the parked plugin once with no approve step, which would find
     nothing installed. Run verbatim from HOME, the excluded plugin's printed step
     deploys its skill and prints the approve step; that approval, then install -g,
-    converge, and audit --ci agrees. HOME is snapshotted at every step."""
+    converge, and audit --ci agrees. HOME is snapshotted at every step. The
+    [to-approve] leg needs no codex runtime and stops once the approval is recorded."""
     from tests.integration.test_codex_native_plugin_lifecycle import _source as codex_source
 
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
@@ -501,6 +513,9 @@ def test_every_step_printed_beside_a_parked_codex_plugin_converges_at_user_scope
     approved = runner.run(tuple(shlex.split(approve[0])), cwd=home, env=env)
 
     assert approved.returncode == 0, _evidence(approved)
+    assert _home_tree(home) != after_step
+    if not through_install:
+        return
     reinstalled = runner.run(("install", "-g"), cwd=home, env=env)
     assert reinstalled.returncode == 0, _evidence(reinstalled)
     assert "Parked native plugin" not in reinstalled.stdout + reinstalled.stderr
