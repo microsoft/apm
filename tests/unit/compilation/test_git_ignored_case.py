@@ -10,9 +10,12 @@ OWNER: apm_cli.compilation.git_ignored.GitIgnored
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 
-from apm_cli.compilation.git_ignored import GitIgnored, _parts
+from apm_cli.compilation.git_ignored import GitIgnored, _folding, _parts
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
 
@@ -69,3 +72,44 @@ def test_case_twins_stay_apart_on_a_case_sensitive_checkout() -> None:
     assert not listing.covers_file(("lib", "page.html"))
     assert listing.covers_file(("Lib", "page.html"))
     assert listing.covers_directory(("Lib", "public"))
+
+
+def _disk(monkeypatch, present: set[Path]) -> list[Path]:
+    """The checkout answers ``lstat`` for *present* only; returns the paths asked."""
+    asked: list[Path] = []
+
+    def lexists(path) -> bool:
+        asked.append(Path(path))
+        return Path(path) in present
+
+    monkeypatch.setattr(os.path, "lexists", lexists)
+    return asked
+
+
+def test_the_probe_folds_when_the_project_root_finds_a_path_under_another_case(
+    monkeypatch, tmp_path: Path
+) -> None:
+    listed = frozenset({"lib/page.html", "src/a.py"})
+    asked = _disk(monkeypatch, {tmp_path / "lib/page.html", tmp_path / "LIB/PAGE.HTML"})
+
+    assert _folding(tmp_path, listed) is True
+    assert asked == [tmp_path / "lib/page.html", tmp_path / "LIB/PAGE.HTML"]
+
+
+def test_the_probe_keeps_exact_spelling_when_the_project_root_is_case_sensitive(
+    monkeypatch, tmp_path: Path
+) -> None:
+    listed = frozenset({"lib/page.html", "src/a.py"})
+    asked = _disk(monkeypatch, {tmp_path / "lib/page.html"})
+
+    assert _folding(tmp_path, listed) is False
+    assert asked == [tmp_path / "lib/page.html", tmp_path / "LIB/PAGE.HTML"]
+
+
+def test_the_probe_defaults_to_exact_spelling_when_no_listed_path_is_on_disk(
+    monkeypatch, tmp_path: Path
+) -> None:
+    asked = _disk(monkeypatch, set())
+
+    assert _folding(tmp_path, frozenset({"gone.txt", "1/2"})) is False
+    assert asked == [tmp_path / "gone.txt"]
