@@ -7,7 +7,8 @@ package's other primitives deploy with it.
 PROMISE: P-LAW-hooks.untranslatable_fail_closed -- a matcher Cursor cannot
 render without widening it (``MultiEdit`` alone, ``Edit|MultiEdit``) or with a
 tool Cursor has no equivalent for is refused before any write, and the refusal
-names the reason (for an unmapped tool, the tool and the names Cursor can match).
+names the reason (for an unmapped tool, the tool and the Claude tool names Cursor can
+translate).
 CELL: OP=install SRC=local PRIM=hook|skill TARGET=cursor SCOPE=project
 
 Every cell runs under an org policy with ``enforcement: block``.
@@ -101,8 +102,8 @@ def test_an_every_edit_guard_is_written_as_cursor_write(lifecycle_world: World) 
         ("Edit|MultiEdit", "Cursor Write requires both Claude Edit and Write alternatives"),
         (
             "NotebookEdit|Bash",
-            "no Cursor tool for 'NotebookEdit'; Cursor matchers can name Bash, Read, Edit,"
-            " MultiEdit, Write, Grep, Task, WebFetch, WebSearch",
+            "no Cursor tool for 'NotebookEdit'; Claude tool names Cursor can translate: Bash, Read,"
+            " Edit, MultiEdit, Write, Grep, Task, WebFetch, WebSearch",
         ),
     ],
     ids=["multiedit-alone", "without-write", "unmapped-tool"],

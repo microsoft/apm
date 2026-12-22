@@ -264,8 +264,8 @@ def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | 
         if len(tools) == len(unmapped):
             raise HookContractError(
                 f"Cursor cannot preserve this Claude matcher: no Cursor tool for "
-                f"{', '.join(repr(name) for name in tools)}; Cursor matchers can name "
-                f"{', '.join(mapping)}"
+                f"{', '.join(repr(name) for name in tools)}; Claude tool names Cursor can "
+                f"translate: {', '.join(mapping)}"
             )
         raise HookContractError(
             "Cursor cannot preserve this Claude matcher; regex, Glob and server-qualified "
