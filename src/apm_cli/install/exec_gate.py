@@ -174,16 +174,11 @@ def _native_approval(
         closed_exec_map,
         scan_package_executables,
     )
-    from apm_cli.security.trust import (
-        admit_native_plugin,
-        native_declaration,
-        skill_hooks_gated,
-    )
+    from apm_cli.security.trust import admit_native_plugin, native_declaration, skill_hooks_gated
 
     install = Path(package_info.install_path)
-    allow_map = closed_exec_map(allow_executables)
     verdict = admit_native_plugin(
-        allow_map,
+        closed_exec_map(allow_executables),
         candidate_keys,
         install,
         transitive=_is_transitive(package_info, ctx),
@@ -198,7 +193,7 @@ def _native_approval(
                             install, package_name, "", approval_identity=pkg_key
                         ),
                         install,
-                        skill_hooks=skill_hooks_gated(allow_map),
+                        skill_hooks=skill_hooks_gated(closed_exec_map(allow_executables)),
                     ),
                     install_path=str(install),
                 )
