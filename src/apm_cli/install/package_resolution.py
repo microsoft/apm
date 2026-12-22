@@ -616,6 +616,10 @@ def apply_cli_skill_pin(
             # (#7645): '*' drops only its skills, in its own object form.
             dep_ref.source = "git"
             entry = {key: value for key, value in explicit_git.items() if key != "skills"}
+            if dep_ref.reference:  # the version this request names wins, as in _ref_only_update
+                if isinstance(entry.get("git"), builtins.str):
+                    entry["git"] = entry["git"].split("#", 1)[0]
+                entry["ref"] = dep_ref.reference
             apm_yml_entries[dep_ref.to_canonical()] = entry
         else:
             apm_yml_entries[dep_ref.to_canonical()] = dep_ref.to_apm_yml_entry()

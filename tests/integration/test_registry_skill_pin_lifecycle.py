@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -214,12 +215,12 @@ def test_control_without_a_default_registry_a_skill_pin_stays_on_git(
 
 
 @pytest.mark.parametrize(
-    ("skill", "expected"),
-    [("*", None), ("beta", ["alpha", "beta"])],
-    ids=["reset", "named"],
+    ("skill", "ref", "expected"),
+    [("*", "1.0.0", None), ("beta", "1.0.0", ["alpha", "beta"]), ("*", "2.0.0", None)],
+    ids=["reset", "named", "reset-upgrade"],
 )
 def test_skill_requests_keep_an_explicit_git_entry_on_git(
-    tmp_path: Path, apm_binary_path: Path, skill: str, expected: list[str] | None
+    tmp_path: Path, apm_binary_path: Path, skill: str, ref: str, expected: list[str] | None
 ) -> None:
     """#7645: under a default registry, ``--skill '*'`` and a named ``--skill`` leave an
     explicit ``git:`` entry on Git: no registry download, a Git lock row."""
@@ -233,6 +234,9 @@ def test_skill_requests_keep_an_explicit_git_entry_on_git(
         sources.add_skill(package, name, f"---\nname: {name}\ndescription: git\n---\n{name}\n")
     repo = repos.create("skills", source_tree=package.root)
     repos.tag(repo, "1.0.0", repos.commit(repo, message="seed"))
+    sources.add_skill(package, "delta", "---\nname: delta\ndescription: git\n---\ndelta\n")
+    shutil.copytree(package.root, repo.worktree, dirs_exist_ok=True)
+    repos.tag(repo, "2.0.0", repos.commit(repo, message="add delta"))
     repos.install_url_rewrite(repo, "https://github.com/acme/skills")
     declared = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
     manifest = load_yaml(world.project / "apm.yml")
@@ -243,14 +247,14 @@ def test_skill_requests_keep_an_explicit_git_entry_on_git(
         world.install()
         assert world.deployed() == {"alpha"}
         proxy.clear()
-        world.install("acme/skills#1.0.0", "--skill", skill)
-        download = world.gateway.registry.download_path("acme/skills", "1.0.0")
+        world.install(f"acme/skills#{ref}", "--skill", skill)
         fetched = {request.path for request in proxy.requests_to(REGISTRY_HOST)}
-        assert download not in fetched, fetched
+        assert not fetched, fetched  # the registry is never asked
 
-    entry = {"git": "acme/skills", "ref": "1.0.0"}
+    entry = {"git": "acme/skills", "ref": ref}
     assert world.declared() == [entry if expected is None else {**entry, "skills": expected}]
-    assert world.locked().source != "registry"
-    assert world.deployed() == (
-        {"alpha", "beta", "gamma"} if expected is None else {"alpha", "beta"}
-    )
+    locked = world.locked()
+    assert locked.source != "registry"
+    assert locked.resolved_ref == ref
+    every = {"alpha", "beta", "gamma"} | ({"delta"} if ref == "2.0.0" else set())
+    assert world.deployed() == (every if expected is None else {"alpha", "beta"})

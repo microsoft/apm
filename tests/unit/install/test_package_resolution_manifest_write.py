@@ -546,3 +546,15 @@ def test_skill_request_keeps_an_explicit_git_entry_on_git(
     text = manifest.read_text(encoding="utf-8")
     assert load_yaml(manifest)["dependencies"]["apm"] == [expected], text
     assert loaded.source == "git", text
+
+
+def test_skill_reset_on_a_git_entry_applies_the_requested_version(tmp_path: Path) -> None:
+    """#7645 review: ``--skill '*'`` with a new version keeps the ``git:`` form and
+    records the requested ``ref``, not the old one."""
+    manifest = tmp_path / "apm.yml"
+    declared = [{"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}]
+    loaded = _install_skills(manifest, declared, "acme/c#2.0.0", ())
+
+    text = manifest.read_text(encoding="utf-8")
+    assert load_yaml(manifest)["dependencies"]["apm"] == [{"git": "acme/c", "ref": "2.0.0"}], text
+    assert loaded.source == "git", text
