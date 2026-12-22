@@ -1075,6 +1075,34 @@ def test_github_repository_behind_a_mirror_rewrite_installs_from_a_cli_argument(
     assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [_SLUG]
 
 
+def test_https_flag_behind_a_mirror_keeps_https_over_an_ssh_environment(
+    private_world: _World,
+) -> None:
+    """``apm install --https acme/tools`` with ``APM_GIT_PROTOCOL=ssh`` in the
+    environment and an HTTPS mirror rewrite: after the REST 404, the git check through
+    the mirror keeps the command-line preference; it never rereads the environment and
+    probes SSH (#7548 review). The install converges through the mirror."""
+    w = private_world
+    project = w.project("mirror-https-flag")
+
+    installed = w.run(
+        ("install", "--https", "--policy", str(w.policy), _SLUG),
+        project,
+        APM_GIT_PROTOCOL="ssh",
+        **_mirror(w),
+    )
+
+    assert installed.result.returncode == 0, installed.output
+    _ok(installed)
+    assert installed.ssh_targets == (), installed.ssh_targets
+    assert [status for _, _, status in _rest_rows(installed)] == [404], installed.https
+    assert [row for row in installed.https if row[0] != "api.github.com"] == [], installed.https
+    assert installed.ls_remote_urls("--heads", "--exit-code"), installed.ls_remote_args
+    assert [
+        row["resolved_commit"] for row in load_yaml(project / "apm.lock.yaml")["dependencies"]
+    ] == [w.commit.sha]
+
+
 def test_a_repository_missing_behind_the_mirror_fails_validation(private_world: _World) -> None:
     """A typo behind the mirror still fails at validation, honestly: one REST 404, then
     git ls-remote through the mirror finds nothing; nothing is written (#7548)."""
