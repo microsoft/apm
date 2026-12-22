@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 
@@ -40,6 +40,9 @@ class GitIgnored:
     ignored_dirs: frozenset[tuple[str, ...]] = frozenset()
     tracked: frozenset[tuple[str, ...]] = frozenset()
     root: Path | None = None
+    # Tracked files under an ignored folder git reached through another spelling
+    # (case-folded key -> the index's spelling); see :func:`_tracked_elsewhere`.
+    elsewhere: dict[tuple[str, ...], tuple[str, ...]] = field(default_factory=dict, compare=False)
 
     def __bool__(self) -> bool:
         return bool(self.ignored_files or self.ignored_dirs)
@@ -50,7 +53,24 @@ class GitIgnored:
     def _names_file(self, parts: tuple[str, ...]) -> bool:
         if parts in self.tracked:
             return False  # tracked wins, even when an ignore rule matches it
-        return parts in self.ignored_files or self._under_ignored_dir(parts, len(parts) - 1)
+        if parts in self.ignored_files:
+            return True
+        return self._under_ignored_dir(parts, len(parts) - 1) and not self._holds_tracked(parts)
+
+    def _holds_tracked(self, parts: tuple[str, ...]) -> bool:
+        """Whether *parts* is, or holds, a file the index tracks under another spelling
+        (proved the same entry on disk), inside a folder git called ignored."""
+        if not self.elsewhere or self.root is None:
+            return False
+        folded = tuple(part.casefold() for part in parts)
+        for key, spelled in self.elsewhere.items():
+            if key[: len(folded)] == folded:
+                here = _identity(self.root.joinpath(*parts))
+                if here is not None and here == _identity(
+                    self.root.joinpath(*spelled[: len(parts)])
+                ):
+                    return True
+        return False
 
     def _composed(self, parts: tuple[str, ...]) -> tuple[str, ...] | None:
         """*parts* precomposed (NFC) as git on macOS lists it, or ``None`` when the
@@ -74,12 +94,13 @@ class GitIgnored:
         if not self or not parts:
             return False
         if self._under_ignored_dir(parts, len(parts)):
-            return True
+            return not self._holds_tracked(parts)
         composed = self._composed(parts)
         return (
             composed is not None
             and self._under_ignored_dir(composed, len(composed))
             and self._same_entry(parts, composed)
+            and not self._holds_tracked(parts)
         )
 
     def covers_file(self, parts: tuple[str, ...]) -> bool:
@@ -128,9 +149,43 @@ def git_ignored(root: Path) -> GitIgnored:
     dirs = frozenset(_parts(path) for path in listing.dirs)
     if () in dirs:
         return NOTHING_IGNORED  # the project folder itself is ignored
+    try:
+        elsewhere = _tracked_elsewhere(root, listing.dirs)
+    except ListingUnknownError:
+        return NOTHING_IGNORED
     return GitIgnored(
         frozenset(_parts(path) for path in listing.files),
         dirs,
         frozenset(_parts(path) for path in listing.tracked),
         root,
+        elsewhere,
     )
+
+
+def _tracked_elsewhere(root: Path, dirs: frozenset[str]) -> dict[tuple[str, ...], tuple[str, ...]]:
+    """Tracked files inside a folder git calls ignored, keyed case-folded (#7478 review).
+
+    On a case-insensitive disk with ``core.ignorecase`` off, git names a folder renamed
+    only in case (``lib/``) as ignored while the index still holds ``Lib/p.md``: the
+    folder must not cover it. Asked only when an ignored folder is found under its
+    swapped case too (the same entry), so never on a case-sensitive disk. cost: two
+    ``lstat``; on a case-insensitive disk one more batched ``git ls-files``, the
+    tracked listing personal detection shares.
+    """
+    from apm_cli.install.checkout_listing import checkout_listing
+
+    cased = min((path for path in dirs if path.swapcase() != path), default=None)
+    if cased is None:
+        return {}
+    here = _identity(root / cased)
+    if here is None or here != _identity(root / cased.swapcase()):
+        return {}
+    listing = checkout_listing(root)  # ListingUnknownError: the caller keeps every file
+    folded_dirs = {tuple(part.casefold() for part in _parts(path)) for path in dirs}
+    found: dict[tuple[str, ...], tuple[str, ...]] = {}
+    for path in listing.tracked if listing is not None else ():
+        parts = _parts(path)
+        folded = tuple(part.casefold() for part in parts)
+        if any(folded[:depth] in folded_dirs for depth in range(1, len(folded))):
+            found[folded] = parts
+    return found

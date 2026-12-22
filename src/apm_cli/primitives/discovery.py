@@ -185,18 +185,16 @@ def discover_primitives(
         # One walk serves every primitive type (#5838): the snapshot is pattern-independent.
         snapshot = CompileInventory.collect(Path(base_dir), exclude_patterns=safe_patterns)
 
-    found = {
-        primitive_type: find_primitive_files(
-            base_dir, patterns, exclude_patterns=safe_patterns, inventory=snapshot
+    # Find and parse files for each primitive type
+    for primitive_type, patterns in LOCAL_PRIMITIVE_PATTERNS.items():  # noqa: B007
+        files = find_primitive_files(
+            base_dir,
+            patterns,
+            exclude_patterns=safe_patterns,
+            inventory=snapshot,
         )
-        for primitive_type, patterns in LOCAL_PRIMITIVE_PATTERNS.items()
-    }
-    # Compile passes its inventory: a source git ignores and does not track never compiles.
-    dropped = _git_ignored_sources(inventory, found)
-    for files in found.values():
+
         for file_path in files:
-            if file_path in dropped:
-                continue
             try:
                 primitive = parse_primitive_file(file_path, source="local")
                 collection.add_primitive(primitive)
@@ -275,23 +273,25 @@ def scan_local_primitives(
         collection (PrimitiveCollection): Collection to add primitives to.
         exclude_patterns (Optional[List[str]]): Pre-validated exclude patterns.
     """
-    base_path = Path(base_dir)
-    apm_modules_path = base_path / "apm_modules"
-    found = {
-        primitive_type: [
-            # Files under apm_modules are the dependency scan's, never local.
-            file_path
-            for file_path in find_primitive_files(
-                base_dir, patterns, exclude_patterns=exclude_patterns, inventory=inventory
-            )
-            if not _is_under_directory(file_path, apm_modules_path)
-        ]
-        for primitive_type, patterns in LOCAL_PRIMITIVE_PATTERNS.items()
-    }
-    # Compile passes its inventory: a source git ignores and does not track never compiles.
-    dropped = _git_ignored_sources(inventory, found)
-    for files in found.values():
-        local_files = [file_path for file_path in files if file_path not in dropped]
+    # Find and parse files for each primitive type
+    for primitive_type, patterns in LOCAL_PRIMITIVE_PATTERNS.items():  # noqa: B007
+        files = find_primitive_files(
+            base_dir,
+            patterns,
+            exclude_patterns=exclude_patterns,
+            inventory=inventory,
+        )
+
+        # Filter out files from apm_modules to avoid conflicts with dependency scanning
+        local_files = []
+        base_path = Path(base_dir)
+        apm_modules_path = base_path / "apm_modules"
+
+        for file_path in files:
+            # Only include files that are NOT in apm_modules directory
+            if _is_under_directory(file_path, apm_modules_path):
+                continue
+            local_files.append(file_path)
 
         for file_path in local_files:
             try:
@@ -299,13 +299,6 @@ def scan_local_primitives(
                 collection.add_primitive(primitive)
             except Exception as e:
                 print(f"Warning: Failed to parse local primitive {file_path}: {e}")
-
-
-def _git_ignored_sources(inventory, found: dict[str, list[Path]]) -> frozenset[Path]:
-    """The local sources compile skips because git ignores and does not track them."""
-    if inventory is None:
-        return frozenset()
-    return inventory.git_ignored_sources([path for files in found.values() for path in files])
 
 
 def _is_under_directory(file_path: Path, directory: Path) -> bool:

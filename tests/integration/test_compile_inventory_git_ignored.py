@@ -186,8 +186,9 @@ def test_a_compile_with_an_untracked_folder_asks_git_once(
     tmp_path, monkeypatch, folder: str
 ) -> None:
     """A committed checkout with one untracked folder, a source folder (newsrc/) or
-    APM's own output (.codex/): one batched ignored listing names its ignored public/,
-    with no second call (the perf row stays at one)."""
+    APM's own output (.codex/): one batched ignored listing names its ignored public/
+    (the Linux perf row stays at one). A case-insensitive disk adds the tracked
+    listing once, so an ignored folder never covers a file tracked in another case."""
     root = tmp_path
     _git(root, "init", "-q")
     _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
@@ -213,16 +214,15 @@ def test_a_compile_with_an_untracked_folder_asks_git_once(
         share_checkout_listing()
         _compile(root)
 
-    assert len([argv for argv in spawns if "ls-files" in argv]) == 1, spawns
+    folding = (root / folder.swapcase()).exists()
+    assert len([argv for argv in spawns if "ls-files" in argv]) == (2 if folding else 1), spawns
     assert not (root / folder / "public" / "AGENTS.md").exists()
 
 
-def test_an_ignored_primitive_in_an_untracked_apm_folder_never_compiles(
-    tmp_path, monkeypatch
-) -> None:
+def test_an_ignored_primitive_still_compiles_as_on_v1(tmp_path, monkeypatch) -> None:
     """A fresh project before its first commit: .apm/ is untracked and git ignores one
-    instruction in it. That folder holds sources, so it is asked (exactly 2 listings),
-    and the ignored instruction is not compiled; the other one is."""
+    instruction in it. Sources are discovered as on v1.0.0 (only placement reads git's
+    ignored listing), so both instructions compile, from one listing."""
     root = tmp_path
     _git(root, "init", "-q")
     _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
@@ -249,8 +249,8 @@ def test_an_ignored_primitive_in_an_untracked_apm_folder_never_compiles(
 
     agents = (root / "AGENTS.md").read_text(encoding="utf-8")
     assert "Team rule." in agents
-    assert "Private rule." not in agents
-    assert len([argv for argv in spawns if "ls-files" in argv]) == 2, spawns
+    assert "Private rule." in agents
+    assert len([argv for argv in spawns if "ls-files" in argv]) == 1, spawns
 
 
 _NFC, _NFD = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
@@ -302,20 +302,45 @@ def test_an_ignored_twin_folder_never_hides_its_unignored_twin(tmp_path, kept, t
     assert not (root / "src" / "AGENTS.md").exists()
 
 
+def _identity(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.lstat()
+    except OSError:
+        return None
+    return (stat.st_dev, stat.st_ino) if stat.st_ino else None
+
+
 def _git_says_ignored(root: Path, path: str) -> bool:
-    """git's own verdict: ``check-ignore`` exits 0 only for an ignored, untracked path."""
+    """The oracle: ``git check-ignore`` calls *path* ignored and untracked, and no index
+    entry, under any spelling, is that very entry on disk (with ``core.ignorecase`` off
+    on a case-insensitive disk git alone misses that a case-renamed file is tracked)."""
     done = subprocess.run(
         ["git", "-C", str(root), "check-ignore", "-q", "--", path], capture_output=True
     )
-    return done.returncode == 0
+    if done.returncode != 0:
+        return False
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "-c", "--", f":(icase){path}"],
+        capture_output=True,
+        check=True,
+    ).stdout.decode("utf-8")
+    here = _identity(root / path)
+    return not any(
+        here is not None and here == _identity(root / spelled)
+        for spelled in listed.split("\0")
+        if spelled
+    )
 
 
-def _renamed_world(root: Path, state: str, rename: str, sibling: str, candidate: str) -> str:
+def _renamed_world(
+    root: Path, state: str, rename: str, sibling: str, candidate: str, ignorecase: str
+) -> str:
     """A committed checkout whose path X (*state*) was renamed in case only, as a file
     or with its folder; returns X's spelling on disk. ``+Gone.md`` sorts before every
     other path, so 9843781a's case probe asked it first; *candidate* deletes it."""
     old, new = ("Page.md", "page.md") if rename == "file" else ("Doc/page.md", "doc/page.md")
     _git(root, "init", "-q")
+    _git(root, "config", "core.ignorecase", ignorecase)
     _write(root, "+Gone.md")
     _write(root, "src/a.py")
     _write(
@@ -336,18 +361,19 @@ def _renamed_world(root: Path, state: str, rename: str, sibling: str, candidate:
     return new
 
 
+@pytest.mark.parametrize("ignorecase", ["true", "false"])
 @pytest.mark.parametrize("candidate", ["live", "deleted"])
 @pytest.mark.parametrize("sibling", ["sibling", "alone"])
 @pytest.mark.parametrize("rename", ["file", "folder"])
 @pytest.mark.parametrize("state", ["tracked", "untracked", "ignored"])
 def test_a_path_is_left_out_only_when_git_names_it_ignored(
-    tmp_path, state: str, rename: str, sibling: str, candidate: str
+    tmp_path, state: str, rename: str, sibling: str, candidate: str, ignorecase: str
 ) -> None:
     """The class table (#7478 review): after a case-only rename, on whatever file
     system this runs, compile leaves X out exactly when git says it is ignored and
     untracked (9843781a dropped tracked X: T-A with a sibling, T-B with a deleted
     probe candidate)."""
-    path = _renamed_world(tmp_path, state, rename, sibling, candidate)
+    path = _renamed_world(tmp_path, state, rename, sibling, candidate, ignorecase)
 
     expected = _git_says_ignored(tmp_path, path)
     actual = git_ignored(tmp_path).covers_file(PurePosixPath(path).parts)
@@ -359,8 +385,9 @@ def test_a_path_is_left_out_only_when_git_names_it_ignored(
 _NFC_NAME, _NFD_NAME = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
 
 
-def _extra_world(root: Path, row: str) -> str:
+def _extra_world(root: Path, row: str, ignorecase: str) -> str:
     _git(root, "init", "-q")
+    _git(root, "config", "core.ignorecase", ignorecase)
     _write(root, "src/a.py")
     if row == "tracked-file-an-ignore-rule-matches":
         _write(root, ".gitignore", "*.log\n")
@@ -380,6 +407,16 @@ def _extra_world(root: Path, row: str) -> str:
             pytest.skip("NFC and NFD names are one entry on this file system")
         _write(root, f"{_NFD_NAME}/gen/y.go")
         path = f"{_NFD_NAME}/gen/y.go"
+    elif row == "tracked-file-in-a-folder-renamed-in-case-then-ignored":
+        _write(root, ".gitignore", "lib/\n")
+        _write(root, "Lib/p.md")
+        _git(root, "add", "-f", "Lib/p.md")
+        _git(root, "add", ".gitignore", "src/a.py")
+        _git(root, "commit", "-q", "-m", "seed")
+        (root / "Lib").rename(root / "renaming")
+        (root / "renaming").rename(root / "lib")
+        _write(root, "lib/gen.md")
+        return "lib/p.md"
     else:  # "nfd-name-on-disk-of-an-ignored-folder"
         _write(root, ".gitignore", f"{_NFC_NAME}/gen/\n")
         _write(root, f"{_NFD_NAME}/gen/x.go")
@@ -397,13 +434,15 @@ def _extra_world(root: Path, row: str) -> str:
         "untracked-file-beside-it",
         "unignored-nfd-twin-of-an-ignored-nfc-folder",
         "nfd-name-on-disk-of-an-ignored-folder",
+        "tracked-file-in-a-folder-renamed-in-case-then-ignored",
     ],
 )
-def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str) -> None:
+@pytest.mark.parametrize("ignorecase", ["true", "false"])
+def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str, ignorecase: str) -> None:
     """Rows beside the class table: a tracked file an ignore rule matches, or inside an
     ignored folder, counts; an NFD twin of an ignored NFC folder counts unless both
     names are one entry (macOS), exactly as git says."""
-    path = _extra_world(tmp_path, row)
+    path = _extra_world(tmp_path, row, ignorecase)
 
     expected = _git_says_ignored(tmp_path, path)
     actual = git_ignored(tmp_path).covers_file(PurePosixPath(path).parts)
@@ -412,4 +451,5 @@ def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str) -> None:
     assert not expected or row in {
         "untracked-file-beside-it",
         "nfd-name-on-disk-of-an-ignored-folder",
+        "tracked-file-in-a-folder-renamed-in-case-then-ignored",
     }

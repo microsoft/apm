@@ -142,3 +142,28 @@ def test_the_identity_check_costs_nothing_for_names_already_listed_or_not_hit(
     assert not listing.covers_file((_NFD, "src", "a.go"))
     assert not listing.covers_file(("src", "a.go"))
     assert asked == []
+
+
+@pytest.mark.parametrize("kind", _ROOTS)
+@pytest.mark.parametrize(
+    ("ids", "covered"), [((1, 7), False), ((1, 8), True)], ids=["same", "twin"]
+)
+def test_an_ignored_folder_never_covers_a_file_tracked_in_another_case(
+    monkeypatch, tmp_path: Path, kind: str, ids, covered: bool
+) -> None:
+    """Case-insensitive disk, core.ignorecase off: git calls lib/ ignored while the index
+    holds Lib/p.md. When both spellings are one entry the file and its folder count;
+    a real twin (another inode) stays covered."""
+    root = _root(kind, tmp_path)
+    _disk(
+        monkeypatch,
+        root,
+        {"lib/p.md": (1, 7), "Lib/p.md": ids, "lib": (1, 3), "Lib": (1, ids[1] - 4)},
+    )
+    listing = GitIgnored(
+        frozenset(), frozenset({("lib",)}), frozenset(), root, {("lib", "p.md"): ("Lib", "p.md")}
+    )
+
+    assert listing.covers_file(("lib", "p.md")) is covered
+    assert listing.covers_directory(("lib",)) is covered
+    assert listing.covers_file(("lib", "gen.md"))

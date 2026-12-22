@@ -107,20 +107,6 @@ class CompileInventory:
             self._git_ignored.append(git_ignored(self.root))
         return self._git_ignored[0]
 
-    def git_ignored_sources(self, files: list[Path]) -> frozenset[Path]:
-        """The local primitive *files* git ignores and does not track (#7446): one
-        checkout holds them and CI does not, so compile never reads them."""
-        parts: dict[Path, tuple[str, ...]] = {}
-        for path in files:
-            try:
-                parts[path] = relative_to(path, self.root).parts
-            except ValueError:
-                continue
-        if not parts:
-            return frozenset()
-        ignored = self.git_ignored()
-        return frozenset(path for path, rel in parts.items() if ignored.covers_file(rel))
-
     def contains_directory(self, path: Path) -> bool:
         """Return whether *path* was observed as a directory."""
         return path in self._directory_positions
