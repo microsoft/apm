@@ -1,0 +1,16 @@
+{
+  "issue": 7504,
+  "fixed_in": "Unreleased",
+  "summary": "The first approval's warning now tells users to restore drifted installed files before approving the other packages it lists.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_first_approval_hint_pins_the_other_package"
+  ],
+  "why_missed": "The first-approval test checked the list of packages that would be parked but did not follow the printed approval hint after installed files drifted.",
+  "negative_control": "Without the refresh step, the drifted case runs the printed approval command and gets exit 1 because the installed files differ from apm.lock.yaml."
+}

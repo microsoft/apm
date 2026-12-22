@@ -565,17 +565,17 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/approve.py::_record_declaration | apm install",
+      "id": "src/apm_cli/commands/approve.py::_report_policy_block | apm policy status --no-cache",
+      "command": "apm policy status --no-cache",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/approve.py::_restore_installed_files_remedy | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
         "installed-files-differ"
       ]
-    },
-    {
-      "id": "src/apm_cli/commands/approve.py::_report_policy_block | apm policy status --no-cache",
-      "command": "apm policy status --no-cache",
-      "placeholders": []
     },
     {
       "id": "src/apm_cli/commands/approve.py::_show_pending | apm approve <package>",

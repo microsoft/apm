@@ -155,6 +155,78 @@ def test_approve_prints_the_install_that_converges_in_its_environment(
     assert _tree(world, scope) == before
 
 
+@pytest.mark.parametrize(
+    ("drifted", "ci"),
+    [
+        pytest.param(False, False, id="verified"),
+        pytest.param(True, False, id="drifted"),
+        pytest.param(True, True, id="drifted-ci"),
+    ],
+)
+def test_first_approval_hint_pins_the_other_package(
+    lifecycle_world: World, drifted: bool, ci: bool
+) -> None:
+    """P-LAW-outcome.printed_remedy_converges: the first approval's advice pins p-exec."""
+    world = lifecycle_world
+    use_policy(world, "explicit-targets")
+    package = identity(world, "p-exec:git")
+    _declare(world, "project", "p-lsp:git", "p-exec:git")
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    del manifest["executables"]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    installed = driver.run(world, "apm install")
+    assert installed.returncode == 0, _output(installed)
+    assert _surfaces(world, "project")
+    hook = world.project / "apm_modules" / package / ".apm" / "hooks" / "session.json"
+    original = hook.read_bytes()
+    if drifted:
+        hook.write_bytes(original.replace(b"echo p-exec", b"echo drifted"))
+        assert hook.read_bytes() != original
+    if ci:
+        world.env["CI"] = "1"
+
+    before = _tree(world, "project")
+    first = driver.run(world, ["approve", identity(world, "p-lsp:git")])
+    assert first.returncode == 0, _output(first)
+    after_first = _tree(world, "project")
+    assert after_first == {**before, "apm.yml": manifest_path.read_bytes()}
+    (review,) = re.findall(r"^ +Review: (apm approve --pending)", first.stdout, re.MULTILINE)
+    pending = driver.run(world, review)
+    assert pending.returncode == 0, _output(pending)
+    assert _tree(world, "project") == after_first
+
+    (hint,) = re.findall(r"Approve them: (.+)", first.stdout)
+    commands = _QUOTED.findall(hint) or [hint]
+    for command in commands[:-1]:
+        ran = driver.run(world, command)
+        assert ran.returncode == 0, (command, _output(ran))
+        assert not _surfaces(world, "project"), "refresh must not approve parked executables"
+    before_hint_approval = _tree(world, "project")
+    ran = driver.run(world, commands[-1])
+    assert ran.returncode == 0, (commands[-1], _output(ran))
+    assert _tree(world, "project") == {
+        **before_hint_approval,
+        "apm.yml": manifest_path.read_bytes(),
+    }
+    install = "apm install --no-frozen" if ci else "apm install"
+    approve = f"apm approve {package}"
+    assert commands == ([install, approve] if drifted else [approve])
+    assert hook.read_bytes() == original
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    assert manifest["executables"]["allow"][package]["hooks"][".apm/hooks/session.json"]
+
+    (deploy,) = _APPROVED.findall(_output(ran))
+    deployed = driver.run(world, deploy)
+    assert deployed.returncode == 0, _output(deployed)
+    assert _surfaces(world, "project")
+    converged = _tree(world, "project")
+    for command in ("apm audit --ci", "apm install --frozen"):
+        checked = driver.run(world, command)
+        assert checked.returncode == 0, _output(checked)
+        assert _tree(world, "project") == converged
+
+
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_every_remedy_of_a_ci_frozen_refusal_converges_as_printed(
     lifecycle_world: World, scope: str
