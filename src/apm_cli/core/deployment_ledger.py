@@ -1062,7 +1062,9 @@ class DeploymentLedgerCodec(RowProjection):
         hashed = DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
         rows = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
         skills = {p.rpartition("/")[0] for p in hashed if p.endswith("/SKILL.md")}
-        held = {s for s in skills for n in range(1, s.count("/") + 1) if s.rsplit("/", n)[0] in rows}
+        held = {
+            s for s in skills for n in range(1, s.count("/") + 1) if s.rsplit("/", n)[0] in rows
+        }
         return hashed | (skills - held)
 
     @staticmethod

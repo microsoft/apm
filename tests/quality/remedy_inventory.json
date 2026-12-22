@@ -6386,6 +6386,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/policy/lock_completeness_check.py::check_lock_records_deployments | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-withheld"
+      ],
+      "step": "J12:14",
+      "outcome": "under CI the printed install --no-frozen records the skill folder in apm.lock.yaml again and apm audit --ci passes"
+    },
+    {
       "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install",
       "command": "apm install",
       "placeholders": [],
