@@ -97,6 +97,27 @@ def explicit_git_entry(
             parsed = dependency_reference_cls.parse_from_dict(entry)
         except (ValueError, TypeError, AttributeError, KeyError):
             continue
-        if parsed.get_identity() == identity:
+        if parsed.get_identity().lower() == identity.lower():  # a host may keep casing
             return entry
+    return None
+
+
+def declared_pin_ref(
+    current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any
+) -> Any:
+    """The declared entry a ``--skill`` request names, its casing folded for ``git:``.
+
+    An enterprise host keeps ``owner/repo`` casing, so ``Acme/C`` misses a declared
+    ``git: acme/c``; that entry must still keep the request off the registry, or
+    the routed request would replace it.
+    """
+    identity = dep_ref.get_identity()
+    match = get_existing_dep_ref_for_identity(
+        current_deps, identity, dependency_reference_cls=dependency_reference_cls
+    )
+    if match is not None:
+        return match
+    for existing_ref in parsed_dependency_entries(current_deps, dependency_reference_cls):
+        if existing_ref.source == "git" and existing_ref.get_identity().lower() == identity.lower():
+            return existing_ref
     return None

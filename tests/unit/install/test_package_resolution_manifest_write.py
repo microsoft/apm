@@ -558,3 +558,125 @@ def test_skill_reset_on_a_git_entry_applies_the_requested_version(tmp_path: Path
     text = manifest.read_text(encoding="utf-8")
     assert load_yaml(manifest)["dependencies"]["apm"] == [{"git": "acme/c", "ref": "2.0.0"}], text
     assert loaded.source == "git", text
+
+
+def test_skill_pin_on_a_catalog_string_resolution_stays_off_the_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7632 review: a catalog plugin whose source resolves to a plain canonical string
+    (a relative source, no structured reference) keeps the catalog's source under
+    ``--skill``; the default registry never claims it."""
+    from apm_cli.marketplace.models import MarketplacePlugin
+    from apm_cli.marketplace.resolver import MarketplacePluginResolution
+
+    plugin = MarketplacePlugin(name="tool", source="./plugins/tool")
+    resolution = MarketplacePluginResolution(
+        canonical="owner/catalog#1.0.0", plugin=plugin, dependency_reference=None
+    )
+    monkeypatch.setattr(
+        "apm_cli.marketplace.resolver.resolve_marketplace_plugin",
+        lambda *args, **kwargs: resolution,
+    )
+    manifest = tmp_path / "apm.yml"
+    loaded = _install_skills(manifest, [], "tool@catalog", ("alpha",))
+
+    text = manifest.read_text(encoding="utf-8")
+    (entry,) = load_yaml(manifest)["dependencies"]["apm"]
+    assert not (isinstance(entry, dict) and "id" in entry), text
+    assert loaded.source != "registry", text
+
+
+def test_skill_pin_in_other_casing_keeps_a_declared_git_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7632 review: under an enterprise host, ``Acme/C --skill beta`` never replaces a
+    declared ``git: acme/c`` entry with a registry entry; the declared entry is kept."""
+    monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
+    manifest = tmp_path / "apm.yml"
+    declared = {"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}
+    _install_skills(manifest, [dict(declared)], "Acme/C#1.0.0", ("beta",))
+
+    text = manifest.read_text(encoding="utf-8")
+    entries = load_yaml(manifest)["dependencies"]["apm"]
+    assert declared in entries, text
+    assert not any(isinstance(e, dict) and "id" in e for e in entries), text
+
+
+_GIT = {"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}
+
+
+@pytest.mark.parametrize(
+    ("ghes", "declared", "request_", "skills"),
+    [
+        (False, [{"git": "acme/c"}], "acme/c#1.0.0", ("beta",)),  # R3 no ref, named
+        (False, [{"git": "acme/c"}], "acme/c#1.0.0", ()),  # R3 no ref, '*'
+        (False, [{"git": "acme/c#1.0.0"}], "acme/c#1.0.0", ("beta",)),  # R4 inline, named
+        (False, [{"git": "acme/c#1.0.0"}], "acme/c#2.0.0", ()),  # R4 inline, '*' + new ref
+        (True, [_GIT], "Acme/C#1.0.0", ("beta",)),  # R5 GHES casing, named
+        (True, [_GIT], "Acme/C#1.0.0", ()),  # R5 GHES casing, '*'
+        (True, [], "github.com/acme/c#1.0.0", ("beta",)),  # R7 non-default host
+    ],
+    ids=["r3-named", "r3-reset", "r4-named", "r4-reset-ref", "r5-named", "r5-reset", "r7"],
+)
+def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ghes: bool,
+    declared: list,
+    request_: str,
+    skills: tuple[str, ...],
+) -> None:
+    """#7632 class matrix: under a default registry, ``--skill`` (named or '*') never
+    turns a declared ``git:`` entry or a host-named request into a registry entry, and
+    the declared entry stays one ``git:`` entry."""
+    if ghes:
+        monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
+    manifest = tmp_path / "apm.yml"
+    _install_skills(manifest, [dict(d) for d in declared], request_, skills)
+
+    text = manifest.read_text(encoding="utf-8")
+    entries = load_yaml(manifest)["dependencies"]["apm"]
+    assert not any(isinstance(e, dict) and "id" in e for e in entries), text
+    data = load_yaml(manifest)
+    package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
+    assert all(dep.source != "registry" for dep in package.get_apm_dependencies()), text
+    if ghes and declared:
+        # The declared entry is kept as written; a second entry in the request's
+        # casing is the duplicate QL deferred to 1.0.2 (12:22), never a replacement.
+        assert declared[0] in entries, text
+    elif declared:
+        assert len(entries) == 1 and isinstance(entries[0], dict), text
+        assert "git" in entries[0], text
+        if not skills and request_.endswith("#2.0.0"):
+            assert entries[0] == {"git": "acme/c", "ref": "2.0.0"}, text
+
+
+def test_skill_pin_keeps_a_declared_non_default_registry(tmp_path: Path) -> None:
+    """R10: a declared ``id:`` entry on a non-default registry keeps that registry."""
+    from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
+
+    manifest = tmp_path / "apm.yml"
+    dump_yaml_roundtrip(
+        {
+            "name": "test",
+            "version": "1.0.0",
+            "registries": {
+                "default": "internal",
+                "internal": {"url": "https://registry.example.test"},
+                "other": {"url": "https://other.example.test"},
+            },
+            "dependencies": {"apm": [{"id": "acme/c", "version": "1.0.0", "registry": "other"}]},
+        },
+        manifest,
+    )
+    with patch("apm_cli.commands.install._validate_package_exists", return_value=True):
+        _validate_and_add_packages_to_apm_yml(
+            ["acme/c#1.0.0"],
+            manifest_path=manifest,
+            skill_subset=("beta",),
+            skill_subset_from_cli=True,
+        )
+    text = manifest.read_text(encoding="utf-8")
+    (entry,) = load_yaml(manifest)["dependencies"]["apm"]
+    assert entry.get("registry") == "other", text
+    assert entry.get("skills") == ["beta"], text

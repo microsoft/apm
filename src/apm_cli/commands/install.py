@@ -367,7 +367,9 @@ def _resolve_package_references(
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()
             explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
-            if skill_subset and not explicit_source:
+            # A catalog names its own source, structured or not: never the default registry.
+            catalog_source = explicit_source or marketplace_provenance is not None
+            if skill_subset and not catalog_source:
                 from apm_cli.install.skill_pin_identity import skill_pin_identity
 
                 identity = skill_pin_identity(
@@ -390,7 +392,7 @@ def _resolve_package_references(
                 current_deps,
                 requested_entries,
                 dependency_reference_cls=DependencyReference,
-                default_registry=None if explicit_source else default_registry,
+                default_registry=None if catalog_source else default_registry,
                 logger=logger,
             )
             if skill_subset and dep_ref.source == "registry":

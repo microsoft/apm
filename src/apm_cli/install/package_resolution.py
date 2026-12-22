@@ -578,11 +578,11 @@ def apply_cli_skill_pin(
 
     identity = dep_ref.get_identity()
     if cli_subset:
+        from apm_cli.install.skill_pin_identity import declared_pin_ref
+
         registry_wiring.route_skill_pin_to_default_registry(
             dep_ref,
-            get_existing_dep_ref_for_identity(
-                current_deps, identity, dependency_reference_cls=dependency_reference_cls
-            ),
+            declared_pin_ref(current_deps, dep_ref, dependency_reference_cls),
             default_registry,
         )
         dep_ref.skill_subset = normalize_and_merge_skill_subset(
