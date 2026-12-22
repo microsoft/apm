@@ -25,7 +25,7 @@ see [Primitive types](../primitive-types/).
 | cursor          | `.cursor/`             |     [x]      |   [ ]   |  [x]   |  [x]   |   [x]    |  [x]  | [x] |
 | codex           | `.codex/` + `.agents/` |     [ ]      |   [ ]   |  [x]   |  [x]   |   [ ]    |  [x]  | [x] |
 | gemini          | `.gemini/`             |     [ ]      |   [ ]   |  [x]   |  [x]   |   [x]    |  [x]  | [x] |
-| antigravity     | `.agents/`             |     [x]      |   [ ]   |  [ ]   |  [x]   |   [ ]    |  [x]  | [x] |
+| antigravity     | `.agents/`             |     [x]      |   [ ]   |  [x]   |  [x]   |   [ ]    |  [x]  | [x] |
 | opencode        | `.opencode/`           |     [ ]      |   [ ]   |  [x]   |  [x]   |   [x]    |  [ ]  | [x] |
 | windsurf        | `.windsurf/` + `.agents/` |     [x]      |   [ ]   |  [ ]   |  [x]   |   [x]    |  [ ]  | [x] |
 | kiro            | `.kiro/`               |     [x]      |   [x]   |  [x]   |  [x]   |   [ ]    |  [x]  | [x] |
@@ -312,14 +312,60 @@ Gemini CLI.
 Google Antigravity CLI (`agy`), successor to Gemini CLI.
 
 - **Detection.** None -- explicit-only for auto-detection. Antigravity shares the cross-tool `.agents/` root, so there is no unique auto-detect signal. Select it with `--target antigravity` or list it in `apm.yml` `targets:`; it is not part of `--target all`. Project-scope MCP writes are opt-in: `.agents/` must already exist (APM does not create it automatically for MCP).
-- **Deploy directory.** `.agents/` (project scope); `~/.gemini/config/` (user scope, skills only, deployed to `~/.gemini/config/skills/` where the Antigravity App, CLI and IDE read them; instructions and hooks are project-scope only; user MCP goes to `~/.gemini/config/mcp_config.json`). Skills an earlier APM release recorded under `~/.gemini/antigravity-cli/skills/` are removed on the next `apm install -g --target antigravity`; files APM did not record there are left untouched.
-- **Supported primitives.** instructions, skills, hooks, mcp.
+- **Deploy directory.** `.agents/` (project scope); `~/.gemini/config/` (user scope, skills and agents only, deployed to `~/.gemini/config/skills/` and `~/.gemini/config/agents/` where the Antigravity App, CLI and IDE read them; instructions and hooks are project-scope only; user MCP goes to `~/.gemini/config/mcp_config.json`). Skills an earlier APM release recorded under `~/.gemini/antigravity-cli/skills/` are removed on the next `apm install -g --target antigravity`; files APM did not record there are left untouched.
+- **Supported primitives.** instructions, agents, skills, hooks, mcp.
 - **File conventions.**
+  - agents: `.agents/agents/<name>.md` (project) or `~/.gemini/config/agents/<name>.md` (user scope)
   - instructions: `.agents/rules/<name>.md` (formatted natively with `trigger: glob` and `globs` frontmatter mapped from the package `applyTo` patterns; no `applyTo`, or exactly one universal `**` or `**/*`, renders `trigger: always_on` with no `globs`)
   - skills: `.agents/skills/<name>/SKILL.md`
   - <a id="antigravity-hooks"></a>hooks: `.agents/hooks.json` (Antigravity's native schema: `PreToolUse`/`PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop`). Commands are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder that holds `hooks.json`. `PreToolUse`/`PostToolUse` matchers are translated to [Antigravity tool names](https://antigravity.google/docs/hooks): `Bash` -> `run_command`, `Read` -> `read_file`, `Write` -> `write_file`, `Edit` -> `edit_file`, `MultiEdit` -> `edit_file`, `LS` -> `list_dir`, `Grep` -> `grep_search`, `WebFetch` -> `read_url_content`, `WebSearch` -> `search_web`, `Task` -> `invoke_subagent`. Antigravity matches the tool name verbatim and never fires the retired names `view_file`, `write_to_file` and `replace_file_content`, so APM does not write them. Documented Antigravity tool names, the documented `browser_.*` pattern, `*`, `.*` and an empty matcher pass through. A hook entry whose matcher has no documented Antigravity tool (for example `NotebookEdit`, `Glob`, `mcp__.*` or `run_.*`) is not supported by Antigravity: APM leaves only that entry out of `.agents/hooks.json` and prints one warning naming the package, hook file, event and matcher. The package's other entries and primitives, and every other target, still deploy, and the install succeeds. A hook entry that is a bare string instead of an object is skipped the same way, here and on every other hook target.
   - mcp: `.agents/mcp_config.json` (project; `mcpServers` key) or `~/.gemini/config/mcp_config.json` (user). Antigravity documents no environment variable references in the project file ([MCP](https://antigravity.google/docs/mcp), checked 2026-12-07), so APM does not write a value resolved from the environment there: a server whose `env`, `headers` or `args` value comes from the environment is skipped for antigravity with one warning that names it, and the next `apm install` removes such an entry an earlier release wrote. Literal values are written as authored; a value whose text is itself a reference (such as `${NAME}`) counts as coming from the environment. To use the server anyway, add it in Antigravity's own settings or follow the warning's user-scope step as printed (`apm install -g --mcp <server> --target antigravity` for a registry server; for a `registry: false` server or one with settings no flag carries, copy its declaration into the user manifest, then `apm install -g --target antigravity`).
 - **Compile output.** `AGENTS.md`. Supports compilation deduplication: if `.agents/rules/` exists and contains at least one deployed instruction rule file (for the discovered `.apm/instructions/*.instructions.md` set), those instructions are omitted from `AGENTS.md` to avoid duplicate context.
+- **Agents.** Qualified against Antigravity CLI (`agy`) 1.6.2 and the
+  [subagents](https://antigravity.google/docs/subagents) page (checked
+  2026-12-22). APM writes `<name>.md` only; Antigravity also loads
+  `<name>/agent.md`, which APM does not write. Gemini CLI agents
+  (`.gemini/agents/`) and Antigravity agents are separate folders, and APM
+  does not move existing Antigravity user state.
+  - **Written keys.** `name`, `description`, `tools` and `model`. Other keys
+    are dropped with a warning naming them. An omitted `tools` stays omitted;
+    APM does not add `tools: []`. The subagents page lists `[]` as the
+    default for `tools`, and on the same page says `excludeDefaultComponents`
+    removes "the default tool set when `tools` is omitted"; the guide built
+    into `agy` 1.6.2 says an omitted `tools` gets a small read-only default
+    set. List the tools explicitly when the agent needs a fixed set.
+  - **Accepted values.** `name` defaults to the file stem; if set, it must
+    equal the stem and be a lowercase slug. `name` must not be an Antigravity
+    built-in subagent (`research`, `browser`, `image-generator`, `self`): a
+    workspace or user agent of the same name replaces it
+    ([customization discovery](https://antigravity.google/docs/customization-discovery)).
+    APM also skips an agent when another `<name>.md` or `<name>/agent.md` in
+    the target folder declares the same `name`. `description` is required.
+    `tools` must be a list of the tool names the
+    [hooks page](https://antigravity.google/docs/hooks) documents
+    (`read_file`, `write_file`, `edit_file`, `search_web`, `run_command`,
+    `manage_task`, `schedule`, `call_mcp_tool`, `list_resources`,
+    `read_resource`, `invoke_subagent`, `define_subagent`, `send_message`,
+    `manage_subagents`, `ask_question`, `generate_image`); the subagents page
+    warns that an unmapped or misspelled name may hang the subagent. `model`
+    must be `inherit`, `flash` or `pro`; `agy` 1.6.2 does not load an agent
+    whose `model` names a model. APM does not map other providers' tool or
+    model names.
+  - **Agents not deployed.** An agent that fails a check above is skipped
+    with a warning. So is an agent that declares `mcpServers`, `mcp-servers`,
+    `disallowedTools`, `disallowed-tools`, `permissionMode`, `hooks`,
+    `isolation`, `permissions`, `permission`, `readonly: true`,
+    `disable-model-invocation: true`, `infer: false` or `disabled`/`disable:
+    true`, or that sets `mainAgent`, `subagent`, `commandExecutionPolicy`,
+    `excludeDefaultComponents`, `skills`, `plugins`, `rules` or `agents` to
+    anything other than its documented default, because APM does not write
+    those keys and dropping them would change what the agent may do. A key
+    set to its documented default is dropped with a warning. Other agents in
+    the package still deploy. Local bundle installs (`apm install <bundle>`)
+    skip agents for this target; install from source instead.
+  - **Trust and settings.** APM does not write Antigravity's settings,
+    permission grants or trusted workspaces. `agy` 1.6.2 loads project agents
+    only in a trusted workspace.
 
 ## opencode
 
