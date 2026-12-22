@@ -193,3 +193,106 @@ def test_one_root_outside_home_or_a_root_shared_inside_installs_as_before(
     installed = driver.run(world, ("install",), scope="user")
     assert installed.returncode == 0, _said(installed)
     assert _REFUSAL not in _said(installed), _said(installed)
+
+
+# --- the refusal's write set and its selection (#7620 review) ----------------------------
+
+
+def _plugin_folder(world: World) -> Path:
+    """A Claude plugin folder (native route): its install registers a marketplace."""
+    root = world.root / "p-plugin"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin/plugin.json").write_text('{"name": "p-plugin"}\n', "ascii")
+    skill = root / "skills/p-plugin/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: p-plugin\ndescription: Plugin.\n---\n\nUse.\n", "ascii")
+    return root
+
+
+def _fresh_shared(world: World, package: Path) -> tuple[Path, dict[str, Path]]:
+    """A user manifest declaring Claude and Copilot, both roots one folder outside HOME,
+    nothing installed yet; every root a refusal must leave byte-equal."""
+    use_policy(world, "allow")
+    _declare(world, package)
+    shared = world.root / "outside" / "shared"
+    _point(world, shared, shared)
+    roots = {
+        "project": world.project,
+        "home": world.home,
+        "apm_home": world.apm_home,
+        "shared": shared,
+    }
+    return shared, roots
+
+
+@pytest.mark.parametrize("dependency", ["package", "plugin-folder"])
+def test_a_refused_install_writes_nothing_in_any_root(
+    lifecycle_world: World, dependency: str
+) -> None:
+    """I7: the refusal comes before every write, the native route's marketplace
+    reconcile (Claude's known_marketplaces.json, APM's receipts) included: project,
+    HOME, APM_HOME and the shared folder stay byte-equal."""
+    world = lifecycle_world
+    package = _package(world) if dependency == "package" else _plugin_folder(world)
+    shared, roots = _fresh_shared(world, package)
+    before = _durable(roots)
+
+    text = _refused(driver.run(world, ("install",), scope="user"), shared)
+
+    assert _durable(roots) == before, text
+    assert not list(shared.rglob("known_marketplaces.json")), text
+
+
+def test_no_pre_install_script_runs_before_the_refusal(lifecycle_world: World) -> None:
+    """A trusted user-scope pre-install script never runs for an install the shared
+    root refuses: the refusal is decided before any lifecycle script."""
+    world = lifecycle_world
+    package = _package(world)
+    shared, roots = _fresh_shared(world, package)
+    marker = world.root / "pre-install.ran"
+    manifest = world.apm_home / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii")
+        + "lifecycle:\n  pre-install:\n"
+        + f'    - {{type: command, bash: "echo ran > {marker.as_posix()}"}}\n',
+        encoding="ascii",
+    )
+    trusted = driver.run(world, ("lifecycle", "trust"), scope="user")
+    assert trusted.returncode == 0, _said(trusted)
+    before = _durable(roots)
+
+    text = _refused(driver.run(world, ("install",), scope="user"), shared)
+
+    assert not marker.exists(), text
+    assert _durable(roots) == before, text
+
+
+def test_an_mcp_install_is_refused_before_any_write(lifecycle_world: World) -> None:
+    """``install -g --mcp`` resolves the same user targets: refused, nothing written,
+    no server entry in either harness's config."""
+    world = lifecycle_world
+    shared, roots = _fresh_shared(world, _package(world))
+    before = _durable(roots)
+
+    argv = ("install", "--mcp", "p-srv", "--", "node", "srv.js")
+    text = _refused(driver.run(world, argv, scope="user"), shared)
+
+    assert _durable(roots) == before, text
+    assert "p-srv" not in (world.apm_home / "apm.yml").read_text(encoding="ascii"), text
+
+
+def test_a_run_selecting_only_claude_installs_into_a_shared_root_outside_home(
+    lifecycle_world: World,
+) -> None:
+    """Only harnesses the command selects are compared: ``install -g --target claude``
+    under a manifest declaring Claude and Copilot on one folder outside HOME installs
+    Claude's files there, as main does, and never names the shared-root refusal."""
+    world = lifecycle_world
+    shared, _roots = _fresh_shared(world, _package(world))
+
+    installed = driver.run(world, ("install", "--target", "claude"), scope="user")
+
+    text = _said(installed)
+    assert installed.returncode == 0, text
+    assert _REFUSAL not in text, text
+    assert (shared / "skills" / "p-hooked" / "SKILL.md").is_file(), text
