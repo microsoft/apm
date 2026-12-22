@@ -292,3 +292,30 @@ def test_a_linked_apm_home_with_an_external_claude_root_keeps_an_earlier_lock(
     assert frozen.exit_code == 0, frozen.output
     assert audited.exit_code == 0, audited.output
     assert {p: p.read_bytes() for p in before} == before, frozen.output
+
+
+def test_a_cursor_instruction_the_earlier_link_rule_wrote_is_kept_by_frozen_and_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Cursor user-scope rule (``.mdc``) whose link the #7410 rule respells, written
+    by the earlier link rule through a linked HOME: --frozen keeps it (no byte written)
+    and audit --ci passes, as for Markdown and Codex files."""
+    alias, real = _linked_home(tmp_path, monkeypatch, target="cursor")
+    source = tmp_path.resolve() / _LINKED
+    rule = source / ".apm" / "instructions" / "style.instructions.md"
+    rule.parent.mkdir(parents=True)
+    rule.write_text(
+        '---\ndescription: style\napplyTo: "**"\n---\n\nRead [the guide](../../docs/guide.md).\n',
+        encoding="ascii",
+    )
+    _child(alias, "install", "-g", preload=_EARLIER_LINK_ROOT)
+    deployed = sorted((real / ".cursor").rglob("*.mdc"))
+    assert deployed and "](" in deployed[0].read_text(encoding="utf-8")
+    before = {p: p.read_bytes() for p in (*deployed, real / ".apm" / "apm.lock.yaml")}
+
+    frozen = _apm("install", "-g", "--frozen")
+    audited = _apm("audit", "--ci", "--no-policy", cwd=alias / ".apm")
+
+    assert frozen.exit_code == 0, frozen.output
+    assert audited.exit_code == 0, audited.output
+    assert {p: p.read_bytes() for p in before} == before, frozen.output
