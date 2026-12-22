@@ -681,6 +681,53 @@ def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
     assert _tree_bytes(project) == before, _evidence(rerun)
 
 
+_POST_INSTALL = (
+    "lifecycle:\n  post-install:\n    - type: command\n      run: touch post-install-ran\n"
+)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_frozen_run_the_services_verdict_refuses_runs_no_post_install_script(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """``install --frozen`` settles the #2796 verdict after its services stage, so a
+    trusted post-install script runs only once that verdict holds (#7570). Control: a
+    frozen run that keeps the MCP-only sibling's server writes the sentinel. Under
+    ``--only=apm`` the pipeline passes, the stage reconciles no server and the verdict
+    refuses: rc 1, the rule named once, no sentinel and no changed byte."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, target, with_plugin=True)
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="ascii") + _POST_INSTALL, encoding="ascii")
+    trusted = runner.run(("lifecycle", "trust"), cwd=project, env=env)
+    assert trusted.returncode == 0, _evidence(trusted)
+    sentinel = project / "post-install-ran"
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    sentinel.unlink()
+
+    kept = runner.run(_with_policy(("install", "--frozen"), policy), cwd=project, env=env)
+
+    assert kept.returncode == 0, _evidence(kept)
+    assert sentinel.is_file(), _evidence(kept)
+    sentinel.unlink()
+    before = _tree_bytes(project)
+
+    refused = runner.run(
+        _with_policy(("install", "--frozen", "--only=apm"), policy), cwd=project, env=env
+    )
+
+    assert refused.returncode == 1, _evidence(refused)
+    assert refused.stdout.isascii() and refused.stderr.isascii(), _evidence(refused)
+    assert _lines(refused, _REFUSAL) == [f"[x] {_REFUSAL}"], _evidence(refused)
+    assert not sentinel.exists(), _evidence(refused)
+    assert _tree_bytes(project) == before, _evidence(refused)
+
+
 @pytest.mark.parametrize("target", ["claude", "codex"])
 def test_a_per_server_pin_admits_the_mcp_only_sibling_of_a_skipped_plugin(
     tmp_path: Path, apm_binary_path: Path, target: str
