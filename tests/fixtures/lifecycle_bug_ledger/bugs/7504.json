@@ -1,5 +1,6 @@
 {
   "issue": 7504,
+  "pr": 7666,
   "fixed_in": "Unreleased",
   "summary": "The first approval's warning now tells users to restore drifted installed files before approving the other packages it lists.",
   "failure_modes": [
