@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
+from apm_cli.agent_plugins.constants import MCP_SCHEMA_ID, PLUGIN_SCHEMA_ID
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
@@ -36,6 +36,8 @@ pytestmark = [
 ]
 
 _SKIP = "No selected target received this package"
+# The one line naming the #2796 rule when it fails a run (#7570).
+_REFUSAL = "No selected target received a package: every dependency is an Agent Plugin"
 # audit --ci reads a skipped plugin's recorded skills selection as missing files.
 _SELECTED_SKILLS_AUDIT = KnownFailure(
     "#7511",
@@ -289,9 +291,18 @@ def test_an_install_whose_only_dependency_is_a_skipped_plugin_still_fails(
     assert installed.returncode == 1, _evidence(installed)
     assert "enforcement=block" in text, _evidence(installed)
     assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    # The rule is named once (#7570), and its printed step converges as printed.
+    assert len(_lines(installed, _REFUSAL)) == 1, _evidence(installed)
     assert "Installation failed" in text, _evidence(installed)
     assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
     assert not (project / "apm.lock.yaml").exists()
+    step = _lines(installed, _SKIP)[0].split("use: apm ", 1)[1].split()
+    ran = apm(*step)
+    assert ran.returncode == 0, _evidence(ran)
+    assert _lines(ran, _REFUSAL) == [], _evidence(ran)
+    again = apm("install")
+    assert again.returncode == 0, _evidence(again)
+    assert _lines(again, _REFUSAL) == [], _evidence(again)
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])
@@ -312,6 +323,7 @@ def test_a_skipped_plugin_beside_a_dependency_its_own_targets_skip_still_fails(
     assert installed.returncode == 1, _evidence(installed)
     assert "enforcement=block" in text, _evidence(installed)
     assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert len(_lines(installed, _REFUSAL)) == 1, _evidence(installed)
     assert "Installation failed" in text, _evidence(installed)
     assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
     # A lockfile that matches: both targets selected, so the restricted sibling deploys.
@@ -332,6 +344,7 @@ def test_a_skipped_plugin_beside_a_dependency_its_own_targets_skip_still_fails(
     said = frozen.stdout + frozen.stderr
     assert frozen.returncode == 1, _evidence(frozen)
     assert len(_lines(frozen, _SKIP)) == 1, _evidence(frozen)
+    assert len(_lines(frozen, _REFUSAL)) == 1, _evidence(frozen)
     assert "Installation failed" in said, _evidence(frozen)
     assert "apm.lock.yaml not found" not in said and "no lockfile" not in said.lower()
     assert (project / "apm.lock.yaml").read_bytes() == lock
@@ -431,12 +444,24 @@ _MCP_CONFIG = {"claude": ".mcp.json", "codex": ".codex/config.toml"}
 
 
 def _mcp_world(
-    project: Path, target: str, *, with_plugin: bool, server_targets: str | None = None
+    project: Path,
+    target: str,
+    *,
+    with_plugin: bool,
+    server_targets: str | None = None,
+    transitive: bool = False,
 ) -> None:
+    """The project declares the MCP-only package, or (``transitive``) a package
+    ``mid`` that declares it, so its server is a dependency's dependency's."""
     _world(project, target, deps=())
     server = _MCP_ONLY + (f"      targets: [{server_targets}]\n" if server_targets else "")
     _write(project / "vendor" / "mcp-only" / "apm.yml", server)
-    deps = ("    - ./vendor/ap-kit\n" if with_plugin else "") + "    - ./vendor/mcp-only\n"
+    _write(
+        project / "vendor" / "mid" / "apm.yml",
+        "name: mid\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../mcp-only\n",
+    )
+    leaf = "    - ./vendor/mid\n" if transitive else "    - ./vendor/mcp-only\n"
+    deps = ("    - ./vendor/ap-kit\n" if with_plugin else "") + leaf
     (project / "apm.yml").write_text(
         f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\ndependencies:\n  apm:\n{deps}",
         encoding="ascii",
@@ -451,15 +476,20 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("with_plugin", [True, False], ids=["beside-skipped-plugin", "control"])
+@pytest.mark.parametrize(
+    ("with_plugin", "flags"),
+    [(True, ("--trust-transitive-mcp",)), (False, ("--trust-transitive-mcp",)), (True, ())],
+    ids=["beside-skipped-plugin", "control", "direct-server-needs-no-trust"],
+)
 @pytest.mark.parametrize("target", ["claude", "codex"])
 def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin(
-    tmp_path: Path, apm_binary_path: Path, target: str, with_plugin: bool
+    tmp_path: Path, apm_binary_path: Path, target: str, with_plugin: bool, flags: tuple[str, ...]
 ) -> None:
     """The target-excluded Agent Plugin is skipped with its notice and the rest of the
     install commits: the MCP-only sibling's server is configured for the target, and
     ``install --frozen`` then a second install change no byte (#7559). The control
-    without the plugin is the same install with no skip line."""
+    without the plugin is the same install with no skip line. A direct dependency's
+    self-defined server needs no --trust-transitive-mcp, on main as here."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
@@ -472,7 +502,7 @@ def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin(
         assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
         return result
 
-    installed = apm("install", "--trust-transitive-mcp")
+    installed = apm("install", *flags)
 
     text = installed.stdout + installed.stderr
     assert installed.returncode == 0, _evidence(installed)
@@ -481,10 +511,7 @@ def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin(
     config = project / _MCP_CONFIG[target]
     assert "local-srv" in config.read_text(encoding="utf-8"), _evidence(installed)
     converged = _tree_bytes(project)
-    for args in (
-        ("install", "--frozen", "--trust-transitive-mcp"),
-        ("install", "--trust-transitive-mcp"),
-    ):
+    for args in (("install", "--frozen", *flags), ("install", *flags)):
         again = apm(*args)
         assert again.returncode == 0, _evidence(again)
         assert _tree_bytes(project) == converged, _evidence(again)
@@ -520,11 +547,10 @@ def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin_at_user_sc
     assert "enforcement=block" in text, _evidence(installed)
     assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
     assert text.isascii(), _evidence(installed)
-    assert "local-srv" in "".join(
-        path.read_text(encoding="utf-8", errors="replace")
-        for path in (home / ".claude.json", home / ".codex" / "config.toml")
-        if path.is_file()
-    ), _evidence(installed)
+    user_configs = {"claude": home / ".claude.json", "codex": home / ".codex" / "config.toml"}
+    for name, path in user_configs.items():
+        written = path.read_text(encoding="utf-8") if path.is_file() else ""
+        assert ("local-srv" in written) is (name == target), _evidence(installed)
     converged = _home_tree(home)
     for args in (
         ("install", "-g", "--frozen", "--trust-transitive-mcp"),
@@ -536,16 +562,21 @@ def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin_at_user_sc
 
 
 _NO_MCP_TARGET = "no effective target can accept their configuration"
+# Under a blocking org policy an untrusted transitive server is refused at the policy
+# preflight, before any write (mcp.trust_transitive defaults to false).
+_TRANSITIVE_REFUSED = "mcp.trust_transitive is false"
 
 
 @pytest.mark.parametrize(
-    ("target", "trust", "server_targets", "failure"),
+    ("target", "trust", "server_targets", "failure", "only"),
     [
-        ("claude", True, "copilot", "Installation failed"),
-        ("codex", True, "copilot", "Installation failed"),
-        ("claude", False, None, "Installation failed"),
-        ("codex", False, None, "Installation failed"),
-        ("agent-skills", True, None, _NO_MCP_TARGET),
+        ("claude", True, "copilot", "Installation failed", ()),
+        ("codex", True, "copilot", "Installation failed", ()),
+        ("claude", False, None, _TRANSITIVE_REFUSED, ()),
+        ("codex", False, None, _TRANSITIVE_REFUSED, ()),
+        ("agent-skills", True, None, _NO_MCP_TARGET, ()),
+        ("claude", True, None, "Installation failed", ("--only=apm",)),
+        ("codex", True, None, "Installation failed", ("--only=apm",)),
     ],
     ids=[
         "claude-server-targets-elsewhere",
@@ -553,6 +584,8 @@ _NO_MCP_TARGET = "no effective target can accept their configuration"
         "claude-untrusted-transitive",
         "codex-untrusted-transitive",
         "no-mcp-adapter",
+        "claude-only-apm",
+        "codex-only-apm",
     ],
 )
 def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
@@ -562,20 +595,25 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     trust: bool,
     server_targets: str | None,
     failure: str,
+    only: tuple[str, ...],
 ) -> None:
     """#2796 counts a server the services stage configured, not one a package
     declares (#7559): a server whose own ``targets:`` leave out the selected target,
-    a dependency's server skipped for want of --trust-transitive-mcp, or no
-    MCP-capable selected target puts nothing on a selected target, so the install
+    a transitive server without --trust-transitive-mcp (the blocking policy refuses it), no
+    MCP-capable selected target, or ``--only=apm`` (no MCP reconciliation) puts nothing on
+    a selected target, so the install
     beside the skipped plugin fails and writes nothing, as on main."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
     project = isolated.work_root / "repro"
     policy = _policy_file(isolated.work_root)
-    _mcp_world(project, target, with_plugin=True, server_targets=server_targets)
+    # Untrusted, the server is a dependency's dependency's: a direct one needs no trust.
+    _mcp_world(
+        project, target, with_plugin=True, server_targets=server_targets, transitive=not trust
+    )
     before = _tree_bytes(project)
-    args = ("install", "--trust-transitive-mcp") if trust else ("install",)
+    args = ("install", "--trust-transitive-mcp", *only) if trust else ("install", *only)
 
     installed = runner.run(_with_policy(args, policy), cwd=project, env=env)
 
@@ -588,6 +626,97 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     assert _tree_bytes(project) == before, _evidence(installed)
     assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
     assert not (project / "apm_modules").exists(), _evidence(installed)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_skipped_plugin_s_own_mcp_server_does_not_rescue_the_install(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """The target-excluded Agent Plugin declares its own MCP server and is the only
+    dependency: its server reaches no selected target, so it cannot satisfy #2796 and
+    the install fails and writes nothing, as on main (#7559)."""
+    project, apm = _runner(tmp_path, apm_binary_path, target, ("kit",))
+    _write(
+        project / "vendor" / "ap-kit" / "mcp.json",
+        json.dumps(
+            {
+                "$schema": MCP_SCHEMA_ID,
+                "mcpServers": {"plug-srv": {"type": "stdio", "command": "echo"}},
+            },
+            sort_keys=True,
+        ),
+    )
+    before = _tree_bytes(project)
+
+    installed = apm("install", "--trust-transitive-mcp")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert _tree_bytes(project) == before, _evidence(installed)
+    assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
+
+
+# A dependency whose only deployment is an inline hook merged into the target's
+# shared hook config: no deployed file of its own (#7570, Copilot review on #7527).
+_HOOK_ONLY = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo guard"}]}]}}
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_hook_only_dependency_counts_beside_a_skipped_plugin(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Install, ``install --frozen`` and ``audit --ci`` agree, all rc 0: the hook-only
+    sibling's merged hook entries are on a selected target, so the skipped plugin does
+    not fail the run. Red on main e59e5e08: install rc 0 (it integrated the hook) while
+    --frozen exits 1 with "Installation failed" and audit --ci exits 0."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _world(project, target, deps=())
+    _write(project / "vendor" / "hookonly" / "apm.yml", "name: hookonly\nversion: 1.0.0\n")
+    _write(
+        project / "vendor" / "hookonly" / ".apm" / "hooks" / "guard.json",
+        json.dumps(_HOOK_ONLY, indent=2) + "\n",
+    )
+    (project / "apm.yml").write_text(
+        f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\ndependencies:\n  apm:\n"
+        "    - ./vendor/ap-kit\n    - ./vendor/hookonly\n",
+        encoding="ascii",
+    )
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(args, policy), cwd=project, env=env)
+        assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+        return result
+
+    installed = apm("install")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert _lines(installed, _REFUSAL) == [], _evidence(installed)
+    wired = [
+        path.relative_to(project).as_posix()
+        for path in project.rglob("*.json")
+        if not {"vendor", "apm_modules"} & set(path.relative_to(project).parts)
+        and "echo guard" in path.read_text(encoding="utf-8")
+    ]
+    assert wired, _evidence(installed)
+    converged = _tree_bytes(project)
+    frozen = apm("install", "--frozen")
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert _tree_bytes(project) == converged, _evidence(frozen)
+    audit = apm("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+    again = apm("install")
+    assert again.returncode == 0, _evidence(again)
+    assert _tree_bytes(project) == converged, _evidence(again)
 
 
 _PLAIN_SKILL_HINT = "use: apm install ./vendor/ap-kit/skills/kit-skill --target {target}"
