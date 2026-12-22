@@ -801,12 +801,8 @@ def refuse_absent_local_keys(packages, manifest_path: Path, apm_dir: Path, logge
     except Exception:  # the normal flow reports an unreadable manifest
         return
     lockfile = LockFile.read(get_lockfile_path(apm_dir))
-    for package in packages:
-        selection = select_manifest_dependency(package, entries, lockfile)
-        if selection.status is not DependencySelectionStatus.NOT_FOUND or local_key_known(
-            package, entries, lockfile
-        ):
-            return
+    if any(local_key_known(package, entries, lockfile) for package in packages):
+        return
     where = "in the user scope" if bound_user_scope() else "in this project"
     for package in dict.fromkeys(packages):
         logger.error(f"{package} is not installed {where}.")

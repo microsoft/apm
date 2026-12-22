@@ -132,11 +132,15 @@ class ManifestSelectionIndex:
 def local_key_known(
     package: str, manifest_dependencies: list[object], lockfile: object | None
 ) -> bool:
-    """Whether a ``_local/`` *package* names anything: a lock row or a declared local entry.
+    """Whether a ``_local/`` *package* names anything: a manifest selection, a lock row
+    or a declared local entry.
 
-    Unknown to both, an uninstall has nothing to map or repair (#7534).
+    Unknown to all, an uninstall has nothing to map or repair (#7534).
     """
-    return ManifestSelectionIndex(manifest_dependencies, lockfile).knows_local(package)
+    index = ManifestSelectionIndex(manifest_dependencies, lockfile)
+    if index.select(package).status is not DependencySelectionStatus.NOT_FOUND:
+        return True
+    return index.knows_local(package)
 
 
 def select_marketplace_declaration(
