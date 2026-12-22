@@ -175,6 +175,8 @@ def test_compile_hint_uses_configured_section_markers(tmp_path, monkeypatch):
     from apm_cli.cli import cli
 
     project = _empty_team_project(tmp_path, monkeypatch)
+    # No update notice: the hint below is executed, so no other printed command may be.
+    monkeypatch.setenv("APM_E2E_TESTS", "1")
     manifest = project / "apm.yml"
     config = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     settings = {"start_marker": "<!-- team:start -->", "end_marker": "<!-- team:end -->"}
@@ -187,7 +189,9 @@ def test_compile_hint_uses_configured_section_markers(tmp_path, monkeypatch):
     result = runner.invoke(cli, ["compile"])
     assert result.exit_code == 0, result.output
     assert agents.read_text(encoding="utf-8") == "# Our guide\n"
-    hint = " ".join(result.output.split())
+    hints = [line for line in result.output.splitlines() if "'apm compile" in line]
+    assert len(hints) == 1, result.output
+    hint = " ".join(hints[0].split())
     assert "add '<!-- team:start -->' and '<!-- team:end -->'" in hint, hint
     assert "compilation.agents_md.mode: managed_section" in hint, hint
 
