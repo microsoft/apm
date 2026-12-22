@@ -414,11 +414,13 @@ class ServiceReconciliation:
         except Exception as error:
             self.failure = error
             raise
-        self.deploying_owners = service_deploying_owners(self._options["lock_path"])
-        if install_result is not None:
-            from apm_cli.install.outcome import settle_service_deployments
+        from apm_cli.install.outcome import service_verdict_pending, settle_service_deployments
 
-            settle_service_deployments(install_result, self.deploying_owners)
+        if not service_verdict_pending(install_result):
+            self.deploying_owners = frozenset()
+            return self.result
+        self.deploying_owners = service_deploying_owners(self._options["lock_path"])
+        settle_service_deployments(install_result, self.deploying_owners)
         return self.result
 
     def _reconcile(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
