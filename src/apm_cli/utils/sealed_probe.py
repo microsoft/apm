@@ -99,7 +99,12 @@ def read_package_text(path: str | os.PathLike[str]) -> str:
         from apm_cli.utils.path_security import read_regular_file
 
         verified = read_regular_file(Path(path), follow_links=True)
-    return verified.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return decode_package_text(verified)
+
+
+def decode_package_text(data: bytes, *, errors: str = "strict") -> str:
+    """Apply the same universal newlines to an already-read package member."""
+    return data.decode("utf-8", errors=errors).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def read_package_bytes(path: str | os.PathLike[str]) -> bytes:

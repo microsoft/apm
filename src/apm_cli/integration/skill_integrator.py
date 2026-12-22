@@ -500,10 +500,7 @@ class SkillIntegrator(BaseIntegrator):
         def entry(path: Path) -> str:
             return self._skill_path_entry(path, project_root)
 
-        hashes = ChainMap(
-            self._skill_session_hashes if self._hash_snapshots is not None else {},
-            self._skill_recorded_hashes,
-        )
+        session_hashes = self._skill_session_hashes if self._hash_snapshots is not None else {}
         directory_entry = entry(destination)
         anchor = entry(destination / "SKILL.md")
         written: list[Path] = []
@@ -536,7 +533,7 @@ class SkillIntegrator(BaseIntegrator):
             ignore=ignore,
             path_entry=entry,
             is_managed=managed,
-            recorded_hashes=hashes,
+            recorded_hashes=ChainMap(session_hashes, self._skill_recorded_hashes),
             baseline_hash=(
                 (lambda path: adopted.get(path) or session.baseline(path, targets))
                 if session is not None
@@ -562,6 +559,9 @@ class SkillIntegrator(BaseIntegrator):
             if self.link_resolver is None:
                 self._skill_can_complete = False
             self._resolve_markdown_links_in_skill_bundle(source, destination, copied)
+        if self._missing_contexts:
+            for path in copied:
+                self._report_missing_contexts(path, diagnostics)
         written_hashes = {entry(path): compute_file_hash(path) for path in copied}
         if any(before.get(key) != digest for key, digest in written_hashes.items()):
             self._skill_changed_dirs.add(destination)

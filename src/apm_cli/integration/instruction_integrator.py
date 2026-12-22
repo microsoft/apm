@@ -284,11 +284,15 @@ class InstructionIntegrator(BaseIntegrator):
         """
         content = prepared.content if prepared is not None else read_package_text(source)
         try:
-            content = self.convert_rule_content(content, fmt)
+            rendered = self.convert_rule_content(content, fmt)
         except yaml.YAMLError as exc:
             self._raise_frontmatter_error(source, exc)
-        content, links_resolved = self.resolve_links(content, source, target)
-        return content, links_resolved
+        result = self.resolve_links(rendered, source, target)
+        if rendered != content and target in self._missing_contexts:
+            body = prepared.body if prepared else self._strip_frontmatter(content)
+            fields = ("applyTo", "description") if fmt == "cursor_rules" else ("applyTo",)
+            self._map_source_links(source, target, content, body.lstrip("\n"), fields)
+        return result
 
     # Scoping keys the rule converters emit; ``applyTo`` marks APM instructions.
     _NATIVE_RULE_SCOPE_KEYS: ClassVar[frozenset[str]] = frozenset(
@@ -608,6 +612,7 @@ class InstructionIntegrator(BaseIntegrator):
             if claude_rule and self._claude_rule_taken(
                 target_path, rel_path, source_file, new_content, package_info, diagnostics
             ):
+                self._missing_contexts.pop(target_path, None)
                 files_skipped += 1
                 continue
 
@@ -654,6 +659,7 @@ class InstructionIntegrator(BaseIntegrator):
 
             write_text_lf(target_path, new_content)
             self.note_rendered_write(target_path)
+            self._report_missing_contexts(target_path, diagnostics)
             total_links_resolved += links_resolved
             files_integrated += 1
             target_paths.append(target_path)

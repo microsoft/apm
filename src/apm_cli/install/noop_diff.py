@@ -172,7 +172,7 @@ def try_noop(options: dict[str, Any], argv: list[str] | None, project_root: Path
 
 
 def sources_scan_clean(project_root: Path, lock: Any) -> bool:
-    """No package file the pre-deploy security scan reads carries any finding.
+    """No source file needs the full install to report a finding.
 
     The full pipeline re-scans each package's deployable sources on every
     install and prints its warnings even when nothing is redeployed. Scanning
@@ -187,12 +187,15 @@ def sources_scan_clean(project_root: Path, lock: Any) -> bool:
     """
     import os
 
+    from apm_cli.compilation.link_resolver import UnifiedLinkResolver
     from apm_cli.constants import APM_MODULES_DIR
     from apm_cli.install.errors import NonRegularPackageFileError
     from apm_cli.security.content_scanner import ContentScanner
     from apm_cli.utils.path_security import NotRegularFileError
+    from apm_cli.utils.sealed_probe import read_package_text
 
     modules = project_root / APM_MODULES_DIR
+    resolver = UnifiedLinkResolver(project_root)
     for key, dep in lock.dependencies.items():
         if key == ".":
             continue
@@ -206,12 +209,24 @@ def sources_scan_clean(project_root: Path, lock: Any) -> bool:
             for name in filenames:
                 path = Path(directory) / name
                 try:
-                    findings = ContentScanner.scan_file(path)
+                    content = read_package_text(path)
                 except NotRegularFileError:
                     from apm_cli.utils.paths import portable_relpath
 
                     raise NonRegularPackageFileError(portable_relpath(path, project_root)) from None
-                if findings:
+                except (UnicodeDecodeError, OSError):
+                    continue
+                if ContentScanner.scan_text(content, filename=str(path)):
+                    return False
+                if path.suffix != ".md":
+                    continue
+                # Only the full render knows the registry and which links survive.
+                # YAML escapes can also turn into links during conversion.
+                if content.startswith(("---", "\ufeff---")) and any(
+                    escape in content for escape in ("\\x", "\\u", "\\U")
+                ):
+                    return False
+                if "](" in content and resolver.missing_context_links(content, path):
                     return False
     return True
 

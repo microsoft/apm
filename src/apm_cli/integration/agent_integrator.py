@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -47,6 +48,8 @@ from apm_cli.utils.yaml_io import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from apm_cli.integration.cleanup import DeploymentEvidence
     from apm_cli.integration.skill_adoption import ResolveLinks
     from apm_cli.integration.targets import PrimitiveMapping, TargetProfile
@@ -556,7 +559,12 @@ class AgentIntegrator(BaseIntegrator):
         """
         if format_id == "kiro_agent":
             rendered, ok = self._preflight_render_kiro_agent(
-                source_file, diagnostics=diagnostics, package_name=package_name
+                source_file,
+                diagnostics=diagnostics,
+                package_name=package_name,
+                check_links=partial(
+                    self._map_source_links, source_file, target_path, verbatim=True
+                ),
             )
             return (rendered if ok else None), 0
         if format_id == "gemini_agent":
@@ -574,6 +582,7 @@ class AgentIntegrator(BaseIntegrator):
                 diagnostics=diagnostics,
                 package_name=package_name,
                 resolve_links=self.resolve_links,
+                check_links=partial(self._map_source_links, source_file, target_path),
             )
             return rendered, links_resolved
         return self._render_copy_agent(source_file, target_path, plugin_mode=plugin_mode)
@@ -642,7 +651,10 @@ class AgentIntegrator(BaseIntegrator):
             raise ValueError(f"Refusing to read symlink source: {source}")
         content = read_package_text(source)
         if plugin_mode:
-            content = with_plugin_agent_mode(content)
+            rendered = with_plugin_agent_mode(content)
+            result = self.resolve_links(rendered, source, target)
+            self._map_source_links(source, target, content, content)
+            return result
         return self.resolve_links(content, source, target)
 
     def copy_agent(self, source: Path, target: Path) -> int:
@@ -698,6 +710,7 @@ class AgentIntegrator(BaseIntegrator):
         write_seam.mkdir(target_path.parent, parents=True, exist_ok=True)
         write_text_lf(target_path, rendered)
         self.note_rendered_write(target_path)
+        self._report_missing_contexts(target_path, diagnostics)
         target_paths.append(target_path)
         return _WRITTEN
 
@@ -1013,6 +1026,7 @@ class AgentIntegrator(BaseIntegrator):
         package_name: str = "",
         resolve_links: ResolveLinks | None = None,
         content: str | None = None,
+        check_links: Callable[[str, str, Iterable[str]], None] | None = None,
         strict: bool = False,
     ) -> tuple[str, int]:
         """Render an ``.agent.md`` file to Codex ``.toml`` format.
@@ -1117,7 +1131,10 @@ class AgentIntegrator(BaseIntegrator):
 
         links_resolved = 0
         if resolve_links is not None:
+            original_body = body
             body, links_resolved = resolve_links(body, source, target)
+            if check_links is not None:
+                check_links(content, original_body, ("name", "description", *model_settings))
 
         # A blank YAML ``description:`` loads as None: treat it as absent.
         # Codex rejects a blank description, so derive one on every path.
@@ -1206,6 +1223,7 @@ class AgentIntegrator(BaseIntegrator):
         *,
         diagnostics=None,
         package_name: str = "",
+        check_links: Callable[[str, str, Iterable[str]], None] | None = None,
     ) -> tuple[str | None, bool]:
         """Validate and render a Kiro agent file; return (rendered, ok).
 
@@ -1315,6 +1333,8 @@ class AgentIntegrator(BaseIntegrator):
         else:
             rendered = body
 
+        if check_links is not None and diagnostics is not None:
+            check_links(content, body, out_fm)
         return rendered, True
 
     # ------------------------------------------------------------------
@@ -1512,7 +1532,8 @@ class AgentIntegrator(BaseIntegrator):
         problem = None
         try:
             # The shared parser also strips a leading BOM, which Gemini accepts.
-            post = loads_frontmatter(read_package_text(source), preserve_body=True)
+            content = read_package_text(source)
+            post = loads_frontmatter(content, preserve_body=True)
             fm, body = post.metadata, post.content
         except yaml.YAMLError:
             problem = "frontmatter is not valid YAML"
@@ -1552,6 +1573,7 @@ class AgentIntegrator(BaseIntegrator):
         # Gemini reads frontmatter with js-yaml (YAML 1.2), which turns plain
         # 1e3 or 0o17 into numbers; quoted values stay strings.
         fm_text = yaml_to_str(out_fm, quote_strings=True)
+        self._map_source_links(source, target, content, post.content, out_fm)
         return f"---\n{fm_text}---\n{body}", links_resolved
 
     # DEPRECATED: use integrate_agents_for_target(KNOWN_TARGETS["copilot"], ...) instead.

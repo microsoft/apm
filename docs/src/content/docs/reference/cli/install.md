@@ -440,6 +440,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
   records the file under the winner only. Install prints one warning per
   deployed path with the number of packages, the kept one and the skipped ones;
   `--verbose` lists each skipped copy and the rename that would deploy both.
+- **Missing context files.** If a deployed file links to a missing
+  `.context.md` or `.memory.md` file, install names the source file and the
+  missing path once per link across all targets. The link and exit code stay
+  unchanged. Links with a query or fragment follow the asset lookup and
+  do not trigger this warning.
 - **User-scope root context hint.** Compilation stays explicit. After `apm install -g`, targets with native user-scope instruction files pick up global instructions during install. Targets whose user-scope instruction surface is a root context file require [`apm compile --global`](../compile/#global-compilation); install prints a one-line `[i]` hint and writes no root context file.
 - **OpenCode user scope.** `apm install -g --target opencode` deploys skills to
   `~/.agents/skills/`, which OpenCode reads. Run `apm compile -g` to refresh

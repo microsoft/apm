@@ -24,7 +24,8 @@ from apm_cli.utils.path_security import (
     validate_path_segments,
 )
 from apm_cli.utils.paths import portable_relpath
-from apm_cli.utils.yaml_io import load_frontmatter
+from apm_cli.utils.sealed_probe import read_package_text
+from apm_cli.utils.yaml_io import load_frontmatter, loads_frontmatter
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -103,6 +104,21 @@ _INPUT_REFERENCE = re.compile(r"\$\{\{?\s*input\s*:\s*([\w-]+)\s*\}?\}")
 _NATIVE_POSITIONAL = re.compile(r"\$(?:[1-9]|ARGUMENTS|@|\{@\})")
 # A reference followed by a digit would render as another argument (``$1`` + ``0``).
 _REFERENCE_THEN_DIGIT = re.compile(_INPUT_REFERENCE.pattern + r"(?=\d)")
+
+
+def _command_fields(metadata: dict, is_claude: bool) -> dict[str, str]:
+    """Command field -> authored key, with canonical spellings taking precedence."""
+    keys = {
+        "description": "description",
+        "allowed-tools": "allowed-tools" if "allowed-tools" in metadata else "allowedTools",
+        "model": "model",
+        "argument-hint": "argument-hint" if "argument-hint" in metadata else "argumentHint",
+    }
+    if is_claude:
+        keys.update((key, key) for key in sorted(_CLAUDE_NATIVE_COMMAND_KEYS))
+        if "input" not in metadata:
+            keys["arguments"] = "arguments"
+    return {key: original for key, original in keys.items() if original in metadata}
 
 
 def _input_style(target_name: str | None) -> str:
@@ -338,30 +354,8 @@ class CommandIntegrator(BaseIntegrator):
         else:
             command_name = source.stem
 
-        # Build Claude command frontmatter (preserve existing, add Claude-specific)
-        claude_metadata = {}
-
-        # Map APM frontmatter to Claude frontmatter
-        if "description" in post.metadata:
-            claude_metadata["description"] = post.metadata["description"]
-
-        if "allowed-tools" in post.metadata:
-            claude_metadata["allowed-tools"] = post.metadata["allowed-tools"]
-        elif "allowedTools" in post.metadata:
-            claude_metadata["allowed-tools"] = post.metadata["allowedTools"]
-
-        if "model" in post.metadata:
-            claude_metadata["model"] = post.metadata["model"]
-
-        if "argument-hint" in post.metadata:
-            claude_metadata["argument-hint"] = post.metadata["argument-hint"]
-        elif "argumentHint" in post.metadata:
-            claude_metadata["argument-hint"] = post.metadata["argumentHint"]
-
-        if is_claude:
-            for key in sorted(_CLAUDE_NATIVE_COMMAND_KEYS):
-                if key in post.metadata:
-                    claude_metadata[key] = post.metadata[key]
+        fields = _command_fields(post.metadata, is_claude)
+        claude_metadata = {key: post.metadata[original] for key, original in fields.items()}
 
         # Map APM 'input' to Claude 'arguments' and 'argument-hint'
         input_names, rejected_names = _extract_input_names(post.metadata.get("input"))
@@ -376,10 +370,6 @@ class CommandIntegrator(BaseIntegrator):
             claude_metadata["arguments"] = input_names
             if "argument-hint" not in claude_metadata:
                 claude_metadata["argument-hint"] = " ".join(f"<{name}>" for name in input_names)
-        elif is_claude and "input" not in post.metadata and "arguments" in post.metadata:
-            # No 'input' at all: keep the author's native Claude 'arguments'.
-            # An authored 'input' (even empty or fully rejected) still wins.
-            claude_metadata["arguments"] = post.metadata["arguments"]
 
         content, input_names = _map_input_references(
             post.content, input_names, style, target_name, command_name, warnings
@@ -422,8 +412,13 @@ class CommandIntegrator(BaseIntegrator):
             package=pkg_name,
         )
 
-    def _warn_retained_withheld_keys(
-        self, source: Path, target_name: str, diagnostics: Any, pkg_name: str
+    def _warn_retained_command(
+        self,
+        source: Path,
+        target_name: str,
+        diagnostics: Any,
+        pkg_name: str,
+        check_links: Callable[[], None],
     ) -> None:
         """Repeat the render's warnings when the rendered command is retained.
 
@@ -435,6 +430,7 @@ class CommandIntegrator(BaseIntegrator):
         """
         if diagnostics is None or self._overwrite_plan is not None:
             return
+        check_links()
         try:
             command_name, _post, warnings, dropped_keys = self._transform_prompt_to_command(
                 source, target_name
@@ -736,12 +732,15 @@ class CommandIntegrator(BaseIntegrator):
             try:
                 from apm_cli.integration.prompt_integrator import _is_workflow_shape
 
-                _meta = load_frontmatter(str(prompt_file)).metadata
+                original = read_package_text(prompt_file)
+                post = loads_frontmatter(original, preserve_body=True)
+                _meta, body = post.metadata, post.content
             except Exception as exc:
                 from apm_cli.utils.sealed_probe import reraise_integrity
 
                 reraise_integrity(exc)
                 _meta = {}
+                original = body = ""
             if _is_workflow_shape(_meta):
                 files_skipped += 1
                 continue
@@ -785,6 +784,14 @@ class CommandIntegrator(BaseIntegrator):
 
             rel_path = portable_relpath(target_path, project_root)
 
+            fields = (
+                ("description",)
+                if mapping.format_id == "gemini_command"
+                else _command_fields(_meta, target.name == "claude").values()
+            )
+            check_links = functools.partial(
+                self._map_source_links, prompt_file, target_path, original, body, fields
+            )
             skip, adopted = self._check_adopt_or_skip(
                 target_path,
                 prompt_file,
@@ -799,11 +806,12 @@ class CommandIntegrator(BaseIntegrator):
                 # Only a file holding the hook-free render was deployed without
                 # hooks; a kept user file or legacy adopt may carry its own.
                 on_identical=functools.partial(
-                    self._warn_retained_withheld_keys,
+                    self._warn_retained_command,
                     prompt_file,
                     target.name,
                     diagnostics,
                     pkg_name,
+                    check_links,
                 ),
             )
             if skip:
@@ -871,6 +879,7 @@ class CommandIntegrator(BaseIntegrator):
                     files_skipped += 1
                     continue
             if not written:
+                self._missing_contexts.pop(target_path, None)
                 # Critical post-transform finding -- defense-in-depth
                 # skip already surfaced via diagnostics.security().
                 files_skipped += 1
@@ -878,6 +887,8 @@ class CommandIntegrator(BaseIntegrator):
             if had_dropped:
                 any_dropped_keys = True
             target_paths.append(target_path)
+            check_links()
+            self._report_missing_contexts(target_path, diagnostics)
             # Rendered bytes already on disk are adopted, not integrated (#4184).
             if prior_bytes is not None and target_path.read_bytes() == prior_bytes:
                 files_adopted += 1

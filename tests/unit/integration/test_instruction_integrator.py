@@ -1206,6 +1206,32 @@ class TestClaudeRulesIntegration:
         assert '  - "**/*.py"' in content
         assert "# Python rules" in content
 
+    def test_only_targets_that_keep_a_link_report_it(self) -> None:
+        """Claude drops the description, Copilot keeps it (#7252)."""
+        from apm_cli.utils.diagnostics import CATEGORY_WARNING, DiagnosticCollector
+
+        package = self.project_root / "package"
+        source = package / ".apm/instructions/rules.instructions.md"
+        source.parent.mkdir(parents=True)
+        source.write_text(
+            "---\ndescription: '[ctx](missing.context.md)'\napplyTo: '**'\n---\n"
+            "See [guide](../README.md).\n",
+            encoding="ascii",
+        )
+        info = _make_package_info(package)
+        diagnostics = DiagnosticCollector()
+        for name in ("claude", "copilot"):
+            target = KNOWN_TARGETS[name]
+            (self.project_root / target.root_dir).mkdir(exist_ok=True)
+            result = self.integrator.integrate_instructions_for_target(
+                target, info, self.project_root, diagnostics=diagnostics
+            )
+            (deployed,) = result.target_paths
+            kept = "missing.context.md" in deployed.read_text(encoding="ascii")
+            assert kept == (name == "copilot")
+            warnings = diagnostics.by_category().get(CATEGORY_WARNING, [])
+            assert len(warnings) == int(kept)
+
     def test_creates_rules_subdirectory(self):
         """Creates .claude/rules/ if it doesn't exist."""
         (self.project_root / ".claude").mkdir()

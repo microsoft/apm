@@ -45,6 +45,11 @@ DEPENDENCY:` names the affected dependency and lists each removed path below it
 (a skill directory once, with a trailing `/`). A local source path in the
 header identifies the package; cleanup removes deployed files, not source files.
 
+`apm install` warns once per missing context link across targets. If you see
+`Referenced file not found`, check the path in the named source file
+and restore the missing file or correct the link. The warning leaves the
+deployed link and exit code unchanged.
+
 `apm install` rejects incompatible immutable requirements for one package
 identity and reports both dependency paths and refs. Equivalent tag/SHA
 spellings are accepted. `--frozen` verifies transitive immutable requirements

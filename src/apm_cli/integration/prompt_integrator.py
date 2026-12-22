@@ -34,8 +34,8 @@ class PromptIntegrator(BaseIntegrator):
         source: Path,
         package_name: str,
         diagnostics: DiagnosticCollector | None,
-    ) -> str | None:
-        """Prepare body-only Kiro CLI prompts without translating execution metadata."""
+    ) -> tuple[str, str] | None:
+        """Return the original prompt and the body that Kiro deploys."""
 
         def warn(message: str) -> None:
             message = printable_ascii_text(message)
@@ -47,7 +47,8 @@ class PromptIntegrator(BaseIntegrator):
         try:
             if source.is_symlink():
                 raise ValueError("symlink source")
-            post = loads_frontmatter(read_package_text(source), preserve_body=True)
+            original = read_package_text(source)
+            post = loads_frontmatter(original, preserve_body=True)
         except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
             warn(f"Skipping Kiro prompt {source.name}: {exc}. Fix the source prompt and reinstall.")
             return None
@@ -66,7 +67,7 @@ class PromptIntegrator(BaseIntegrator):
                 f"Kiro prompt {source.name}: ${{input:name}} is not expanded by Kiro CLI. "
                 "Replace it with native ${1}..${10}, $ARGUMENTS or ${@}."
             )
-        return post.content
+        return original, post.content
 
     def find_prompt_files(self, package_path: Path, source_plan=None) -> list[Path]:
         """Find all .prompt.md files in a package.
@@ -368,12 +369,13 @@ class PromptIntegrator(BaseIntegrator):
             # leaks into a slash-command users would not expect.
             rendered = None
             if is_kiro_prompt:
-                rendered = self._prepare_kiro_prompt(
+                prepared = self._prepare_kiro_prompt(
                     source_file, package_info.package.name, diagnostics
                 )
-                if rendered is None:
+                if prepared is None:
                     files_skipped += 1
                     continue
+                original, rendered = prepared
             else:
                 try:
                     _meta = load_frontmatter(str(source_file)).metadata
@@ -426,7 +428,9 @@ class PromptIntegrator(BaseIntegrator):
             rel_path = portable_relpath(target_path, project_root)
 
             if rendered is not None:
-                rendered, links_resolved = self.resolve_links(rendered, source_file, target_path)
+                body = rendered
+                rendered, links_resolved = self.resolve_links(body, source_file, target_path)
+                self._map_source_links(source_file, target_path, original, body)
             skip, adopted = self._check_adopt_or_skip(
                 target_path,
                 source_file,
@@ -448,6 +452,7 @@ class PromptIntegrator(BaseIntegrator):
             else:
                 links_resolved = self.copy_prompt(source_file, target_path)
             self.note_rendered_write(target_path)
+            self._report_missing_contexts(target_path, diagnostics)
             total_links_resolved += links_resolved
             files_integrated += 1
             target_paths.append(target_path)

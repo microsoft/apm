@@ -12,7 +12,7 @@ import builtins
 import functools
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -78,6 +78,20 @@ def _to_live(frame: tuple[Path, Path], path: Path, *, resolve: bool = False) -> 
 
 
 @dataclass
+class MissingContextLink:
+    """A diagnostic, without a regex match holding the entire document alive."""
+
+    position: int
+    path: str
+    label: str
+    link_index: int = 0  # Negative after rendering, relative to the last Markdown link.
+
+    @property
+    def message(self) -> str:
+        return _missing_link_message(self.path, self.label)
+
+
+@dataclass
 class LinkResolutionContext:
     """Context for resolving links during different APM operations."""
 
@@ -118,6 +132,9 @@ class LinkResolutionContext:
     # A missing target under a normalized plugin's ``.apm/skills/<name>/`` -> the
     # skill source the one-copy layout keeps (#5838); asked only on a miss.
     skill_mirror_source: Callable[[Path], Path | None] | None = None
+    # Install defers diagnostics until this render is actually deployed (#7252).
+    missing_contexts: list[MissingContextLink] | None = None
+    link_count: int = 0
 
 
 def _resolved_or_none(path: Path) -> Path | None:
@@ -128,6 +145,10 @@ def _resolved_or_none(path: Path) -> Path | None:
         return path.resolve()
     except (OSError, ValueError, RuntimeError):
         return None
+
+
+def _missing_link_message(path: str, label: str) -> str:
+    return f"Referenced file not found: {path} (in link '{label}')"
 
 
 def is_external_url(path: str) -> bool:
@@ -233,6 +254,8 @@ class UnifiedLinkResolver:
         source_file: Path,
         target_file: Path,
         preserved_source_root: Path | None = None,
+        *,
+        missing_contexts: list[MissingContextLink] | None = None,
     ) -> str:
         """Resolve links when copying files during installation.
 
@@ -253,6 +276,7 @@ class UnifiedLinkResolver:
             source_file: Original file path in apm_modules/
             target_file: Target path in .github/
             preserved_source_root: Source subtree copied intact with the target.
+            missing_contexts: Collect offsets and messages for missing context links.
 
         Returns:
             Content with resolved links
@@ -270,9 +294,67 @@ class UnifiedLinkResolver:
             deployment_frame=self.deployment_frame,
             deployed_link_targets=self.deployed_link_targets,
             skill_mirror_source=self.skill_mirror_source,
+            missing_contexts=missing_contexts,
         )
 
-        return self._rewrite_markdown_links(content, ctx)
+        rendered = self._rewrite_markdown_links(content, ctx)
+        # Converters may replace the header, but keep the body links in order.
+        # Index from the end so a generated description cannot add a body link.
+        for miss in missing_contexts or ():
+            miss.link_index -= ctx.link_count
+        return rendered
+
+    def missing_context_links(self, content: str, source: Path) -> list[MissingContextLink]:
+        """Check text deployed verbatim, with the same lookup as a normal install."""
+        missing = []
+        for match in self.LINK_PATTERN.finditer(content):
+            path = match[2]
+            if not self._is_external_url(path) and self._is_context_link(
+                path, compile_lookup=False
+            ):
+                if self._install_context_target(path, source) is None:
+                    missing.append(MissingContextLink(match.start(), path, match[1]))
+        return missing
+
+    def source_context_links(
+        self,
+        source: Path,
+        original: str,
+        body: str,
+        fields: Iterable[str],
+        missing: list[MissingContextLink] | None,
+    ) -> list[MissingContextLink]:
+        """Report only links from the retained fields and the authored body."""
+        from apm_cli.utils.yaml_io import frontmatter_value_spans
+
+        start = len(original) - len(body)
+        found = []
+        if fields and (original.find("](", 0, start) >= 0 or original.find("\\", 0, start) >= 0):
+            for left, right, value in frontmatter_value_spans(original, fields):
+                if original[left] in "\"'":
+                    left += 1
+                cursor = left
+                for miss in self.missing_context_links(value, source):
+                    # YAML may escape part or all of a link. The decoded field
+                    # determines what is deployed; its raw spelling only locates it.
+                    link = f"[{miss.label}]({miss.path})"
+                    pos = original.find(link, cursor, right)
+                    if pos >= 0:
+                        cursor = pos + len(link)
+                    miss.position = pos if pos >= 0 else left + miss.position
+                    found.append(miss)
+        if missing is None:
+            missing = self.missing_context_links(body, source)
+            for miss in missing:
+                miss.position += start
+            return found + missing
+        if missing:
+            positions = [m.start() for m in self.LINK_PATTERN.finditer(original, start)]
+            for miss in missing:
+                if -len(positions) <= miss.link_index < 0:
+                    miss.position = positions[miss.link_index]
+                    found.append(miss)
+        return found
 
     def resolve_links_for_compilation(
         self, content: str, source_file: Path, compiled_output: Path | None = None
@@ -442,6 +524,8 @@ class UnifiedLinkResolver:
         """
 
         def replace_link(match):
+            if ctx.missing_contexts is not None:
+                ctx.link_count += 1
             link_text = match.group(1)
             link_path = match.group(2)
 
@@ -451,7 +535,7 @@ class UnifiedLinkResolver:
 
             # Context / memory files, classified by the path part only (#7162, #7220).
             if self._is_context_link(link_path, compile_lookup=ctx.compile_lookup):
-                resolved_path = self._resolve_context_link(link_path, ctx)
+                resolved_path = self._resolve_context_link(link_path, ctx, match=match)
                 if resolved_path:
                     return f"[{link_text}]({resolved_path})"
                 return match.group(0)
@@ -498,7 +582,13 @@ class UnifiedLinkResolver:
 
         return references
 
-    def _resolve_context_link(self, link_path: str, ctx: LinkResolutionContext) -> str | None:
+    def _install_context_target(self, path: str, source: Path) -> Path | None:
+        actual = self._resolve_to_actual_file(path, source)
+        return actual if actual and actual.exists() else None
+
+    def _resolve_context_link(
+        self, link_path: str, ctx: LinkResolutionContext, *, match: re.Match[str] | None = None
+    ) -> str | None:
         """Resolve a context link to point directly to source file.
 
         Links point to actual source locations:
@@ -518,16 +608,18 @@ class UnifiedLinkResolver:
         if not path_part:
             return None
 
-        # Find the actual source file
-        actual_file = (
-            self._resolve_compile_link(path_part, ctx.source_file)
-            if ctx.compile_lookup
-            else self._resolve_to_actual_file(path_part, ctx.source_file)
-        )
-
-        if not actual_file or not actual_file.exists():
-            # Can't find the file - preserve original link
-            return None
+        if ctx.compile_lookup:
+            actual_file = self._resolve_compile_link(path_part, ctx.source_file)
+            if not actual_file or not actual_file.exists():
+                return None
+        else:
+            actual_file = self._install_context_target(path_part, ctx.source_file)
+            if actual_file is None:
+                if ctx.missing_contexts is not None and match is not None:
+                    ctx.missing_contexts.append(
+                        MissingContextLink(match.start(), path_part, match[1], ctx.link_count - 1)
+                    )
+                return None
 
         # Calculate relative path from target location to actual source file
         # The shared helper owns ../ handling and cross-drive refusal. Audit
@@ -1125,7 +1217,7 @@ def validate_link_targets(
                 except (OSError, ValueError):
                     exists = False
         if not exists:
-            errors.append(f"Referenced file not found: {path_part} (in link '{text}')")
+            errors.append(_missing_link_message(path_part, text))
         else:
             try:
                 valid_target = full_path is not None and (full_path.is_file() or full_path.is_dir())
