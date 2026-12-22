@@ -30,6 +30,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world.contract import World
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.local_package import LocalPackageFactory
@@ -63,6 +64,18 @@ _TIP_COMMAND = re.compile(r"run '(apm [^']+)'", re.I)
 _ELAPSED = re.compile(r"\d+\.\d+s\b")
 # (target, the harness folder in HOME it deploys skills to)
 _HARNESSES = (("copilot", ".agents"), ("claude", ".claude"))
+
+# The shared-folder shape: audit's replay judges both deployed skills of a folder two
+# harnesses share as orphaned right after a converged install (a 1.0.2 fix).
+_AUDIT_REPLAY_SHARED = KnownFailure(
+    tracking="#7654",
+    reason="audit --ci replay reports a shared folder's converged skills as orphaned",
+    match=(
+        r"(?s)\A(?!.*\[x\]\s+\|\s+(?!drift\s)[a-z-]+\s+\|)audit --ci after convergence: .*"
+        r"\[x\]\s+\|\s+drift\s+\|\s+drift detected: 2 file\(s\): "
+        r"\.agents/skills/t-link/SKILL\.md, \.agents/skills/t-other/SKILL\.md\s"
+    ),
+)
 
 
 def _text(result) -> str:
@@ -209,7 +222,9 @@ def test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record(
     apm.lock.yaml", the skill and its deployment receipt rewritten off the lock. The
     plain cell is the control: main already refuses it. The skills-link cells link the
     harness's skills folder (one level below it) and pin that a refused install
-    restores through that link, writes nothing, and converges."""
+    restores through that link, writes nothing, and converges. The two
+    apm-home-link-*-move cells verify instead: the link rule (#7449) renders the moved
+    link to the same bytes, so no locked byte differs and --frozen writes nothing."""
     world = lifecycle_world
     # The default ~/.claude: the folder is found by name, not through an override.
     world.env.pop("CLAUDE_CONFIG_DIR", None)
@@ -233,6 +248,17 @@ def test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record(
         skill.write_bytes(locked + b"\nMy own note.\n")
 
     before = _tree(world.home)
+    if layout == "apm-home-link" and case == "move":
+        for _ in range(3):  # same bytes after the move: verified, nothing written (I7, I2)
+            frozen = driver.run(world, ["install", "--frozen"], scope="user")
+            output = _text(frozen)
+            assert frozen.returncode == 0, output
+            assert _VERIFIED in output, output
+            assert _REFUSAL not in output and "Tip:" not in output, output
+            assert _tree(world.home) == before, output
+            assert output.isascii(), output  # I6
+        assert skill.read_bytes() == locked
+        return
     outputs = []
     for _ in range(3):
         # driver.run also judges Law C: a refusal leaves HOME byte-identical.
@@ -301,7 +327,9 @@ def test_a_frozen_install_verifies_matching_bytes_under_linked_roots(
     assert skill.read_bytes() == locked
 
 
-@pytest.mark.parametrize("leg", ["frozen", "audit"])
+@pytest.mark.parametrize(
+    "leg", ["frozen", pytest.param("audit", marks=_AUDIT_REPLAY_SHARED.mark())]
+)
 def test_a_shared_skill_folder_two_harnesses_read_verifies(
     lifecycle_world: World, leg: str
 ) -> None:
