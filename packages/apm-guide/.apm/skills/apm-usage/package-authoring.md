@@ -730,7 +730,7 @@ reachability, take effect only when the receiving harness supports them.
 APM does not filter the picker itself. `visibility: internal` is an accepted
 alias (the canonical field wins if both are set). Verbatim targets (Copilot,
 Claude, Cursor, OpenCode, Grok Build) carry the field through unchanged.
-Codex, Kiro and Gemini cannot represent it, so APM emits an install-time warning
+Codex, Kiro, Gemini and Antigravity cannot represent it, so APM emits an install-time warning
 naming the agent instead of silently dropping it -- the APM source stays the
 authority for the preserved metadata.
 
@@ -771,9 +771,9 @@ agent with Codex.
 #### Per-harness model values
 
 Agent files and model ids belong to each harness vendor. APM writes a
-string `model` verbatim to every agent target except Gemini (a Claude
-`sonnet` also lands in the Codex TOML, with a warning naming the agent;
-Gemini skips the agent instead, see below). APM does
+string `model` verbatim to every agent target except Gemini and Antigravity
+(a Claude `sonnet` also lands in the Codex TOML, with a warning naming the
+agent; Gemini and Antigravity skip the agent instead, see below). APM does
 not add a per-target model map or `codex:`
 override block (#3324). Workarounds:
 
@@ -914,6 +914,56 @@ APM does not write Gemini's folder trust or agent acknowledgement state.
 Refs: [subagents](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/core/subagents.md),
 [tools](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/reference/tools.md),
 [`agentLoader.ts`](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/packages/core/src/agents/agentLoader.ts).
+
+#### Antigravity target: validated frontmatter
+
+Antigravity (`targets: [antigravity]`) loads agents from
+`.agents/agents/<name>.md` (project) and `~/.gemini/config/agents/<name>.md`
+(`--global`). APM writes only `name`, `description`, `tools` and `model`,
+and drops the rest with a warning. Qualified against Antigravity CLI (`agy`)
+1.6.2.
+
+```yaml
+---
+name: build-worker          # defaults to the file stem; lowercase slug
+description: Runs the build # required
+tools:                      # optional; APM never adds tools: []
+  - run_command
+  - read_file
+model: flash                # optional; inherit, flash or pro
+---
+```
+
+On an omitted `tools`, the subagents page lists `[]` as the default but also
+refers to "the default tool set when `tools` is omitted"; the guide built
+into `agy` 1.6.2 says it is a small read-only default set. List the tools
+when the agent needs a fixed set. APM skips the whole agent with a warning
+(other agents still deploy) when:
+
+- `description` is missing, or `name` is not a lowercase slug equal to the
+  file stem;
+- `name` is an Antigravity built-in subagent (`research`, `browser`,
+  `image-generator`, `self`), or another `<name>.md` or `<name>/agent.md`
+  in the target folder declares the same `name`;
+- `tools` is not a list of documented Antigravity tool names (`read_file`,
+  `write_file`, `edit_file`, `search_web`, `run_command`, `manage_task`,
+  `schedule`, `call_mcp_tool`, `list_resources`, `read_resource`,
+  `invoke_subagent`, `define_subagent`, `send_message`, `manage_subagents`,
+  `ask_question`, `generate_image`); Antigravity warns that an unknown name
+  may hang the subagent;
+- `model` is not `inherit`, `flash` or `pro`;
+- the source declares `mcpServers`, `mcp-servers`, `disallowedTools`,
+  `disallowed-tools`, `permissionMode`, `hooks`, `isolation`, `permissions`,
+  `permission`, `readonly: true`, `disable-model-invocation: true`,
+  `infer: false` or `disabled`/`disable: true`, or sets `mainAgent`,
+  `subagent`, `commandExecutionPolicy`, `excludeDefaultComponents`,
+  `skills`, `plugins`, `rules` or `agents` to anything but its documented
+  default (a default value is dropped with a warning).
+
+APM does not write Antigravity settings, permission grants or trusted
+workspaces. Refs: [subagents](https://antigravity.google/docs/subagents),
+[hooks](https://antigravity.google/docs/hooks) (tool names),
+[customization discovery](https://antigravity.google/docs/customization-discovery).
 
 ### 6. Skill (folder-based, `SKILL.md`)
 
