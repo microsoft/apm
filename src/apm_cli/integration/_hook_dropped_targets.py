@@ -72,7 +72,7 @@ def reconcile_dropped_targets(
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
     # Two APM_HOMEs can share one HOME harness folder; a project has one installation,
     # so the ownership guards below apply at user scope only (#7497).
-    own_markers = _own_markers(project_root, user_scope) if user_scope else None
+    own: list[frozenset[str] | None] = []  # read once, only when a hook file exists
     for name in dropped_target_names:
         config = retirement_hook_config(name)
         if config is None:
@@ -86,12 +86,17 @@ def reconcile_dropped_targets(
         target_dir = scoped.deploy_path(project_root)
         json_path = target_dir / config.config_filename
         sidecar_path = target_dir / _hi._APM_HOOKS_SIDECAR
+        if not json_path.exists() and not sidecar_path.exists():
+            continue  # nothing of this target's on disk, as on main
         guarded = user_scope and not retired_hook_target(name)
+        if guarded and not own:
+            own.append(_own_markers(project_root, user_scope))
+        own_markers = own[0] if guarded else None
         if guarded and not _wrote_here(json_path, sidecar_path):
             # Another APM_HOME's hooks in a harness folder both homes reach (#7497).
             _keep_shape(stats, json_path)
             continue
-        if guarded and own_markers is None and (json_path.exists() or sidecar_path.exists()):
+        if guarded and own_markers is None:
             # No readable lockfile proves which entries are this home's: retire none.
             shown = json_path if json_path.exists() else sidecar_path
             _note_unproven(shown, project_root, user_scope)
@@ -121,7 +126,7 @@ def reconcile_dropped_targets(
                 user_scope=target_user_scope(scoped),
                 shared=_only_own_entries(
                     other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
-                    None if retired_hook_target(name) else own_markers,
+                    own_markers,
                     unrecorded,
                 ),
             )
