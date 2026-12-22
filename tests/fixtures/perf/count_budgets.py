@@ -46,6 +46,16 @@ SKILL_JOURNEYS = (
     "uninstall-g-50-skills",
     "uninstall-g-50-skills-linked",
 )
+# 50 user-scope skills that each link out of their folder: link rendering costs per
+# distinct path, not per link, on install, audit and a frozen install (#7410).
+LINKING_SKILL_JOURNEYS = (
+    "install-g-50-linking-skills",
+    "audit-g-50-linking-skills",
+    "install-g-50-linking-skills-frozen",
+    # Claude and Copilot sharing one root outside HOME: the frozen keep check's lock
+    # keys resolve through the integration's path memo (#7410).
+    "install-g-50-linking-skills-shared-root-frozen",
+)
 # The #5838 world: 14 new local Claude-style plugins on 9 installed, then all 23 re-passed.
 PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")
 # apm list over the 50 skills deployed for two targets: 50 same-name copy pairs,
@@ -84,6 +94,7 @@ OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
+    + LINKING_SKILL_JOURNEYS
     + PLUGIN_JOURNEYS
     + LIST_JOURNEYS
     + CLAUDE_JOURNEYS
