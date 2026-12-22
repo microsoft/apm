@@ -51,7 +51,8 @@ def _package(root: Path) -> Path:
     skill.write_text(
         f"---\nname: {_LINKED}\ndescription: Links out.\n---\n\n"
         "Read [the guide](../../../docs/guide.md) first.\n"
-        "Keep [the notes](../../context/notes.context.md) in mind.\n",
+        "Keep [the notes](../../context/notes.context.md) in mind.\n"
+        'See [the guide](../../../docs/guide.md "The guide") as titled.\n',
         encoding="ascii",
     )
     (source / "docs").mkdir()
@@ -69,12 +70,12 @@ def _package(root: Path) -> Path:
 
 
 def _linked_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str = "copilot"
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str = "copilot", real: str = "home"
 ) -> tuple[Path, Path]:
-    """A user manifest for *target* under a real HOME, reached through ``home-link``:
-    (alias, real)."""
+    """A user manifest for *target* under a real HOME named *real*, reached through
+    ``home-link``: (alias, real)."""
     root = tmp_path.resolve()
-    real = root / "home"
+    real = root / real
     (real / ".apm").mkdir(parents=True)
     (real / f".{target}").mkdir()
     alias = root / "home-link"
@@ -158,14 +159,16 @@ def test_a_linked_home_installs_verifies_and_audits_alike(
     assert _state(real) == written, frozen.output
 
 
+@pytest.mark.parametrize("real", ["home", "real home"], ids=["home", "spaced-real-home"])
 def test_a_lock_the_earlier_link_rule_wrote_is_kept_by_frozen_until_its_step(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real: str
 ) -> None:
     """A user lock the link rule before #7410 wrote through a linked HOME: --frozen,
     in-process, keeps it (one kept line naming the step, no byte written) and audit
     --ci passes; the printed ``apm install -g --no-frozen`` then renders today's links
-    once, and --frozen verifies them."""
-    alias, real = _linked_home(tmp_path, monkeypatch)
+    once, and --frozen verifies them. A real HOME whose name holds a space (common on
+    Windows) writes link targets with that space; they pair whole."""
+    alias, real = _linked_home(tmp_path, monkeypatch, real=real)
     _child(alias, "install", "-g", preload=_EARLIER_LINK_ROOT)
     written = _state(real)
 
