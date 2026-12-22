@@ -131,6 +131,7 @@ def test_current_native_profiles_are_characterized() -> None:
             ".agents",
             {
                 "instructions": ("rules", ".md", "antigravity_rules", None, True),
+                "agents": ("agents", ".md", "antigravity_agent", None, False),
                 "skills": ("skills", "/SKILL.md", "skill_standard", None, False),
                 "hooks": ("", "hooks.json", "antigravity_hooks", None, False),
             },

@@ -36,8 +36,13 @@ def test_antigravity_profile_matches_official_surface() -> None:
     assert target.hooks_config_display == ".agents/hooks.json"
 
     # Commands MUST NOT exist -- agy has no TOML command surface.
-    assert set(target.primitives) == {"instructions", "skills", "hooks"}
+    assert set(target.primitives) == {"instructions", "agents", "skills", "hooks"}
     assert "commands" not in target.primitives
+
+    agents = target.primitives["agents"]
+    assert agents.subdir == "agents"  # .agents/agents/<name>.md (#2990)
+    assert agents.extension == ".md"
+    assert agents.format_id == "antigravity_agent"
 
     instructions = target.primitives["instructions"]
     assert instructions.subdir == "rules"  # .agents/rules/
