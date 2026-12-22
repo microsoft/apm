@@ -1749,3 +1749,51 @@ def test_bundle_approve_refuses_a_v0401_record_that_disagrees_with_its_rebuild(
     assert "no authoritative dependency references are available" in flat, flat
     assert "reinstall the bundle to refresh its policy subjects" in flat, flat
     assert (manifest.read_bytes(), record_path.read_bytes()) == before
+
+
+@pytest.mark.parametrize(
+    ("row", "printed"),
+    [
+        ("  - repo_url: lifecycle/p-skill\n", "https://github.com/lifecycle/p-skill"),
+        (
+            "  - repo_url: lifecycle/p-skill\n    virtual_path: skills/one\n    is_virtual: true\n",
+            "lifecycle/p-skill/skills/one#v1",
+        ),
+    ],
+    ids=["repository", "subdirectory"],
+)
+def test_an_ambiguous_deny_names_the_package_so_it_selects_the_same_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: str, printed: str
+) -> None:
+    """The package meaning of a name that is also a bundle path is printed in a spelling
+    the dependency selector maps back to the same lock row and no recorded bundle path
+    matches: a subdirectory package keeps its path (never the repository root)."""
+    from types import SimpleNamespace
+
+    from apm_cli.commands.approve import _installed_dependency_spelling
+    from apm_cli.commands.uninstall.engine import select_installed_lock_key
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.local_bundle_handler import bundle_source
+
+    (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    (tmp_path / "apm.lock.yaml").write_text(
+        "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+        + row
+        + "    resolved_ref: v1\n    resolved_commit: '"
+        + "a" * 40
+        + "'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    lockfile = LockFile.read(get_lockfile_path(tmp_path))
+    (key,) = lockfile.dependencies
+    (tmp_path / key).mkdir(parents=True)
+    recorded = [
+        SimpleNamespace(approval_key="p-exec#1.0.0@sha256:" + "0" * 64, source=bundle_source(key))
+    ]
+
+    spelling = _installed_dependency_spelling(tmp_path / "apm.yml", key, recorded)
+
+    assert spelling == printed
+    selection = select_installed_lock_key(spelling, None, lockfile)
+    assert selection is not None and selection.key == key

@@ -223,6 +223,7 @@ def install_local_bundle(  # noqa: PLR0913
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
+            source=bundle_source(bundle_arg),
         )
         bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
@@ -687,6 +688,7 @@ def _stage_bundle_executables(
     scope_dir: Path | None,
     create_config: bool,
     policy_subjects: LocalBundleSubjects,
+    source: str | None = None,
 ) -> BundleRecordStage | None:
     """Stage this install's exact-content key and executable types; not on dry runs.
 
@@ -707,7 +709,15 @@ def _stage_bundle_executables(
         approval_key,
         tuple(declared) if approval_key else (),
         policy_subjects if approval_key else None,
+        source=source if approval_key else None,
     )
+
+
+def bundle_source(bundle_arg: str) -> str:
+    """The resolved path a bundle argument names: install records it, deny matches it."""
+    import os
+
+    return os.path.realpath(os.path.expanduser(bundle_arg))
 
 
 def _bundle_owner_key(bundle_info) -> str:

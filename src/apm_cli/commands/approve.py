@@ -382,7 +382,7 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
     """
     _reject_quoted_specs(packages, "deny", user_store=user_scope, global_scope=global_scope)
     manifest = _find_manifest(user_scope, global_scope)
-    packages = _canonical_specs(manifest, packages)
+    packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))
     allow, deny = _load_store(manifest, user_scope)
 
     declarations = _scan_installed_packages(manifest)
@@ -400,7 +400,7 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
     if unmatched:
         # Never record a deny that matches no installed package (#4189).
         for pkg in unmatched:
-            _report_not_found(declarations, pkg, manifest, verb="deny")
+            _report_not_found(declarations, pkg, manifest, verb="deny", user_store=user_scope)
         sys.exit(1)
 
     changed = 0
@@ -1019,6 +1019,114 @@ def _reject_quoted_specs(
         sys.exit(1)
 
 
+def _bundle_paths_as_keys(
+    manifest: Path, specs: Sequence[str], user_store: bool = False
+) -> tuple[str, ...]:
+    """Each spec naming an installed local bundle by its path, as that bundle's recorded keys.
+
+    A bundle installed by path (``apm install ./dist/x``, a folder or an archive) is known
+    to the gate only by the key that binds its content, which the install recorded with
+    the path. A spec resolves to every key recorded for that path, so the deny reaches
+    the deployed bundle even after the bytes there changed or were removed; a record
+    without a path is matched by the content key the path holds now, or by its package
+    identity. A spec that also names an installed package is refused, naming both, and
+    any other spec is kept, so nothing unrecorded is denied (#4189).
+    """
+    from ..install.local_bundle_pending import recorded_bundles
+
+    recorded = recorded_bundles(manifest.parent)
+    resolved: list[str] = []
+    collisions: list[tuple[str, list[str]]] = []
+    for spec in specs:
+        keys = _recorded_bundle_keys(spec, recorded) if recorded else []
+        dependency = _installed_dependency_spelling(manifest, spec, recorded) if keys else None
+        if dependency is not None:
+            collisions.append((spec, [dependency, *keys]))
+        resolved.extend(keys or [spec])
+    if collisions:
+        _refuse_ambiguous_specs(manifest, collisions, user_store)
+    return tuple(resolved)
+
+
+def _recorded_bundle_keys(spec: str, recorded: Sequence) -> list[str]:
+    """The recorded bundle keys *spec*'s path names (see :func:`_bundle_paths_as_keys`)."""
+    from ..install.local_bundle_handler import bundle_source
+    from .uninstall.local_bundle import _bundle_identity, _is_bundle_path
+
+    keys = [b.approval_key for b in recorded if b.source == bundle_source(spec)]
+    if keys or not _is_bundle_path(spec):
+        return keys
+    package_id, key = _bundle_identity(Path(spec)) or ("", "")
+    legacy = [b.approval_key for b in recorded if b.source is None]
+    if key in legacy:
+        return [key]
+    return [k for k in legacy if package_id and k.split("#", 1)[0] == package_id]
+
+
+def _refuse_ambiguous_specs(
+    manifest: Path, collisions: list[tuple[str, list[str]]], user_store: bool
+) -> None:
+    """Name both meanings of each spec that is an installed package and a bundle path; exit 1."""
+    user_scope = _install_command(manifest).endswith("-g")
+    for spec, keys in collisions:
+        commands = " or ".join(
+            _trust_command("deny", key, global_scope=user_scope, user_store=user_store)
+            for key in keys
+        )
+        _rich_error(
+            f"{spec}: names both an installed package and a local bundle installed from "
+            f"that path, so nothing was denied. Deny the one you mean. Run: {commands}",
+            symbol="error",
+        )
+    sys.exit(1)
+
+
+def _installed_dependency_spelling(manifest: Path, spec: str, recorded: Sequence) -> str | None:
+    """A spelling that selects the same ``apm.lock.yaml`` row as *spec* and no bundle path.
+
+    Tried in order: the row's repository URL, its lock key pinned to its ref (``#``
+    never names a recorded path), its lock key. The first that ``apm uninstall``'s
+    selector maps back to the same row and that names no recorded bundle is used;
+    the lock key otherwise. ``None`` when *spec* selects no installed package.
+    """
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..models.dependency.manifest_host import manifest_host_scope_for
+    from ..models.manifest_io import load_manifest
+    from .uninstall.engine import select_installed_lock_key
+
+    try:
+        data = load_manifest(manifest) if manifest.is_file() else None
+        lockfile = LockFile.read(get_lockfile_path(manifest.parent))
+        with manifest_host_scope_for(data):
+            selection = select_installed_lock_key(spec, data, lockfile)
+            if selection is None:
+                return None
+            row = lockfile.dependencies[selection.key]
+            pin = row.resolved_ref or row.resolved_commit
+            candidates = [
+                row.to_dependency_ref().to_github_url(),
+                f"{selection.key}#{pin}" if pin else selection.key,
+            ]
+            for candidate in candidates:
+                again = select_installed_lock_key(candidate, data, lockfile)
+                if (
+                    again is not None
+                    and again.key == selection.key
+                    and not _recorded_bundle_keys(candidate, recorded)
+                ):
+                    return candidate
+    except ValueError:
+        return None
+    return selection.key
+
+
+def _all_bundle_keys(manifest: Path) -> list[str]:
+    """Every installed local bundle's recorded key, to name when a deny matches nothing."""
+    from ..install.local_bundle_pending import recorded_bundles
+
+    return sorted(bundle.approval_key for bundle in recorded_bundles(manifest.parent))
+
+
 def _local_bundles(manifest: Path, pkg: str) -> list:
     """The installed local bundles *pkg* (or ``_local/<pkg>``) names, by exact-content key."""
     from ..install.local_bundle_pending import pending_bundles
@@ -1040,7 +1148,9 @@ def _org_denied_bundles(manifest: Path, bundles: list, *, user_scope: bool) -> s
     return {k for k, layer in blocked.items() if layer not in (LAYER_PROJECT_DENY, LAYER_USER_DENY)}
 
 
-def _report_not_found(declarations, pkg: str, manifest: Path, *, verb: str = "approve") -> None:
+def _report_not_found(
+    declarations, pkg: str, manifest: Path, *, verb: str = "approve", user_store: bool = False
+) -> None:
     """Explain why *pkg* matched nothing and name the command that works."""
     from ..security.trust import approve_command
 
@@ -1067,10 +1177,23 @@ def _report_not_found(declarations, pkg: str, manifest: Path, *, verb: str = "ap
             symbol="error",
         )
         return
+    if not bundle_keys and verb == "deny" and (installed := _all_bundle_keys(manifest)):
+        # A deny that matches nothing never leaves a deployed bundle with no next step.
+        commands = " or ".join(
+            _trust_command(verb, key, global_scope=user_scope, user_store=user_store)
+            for key in installed
+        )
+        _rich_error(
+            f"{pkg}: not found in installed packages. Installed local bundles are denied "
+            f"by the key that binds their exact content. Run: {commands}",
+            symbol="error",
+        )
+        return
     if bundle_keys:
         # A bundle grant binds its exact content, so name the key rather than guess.
         commands = " or ".join(
-            _trust_command(verb, key, global_scope=user_scope) for key in bundle_keys
+            _trust_command(verb, key, global_scope=user_scope, user_store=user_store)
+            for key in bundle_keys
         )
         _rich_error(
             f"{pkg}: not found in installed packages; it is a local bundle whose key "
