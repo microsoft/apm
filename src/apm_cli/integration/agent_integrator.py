@@ -184,15 +184,6 @@ _GEMINI_AGENT_OPTIONAL_FIELDS: tuple[str, ...] = (
     "max_turns",
     "timeout_mins",
 )
-# Keys Gemini cannot carry without losing a restriction (shared with the other
-# native renderers), plus its own agent-scoped MCP servers and the remote
-# (A2A) agent keys. An agent that declares one is not deployed.
-_GEMINI_AGENT_REJECTED_FIELDS: frozenset[str] = FOREIGN_RESTRICTION_FIELDS | {
-    "mcp_servers",
-    "agent_card_url",
-    "agent_card_json",
-    "auth",
-}
 # Keys covered by their own handling, so the dropped-field warning skips them.
 _GEMINI_AGENT_NOT_DROPPED: frozenset[str] = frozenset({"kind", "user-invocable", "visibility"})
 _GEMINI_TOOLS_HINT = (
@@ -1327,7 +1318,7 @@ class AgentIntegrator(BaseIntegrator):
     @staticmethod
     def _gemini_restriction_problem(fm: dict) -> str | None:
         """Keys Gemini cannot carry without losing a restriction or the agent type."""
-        rejected = restriction_keys(fm, _GEMINI_AGENT_REJECTED_FIELDS)
+        rejected = restriction_keys(fm, FOREIGN_RESTRICTION_FIELDS)
         if rejected:
             return (
                 f"field(s) {rejected!a} cannot be deployed to Gemini without changing the "

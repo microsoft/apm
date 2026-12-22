@@ -955,9 +955,11 @@ write files; `manage_task` was also present when `tools` listed only
   `ask_question`, `generate_image`); Antigravity warns that an unknown name
   may hang the subagent;
 - `model` is not `inherit`, `flash` or `pro`;
-- the source declares `mcpServers`, `mcp-servers`, `disallowedTools`,
-  `disallowed-tools`, `permissionMode`, `hooks`, `isolation`, `permissions`,
-  `permission`, `readonly: true`, `disable-model-invocation: true`,
+- the source declares `mcpServers`, `mcp-servers`, `mcp_servers`,
+  `disallowedTools`, `disallowed-tools`, `permissionMode`, `hooks`,
+  `isolation`, `permissions`, `permission`, `kind` other than `local`,
+  `agent_card_url`, `agent_card_json`, `auth`, `readonly: true`,
+  `disable-model-invocation: true`,
   `infer: false` or `disabled`/`disable: true`, or sets `mainAgent`,
   `subagent`, `commandExecutionPolicy`, `excludeDefaultComponents`,
   `skills`, `plugins`, `rules` or `agents` to anything but its documented

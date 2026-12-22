@@ -358,8 +358,9 @@ Google Antigravity CLI (`agy`), successor to Gemini CLI.
     model names.
   - **Agents not deployed.** An agent that fails a check above is skipped
     with a warning. So is an agent that declares `mcpServers`, `mcp-servers`,
-    `disallowedTools`, `disallowed-tools`, `permissionMode`, `hooks`,
-    `isolation`, `permissions`, `permission`, `readonly: true`,
+    `mcp_servers`, `disallowedTools`, `disallowed-tools`, `permissionMode`,
+    `hooks`, `isolation`, `permissions`, `permission`, `kind` other than
+    `local`, `agent_card_url`, `agent_card_json`, `auth`, `readonly: true`,
     `disable-model-invocation: true`, `infer: false` or `disabled`/`disable:
     true`, or that sets `mainAgent`, `subagent`, `commandExecutionPolicy`,
     `excludeDefaultComponents`, `skills`, `plugins`, `rules` or `agents` to

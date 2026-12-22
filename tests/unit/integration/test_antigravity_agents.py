@@ -189,6 +189,14 @@ def test_antigravity_agent_string_values_are_written_quoted(tmp_path: Path) -> N
         ("a.agent.md", "---\ndescription: d\nplugins: [p]\n---\nB\n", "plugins: ['p']"),
         ("a.agent.md", "---\ndescription: d\nagents: [x]\n---\nB\n", "agents: ['x']"),
         ("a.agent.md", "---\ndescription: d\nmcpServers: []\n---\nB\n", "'mcpServers'"),
+        ("a.agent.md", "---\ndescription: d\nmcp_servers: {}\n---\nB\n", "'mcp_servers'"),
+        ("a.agent.md", "---\ndescription: d\nkind: remote\n---\nB\n", "kind: 'remote'"),
+        (
+            "a.agent.md",
+            "---\ndescription: d\nkind: remote\nagent_card_url: https://example.com/card\n---\nB\n",
+            "'agent_card_url', \"kind: 'remote'\"",
+        ),
+        ("a.agent.md", "---\ndescription: d\nauth: {type: oauth}\n---\nB\n", "'auth'"),
         ("a.agent.md", "---\ndescription: d\nhooks: []\n---\nB\n", "'hooks'"),
         ("a.agent.md", "---\ndescription: d\ndisallowedTools: [x]\n---\nB\n", "'disallowedTools'"),
         ("a.agent.md", "---\ndescription: d\npermissionMode: plan\n---\nB\n", "'permissionMode'"),
@@ -235,6 +243,7 @@ def test_antigravity_tool_rejection_names_every_documented_tool(tmp_path: Path) 
         "skills: []",
         "readonly: false",
         "infer: true",
+        "kind: local",
     ],
 )
 def test_antigravity_default_values_deploy_with_dropped_warning(tmp_path: Path, line: str) -> None:
