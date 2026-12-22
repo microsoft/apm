@@ -31,7 +31,10 @@ def _ctx(
         legacy_skill_paths=legacy,
         personal_source=source,
         target_split=TargetSplit(
-            declared=("agent-skills",), team=("agent-skills",), outside=(), source="apm.yml",
+            declared=("agent-skills",),
+            team=("agent-skills",),
+            outside=(),
+            source="apm.yml",
             mode="declared",
         ),
         targets=[],

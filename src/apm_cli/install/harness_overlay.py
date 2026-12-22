@@ -636,9 +636,9 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
 def _deploy_roots(name: str, *, legacy_skill_paths: bool = False) -> tuple[str, ...]:
     """The project folders harness *name* deploys into: its root and each primitive's,
     in the effective skill layout (``--legacy-skill-paths`` moves skills home)."""
+    from apm_cli.install.overlay_cross_read import _primitive_folder
     from apm_cli.integration.skill_layout import resolve_skill_layout
     from apm_cli.integration.targets import KNOWN_TARGETS
-    from apm_cli.install.overlay_cross_read import _primitive_folder
 
     target = KNOWN_TARGETS.get(name)
     if target is None:
