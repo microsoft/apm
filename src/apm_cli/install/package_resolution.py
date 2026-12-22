@@ -554,22 +554,6 @@ def cli_skill_subset(
     return None
 
 
-def _explicit_git_entry(
-    current_deps: builtins.list, identity: str, dependency_reference_cls: Any
-) -> dict | None:
-    """The declared ``git:`` object entry for *identity*, or None."""
-    for entry in current_deps:
-        if not isinstance(entry, builtins.dict) or "git" not in entry:
-            continue
-        try:
-            parsed = dependency_reference_cls.parse_from_dict(entry)
-        except (ValueError, TypeError, AttributeError, KeyError):
-            continue
-        if parsed.get_identity() == identity:
-            return entry
-    return None
-
-
 def apply_cli_skill_pin(
     dep_ref: Any,
     cli_subset: builtins.tuple[str, ...] | None,
@@ -610,7 +594,9 @@ def apply_cli_skill_pin(
         return
     if skill_subset_from_cli:
         dep_ref.skill_subset = None
-        explicit_git = _explicit_git_entry(current_deps, identity, dependency_reference_cls)
+        from apm_cli.install.skill_pin_identity import explicit_git_entry
+
+        explicit_git = explicit_git_entry(current_deps, identity, dependency_reference_cls)
         if explicit_git is not None:
             # An explicit ``git:`` entry stays on Git, as a named --skill keeps it
             # (#7645): '*' drops only its skills, in its own object form.

@@ -84,3 +84,19 @@ def declared_skill_pin_requests(
                     break
         requests.append(declared)
     return requests
+
+
+def explicit_git_entry(
+    current_deps: builtins.list, identity: str, dependency_reference_cls: Any
+) -> dict | None:
+    """The declared ``git:`` object entry for *identity*, or None."""
+    for entry in current_deps:
+        if not isinstance(entry, builtins.dict) or "git" not in entry:
+            continue
+        try:
+            parsed = dependency_reference_cls.parse_from_dict(entry)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        if parsed.get_identity() == identity:
+            return entry
+    return None
