@@ -114,8 +114,8 @@ def _refused(refused, shared: Path) -> str:
 def test_claude_and_copilot_sharing_a_root_outside_home_are_refused(
     lifecycle_world: World,
 ) -> None:
-    """install, --frozen and audit refuse with one line and write nothing; the printed
-    way out (keep both roots inside the home folder) converges."""
+    """install, --frozen, update and audit refuse with one line and write nothing; the
+    printed way out (keep both roots inside the home folder) converges."""
     world = lifecycle_world
     _package_dir, shared, roots = _relocated(world)
     before = _durable(roots)
@@ -123,6 +123,7 @@ def test_claude_and_copilot_sharing_a_root_outside_home_are_refused(
     for argv, scope in (
         (("install",), "user"),
         (("install", "--frozen"), "user"),
+        (("update", "--yes"), "user"),
         (("audit", "--ci"), "apm-home"),
     ):
         text = _refused(driver.run(world, argv, scope=scope), shared)
@@ -214,6 +215,7 @@ def _fresh_shared(world: World, package: Path) -> tuple[Path, dict[str, Path]]:
     nothing installed yet; every root a refusal must leave byte-equal."""
     use_policy(world, "allow")
     _declare(world, package)
+    driver.seed_world_homes(world)  # the developer's harness homes, before the snapshot
     shared = world.root / "outside" / "shared"
     _point(world, shared, shared)
     roots = {

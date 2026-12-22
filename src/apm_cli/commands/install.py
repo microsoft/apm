@@ -1211,11 +1211,12 @@ def install(  # noqa: PLR0913
 
         # Before any entry (bundle, --mcp, pipeline) writes: deny, <VAR> (#6297), replay (#4863).
         _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
-        if global_:  # Claude and Copilot on one folder outside HOME (#7543)
-            from ..core.scope import get_manifest_path
-            from ..integration.user_root_paths import refuse_shared_root_at_entry
+        # Claude and Copilot on one folder outside HOME, before any write (#7543).
+        from ..core.scope import get_manifest_path
+        from ..integration.user_root_paths import refuse_shared_root_at_entry
 
-            refuse_shared_root_at_entry(selection, get_manifest_path(_entry_scope))
+        manifest_at_entry = get_manifest_path(_entry_scope)
+        refuse_shared_root_at_entry(selection, manifest_at_entry, user_scope=global_)
         commit_gate.refuse_denied_install_entry(
             _entry_scope,
             no_policy=no_policy,

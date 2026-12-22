@@ -253,18 +253,19 @@ def refuse_shared_root_outside_home(target_names) -> None:
         )
 
 
-def refuse_shared_root_at_entry(cli_target, manifest_path: Path) -> None:
+def refuse_shared_root_at_entry(cli_target, manifest_path: Path, *, user_scope: bool) -> None:
     """Refuse, at a user-scope command's entry and before any write, the shared root
     :func:`refuse_shared_root_outside_home` names, judged on the command's effective
     selection: *cli_target* (``--target``), else the targets *manifest_path* declares,
-    else the harnesses found at user scope (#7543). Exits 1 with the one line.
+    else the harnesses found at user scope (#7543). Exits 1 with the one line; a
+    project-scope command (*user_scope* false) is never judged.
 
     Cost: none unless both CLAUDE_CONFIG_DIR and COPILOT_HOME are set.
     """
     variables = (
         USER_ROOT_VARIABLES[name].env_var for pair in _REFUSED_SHARED_PAIRS for name in pair
     )
-    if not all(os.environ.get(variable, "").strip() for variable in variables):
+    if not user_scope or not all(os.environ.get(variable, "").strip() for variable in variables):
         return
     import click
 
