@@ -30,6 +30,7 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
         ("def verify_locked_row(", "own the lock row copy verdict"),
         ("return matches_pre_nested_hash(", "verify a lock written before 1.0.1"),
         ("def download_waves(", "order a nested fetch after its outer package"),
+        ("def nested_rows_match_lock(", "prove the rows nested in a whole package"),
     ),
     "src/apm_cli/deps/carried_license.py": (
         ("return matches_pre_nested_hash(", "verify a lock written before 1.0.1"),
@@ -42,6 +43,16 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "src/apm_cli/security/trust.py": (
         ("return matches_locked_hash(package_dir, locked_dependency, lockfile)", "ask the owner"),
+        (
+            "if not nested_rows_match_lock(package_dir, locked_dependency, lockfile):",
+            "approve proves the packages nested in the approved one",
+        ),
+    ),
+    "src/apm_cli/install/native_plugin_admission.py": (
+        (
+            "intact = verify_locked_row(candidate, lock_dep, lockfile) and nested_rows_match_lock(",
+            "the harness loads the whole plugin root, nested packages included",
+        ),
     ),
     "src/apm_cli/install/phases/download.py": (
         ("for _wave in download_waves(ctx, _keys):", "fetch a nested package after its outer"),

@@ -1949,9 +1949,9 @@ def installed_content_matches_lock(
     try:
         # The outer hash leaves nested packages' folders to their own rows (#7330),
         # so the approved package's bytes are proved only when those rows match too.
-        return matches_locked_hash(
-            package_dir, locked_dependency, lockfile
-        ) and nested_rows_match_lock(package_dir, locked_dependency, lockfile)
+        if not nested_rows_match_lock(package_dir, locked_dependency, lockfile):
+            return False
+        return matches_locked_hash(package_dir, locked_dependency, lockfile)
     except (OSError, ValueError):
         return False
 
