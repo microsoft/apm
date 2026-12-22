@@ -74,13 +74,15 @@ def test_case_twins_stay_apart_on_a_case_sensitive_checkout() -> None:
     assert listing.covers_directory(("Lib", "public"))
 
 
-def _disk(monkeypatch, present: set[Path]) -> list[Path]:
-    """The checkout answers ``lstat`` for *present* only; returns the paths asked."""
-    asked: list[Path] = []
+def _disk(monkeypatch, present: set[Path]) -> list[str]:
+    """The checkout answers ``lstat`` for *present* only; returns the paths asked.
+    Compared as strings: Windows ``Path`` equality ignores case."""
+    asked: list[str] = []
+    spelled = {str(path) for path in present}
 
     def lexists(path) -> bool:
-        asked.append(Path(path))
-        return Path(path) in present
+        asked.append(str(path))
+        return str(path) in spelled
 
     monkeypatch.setattr(os.path, "lexists", lexists)
     return asked
@@ -93,7 +95,7 @@ def test_the_probe_folds_when_the_project_root_finds_a_path_under_another_case(
     asked = _disk(monkeypatch, {tmp_path / "lib/page.html", tmp_path / "LIB/PAGE.HTML"})
 
     assert _folding(tmp_path, listed) is True
-    assert asked == [tmp_path / "lib/page.html", tmp_path / "LIB/PAGE.HTML"]
+    assert asked == [str(tmp_path / "lib/page.html"), str(tmp_path / "LIB/PAGE.HTML")]
 
 
 def test_the_probe_keeps_exact_spelling_when_the_project_root_is_case_sensitive(
@@ -103,7 +105,7 @@ def test_the_probe_keeps_exact_spelling_when_the_project_root_is_case_sensitive(
     asked = _disk(monkeypatch, {tmp_path / "lib/page.html"})
 
     assert _folding(tmp_path, listed) is False
-    assert asked == [tmp_path / "lib/page.html", tmp_path / "LIB/PAGE.HTML"]
+    assert asked == [str(tmp_path / "lib/page.html"), str(tmp_path / "LIB/PAGE.HTML")]
 
 
 def test_the_probe_defaults_to_exact_spelling_when_no_listed_path_is_on_disk(
@@ -112,4 +114,4 @@ def test_the_probe_defaults_to_exact_spelling_when_no_listed_path_is_on_disk(
     asked = _disk(monkeypatch, set())
 
     assert _folding(tmp_path, frozenset({"gone.txt", "1/2"})) is False
-    assert asked == [tmp_path / "gone.txt"]
+    assert asked == [str(tmp_path / "gone.txt")]
