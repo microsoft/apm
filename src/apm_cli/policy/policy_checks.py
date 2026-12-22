@@ -1524,8 +1524,7 @@ def _check_pinned_constraints(
 
 
 def _check_dependency_content_hashes(
-    lockfile,
-    policy: IntegrityPolicy,
+    lockfile, policy: IntegrityPolicy, *, project_root: Path | None = None
 ) -> CheckResult:
     """Check that persisted non-local dependencies carry required hashes.
 
@@ -1536,16 +1535,20 @@ def _check_dependency_content_hashes(
     a project with no lockfile dependencies satisfies this rule vacuously.
     """
     check_name = "dependency-content-hashes"
+    from apm_cli.install.bundle_admission import locked_local_bundle_report
     from apm_cli.install.integrity import (
         enforce_require_hashes,
         require_hashes_enabled,
     )
 
+    root = project_root or Path.cwd()
     if not require_hashes_enabled(policy):
+        report = lockfile and locked_local_bundle_report(lockfile, root, require_hashes=False)
         return CheckResult(
             name=check_name,
             passed=True,
             message="Dependency content hashes not required by policy",
+            details=report.unchecked if report else [],
         )
     if lockfile is None:
         return CheckResult(
@@ -1575,10 +1578,19 @@ def _check_dependency_content_hashes(
             details=[str(exc)],
             rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
         )
+    report = locked_local_bundle_report(lockfile, root, require_hashes=True)
+    if report.refusals:
+        return CheckResult(
+            name=check_name,
+            passed=False,
+            message=report.refusals[0].splitlines()[0],
+            details=[line for refusal in report.refusals for line in refusal.splitlines()],
+            rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
+        )
     return CheckResult(
         name=check_name,
         passed=True,
-        message="All locked dependencies carry required content hashes",
+        message=report.summary or "All locked dependencies carry required content hashes",
     )
 
 
@@ -2004,8 +2016,7 @@ def run_policy_checks(
     # Fail-closed checks run before any fail-fast exit: enforcement: warn
     # downgrades the earlier violations, never these (FAIL_CLOSED_POLICY_CHECKS).
     hash_check = _check_dependency_content_hashes(
-        lock,
-        policy.security.integrity,
+        lock, policy.security.integrity, project_root=project_root
     )
     stop = fail_fast and not dep_result.passed
     if not stop and trust_check is not None:
