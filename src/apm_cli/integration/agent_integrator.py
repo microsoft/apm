@@ -29,6 +29,10 @@ from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
 from apm_cli.integration.body_description import body_description
 from apm_cli.integration.claude_frontmatter import check_claude_tools, claude_tools_messages
+from apm_cli.integration.native_agent_rules import (
+    FOREIGN_RESTRICTION_FIELDS,
+    restriction_keys,
+)
 from apm_cli.integration.opencode_frontmatter import (
     validate_opencode_frontmatter,
     with_plugin_agent_mode,
@@ -175,41 +179,15 @@ _GEMINI_AGENT_OPTIONAL_FIELDS: tuple[str, ...] = (
     "max_turns",
     "timeout_mins",
 )
-# Source keys whose loss would change what the agent may do, or that
-# describe a remote (A2A) agent. Gemini cannot carry them, so an agent that
-# declares one is not deployed instead of losing the restriction silently:
-# agent-scoped MCP servers, Claude deny lists, permission modes, hooks and
-# worktree isolation (https://code.claude.com/docs/en/sub-agents), OpenCode
-# permission rules (https://opencode.ai/docs/agents/).
-_GEMINI_AGENT_REJECTED_FIELDS: frozenset[str] = frozenset(
-    {
-        "mcp_servers",
-        "mcpServers",
-        "mcp-servers",
-        "disallowedTools",
-        "disallowed-tools",
-        "permissionMode",
-        "hooks",
-        "isolation",
-        "permissions",
-        "permission",
-        "agent_card_url",
-        "agent_card_json",
-        "auth",
-    }
-)
-# Flags that restrict an agent only at one value, which blocks deployment:
-# Cursor read-only mode (https://cursor.com/docs/context/subagents), Copilot
-# manual-only selection, including the retired ``infer`` key
-# (https://docs.github.com/en/copilot/reference/custom-agents-configuration),
-# and OpenCode's disabled agent (https://opencode.ai/docs/agents/).
-_GEMINI_AGENT_REJECTED_FLAGS: tuple[tuple[str, bool], ...] = (
-    ("readonly", True),
-    ("disable-model-invocation", True),
-    ("infer", False),
-    ("disabled", True),
-    ("disable", True),
-)
+# Keys Gemini cannot carry without losing a restriction (shared with the other
+# native renderers), plus its own agent-scoped MCP servers and the remote
+# (A2A) agent keys. An agent that declares one is not deployed.
+_GEMINI_AGENT_REJECTED_FIELDS: frozenset[str] = FOREIGN_RESTRICTION_FIELDS | {
+    "mcp_servers",
+    "agent_card_url",
+    "agent_card_json",
+    "auth",
+}
 # Keys covered by their own handling, so the dropped-field warning skips them.
 _GEMINI_AGENT_NOT_DROPPED: frozenset[str] = frozenset({"kind", "user-invocable", "visibility"})
 _GEMINI_TOOLS_HINT = (
@@ -1334,10 +1312,7 @@ class AgentIntegrator(BaseIntegrator):
     @staticmethod
     def _gemini_restriction_problem(fm: dict) -> str | None:
         """Keys Gemini cannot carry without losing a restriction or the agent type."""
-        rejected = sorted(str(k) for k in fm if k in _GEMINI_AGENT_REJECTED_FIELDS)
-        rejected += [
-            f"{k}: {str(v).lower()}" for k, v in _GEMINI_AGENT_REJECTED_FLAGS if fm.get(k) is v
-        ]
+        rejected = restriction_keys(fm, _GEMINI_AGENT_REJECTED_FIELDS)
         if rejected:
             return (
                 f"field(s) {rejected!a} cannot be deployed to Gemini without changing the "
