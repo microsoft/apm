@@ -246,3 +246,49 @@ def test_a_codex_agent_the_earlier_link_rule_wrote_is_kept_by_frozen_and_audit(
     assert (agent.read_bytes(), (real / ".apm" / "apm.lock.yaml").read_bytes()) == before
     kept = [line for line in frozen.output.splitlines() if "kept unchanged" in line]
     assert len(kept) == 1 and "p-agent.toml" in kept[0], frozen.output
+
+
+@pytest.mark.parametrize("earlier", [True, False], ids=["earlier-lock", "current-lock"])
+def test_a_linked_apm_home_with_an_external_claude_root_keeps_an_earlier_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: bool
+) -> None:
+    """A dotfiles-linked ``~/.apm`` and a ``CLAUDE_CONFIG_DIR`` outside HOME: a user lock
+    the link rule before #7410 wrote is kept by --frozen (no byte written) and audit
+    --ci passes (QL 09:55 probe A)."""
+    root = tmp_path.resolve()
+    home = root / "home"
+    dots = home / "dots" / "apm"
+    dots.mkdir(parents=True)
+    (home / ".apm").symlink_to(dots, target_is_directory=True)
+    claude = root / "claude-root"
+    claude.mkdir()
+    package = _package(root)
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        },
+        dots / "apm.yml",
+    )
+    for key in _RELOCATIONS:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("APM_CACHE_DIR", str(root / "cache"))
+    monkeypatch.setenv("APM_NON_INTERACTIVE", "1")
+    monkeypatch.setenv("APM_NO_UPDATE_CHECK", "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.chdir(home)
+    _child(home, "install", "-g", preload=_EARLIER_LINK_ROOT if earlier else None)
+    skill = claude / "skills" / _LINKED / "SKILL.md"
+    assert skill.is_file()
+    before = {p: p.read_bytes() for p in (skill, dots / "apm.lock.yaml")}
+
+    frozen = _apm("install", "-g", "--frozen")
+    audited = _apm("audit", "--ci", "--no-policy", cwd=home / ".apm")
+
+    assert frozen.exit_code == 0, frozen.output
+    assert audited.exit_code == 0, audited.output
+    assert {p: p.read_bytes() for p in before} == before, frozen.output
