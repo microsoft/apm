@@ -319,13 +319,14 @@ def run_service_integrations(  # noqa: PLR0913
     return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)
 
 
-def service_deploying_owners(lock_path: Path) -> frozenset[str]:
+def service_deploying_owners(lock_path: Path, *, mcp: bool, lsp: bool) -> frozenset[str]:
     """Declaring packages whose MCP or LSP servers reconciliation left on a target (#7559).
 
     Read from the lockfile the stage staged, or under ``--frozen`` verified: a
     server counts when a target lists it and its provenance names a dependency.
-    Root-declared servers carry no provenance and local-bundle servers name a
-    bundle, so neither counts.
+    Only the services this run's ``--only`` mode reconciles count, since the rows
+    of another are a prior run's. A root MCP server carries no provenance, a root
+    LSP server names ``project:.`` and a local bundle names ``bundle:``: none counts.
     """
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.mcp_config_view import BUNDLE_MCP_OWNER_PREFIX
@@ -333,17 +334,27 @@ def service_deploying_owners(lock_path: Path) -> frozenset[str]:
     lock = LockFile.read(lock_path)
     if lock is None:
         return frozenset()
+    rows = []
+    if mcp:
+        rows.append((lock.mcp_target_servers, lock.mcp_config_provenance, _mcp_dependency))
+    if lsp:
+        rows.append((lock.lsp_target_servers, lock.lsp_config_provenance, _lsp_dependency))
     owners: set[str] = set()
-    for target_servers, provenance in (
-        (lock.mcp_target_servers, lock.mcp_config_provenance),
-        (lock.lsp_target_servers, lock.lsp_config_provenance),
-    ):
+    for target_servers, provenance, names_dependency in rows:
         for name in {server for servers in target_servers.values() for server in servers}:
             declared = provenance.get(name) or ()
             for owner in (declared,) if isinstance(declared, str) else declared:
-                if not owner.startswith(BUNDLE_MCP_OWNER_PREFIX):
+                if names_dependency(owner, BUNDLE_MCP_OWNER_PREFIX):
                     owners.add(owner)
     return frozenset(owners)
+
+
+def _mcp_dependency(owner: str, bundle_prefix: str) -> bool:
+    return not owner.startswith(bundle_prefix)
+
+
+def _lsp_dependency(owner: str, _bundle_prefix: str) -> bool:
+    return owner.startswith("package:")
 
 
 def named_install(ctx: Any) -> bool:
@@ -419,7 +430,12 @@ class ServiceReconciliation:
         if not service_verdict_pending(install_result):
             self.deploying_owners = frozenset()
             return self.result
-        self.deploying_owners = service_deploying_owners(self._options["lock_path"])
+        mode = self._ctx.install_mode
+        self.deploying_owners = service_deploying_owners(
+            self._options["lock_path"],
+            mcp=mode is not InstallMode.APM,
+            lsp=mode is InstallMode.ALL,
+        )
         settle_service_deployments(install_result, self.deploying_owners)
         return self.result
 

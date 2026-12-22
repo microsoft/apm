@@ -285,8 +285,15 @@ def deploying_package_count(ctx: Any) -> int:
 
 
 def service_pending_count(ctx: Any) -> int:
-    """Packages declaring servers whose services-stage report is still to come (#7559)."""
+    """Packages declaring servers whose services-stage report is still to come (#7559).
+
+    Only a caller that settles the verdict after its services stage defers it: the
+    install pipeline's own stage, or ``install --frozen`` once the pipeline returns.
+    ``apm update``, ``deps update`` and ``lock`` do not, so they judge as before.
+    """
     if getattr(ctx, "service_deploying_owners", None) is not None:
+        return 0
+    if getattr(ctx, "reconcile_services", None) is None and not getattr(ctx, "frozen", False):
         return 0
     return len(getattr(ctx, "service_candidate_keys", None) or ())
 
@@ -331,8 +338,9 @@ def _only_target_excluded_plugins(result: InstallResult) -> bool:
 
 
 TARGET_EXCLUDED_REFUSAL = (
-    "No selected target received a package: every dependency is an Agent Plugin the "
-    "selected targets exclude; run the step printed for it above."
+    "No selected target received a package: an Agent Plugin was skipped for the "
+    "selected targets and no other dependency deployed to them; run the step printed "
+    "for it above."
 )
 
 
