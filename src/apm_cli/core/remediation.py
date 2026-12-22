@@ -1689,8 +1689,7 @@ CLAUDE_PLUGIN_BINDING_MOVED = _entry(
     "claude-plugin-binding-moved",
     "apm install --global",
     "declare the native plugins under this scope's marketplace",
-    before="remove the old entries from the harness settings and {plugins_dir}, "
-    "move apm.lock.yaml aside",
+    before="{cleanup}move {lockfile} aside to {kept} (its pins re-resolve)",
 )
 NATIVE_PLUGIN_CARRIED_DISALLOWED = _entry(
     "native-plugin-carried-disallowed",

@@ -9,6 +9,7 @@ Following KISS principle - simple, pragmatic implementation.
 """
 
 import builtins
+import functools
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -99,6 +100,14 @@ def is_external_url(path: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
+# The path part of each Markdown link target, as UnifiedLinkResolver.LINK_PATTERN reads
+# the whole target and _split_link_target leaves a ``#``/``?`` suffix outside it: the
+# one target spelling the renderer writes and the earlier-spelling proof pairs (#7410).
+# Whitespace is part of the path (a spaced HOME), so a ``"title"`` stays in it, as the
+# renderer leaves such a target unchanged.
+LINK_PATH_TARGET = re.compile(r"\]\(([^)#?]+)")
+
+
 class UnifiedLinkResolver:
     """Resolves markdown links across all APM operations.
 
@@ -136,6 +145,9 @@ class UnifiedLinkResolver:
         self.deployment_frame: tuple[Path, Path] | None = None
         self.deployed_link_targets: Mapping[Path, Path] | None = None
         self.skill_mirror_source: Callable[[Path], Path | None] | None = None
+        # The install's scope, set by the integrator (init_link_resolver) from the
+        # integration entry's authoritative scope; picks the link rule (#7410).
+        self.user_scope = False
 
     def register_contexts(self, primitives) -> None:
         """Build registry of all available context files.
@@ -483,7 +495,9 @@ class UnifiedLinkResolver:
             if deployed is not None
             else self._live_context_source(actual_file, ctx)
         )
-        relative = portable_link_relpath(source, self._live_target_location(ctx))
+        relative = canonical_link_relpath(
+            source, self._live_target_location(ctx), user_scope=self.user_scope
+        )
         # None across incompatible drives: the link stays as written.
         return None if relative is None else f"{relative}{suffix}"
 
@@ -848,14 +862,81 @@ class UnifiedLinkResolver:
                 return None
 
         try:
-            relative_path = portable_link_relpath(
+            relative_path = canonical_link_relpath(
                 candidate_in_deployment,
                 self._live_target_location(ctx),
+                user_scope=self.user_scope,
             )
         except (OSError, ValueError):
             return None
 
         return f"{relative_path}{suffix}" if relative_path is not None else None
+
+
+def canonical_link_relpath(source: Path, target: Path, *, user_scope: bool) -> str | None:
+    """Link text from *target* to *source*, the one rule install and audit's replay use (#7410).
+
+    *user_scope* is the install's scope, never inferred from the paths. At user scope
+    the link runs from the target's real location to the real source, except that a
+    source under APM_HOME keeps APM_HOME's own name below its real parent: a linked
+    HOME, ancestor or harness root (macOS /var too) writes one link that reaches the
+    file, and a dotfiles-linked ``~/.apm`` keeps the logical ``.apm/...`` text. At
+    project scope the text is the one it was before (project bytes are unchanged).
+    Where neither path crosses a link the text is unchanged.
+    """
+    if not user_scope:
+        return portable_link_relpath(source, target)
+    try:
+        return portable_link_relpath(_user_scope_source(Path(source)), real_path(Path(target)))
+    except (OSError, RuntimeError):
+        return portable_link_relpath(source, target)
+
+
+def real_path(path: Path) -> Path:
+    """``path.resolve()``, each path once per integration (:func:`link_paths_cache`): a new
+    path costs one ``lstat`` of its own name above its parent's cached real path, so a
+    run's cost follows its distinct folders, not its links. Link text only, never a
+    write decision: the write path re-checks every component at use (#7410)."""
+    from apm_cli.core.scope import link_paths_cache
+
+    cache = link_paths_cache()
+    if cache is None or os.name == "nt" or not path.is_absolute() or ".." in path.parts:
+        return path.resolve()  # Windows: resolve() also expands junctions and short names
+    key = str(path)
+    real = cache.get(key)
+    if real is None:
+        parent = path.parent
+        if parent == path:
+            real = path.resolve()
+        else:
+            here = real_path(parent) / path.name
+            real = here.resolve() if here.is_symlink() else here
+        cache[key] = real
+    return real
+
+
+def _user_scope_source(source: Path) -> Path:
+    """*source* as the user-scope rule spells it: real, APM_HOME by its own name."""
+    from apm_cli.core.scope import get_apm_home
+
+    real = real_path(source)
+    physical, logical = _apm_home_spellings(str(get_apm_home()))
+    if real == physical or real.is_relative_to(physical):
+        return logical / real.relative_to(physical)
+    return real
+
+
+@functools.lru_cache(maxsize=8)
+def _apm_home_spellings(apm_home: str) -> tuple[Path, Path]:
+    """``(real APM_HOME, APM_HOME by its own name below its real parent)``, once per run.
+
+    An APM_HOME that is HOME itself keeps no name: its name would be a linked HOME's.
+    """
+    home = Path(apm_home)
+    real = home.resolve()
+    if real == Path.home().resolve():
+        return real, real
+    return real, home.parent.resolve() / home.name
 
 
 def instruction_link_inliner(
