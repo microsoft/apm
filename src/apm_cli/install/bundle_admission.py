@@ -705,10 +705,9 @@ def _classify_bundle(source: Path) -> tuple[Any, str | None]:
     try:
         return (detect_local_bundle(source) if source.is_dir() else None), None
     except (AgentPluginError, OSError, ValueError) as exc:
-        from ..core.remediation import BUNDLE_METADATA_UNREADABLE
-
         return None, (
-            f"Cannot read local bundle {source}: {exc}\n{BUNDLE_METADATA_UNREADABLE.sentence()}"
+            f"Cannot read local bundle {source}: {exc}\n"
+            "Repair the bundle's plugin.json, then run the same install again."
         )
 
 
