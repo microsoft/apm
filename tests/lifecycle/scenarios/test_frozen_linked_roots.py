@@ -30,7 +30,6 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world.contract import World
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.local_package import LocalPackageFactory
@@ -64,26 +63,6 @@ _TIP_COMMAND = re.compile(r"run '(apm [^']+)'", re.I)
 _ELAPSED = re.compile(r"\d+\.\d+s\b")
 # (target, the harness folder in HOME it deploys skills to)
 _HARNESSES = (("copilot", ".agents"), ("claude", ".claude"))
-
-_BOOKKEEPING = (
-    r"'home:(?:dotfiles/apm|\.apm)/(?:apm_modules/\.apm-install-unfinished"
-    r"|install-snapshots(?:/retained-[^/']+(?:/[^']*)?)?|deployment-receipts/[0-9a-f]{64}\.json)'"
-)
-# A refused -g --frozen under a linked ~/.apm leaves its receipt rewritten and a
-# retained snapshot behind; the deployed file itself is restored.
-_LINKED_HOME_ROLLBACK = KnownFailure(
-    tracking="#7473",
-    reason="a refused frozen install under a linked APM home folder keeps install bookkeeping",
-    # Only the receipt, the unfinished marker and the retained snapshot: any other
-    # write by the refusal fails the cell.
-    match=(
-        r"\ALaw C: refused install \(exit 1\) wrote \[(?:"
-        + _BOOKKEEPING
-        + r", )*"
-        + _BOOKKEEPING
-        + r"\]"
-    ),
-)
 
 
 def _text(result) -> str:
@@ -209,12 +188,7 @@ def _cells():
     for layout in ("apm-home-link", "modules-link"):
         for target, harness in _HARNESSES:
             for case in ("move", "edit"):
-                marks = []
-                if layout == "apm-home-link" and case == "move":
-                    marks = [_LINKED_HOME_ROLLBACK.mark()]
-                yield pytest.param(
-                    layout, target, harness, case, marks=marks, id=f"{layout}-{harness}-{case}"
-                )
+                yield pytest.param(layout, target, harness, case, id=f"{layout}-{harness}-{case}")
     for target, harness in _HARNESSES:
         for case in ("move", "edit"):
             yield pytest.param(
