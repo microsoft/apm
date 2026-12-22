@@ -1928,8 +1928,10 @@ def run_baseline_checks(
         project_root, lock, user_scope=user_scope, targets=resolved_targets
     )
 
-    # Check 4: Deployed files recorded, as --frozen refuses (#7381), and present
-    if _run(check_lock_records_deployments(lock, deployment_root)) or _run(
+    # Check 4: Deployed files recorded, as --frozen refuses (#7381; a row only when
+    # it fails, so a passing audit keeps v1.0.0's table), and present
+    records = check_lock_records_deployments(lock, deployment_root, claim_targets)
+    if (not records.passed and _run(records)) or _run(
         _check_deployed_files_present(deployment_root, lock, claim_targets)
     ):
         return result
