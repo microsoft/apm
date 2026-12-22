@@ -538,11 +538,7 @@ class UnifiedLinkResolver:
         if ctx.deployment_frame is not None:
             replay_root, live_root = ctx.deployment_frame
             if target_location.is_relative_to(replay_root):
-                from apm_cli.install.audit_target_roots import live_external_location
-
-                # An external target's projection maps to its own live root (#7410).
-                external = live_external_location(target_location, replay_root)
-                target_location = external or live_root / target_location.relative_to(replay_root)
+                target_location = live_root / target_location.relative_to(replay_root)
         return target_location
 
     @staticmethod
@@ -551,10 +547,7 @@ class UnifiedLinkResolver:
         if ctx.deployment_frame is not None:
             replay_root, live_root = ctx.deployment_frame
             if deployed.is_relative_to(replay_root):
-                from apm_cli.install.audit_target_roots import live_external_location
-
-                external = live_external_location(deployed, replay_root)
-                return external or live_root / deployed.relative_to(replay_root)
+                return live_root / deployed.relative_to(replay_root)
         return deployed
 
     def _resolve_compile_link(self, link_path: str, source_file: Path) -> Path | None:

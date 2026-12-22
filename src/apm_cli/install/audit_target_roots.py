@@ -123,31 +123,6 @@ def external_replay_root(scratch_root: Path, target: TargetProfile) -> Path:
     return scratch_root / _EXTERNAL_REPLAY_ROOT / target.name
 
 
-def live_external_location(path: Path, replay_root: Path) -> Path | None:
-    """Where *path*, under an external target's scratch projection, lives (#7410).
-
-    Replay renders an external target (``CLAUDE_CONFIG_DIR`` outside HOME, #6449)
-    under :func:`external_replay_root`; its link text must be the text install
-    wrote at the target's live root, not at a folder below the deploy root.
-    ``None`` when *path* is not under an external projection.
-    """
-    base = replay_root / _EXTERNAL_REPLAY_ROOT
-    if not path.is_relative_to(base):
-        return None
-    parts = path.relative_to(base).parts
-    profile = KNOWN_TARGETS.get(parts[0]) if parts else None
-    if profile is None:
-        return None
-    from apm_cli.integration.targets import scoped_profile_or_none
-
-    try:
-        scoped = scoped_profile_or_none(profile, user_scope=True)
-    except Exception:
-        return None
-    live = getattr(scoped, "managed_deploy_root", None)
-    return None if live is None else Path(live).joinpath(*parts[1:])
-
-
 def external_target_relative_roots(target: TargetProfile) -> set[str]:
     """Return bounded paths governed below an external target root."""
     roots: set[str] = set()
