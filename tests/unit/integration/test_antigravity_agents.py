@@ -346,6 +346,50 @@ def test_antigravity_declared_names_are_read_once_per_run(tmp_path: Path, monkey
     assert sorted(reads) == ["agent.md", "u1.md"]
 
 
+@pytest.mark.parametrize(
+    ("target_name", "agents_rel"),
+    [("antigravity", _AGENTS), ("gemini", Path(".gemini") / "agents")],
+)
+def test_declared_names_are_read_once_per_install_across_packages(
+    tmp_path: Path, monkeypatch, target_name: str, agents_rel: Path
+) -> None:
+    """One integrator serves every package of an install, so the folder's
+    declared names are read once, and a later package still sees a conflict."""
+    agents = tmp_path / agents_rel
+    agents.mkdir(parents=True)
+    (agents / "mine.md").write_text("---\nname: dup\ndescription: u\n---\nU\n", "utf-8")
+    packages = []
+    for pkg, stem in (("pkg-a", "a"), ("pkg-b", "dup")):
+        source = tmp_path / pkg / ".apm" / "agents"
+        source.mkdir(parents=True)
+        (source / f"{stem}.agent.md").write_text(f"---\ndescription: {stem}\n---\nB\n", "utf-8")
+        packages.append(_package_info(tmp_path / pkg, name=pkg))
+    reads: list[str] = []
+    real_open = os.open
+
+    def counting_open(path, *args, **kwargs):
+        if Path(path).name == "mine.md":
+            reads.append(Path(path).name)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counting_open)
+    integrator = AgentIntegrator()
+    diagnostics = DiagnosticCollector()
+
+    results = [
+        integrator.integrate_agents_for_target(
+            KNOWN_TARGETS[target_name], info, tmp_path, diagnostics=diagnostics
+        )
+        for info in packages
+    ]
+
+    assert [(r.files_integrated, r.files_skipped) for r in results] == [(1, 0), (0, 1)]
+    assert sorted(p.name for p in agents.iterdir()) == ["a.md", "mine.md"]
+    assert reads == ["mine.md"]
+    [warning] = _warnings(diagnostics)
+    assert "mine.md" in warning
+
+
 def test_antigravity_invalid_agent_does_not_block_siblings(tmp_path: Path) -> None:
     _write_agent(tmp_path, "good.agent.md", "---\ndescription: Good\n---\nGood.\n")
     _write_agent(tmp_path, "bad.agent.md", "---\ndescription: Bad\ntools: [Bash]\n---\nBad.\n")

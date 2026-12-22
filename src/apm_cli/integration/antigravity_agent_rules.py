@@ -199,7 +199,7 @@ def antigravity_name_conflict(
 ) -> str | None:
     """Another agent file Antigravity loads from *target*'s folder under *name*.
 
-    The index is built once per folder per integrate run; *target* itself is
+    The index is built once per folder per install; *target* itself is
     excluded, and APM-deployed agents declare their own stem.
     """
     index = name_index if name_index is not None else {}

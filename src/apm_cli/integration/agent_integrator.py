@@ -270,6 +270,14 @@ class AgentIntegrator(BaseIntegrator):
     # Deploys via write_text_lf -> compare adopt candidates in LF mode.
     _LF_NORMALIZED_DEPLOY = True
 
+    def __init__(self) -> None:
+        super().__init__()
+        # Declared Gemini and Antigravity agent names per target folder, read
+        # once per install: the install creates one integrator and reuses it
+        # for every package. APM-deployed agents declare their own stem, so
+        # its writes and removals never change a conflict answer.
+        self._declared_names: dict[Path, dict[str, set[str]]] = {}
+
     @staticmethod
     def _warn_agent_classification(
         classification: AgentSourceClassification,
@@ -434,7 +442,6 @@ class AgentIntegrator(BaseIntegrator):
         files_adopted = 0
         target_paths: list[Path] = []
         total_links_resolved = 0
-        declared_names: dict[Path, dict[str, set[str]]] = {}
 
         for source_file in agent_files:
             # kiro_agent uses relative path from .apm/agents/ for identity.
@@ -472,7 +479,7 @@ class AgentIntegrator(BaseIntegrator):
                 diagnostics=diagnostics,
                 package_name=package_info.package.name,
                 plugin_mode=_needs_plugin_agent_mode(mapping, package_info),
-                declared_names=declared_names,
+                declared_names=self._declared_names,
             )
             if rendered is None:
                 files_skipped += 1
@@ -527,7 +534,7 @@ class AgentIntegrator(BaseIntegrator):
         ``(rendered, links_resolved)``; ``rendered`` is ``None`` when the
         agent must be skipped (its renderer has already emitted the warning).
         *plugin_mode* applies to the verbatim-copy renderer only (#5845).
-        *declared_names* is the per-run declared-name index for Gemini and
+        *declared_names* is the per-install declared-name index for Gemini and
         Antigravity agents.
         """
         if format_id == "kiro_agent":
@@ -1447,7 +1454,7 @@ class AgentIntegrator(BaseIntegrator):
 
         Gemini keeps the first agent registered under a name, so a file there
         declaring *name* would hide this agent or be hidden by it. The index
-        is built once per directory per integrate run (*name_index*); no
+        is built once per directory per install (*name_index*); no
         invalidation is needed because APM-deployed Gemini agents declare
         their own stem and *target* itself is excluded.
         """
