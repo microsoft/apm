@@ -1,0 +1,25 @@
+{
+  "issue": 7586,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "When a policy source chosen with APM_POLICY_SOURCE or the policy-source config key could not be loaded, the install refusal said 'a named --policy source must load', a flag the user never passed, and a reason ending in a period left '.)' in the line. policy/selected_source.py explicit_source_kind now says how the source was chosen, from the label the same module gives a selected source, and _block_on_explicit_source drops the reason's final period. The --policy wording is unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_policy_source_selection.py::test_the_refusal_names_how_the_source_was_chosen[missing---policy]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_the_refusal_names_how_the_source_was_chosen[missing-APM_POLICY_SOURCE]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_the_refusal_names_how_the_source_was_chosen[unreachable---policy]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_the_refusal_names_how_the_source_was_chosen[unreachable-APM_POLICY_SOURCE]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_the_refusal_names_how_the_source_was_chosen[unsupported---policy]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_the_refusal_names_how_the_source_was_chosen[unsupported-APM_POLICY_SOURCE]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_the_refusal_names_how_the_source_was_chosen[newer-schema---policy]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_the_refusal_names_how_the_source_was_chosen[newer-schema-APM_POLICY_SOURCE]",
+    "tests/lifecycle/security/test_user_scope_policy_source.py::test_an_unreachable_user_source_fails_closed"
+  ],
+  "why_missed": "The cells for an unusable selected source asserted only that the output contains 'APM_POLICY_SOURCE' or 'config policy-source', which the source label already satisfied; none read the clause after the reason.",
+  "negative_control": "On main 9d92b892 src the four APM_POLICY_SOURCE cells, [newer-schema---policy] and the user-scope cell fail: every line says 'a named --policy source', and the newer-schema reason keeps its period before ')'. The other three --policy cells pass on main and on the fix (control: that wording is unchanged)."
+}
