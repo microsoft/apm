@@ -244,8 +244,9 @@ def test_a_refused_install_writes_nothing_in_any_root(
 
 
 def test_no_pre_install_script_runs_before_the_refusal(lifecycle_world: World) -> None:
-    """A trusted user-scope pre-install script never runs for an install the shared
-    root refuses: the refusal is decided before any lifecycle script."""
+    """A user-tier pre-install script ($APM_HOME/apm.yml, the user's own, so no trust
+    step) never runs for an install the shared root refuses: the refusal is decided
+    before any lifecycle script."""
     world = lifecycle_world
     package = _package(world)
     shared, roots = _fresh_shared(world, package)
@@ -257,8 +258,6 @@ def test_no_pre_install_script_runs_before_the_refusal(lifecycle_world: World) -
         + f'    - {{type: command, bash: "echo ran > {marker.as_posix()}"}}\n',
         encoding="ascii",
     )
-    trusted = driver.run(world, ("lifecycle", "trust"), scope="user")
-    assert trusted.returncode == 0, _said(trusted)
     before = _durable(roots)
 
     text = _refused(driver.run(world, ("install",), scope="user"), shared)
