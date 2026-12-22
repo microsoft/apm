@@ -1117,6 +1117,33 @@ def test_an_unsafe_mirror_rewrite_is_refused_without_a_rest_pass(
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
 
+def test_a_longer_safe_mirror_rule_wins_over_a_broad_unsafe_one(private_world: _World) -> None:
+    """With a broad unsafe rule (``https://github.com/`` to another host) and a longer
+    safe rule for the exact clone URL ``https://github.com/acme/tools.git``, Git's
+    longest-prefix match picks the safe rule, so the install validates and installs
+    through the mirror; no request reaches another host (#7548 review, QL 01:11). The
+    unsafe rule alone stays refused (test_an_unsafe_mirror_rewrite_is_refused...)."""
+    w = private_world
+    project = w.project("mirror-longest-prefix")
+    rules = {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "url.https://mirror.example.com/.insteadOf",
+        "GIT_CONFIG_VALUE_0": "https://github.com/",
+        "GIT_CONFIG_KEY_1": f"url.{w.origin.resolve().as_uri()}.insteadOf",
+        "GIT_CONFIG_VALUE_1": f"https://github.com/{_SLUG}.git",
+    }
+
+    installed = w.run(("install", "--policy", str(w.policy), _SLUG), project, **rules)
+
+    assert installed.result.returncode == 0, installed.output
+    _ok(installed)
+    assert [row for row in installed.https if row[0] != "api.github.com"] == [], installed.https
+    assert [status for _, _, status in _rest_rows(installed)] == [404], installed.https
+    assert [
+        row["resolved_commit"] for row in load_yaml(project / "apm.lock.yaml")["dependencies"]
+    ] == [w.commit.sha]
+
+
 def test_declared_dependency_behind_a_mirror_rewrite_installs(private_world: _World) -> None:
     """Control, as on main: a dependency declared in apm.yml installs through the mirror."""
     w = private_world

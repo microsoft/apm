@@ -861,7 +861,7 @@ def _github_url_is_rewritten(dep_ref) -> bool:
     rewrite raises ``GitUrlRewriteError`` here and the install refuses it; the
     REST answer never passes it.
     """
-    from apm_cli.deps.transport_selection import GitConfigInsteadOfResolver
+    from apm_cli.deps.transport_selection import clone_url_rewrite
 
     to_url = getattr(dep_ref, "to_github_url", None)
     if getattr(dep_ref, "is_virtual", False) or not callable(to_url):
@@ -869,8 +869,8 @@ def _github_url_is_rewritten(dep_ref) -> bool:
     if (getattr(dep_ref, "host", None) or default_host()) != "github.com":
         return False
     url = to_url()
-    resolver = GitConfigInsteadOfResolver()
-    return any(resolver.resolve(candidate) is not None for candidate in (url, f"{url}.git"))
+    # The exact clone URL Git uses (``.git``-suffixed): its longest-prefix rule decides.
+    return clone_url_rewrite(url if url.endswith(".git") else f"{url}.git") is not None
 
 
 def _validate_package_exists(
