@@ -33,7 +33,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Build (a) the #7372 head from source
+      - name: "Build (a): the PR 7372 head from source"
         shell: pwsh
         run: |
           $sha = git rev-parse HEAD
@@ -70,7 +70,9 @@ jobs:
 
           NAME = "alpha"
           BUILDS = [("head-94cdb196", os.environ["APM_HEAD"]), ("v1.0.0", os.environ["APM_REL"])]
-          LAYOUTS = ["junction", "symlink-control"]
+          # junction: the user's scenario. junction-user-in-apm-folder: after install the user adds
+          # files inside hooks/alpha and edits APM's start.sh. symlink-control: a real symlink.
+          LAYOUTS = ["junction", "junction-user-in-apm-folder", "symlink-control"]
           BASE = Path(os.environ["RUNNER_TEMP"]) / "probe7372"
           OUT = BASE / "out"
           shutil.rmtree(BASE, ignore_errors=True)
@@ -193,7 +195,7 @@ jobs:
               for rel, text in SEED.items():
                   write(real / rel, text)
               home.mkdir(parents=True, exist_ok=True)
-              if layout == "junction":
+              if layout.startswith("junction"):
                   mk = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], capture_output=True, text=True)
                   print(mk.stdout, mk.stderr)
                   assert mk.returncode == 0, mk
@@ -206,6 +208,15 @@ jobs:
               s0 = snap(real)
               inst = apm(exe, ["install", "-g", "--target", "claude", str(bundle)], env, world, log, "1-install")
               s1 = snap(real)
+              user_after = {"apm.yml"}
+              if layout == "junction-user-in-apm-folder":
+                  extra = {"hooks/alpha/scripts/user-extra.sh": "#!/bin/sh\necho user extra\n",
+                           "hooks/alpha/USER-NOTES.md": "user notes inside APM's folder\n"}
+                  for rel, text in extra.items():
+                      write(real / rel, text)
+                  edited = next(k for k in s1 if k.endswith("scripts/start.sh") and "alpha" in k)
+                  write(real / edited, "#!/bin/sh\necho user edited this APM script\n")
+                  user_after |= set(extra) | {edited}
               write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")  # the folder becomes a package
               s2 = snap(real)
               apm_home = home / ".apm"
@@ -233,7 +244,9 @@ jobs:
                       what = "rewritten"
                   else:
                       continue
-                  if rel in apm_placed:
+                  if rel in user_after:
+                      origin = "NOT APM-written (user wrote/edited it after install)"
+                  elif rel in apm_placed:
                       origin = "APM-written (placed by install -g)"
                   elif rel in apm_merged:
                       origin = "SHARED: user file APM merged entries into"
@@ -243,7 +256,7 @@ jobs:
                       origin = "NOT APM-written (user/package file)"
                   changes.append({"path": rel, "change": what, "origin": origin})
               lost = []
-              for rel in list(SEED) + ["apm.yml"]:
+              for rel in list(SEED) + sorted(user_after):
                   if rel == "settings.json":
                       continue
                   if s3.get(rel) != s2.get(rel):
@@ -256,7 +269,7 @@ jobs:
                   "install_rc": inst.returncode, "uninstall_rc": un.returncode,
                   "refusal": un.returncode != 0 and ("CLAUDE_CONFIG_DIR" in out or "package" in out.lower()),
                   "uninstall_output": out[:3000],
-                  "apm_placed_at_install": sorted(apm_placed), "apm_merged_at_install": sorted(apm_merged),
+                  "apm_placed_at_install": sorted(apm_placed), "user_written_after_install": sorted(user_after), "apm_merged_at_install": sorted(apm_merged),
                   "changes_by_uninstall": changes,
                   "settings_json_bytes_changed": settings_before != settings_after,
                   "settings_json_user_content": why,
@@ -299,11 +312,12 @@ jobs:
                         f"non-APM lost: {r['non_apm_lost_detail'] or 'nothing'}",
                         f"APM placed at install: {r['apm_placed_at_install']}",
                         f"APM merged at install: {r['apm_merged_at_install']}",
+                        f"user-written after install: {r['user_written_after_install']}",
                         "", f"uninstall output: `{r['uninstall_output'][:1200]}`", ""]
           def verdict(build):
-              rows = [r for r in results if r["build"] == build and r["layout"] == "junction"]
-              return ("YES" if rows[0]["non_apm_content_lost"] else "NO") if rows else "n/a"
-          lines += [f"**VERDICT (junction): non-APM content lost: {verdict('head-94cdb196')} "
+              rows = [r for r in results if r["build"] == build and r["layout"].startswith("junction")]
+              return ("YES" if any(r["non_apm_content_lost"] for r in rows) else "NO") if rows else "n/a"
+          lines += [f"**VERDICT (junction cells): non-APM content lost: {verdict('head-94cdb196')} "
                     f"(v1.0.0: {verdict('v1.0.0')})**", ""]
           if errors:
               lines += ["## driver errors", "", "```", *errors, "```"]
