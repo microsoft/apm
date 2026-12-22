@@ -1022,8 +1022,9 @@ def _bundle_paths_as_keys(manifest: Path, specs: Sequence[str]) -> tuple[str, ..
     collisions: list[tuple[str, list[str]]] = []
     for spec in specs:
         keys = _recorded_bundle_keys(spec, recorded) if recorded else []
-        if keys and _selects_installed_dependency(manifest, spec):
-            collisions.append((spec, keys))
+        dependency = _installed_dependency_spelling(manifest, spec) if keys else None
+        if dependency is not None:
+            collisions.append((spec, [dependency, *keys]))
         resolved.extend(keys or [spec])
     if collisions:
         _refuse_ambiguous_specs(manifest, collisions)
@@ -1049,10 +1050,7 @@ def _refuse_ambiguous_specs(manifest: Path, collisions: list[tuple[str, list[str
     """Name both meanings of each spec that is an installed package and a bundle path; exit 1."""
     user_scope = _install_command(manifest).endswith("-g")
     for spec, keys in collisions:
-        package = _canonical_specs(manifest, (spec,))[0]
-        commands = " or ".join(
-            _trust_command("deny", key, global_scope=user_scope) for key in [package, *keys]
-        )
+        commands = " or ".join(_trust_command("deny", key, global_scope=user_scope) for key in keys)
         _rich_error(
             f"{spec}: names both an installed package and a local bundle installed from "
             f"that path, so nothing was denied. Deny the one you mean. Run: {commands}",
@@ -1061,8 +1059,13 @@ def _refuse_ambiguous_specs(manifest: Path, collisions: list[tuple[str, list[str
     sys.exit(1)
 
 
-def _selects_installed_dependency(manifest: Path, spec: str) -> bool:
-    """Whether *spec* selects an ``apm.lock.yaml`` row, as ``apm uninstall`` selects one."""
+def _installed_dependency_spelling(manifest: Path, spec: str) -> str | None:
+    """A spelling of the ``apm.lock.yaml`` row *spec* selects that no path can match.
+
+    The row's repository URL selects the same row (``apm uninstall`` accepts it) and
+    never names a bundle path; a local dependency keeps its ``_local/<name>`` key.
+    ``None`` when *spec* selects no installed package.
+    """
     from ..deps.lockfile import LockFile, get_lockfile_path
     from ..models.dependency.manifest_host import manifest_host_scope_for
     from ..models.manifest_io import load_manifest
@@ -1072,9 +1075,13 @@ def _selects_installed_dependency(manifest: Path, spec: str) -> bool:
         data = load_manifest(manifest) if manifest.is_file() else None
         lockfile = LockFile.read(get_lockfile_path(manifest.parent))
         with manifest_host_scope_for(data):
-            return select_installed_lock_key(spec, data, lockfile) is not None
+            selection = select_installed_lock_key(spec, data, lockfile)
+            if selection is None:
+                return None
+            url = lockfile.dependencies[selection.key].to_dependency_ref().to_github_url()
     except ValueError:
-        return False
+        return None
+    return url if "://" in url else selection.key
 
 
 def _all_bundle_keys(manifest: Path) -> list[str]:
