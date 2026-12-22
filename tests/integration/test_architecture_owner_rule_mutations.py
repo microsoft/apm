@@ -210,8 +210,11 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
         ),
         pytest.param(
             "src/apm_cli/install/audit_target_roots.py",
-            "return get_modules_dir(scope), (scratch_root, get_deploy_root(scope))",
-            'return scratch_root / ".apm" / APM_MODULES_DIR, (scratch_root, scratch_root)',
+            "        live = get_deploy_root(scope)\n"
+            "        return get_modules_dir(scope), deployment_frame(scratch_root, live, targets)",
+            "        live = scratch_root\n"
+            '        return scratch_root / ".apm" / APM_MODULES_DIR, '
+            "deployment_frame(scratch_root, live, targets)",
             id="user-scope-live-frame",
         ),
         pytest.param(
@@ -222,8 +225,8 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
         ),
         pytest.param(
             "src/apm_cli/compilation/link_resolver.py",
-            "target_location = live_root / target_location.relative_to(replay_root)",
-            "target_location = target_location",
+            "return _to_live(ctx.deployment_frame, target_location) or target_location",
+            "return target_location",
             id="resolver-live-link-frame",
         ),
         pytest.param(
