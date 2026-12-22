@@ -11,7 +11,7 @@ import pytest
 from apm_cli.core.target_detection import TargetSplit
 from apm_cli.install.harness_overlay import SOURCE_FLAG, SOURCE_HOME, withhold_symlinked_personal
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-TEAM-T6")]
 
 
 class _Logger:
@@ -22,10 +22,13 @@ class _Logger:
         self.warnings.append(message)
 
 
-def _ctx(root: Path, source: str = SOURCE_HOME) -> SimpleNamespace:
+def _ctx(
+    root: Path, source: str = SOURCE_HOME, personal: str = "claude", legacy: bool = False
+) -> SimpleNamespace:
     return SimpleNamespace(
         project_root=root,
-        personal_targets=("claude",),
+        personal_targets=(personal,),
+        legacy_skill_paths=legacy,
         personal_source=source,
         target_split=TargetSplit(
             declared=("agent-skills",), team=("agent-skills",), outside=(), source="apm.yml",
@@ -68,3 +71,34 @@ def test_a_harness_named_by_flag_is_not_withheld(tmp_path: Path) -> None:
 
     assert withhold_symlinked_personal(ctx) == ()
     assert ctx.personal_targets == ("claude",)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows")
+def test_legacy_skill_paths_resolve_the_personal_skills_root(tmp_path: Path) -> None:
+    # With --legacy-skill-paths copilot skills land in .github/skills, not
+    # the converged .agents/skills the team owns.
+    (tmp_path / ".agents" / "skills").mkdir(parents=True)
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "skills").symlink_to("../.agents/skills")
+    ctx = _ctx(tmp_path, personal="copilot", legacy=True)
+
+    assert withhold_symlinked_personal(ctx) == ("copilot",)
+    assert ".github/skills" in ctx.logger.warnings[0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows")
+def test_prefix_of_a_team_root_is_not_a_verified_team_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Personal root sits under a team root by prefix only; the symlink itself
+    # is below every path the team deploys into, so it is not the team's refusal.
+    from apm_cli.install import harness_overlay
+
+    roots = {"agent-skills": (".agents",), "claude": (".agents/skills",)}
+    monkeypatch.setattr(harness_overlay, "_deploy_roots", lambda name, **kw: roots[name])
+    (tmp_path / ".elsewhere").mkdir()
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "skills").symlink_to("../.elsewhere")
+    ctx = _ctx(tmp_path)
+
+    assert withhold_symlinked_personal(ctx) == ("claude",)

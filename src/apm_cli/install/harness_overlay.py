@@ -633,14 +633,17 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     return True
 
 
-def _deploy_roots(name: str) -> tuple[str, ...]:
-    """The project folders harness *name* deploys into: its root and each primitive's."""
+def _deploy_roots(name: str, *, legacy_skill_paths: bool = False) -> tuple[str, ...]:
+    """The project folders harness *name* deploys into: its root and each primitive's,
+    in the effective skill layout (``--legacy-skill-paths`` moves skills home)."""
+    from apm_cli.integration.skill_layout import resolve_skill_layout
     from apm_cli.integration.targets import KNOWN_TARGETS
     from apm_cli.install.overlay_cross_read import _primitive_folder
 
     target = KNOWN_TARGETS.get(name)
     if target is None:
         return ()
+    (target,) = resolve_skill_layout([target], legacy_skill_paths=legacy_skill_paths)
     roots = {target.root_dir.rstrip("/")} if target.root_dir else set()
     roots.update(_primitive_folder(target, prim) for prim in target.primitives)
     return tuple(sorted(root for root in roots if root and root != "."))
@@ -660,19 +663,28 @@ def withhold_symlinked_personal(ctx) -> tuple[str, ...]:
         return ()
     from apm_cli.utils.path_security import first_symlink_component
 
-    team_roots = {root for name in team for root in _deploy_roots(name)}
+    legacy = bool(getattr(ctx, "legacy_skill_paths", False))
+    team_roots = {root for name in team for root in _deploy_roots(name, legacy_skill_paths=legacy)}
     withheld: dict[str, str] = {}
     for name in personal:
-        for root in _deploy_roots(name):
-            if any(root == shared or root.startswith(shared + "/") for shared in team_roots):
-                continue
+        for root in _deploy_roots(name, legacy_skill_paths=legacy):
             try:
                 linked = first_symlink_component(ctx.project_root, ctx.project_root / root)
             except (OSError, ValueError):
                 linked = None  # uninspectable: the deploy's own refusal names it
-            if linked is not None:
-                withheld[name] = linked.relative_to(ctx.project_root).as_posix()
-                break
+            if linked is None:
+                continue
+            linked_rel = linked.relative_to(ctx.project_root).as_posix()
+            # Exempt only a link the team itself deploys through: the link is a
+            # verified team path or an ancestor of one. A personal root merely
+            # sharing a team root's prefix is not the team's refusal.
+            if any(
+                team_root == linked_rel or team_root.startswith(linked_rel + "/")
+                for team_root in team_roots
+            ):
+                continue
+            withheld[name] = linked_rel
+            break
     if not withheld:
         return ()
     ctx.personal_targets = tuple(name for name in personal if name not in withheld)
