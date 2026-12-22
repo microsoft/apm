@@ -829,23 +829,31 @@ def test_an_earlier_agent_or_query_link_still_verifies(lifecycle_world, shape) -
     assert "rendered by an older apm" not in _said(clean), _said(clean)
 
 
+_HELPER = "---\nname: helper\ndescription: A helper.\n---\n\n"
 _DOTS_ONLY = {
-    "agents": (".apm/agents/helper.agent.md", "---\nname: helper\ndescription: A helper.\n---\n\n"),
-    "commands": (".apm/prompts/do-it.prompt.md", "---\ndescription: Do it.\n---\n\n"),
+    "agents": (".apm/agents/helper.agent.md", _HELPER, "../../docs/guide.md"),
+    "commands": (
+        ".apm/prompts/do-it.prompt.md",
+        "---\ndescription: Do it.\n---\n\n",
+        "../../docs/guide.md",
+    ),
+    "skills": (".apm/skills/helper/SKILL.md", _HELPER, "../../../docs/guide.md"),
 }
-_DOTS_ROWS = {"agents": ".claude/agents/helper.md", "commands": ".claude/commands/do-it.md"}
+_DOTS_ROWS = {
+    "agents": ".claude/agents/helper.md",
+    "commands": ".claude/commands/do-it.md",
+    "skills": ".claude/skills/helper/SKILL.md",
+}
 
 
 def _publish_dots_only(world, shape: str) -> str:
     """An agents-only, commands-only or mixed package linking its own guide (#7410 R2)."""
     source = world.root / "p-dots"
-    for kind in _DOTS_ONLY if shape == "mixed" else (shape,):
-        rel, front = _DOTS_ONLY[kind]
+    for kind in ("agents", "commands") if shape == "mixed" else (shape,):
+        rel, front, link = _DOTS_ONLY[kind]
         primitive = source / rel
         primitive.parent.mkdir(parents=True)
-        primitive.write_text(
-            f"{front}Read [the guide](../../docs/guide.md) first.\n", encoding="ascii"
-        )
+        primitive.write_text(f"{front}Read [the guide]({link}) first.\n", encoding="ascii")
     (source / "docs").mkdir()
     (source / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
     (source / "apm.yml").write_text("name: p-dots\nversion: 1.0.0\n", encoding="ascii")
@@ -874,6 +882,7 @@ def _link_claude(world, dots: Path) -> None:
         ("agents", "kept", "outside-home", "moved-after"),
         ("commands", "kept", "outside-home", "moved-after"),
         ("mixed", "kept", "outside-home", "moved-after"),
+        ("skills", "kept", "outside-home", "moved-after"),
     ),
 )
 def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place(
@@ -898,7 +907,8 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     dots = (world.home / "dots" if dotfiles == "in-home" else world.root / "dotfiles") / "claude"
     if order == "linked-first":
         _link_claude(world, dots)
-    rels = list(_DOTS_ROWS.values()) if shape == "mixed" else [_DOTS_ROWS[shape]]
+    mixed = [_DOTS_ROWS["agents"], _DOTS_ROWS["commands"]]
+    rels = mixed if shape == "mixed" else [_DOTS_ROWS[shape]]
     earlier = driver.run(world, ("install", spec), scope="user", preload=_EARLIER_LINK_ROOT)
     assert earlier.returncode == 0, _said(earlier)
     mine = world.home / ".claude" / "mine.md"
@@ -906,7 +916,7 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     if order == "moved-after":
         _link_claude(world, dots)
     for rel in rels:
-        assert "](../../.apm/apm_modules/" in (world.home / rel).read_text(encoding="ascii")
+        assert "/.apm/apm_modules/" in (world.home / rel).read_text(encoding="ascii")
     frozen = driver.run(world, ("install", "--frozen"), scope="user")
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert frozen.returncode == 0, _said(frozen)
@@ -925,7 +935,8 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     lock = world.apm_home / "apm.lock.yaml"
     for rel in rels:
         deployed = world.home / rel
-        modules = os.path.relpath(world.apm_home / "apm_modules", dots / deployed.parent.name)
+        real_parent = dots / Path(rel).parent.relative_to(".claude")
+        modules = os.path.relpath(world.apm_home / "apm_modules", real_parent)
         assert f"]({modules}/" in deployed.read_text(encoding="ascii")
         assert os.path.isdir(os.path.join(deployed.parent, modules)), modules
         assert f"{rel}: sha256:" in lock.read_text(encoding="utf-8")
