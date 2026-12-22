@@ -424,6 +424,76 @@ def test_a_rule_for_an_ignored_case_twin_folder_writes_nothing_there(lifecycle_w
     scenario.finish()
 
 
+def _normalisation_insensitive(path: Path) -> bool:
+    probe = path / unicodedata.normalize("NFC", "probe\u00e9")
+    probe.write_text("", encoding="ascii")
+    try:
+        return (path / unicodedata.normalize("NFD", "probe\u00e9")).exists()
+    finally:
+        probe.unlink()
+
+
+def test_real_case_twin_names_never_turn_case_folding_on(lifecycle_world):
+    """Case-sensitive checkout whose first case-probe names are real twins (+A.py and
+    +a.PY): the fold stays off, so the unignored lib/gen/b.go counts beside an ignored
+    Lib/gen/ and the Go rule places at the root as without Lib/ (5d5ebc1e took the
+    twins for one file, folded Lib/gen/ onto lib/gen/ and dropped b.go)."""
+    if _case_insensitive(lifecycle_world.project):
+        pytest.skip("+A.py and +a.PY are one file on a case-insensitive file system")
+    scenario, project = _tracked_rule(lifecycle_world, "go.instructions.md", "**/*.go", "src/a.go")
+    (project / "+A.py").write_text("a = 1\n", encoding="ascii")
+    (project / "+a.PY").write_text("a = 2\n", encoding="ascii")
+    (project / ".gitignore").write_text("public/\nLib/gen/\n", encoding="ascii")
+    _git(lifecycle_world, "add", "-A")
+    _git(lifecycle_world, "commit", "-q", "-m", "twins")
+    (project / "lib" / "gen").mkdir(parents=True)
+    (project / "lib" / "gen" / "b.go").write_text("package b\n", encoding="ascii")
+    (project / "Lib" / "gen").mkdir(parents=True)
+    (project / "Lib" / "gen" / "gen.go").write_text("package g\n", encoding="ascii")
+    (project / "Lib" / "notes.txt").write_text("kept\n", encoding="ascii")
+    scenario.source_moved()
+    scenario.run("compile")
+    with_twin = _context_files(project)
+
+    shutil.rmtree(project / "Lib")
+    scenario.source_moved()
+    scenario.run("compile")
+
+    assert "Class rule." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert _context_files(project) == with_twin
+    scenario.finish()
+
+
+def test_unicode_twin_folders_stay_apart(lifecycle_world):
+    """Normalisation-sensitive checkout (Linux) with an NFC and an NFD cafe/ folder,
+    only the NFD one's generated/ ignored: the NFC generated/b.go counts, so the Go rule
+    places at the root as without the NFD folder (5d5ebc1e merged both names under NFC
+    and dropped b.go)."""
+    if _normalisation_insensitive(lifecycle_world.project):
+        pytest.skip("NFC and NFD names are one entry on this file system")
+    nfc, nfd = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
+    scenario, project = _tracked_rule(lifecycle_world, "go.instructions.md", "**/*.go", "src/a.go")
+    (project / ".gitignore").write_text(f"public/\n{nfd}/generated/\n", encoding="utf-8")
+    _git(lifecycle_world, "add", "-A")
+    _git(lifecycle_world, "commit", "-q", "-m", "ignore")
+    (project / nfc / "generated").mkdir(parents=True)
+    (project / nfc / "generated" / "b.go").write_text("package b\n", encoding="ascii")
+    (project / nfd / "generated").mkdir(parents=True)
+    (project / nfd / "generated" / "gen.go").write_text("package g\n", encoding="ascii")
+    (project / nfd / "notes.txt").write_text("kept\n", encoding="ascii")
+    scenario.source_moved()
+    scenario.run("compile")
+    with_twin = _context_files(project)
+
+    shutil.rmtree(project / nfd)
+    scenario.source_moved()
+    scenario.run("compile")
+
+    assert "Class rule." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert _context_files(project) == with_twin
+    scenario.finish()
+
+
 @pytest.mark.parametrize("target", ["copilot", "claude", "codex"])
 def test_an_ignore_file_with_no_matches_changes_nothing(lifecycle_world, target):
     """Control: when git ignores none of the project's files, removing .gitignore

@@ -22,18 +22,48 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 
-def _parts(path: str, fold: bool = True) -> tuple[str, ...]:
-    return _norm(PurePosixPath(path).parts, fold)
+def _parts(path: str) -> tuple[str, ...]:
+    return PurePosixPath(path).parts
 
 
-def _norm(parts: tuple[str, ...], fold: bool) -> tuple[str, ...]:
-    """*parts* under the one normaliser git's listing and compile's paths share: Unicode
-    NFC always (git on macOS lists precomposed names while the disk may hold NFD ones),
-    then case-folded on a case-insensitive checkout, where a case-only rename leaves git
-    listing another case and two spellings are one file. On a case-sensitive checkout
-    git's case is the disk's, so case twins stay apart."""
-    nfc = tuple(unicodedata.normalize("NFC", part) for part in parts)
-    return tuple(part.casefold() for part in nfc) if fold else nfc
+@dataclass(frozen=True)
+class Spelling:
+    """How git's listing and compile's paths meet. Exact bytes by default; a form is
+    normalised only where the checkout's file system aliases it (:func:`_aliases`): NFC
+    where git lists a precomposed name the disk holds decomposed (macOS), case-folded
+    where a case-only rename leaves git listing another case. A key under which git
+    lists two or more spellings names distinct entries, so it stays exact: no entry
+    git lists under its own spelling is hidden by another entry's ignore rule."""
+
+    nfc: bool = False
+    fold: bool = False
+    ambiguous: frozenset[tuple[str, ...]] = frozenset()
+
+    def _norm(self, parts: tuple[str, ...]) -> tuple[str, ...]:
+        if self.nfc:
+            parts = tuple(unicodedata.normalize("NFC", part) for part in parts)
+        return tuple(part.casefold() for part in parts) if self.fold else parts
+
+    def key(self, parts: tuple[str, ...]) -> tuple[str, ...]:
+        if not (self.nfc or self.fold):
+            return parts
+        normal = self._norm(parts)
+        for depth in range(1, len(parts) + 1):
+            if normal[:depth] in self.ambiguous:
+                return normal[: depth - 1] + parts[depth - 1 :]
+        return normal
+
+    def with_ambiguous(self, listed: frozenset[str]) -> Spelling:
+        if not (self.nfc or self.fold):
+            return self
+        spellings: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
+        for path in listed:
+            parts = _parts(path)
+            normal = self._norm(parts)
+            for depth in range(1, len(parts) + 1):
+                spellings.setdefault(normal[:depth], set()).add(parts[:depth])
+        ambiguous = frozenset(key for key, raw in spellings.items() if len(raw) > 1)
+        return Spelling(self.nfc, self.fold, ambiguous)
 
 
 @dataclass(frozen=True)
@@ -44,8 +74,7 @@ class GitIgnored:
     kept_dirs: frozenset[tuple[str, ...]] = frozenset()
     other_dirs: frozenset[tuple[str, ...]] = frozenset()
     listed: bool = False
-    # Case-insensitive checkout: :func:`_norm` also folds case; else case is exact.
-    fold: bool = False
+    spelling: Spelling = Spelling()
     # Ignored files and folders inside an untracked folder git collapsed.
     ignored_files: frozenset[tuple[str, ...]] = frozenset()
     ignored_dirs: frozenset[tuple[str, ...]] = frozenset()
@@ -63,7 +92,7 @@ class GitIgnored:
         """Whether the directory at *parts* holds nothing git tracks or would add."""
         if not self.listed or not parts:
             return False
-        parts = _norm(parts, self.fold)
+        parts = self.spelling.key(parts)
         if parts in self.kept_dirs:
             return False  # tracked wins, before any ignored match the fold may collide with
         if self._in_ignored_dir(parts):
@@ -74,7 +103,7 @@ class GitIgnored:
         """Whether the file at *parts* is ignored and untracked."""
         if not self.listed:
             return False
-        parts = _norm(parts, self.fold)
+        parts = self.spelling.key(parts)
         if parts in self.kept_files:
             return False  # tracked wins, before any ignored match the fold may collide with
         if parts in self.ignored_files or self._in_ignored_dir(parts[:-1]):
@@ -110,13 +139,8 @@ def git_ignored(root: Path, probe: Callable[[tuple[str, ...]], bool] = _visible)
         return NOTHING_IGNORED
     if listing is None or not (listing.tracked or listing.other_files or listing.other_dirs):
         return NOTHING_IGNORED
-    fold = _folding(root, listing.tracked | listing.other_files)
-    other_dirs = frozenset(_parts(path, fold) for path in listing.other_dirs)
-    if () in other_dirs:
+    if any(not _parts(path) for path in listing.other_dirs):
         return NOTHING_IGNORED  # `? ./`: the project folder itself is not committed yet
-    kept_files = frozenset(_parts(path, fold) for path in listing.tracked | listing.other_files)
-    kept_dirs = {parts[:depth] for parts in kept_files for depth in range(1, len(parts))}
-    kept_dirs |= {parts[:depth] for parts in other_dirs for depth in range(1, len(parts) + 1)}
     probed = sorted(
         path.rstrip("/") for path in listing.other_dirs if probe(PurePosixPath(path).parts)
     )
@@ -124,25 +148,57 @@ def git_ignored(root: Path, probe: Callable[[tuple[str, ...]], bool] = _visible)
         ignored = ignored_under(root, probed) if probed else frozenset()
     except ListingUnknownError:
         return NOTHING_IGNORED
+    present = listing.tracked | listing.other_files | listing.other_dirs
+    spelling = _aliases(root, present).with_ambiguous(
+        present | frozenset(path.rstrip("/") for path in ignored)
+    )
+
+    def key(path: str) -> tuple[str, ...]:
+        return spelling.key(_parts(path.rstrip("/")))
+
+    other_dirs = frozenset(key(path) for path in listing.other_dirs)
+    kept_files = frozenset(key(path) for path in listing.tracked | listing.other_files)
+    kept_dirs = {parts[:depth] for parts in kept_files for depth in range(1, len(parts))}
+    kept_dirs |= {parts[:depth] for parts in other_dirs for depth in range(1, len(parts) + 1)}
     return GitIgnored(
         kept_files,
         frozenset(kept_dirs),
         other_dirs,
         listed=True,
-        fold=fold,
-        ignored_files=frozenset(_parts(p, fold) for p in ignored if not p.endswith("/")),
-        ignored_dirs=frozenset(_parts(p.rstrip("/"), fold) for p in ignored if p.endswith("/")),
+        spelling=spelling,
+        ignored_files=frozenset(key(p) for p in ignored if not p.endswith("/")),
+        ignored_dirs=frozenset(key(p) for p in ignored if p.endswith("/")),
     )
 
 
-def _folding(root: Path, listed: frozenset[str]) -> bool:
-    """Whether this checkout's file system is case-insensitive: a listed path that
-    exists is also found under another case. One or two ``lstat`` calls; with no listed
-    path that changes under a case swap, exact spelling is safe."""
-    for path in sorted(listed):
-        swapped = path.swapcase()
-        if swapped == path:
-            continue
-        if os.path.lexists(root / path):
-            return os.path.lexists(root / swapped)
-    return False
+def _other_form(path: str) -> str:
+    nfc = unicodedata.normalize("NFC", path)
+    return unicodedata.normalize("NFD", path) if nfc == path else nfc
+
+
+def _other_case(path: str) -> str:
+    swapped = path.swapcase()
+    return swapped if swapped.swapcase() == path else path
+
+
+def _aliases(root: Path, listed: frozenset[str]) -> Spelling:
+    """Which spellings the file system under *root* aliases (#7446 review): Unicode
+    forms and case, each proved by identity. cost: at most four ``lstat`` per compile,
+    two per form, and no git call."""
+    return Spelling(
+        nfc=_same_entry(root, listed, _other_form), fold=_same_entry(root, listed, _other_case)
+    )
+
+
+def _same_entry(root: Path, listed: frozenset[str], variant: Callable[[str], str]) -> bool:
+    """Whether the first listed path *variant* changes is the very entry the variant
+    names: the same ``(st_dev, st_ino)``. A real twin (another inode), a missing path or
+    variant, or no candidate at all keeps exact spelling."""
+    path = min((path for path in listed if variant(path) != path), default=None)
+    if path is None:
+        return False
+    try:
+        here, there = os.lstat(root / path), os.lstat(root / variant(path))
+    except OSError:
+        return False
+    return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
