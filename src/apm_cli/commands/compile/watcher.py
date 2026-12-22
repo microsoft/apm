@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -179,6 +180,9 @@ class APMFileHandler:
         self.cli_target = cli_target
         self.last_compile = 0.0
         self.debounce_delay = 1.0  # 1 second debounce
+        self.reported_failure: tuple[int, int, int] | None = None
+        self.empty_recheck: threading.Timer | None = None
+        self.rebuilding = threading.Lock()
         # The observer thread has no Click context: keep the command's reader gate (#6383).
         self.recheck = lifecycle_recheck()
 
@@ -202,30 +206,76 @@ class APMFileHandler:
             if src_path:
                 self.logger.verbose_detail(f"Skipping non-primitive change: {basename}")
             return
+        saved = _save_signature(src_path) if is_manifest else None
+        if saved is not None and saved[2] == 0:
+            # An editor's truncate, mid-save: the write that completes it rebuilds (#7520);
+            # still empty when the debounce window ends, it is judged as main judges it.
+            self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
+            self._recheck_when_settled(src_path, saved)
+            return
         current_time = time.time()
         if current_time - self.last_compile < self.debounce_delay:
             return
         self.last_compile = current_time
         self._recompile(src_path)
 
+    def _recheck_when_settled(self, src_path: str, saved: tuple[int, int, int]) -> None:
+        """One deferred re-check at the end of the debounce window, re-armed by each event."""
+        if self.empty_recheck is not None:
+            self.empty_recheck.cancel()
+        self.empty_recheck = threading.Timer(
+            self.debounce_delay, self._rebuild_if_unchanged, (src_path, saved)
+        )
+        self.empty_recheck.daemon = True
+        self.empty_recheck.start()
+
+    def _rebuild_if_unchanged(self, src_path: str, saved: tuple[int, int, int]) -> None:
+        if _save_signature(src_path) != saved:
+            return  # a later write completed the save, and its own event rebuilt it
+        self.last_compile = time.time()
+        self._recompile(src_path)
+
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
-        try:
-            if self.dry_run and self.recheck is not None:
-                self.recheck()  # a dry run takes no lock, but reads only a finished install
-            operation = nullcontext() if self.dry_run else lifecycle_operation(self.recheck)
-            with operation:
-                self._recompile_locked(changed_file)
-        except SystemExit:
-            return  # an interrupted install: the gate said so; the next change tries again
-        except Exception as e:
-            self.logger.error(f"Error during recompilation: {e}")
+        with self.rebuilding:  # the observer and a settled re-check never rebuild at once
+            read = _save_signature(changed_file)
+            try:
+                if self.dry_run and self.recheck is not None:
+                    self.recheck()  # a dry run takes no lock, but reads only a finished install
+                operation = nullcontext() if self.dry_run else lifecycle_operation(self.recheck)
+                with operation:
+                    self._recompile_locked(changed_file)
+            except SystemExit:
+                return  # an interrupted install: the gate said so; the next change tries again
+            except Exception as e:
+                self._report_failure(changed_file, read, e)
+                return
+            self.reported_failure = None
+
+    def _report_failure(
+        self, changed_file: str, read: tuple[int, int, int] | None, error: Exception
+    ) -> None:
+        """Report a failed rebuild once per save, never for a read a later write superseded."""
+        # A failed rebuild (apm.yml read mid-save) gives the debounce slot back, so the
+        # save's completing event rebuilds instead of being dropped (#7520).
+        self.last_compile = 0.0
+        if _save_signature(changed_file) != read:
+            return  # superseded: the file changed again, its own event rebuilds
+        if read is not None and read == self.reported_failure:
+            return  # the same save's second event (a truncate raises two)
+        self.reported_failure = read
+        self.logger.error(f"Error during recompilation: {error}")
 
     def _recompile_locked(self, changed_file: str) -> None:
         """Run one watch recompilation while holding the lifecycle lock."""
         self.logger.progress(f"File changed: {changed_file}", symbol="eyes")
         self.logger.progress("Recompiling...", symbol="gear")
         clear_discovery_cache()
+        if os.path.basename(changed_file) == APM_YML_FILENAME:
+            from ...models.apm_package import invalidate_apm_yml_cache_entry
+
+            # Every read below, _turned_personal included, judges the edit (#7468).
+            invalidate_apm_yml_cache_entry(Path(changed_file))
         if _turned_personal(self.cli_target):
             self.logger.warning(_PERSONAL_TARGET)
             return
@@ -250,6 +300,11 @@ class APMFileHandler:
         _forget_compile_policy(self.logger)
         if not _dependency_policy_allows(self.logger, [Path(".")]):
             return
+        from .target_policy import compile_target_policy_allows
+
+        # The edit may add a target the org policy refuses: skip this rebuild (#7468).
+        if not compile_target_policy_allows(self.logger, self.cli_target, Path("."), rebuild=True):
+            return
         report_staged_hash_drift(self.logger, Path("."))
         result = AgentsCompiler(".").compile(config, logger=self.logger)
         retained_outputs = _report_retained_watch_outputs(
@@ -271,6 +326,15 @@ class APMFileHandler:
             self.logger.error(f"  {error}")
 
 
+def _save_signature(path: str) -> tuple[int, int, int] | None:
+    """Which save of *path* a rebuild reads: its inode, mtime and size, or None if gone."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return (status.st_ino, status.st_mtime_ns, status.st_size)
+
+
 def _watch_mode(
     output: str,
     chatmode: str | None,
@@ -281,6 +345,7 @@ def _watch_mode(
     target_label_user: str | list[str] | None = None,
     target_label_config: str | list[str] | None = None,
     cli_target: str | list[str] | None = None,
+    entry_logger: CommandLogger | None = None,
 ) -> None:
     """Watch for changes in .apm/ directories and auto-recompile.
 
@@ -296,6 +361,10 @@ def _watch_mode(
     the watcher.
     """
     logger = CommandLogger("compile-watch", verbose=verbose, dry_run=dry_run)
+    if entry_logger is not None:
+        from .target_policy import carry_policy_warnings
+
+        carry_policy_warnings(entry_logger, logger)  # the entry check already warned
 
     try:
         from watchdog.events import FileSystemEventHandler
@@ -366,6 +435,13 @@ def _watch_mode(
                     "--watch compiles the team's targets only: --target names a harness "
                     "outside 'targets:' in apm.yml"
                 )
+            from .target_policy import compile_target_policy_allows
+
+            # Judged again under the lock, right before the first render (#7468).
+            if not compile_target_policy_allows(logger, cli_target, Path(".")):
+                import sys
+
+                sys.exit(1)
             config = CompilationConfig.from_apm_yml(
                 output_path=output if output != AGENTS_MD_FILENAME else None,
                 chatmode=chatmode,
