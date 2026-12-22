@@ -91,6 +91,21 @@ compile writes nothing and exits `1` naming the package; remove or replace it
 in `apm.yml` and run `apm install`. Under `enforcement: warn` it warns and
 compiles. `APM_POLICY_DISABLE=1` skips the check.
 
+Compile also applies the org policy's `compilation.target` rules (`allow` and
+`enforce`) to the targets it compiles for, with the same check and violation
+line as `apm install`. Under `enforcement: block` a refused target makes
+compile write nothing and exit `1`, `--dry-run` included; under `warn` it
+prints one warning and compiles. The check runs again right before each write:
+after `pre-compile` scripts and on every `--watch` rebuild (a refused rebuild
+writes nothing and watching continues). A personal harness the rule refuses gets
+no personal instruction file (`CLAUDE.local.md`) and one warning, as with
+`apm install`. Outside a Git repository compile picks its targets as install
+does: `--target`, then `targets:` in `apm.yml`, then a target saved with
+`apm config set target <name>`, then auto-detection; the policy then judges
+that set. When the policy refuses an auto-detected set, compile names a
+`--target` that passes it (the allowed harnesses it detected, plus any the
+policy enforces), or none when no such set passes.
+
 Discovery and output are bounded to the active Git checkout. Nested Git
 repositories and linked worktrees below it are excluded, including when
 `includes: auto` is set. Run `apm compile` from a nested checkout to compile it.
