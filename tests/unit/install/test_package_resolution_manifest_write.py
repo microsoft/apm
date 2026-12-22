@@ -526,3 +526,23 @@ def test_skill_pin_keeps_one_mixed_case_declaration_in_its_section(
     }
     assert found == {"dependencies": [], "devDependencies": [], section: [pinned]}
     assert "acme/other#1.0.0" in data["dependencies"]["apm"]
+
+
+@pytest.mark.parametrize(
+    ("skills", "kept"), [((), None), (("beta",), ["alpha", "beta"])], ids=["reset", "named"]
+)
+def test_skill_request_keeps_an_explicit_git_entry_on_git(
+    tmp_path: Path, skills: tuple[str, ...], kept: list[str] | None
+) -> None:
+    """#7645: ``--skill '*'``, like a named ``--skill``, keeps an explicit ``git:``
+    entry on Git under a default registry; '*' only drops its ``skills:``."""
+    manifest = tmp_path / "apm.yml"
+    declared = [{"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}]
+    loaded = _install_skills(manifest, declared, "acme/c#1.0.0", skills)
+
+    expected = (
+        {"git": "acme/c", "ref": "1.0.0"} if kept is None else {**declared[0], "skills": kept}
+    )
+    text = manifest.read_text(encoding="utf-8")
+    assert load_yaml(manifest)["dependencies"]["apm"] == [expected], text
+    assert loaded.source == "git", text

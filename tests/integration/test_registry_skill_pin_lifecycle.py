@@ -211,3 +211,46 @@ def test_control_without_a_default_registry_a_skill_pin_stays_on_git(
     (locked,) = LockFile.read(project / "apm.lock.yaml").get_all_dependencies()
     assert locked.source != "registry", output
     assert {p.name for p in (project / ".claude" / "skills").iterdir()} == {"alpha"}
+
+
+@pytest.mark.parametrize(
+    ("skill", "expected"),
+    [("*", None), ("beta", ["alpha", "beta"])],
+    ids=["reset", "named"],
+)
+def test_skill_requests_keep_an_explicit_git_entry_on_git(
+    tmp_path: Path, apm_binary_path: Path, skill: str, expected: list[str] | None
+) -> None:
+    """#7645: under a default registry, ``--skill '*'`` and a named ``--skill`` leave an
+    explicit ``git:`` entry on Git: no registry download, a Git lock row."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+    sources = LocalPackageFactory(world.isolated.package_root)
+    repos = LocalGitRepositoryFactory(
+        world.isolated.repository_root, env=world.isolated.subprocess_env()
+    )
+    package = sources.create("skills", version="1.0.0")
+    for name in ("alpha", "beta", "gamma"):
+        sources.add_skill(package, name, f"---\nname: {name}\ndescription: git\n---\n{name}\n")
+    repo = repos.create("skills", source_tree=package.root)
+    repos.tag(repo, "1.0.0", repos.commit(repo, message="seed"))
+    repos.install_url_rewrite(repo, "https://github.com/acme/skills")
+    declared = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = [declared]
+    dump_yaml(manifest, world.project / "apm.yml")
+
+    with world.serve() as proxy:
+        world.install()
+        assert world.deployed() == {"alpha"}
+        proxy.clear()
+        world.install("acme/skills#1.0.0", "--skill", skill)
+        download = world.gateway.registry.download_path("acme/skills", "1.0.0")
+        fetched = {request.path for request in proxy.requests_to(REGISTRY_HOST)}
+        assert download not in fetched, fetched
+
+    entry = {"git": "acme/skills", "ref": "1.0.0"}
+    assert world.declared() == [entry if expected is None else {**entry, "skills": expected}]
+    assert world.locked().source != "registry"
+    assert world.deployed() == (
+        {"alpha", "beta", "gamma"} if expected is None else {"alpha", "beta"}
+    )
