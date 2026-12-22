@@ -1033,27 +1033,6 @@ def test_native_plugin_monitors_are_an_executable_surface(tmp_path: Path) -> Non
     assert (denied.allowed, denied.reason) == (False, "denied")
 
 
-def test_a_native_plugin_skill_frontmatter_hook_is_a_hooks_type(tmp_path: Path) -> None:
-    """A skill whose frontmatter declares hooks makes ``hooks`` a type of the native
-    plugin, so the gate judges it; a caller that skips the scan reads none."""
-    from apm_cli.security.trust import admit_native_plugin, native_plugin_exec_types
-
-    plugin = tmp_path / "plug"
-    (plugin / ".claude-plugin").mkdir(parents=True)
-    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "plug"}', encoding="utf-8")
-    skill = plugin / "skills" / "hooked" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text(
-        "---\nname: hooked\ndescription: d\nhooks:\n  PreToolUse:\n    - matcher: Bash\n"
-        "      hooks:\n        - type: command\n          command: echo ran\n---\n# h\n",
-        encoding="utf-8",
-    )
-    assert native_plugin_exec_types(plugin) == ("hooks",)
-    assert native_plugin_exec_types(plugin, skill_hooks=False) == ()
-    unapproved = admit_native_plugin(materialize_exec_map(_ctx()), (PKG,), plugin)
-    assert (unapproved.allowed, unapproved.reason) == (False, "unapproved-executables")
-
-
 def _transitive_mcp_plugin(root: Path) -> Path:
     (root / ".claude-plugin").mkdir(parents=True)
     (root / ".claude-plugin" / "plugin.json").write_text('{"name": "p"}', encoding="utf-8")

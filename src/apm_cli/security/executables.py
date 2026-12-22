@@ -1298,7 +1298,7 @@ def exec_trust_context_for_project(
         project_data=project_data,
         migrate_user_legacy=migrate_user_legacy,
         include_user=include_user,
-        lockfile=_readable_lockfile(manifest_path.parent),
+        lockfile=lambda: _readable_lockfile(manifest_path.parent),
     )
     if logger is not None:
         from .trust import warn_content_blind_grants_once
@@ -1975,6 +1975,8 @@ def build_exec_trust_context(
         policy: The merged org :class:`~apm_cli.policy.schema.ApmPolicy`
             (or ``None`` when no policy applies).
         project_data: Raw project ``apm.yml`` data (or ``None``).
+        lockfile: The scope's lockfile, or a callable that reads it; read only
+            when a grant key needs folding onto its package identity.
 
     The gate is enabled when ANY layer opts in: the project declares an
     ``executables``/``allowExecutables`` block (even empty), the user has a
@@ -1987,6 +1989,13 @@ def build_exec_trust_context(
     user_raw_allow, user_raw_deny = (
         load_user_executables(migrate_legacy=migrate_user_legacy) if include_user else ({}, {})
     )
+    # The lockfile only folds grant keys (#4189): with no grant, it is never read.
+    if lockfile is not None and (
+        project_raw_allow or project_raw_deny or user_raw_allow or user_raw_deny
+    ):
+        lockfile = lockfile() if callable(lockfile) else lockfile
+    else:
+        lockfile = None
     if lockfile is not None:
         project_raw_allow, project_raw_deny, user_raw_allow, user_raw_deny = (
             canonicalize_store_keys(grants, lockfile, store=store)

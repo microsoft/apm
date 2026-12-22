@@ -387,13 +387,21 @@ def _plugin(world: _World, executable: str) -> Path:
     """A Claude plugin folder ``plug``: skills ``hooked`` and ``plain``, plus *executable*.
 
     ``skill-hook``: the hooked skill's frontmatter is its only executable.
-    ``hooks-file``: a ``hooks/hooks.json`` and no hooked skill. ``none``: no executable.
+    ``manifest-skill-hook``: the same, in a skill folder ``plugin.json`` declares
+    (``extra-skills/review``). ``hooks-file``: a ``hooks/hooks.json`` and no hooked
+    skill. ``none``: no executable.
     """
     plugin = world.package.parent / "plug"
     hooked = _HOOKED if executable == "skill-hook" else _HOOKED.split("hooks:", 1)[0] + "---\n"
     for name, text in (("hooked", hooked), ("plain", _PLAIN)):
         (plugin / "skills" / name).mkdir(parents=True)
         (plugin / "skills" / name / "SKILL.md").write_text(text, encoding="ascii")
+    manifest = '{"name": "plug"}\n'
+    if executable == "manifest-skill-hook":
+        review = plugin / "extra-skills" / "review"
+        review.mkdir(parents=True)
+        (review / "SKILL.md").write_text(_HOOKED.replace("name: hooked", "name: review"), "ascii")
+        manifest = '{"name": "plug", "skills": ["./extra-skills", "./skills"]}\n'
     if executable == "hooks-file":
         (plugin / "hooks").mkdir()
         (plugin / "hooks" / "hooks.json").write_text(
@@ -402,7 +410,7 @@ def _plugin(world: _World, executable: str) -> Path:
             encoding="ascii",
         )
     (plugin / ".claude-plugin").mkdir()
-    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "plug"}\n', encoding="ascii")
+    (plugin / ".claude-plugin" / "plugin.json").write_text(manifest, encoding="ascii")
     world.manifest["dependencies"] = {"apm": [str(plugin)]}
     dump_yaml(world.manifest, world.manifest_path)
     return plugin
@@ -474,7 +482,14 @@ def test_a_native_plugin_hooked_only_by_a_skill_waits_for_approval(
     if first == "gate-off":  # control: with the gate off it deploys as on 1.0.0
         assert _claude_enables(world), installed
         assert _live_hooks(world) == [".agents/plugins/plug/skills/hooked/SKILL.md"], installed
-        assert _locked_native_row(lock_path.read_text(encoding="utf-8")).get("exec_status") is None
+        row = _locked_native_row(lock_path.read_text(encoding="utf-8"))
+        assert not {"exec_status", "exec_allowed_types"} & set(row), row
+        # Gate off, nothing is judged: a converged install changes no byte (I2).
+        converged = {k: v for k, v in _state(world).items() if not k.startswith("apm_modules/")}
+        world.apm("install")
+        assert {k: v for k, v in _state(world).items() if not k.startswith("apm_modules/")} == (
+            converged
+        )
 
         world.manifest["executables"] = {}
         dump_yaml(world.manifest, world.manifest_path)
@@ -617,3 +632,30 @@ def test_a_user_scope_native_plugin_hooked_only_by_a_skill_is_judged_once_the_ga
     assert row.get("exec_status") == "deployed", (row, deployed)
     assert "plug@" in settings.read_text("utf-8"), deployed
     world.apm("install", "--frozen")
+
+
+def test_a_hooked_skill_in_a_declared_skill_folder_waits_for_approval(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The gate reads the skill folders the plugin declares (``plugin.json``
+    ``skills``), as the native copy deploys them: a hooked skill there parks the
+    plugin until the printed approve, then it registers."""
+    world = _World(tmp_path, apm_binary_path, "project", gate={})
+    plugin = _plugin(world, "manifest-skill-hook")
+    review = world.cwd / ".agents" / "plugins" / "plug" / "extra-skills" / "review" / "SKILL.md"
+
+    installed = world.apm("install")
+    assert _declared(world) == {}, installed
+    assert not review.exists(), installed
+    assert _live_hooks(world) == [], installed
+    assert "Trust one: apm approve" in installed, installed
+    pending = world.apm("approve", "--pending")
+    assert str(plugin) in pending, pending
+    world.apm("audit", "--ci")
+
+    world.apm(*_printed_approve(installed))
+    approved = world.apm("install")
+    assert _claude_enables(world), approved
+    assert "echo skill-hook-ran" in review.read_text(encoding="ascii"), approved
+    assert _live_hooks(world) == [".agents/plugins/plug/extra-skills/review/SKILL.md"], approved
+    world.apm("audit", "--ci")
