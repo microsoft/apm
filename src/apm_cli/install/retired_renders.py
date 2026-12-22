@@ -532,6 +532,33 @@ def retired_render_owned(
     return False
 
 
+def earlier_spelling_owned(
+    rendered: Iterable[Path], physical: Path, lock: LockFile | None, claim: str
+) -> bool:
+    """Overwrite evidence: *physical* is a locked render an earlier APM wrote with another
+    spelling of HOME or APM_HOME in its links (#7410, #7597).
+
+    For the overwrite-evidence owner (``render_verdict``) at user scope: the file holds
+    the one hash the lock records for *claim*, and :func:`trusts_earlier_spelling`
+    proves one of *rendered* (the locked render's scratch files) differs from it only
+    in those links. Reads *physical* only after its hash matches.
+    """
+    if lock is None or physical.suffix != ".md":
+        return False
+    expected = _hashes_for(lock).get(claim, [])
+    if not expected or not _locked_hash_matches(expected, physical):
+        return False
+    deployed = physical.read_bytes()  # sealed-source-exempt: the deployed file, not a source
+    for path in rendered:
+        try:
+            text = path.read_text(encoding="utf-8")  # sealed-source-exempt: locked render
+        except UnicodeDecodeError:
+            continue
+        if trusts_earlier_spelling(text, deployed, physical):
+            return True
+    return False
+
+
 def _proves_stale(inputs: RenderInputs, expected: list[str], file_path: Path) -> bool:
     """Both proofs; an unreadable file proves nothing and keeps its drift finding."""
     try:

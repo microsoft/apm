@@ -829,25 +829,31 @@ def test_an_earlier_agent_or_query_link_still_verifies(lifecycle_world, shape) -
     assert "rendered by an older apm" not in _said(clean), _said(clean)
 
 
-_OUTSIDE_HOME_CLAUDE = KnownFailure(
-    "#7597",
-    "with ~/.claude linked outside HOME an earlier agent or command is judged the user's",
-    r"frozen kept no earlier spelling",
-    kind="bug",
-)
+_HELPER = "---\nname: helper\ndescription: A helper.\n---\n\n"
+_DOTS_ONLY = {
+    "agents": (".apm/agents/helper.agent.md", _HELPER, "../../docs/guide.md"),
+    "commands": (
+        ".apm/prompts/do-it.prompt.md",
+        "---\ndescription: Do it.\n---\n\n",
+        "../../docs/guide.md",
+    ),
+    "skills": (".apm/skills/helper/SKILL.md", _HELPER, "../../../docs/guide.md"),
+}
+_DOTS_ROWS = {
+    "agents": ".claude/agents/helper.md",
+    "commands": ".claude/commands/do-it.md",
+    "skills": ".claude/skills/helper/SKILL.md",
+}
 
 
 def _publish_dots_only(world, shape: str) -> str:
-    """An agents-only or commands-only package linking its own guide (#7410 R2)."""
+    """An agents-only, commands-only or mixed package linking its own guide (#7410 R2)."""
     source = world.root / "p-dots"
-    if shape == "agents":
-        primitive = source / ".apm" / "agents" / "helper.agent.md"
-        front = "---\nname: helper\ndescription: A helper agent.\n---\n\n"
-    else:
-        primitive = source / ".apm" / "prompts" / "do-it.prompt.md"
-        front = "---\ndescription: Do it.\n---\n\n"
-    primitive.parent.mkdir(parents=True)
-    primitive.write_text(f"{front}Read [the guide](../../docs/guide.md) first.\n", encoding="ascii")
+    for kind in ("agents", "commands") if shape == "mixed" else (shape,):
+        rel, front, link = _DOTS_ONLY[kind]
+        primitive = source / rel
+        primitive.parent.mkdir(parents=True)
+        primitive.write_text(f"{front}Read [the guide]({link}) first.\n", encoding="ascii")
     (source / "docs").mkdir()
     (source / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
     (source / "apm.yml").write_text("name: p-dots\nversion: 1.0.0\n", encoding="ascii")
@@ -855,24 +861,40 @@ def _publish_dots_only(world, shape: str) -> str:
     return f"{ORG}/p-dots#v1.0.0"
 
 
+def _link_claude(world, dots: Path) -> None:
+    """~/.claude becomes a link to *dots*, keeping whatever ~/.claude already held."""
+    claude = world.home / ".claude"
+    dots.parent.mkdir(exist_ok=True)
+    if claude.exists():
+        shutil.move(str(claude), dots)
+    else:
+        dots.mkdir()
+    claude.symlink_to(dots, target_is_directory=True)
+
+
 @pytest.mark.parametrize(
-    ("shape", "step_from", "dotfiles"),
+    ("shape", "step_from", "dotfiles", "order"),
     (
-        ("agents", "kept", "in-home"),
-        ("commands", "kept", "in-home"),
-        ("agents", "plain", "in-home"),
-        pytest.param("commands", "kept", "outside-home", marks=_OUTSIDE_HOME_CLAUDE.mark()),
+        ("agents", "kept", "in-home", "linked-first"),
+        ("commands", "kept", "in-home", "linked-first"),
+        ("agents", "plain", "in-home", "linked-first"),
+        ("commands", "kept", "outside-home", "linked-first"),
+        ("agents", "kept", "outside-home", "moved-after"),
+        ("commands", "kept", "outside-home", "moved-after"),
+        ("mixed", "kept", "outside-home", "moved-after"),
+        ("skills", "kept", "outside-home", "moved-after"),
     ),
 )
 def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place(
-    lifecycle_world, monkeypatch, shape, step_from, dotfiles
+    lifecycle_world, monkeypatch, shape, step_from, dotfiles, order
 ) -> None:
-    """#7410 R2: ~/.claude links to ~/dots/claude (or a dotfiles folder outside HOME),
-    and an agents-only or commands-only package was written by the earlier link rule.
-    --frozen keeps the file with one line and audit --ci agrees; the printed step (or a
-    plain install -g) then rewrites it in place in ONE run: never cleaned as stale, never
-    skipped as the user's, its lock row kept, and --frozen, audit --ci and a rerun
-    settle."""
+    """#7410 R2, #7597: ~/.claude links to ~/dots/claude or to a dotfiles folder outside
+    HOME, linked before the install or moved there after it, and an agents-only,
+    commands-only or mixed package was written by the earlier link rule. --frozen keeps
+    the files with one line and audit --ci agrees; the printed step (or a plain
+    install -g) then rewrites them in place in ONE run: never cleaned as stale, never
+    skipped as the user's, their lock rows kept, the user's own file untouched, and
+    --frozen, audit --ci and a rerun settle."""
     world = lifecycle_world
     # The user's own setup: ~/.claude is found by name, not named in CLAUDE_CONFIG_DIR.
     monkeypatch.delitem(world.env, "CLAUDE_CONFIG_DIR", raising=False)
@@ -882,19 +904,19 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     manifest = world.apm_home / "apm.yml"
     manifest.write_text("name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
     driver.seed_world_homes(world)
-    claude = world.home / ".claude"
     dots = (world.home / "dots" if dotfiles == "in-home" else world.root / "dotfiles") / "claude"
-    dots.parent.mkdir()
-    if claude.exists():
-        claude.rename(dots)
-    else:
-        dots.mkdir()
-    claude.symlink_to(dots, target_is_directory=True)
-    rel = ".claude/agents/helper.md" if shape == "agents" else ".claude/commands/do-it.md"
-    deployed = world.home / rel
+    if order == "linked-first":
+        _link_claude(world, dots)
+    mixed = [_DOTS_ROWS["agents"], _DOTS_ROWS["commands"]]
+    rels = mixed if shape == "mixed" else [_DOTS_ROWS[shape]]
     earlier = driver.run(world, ("install", spec), scope="user", preload=_EARLIER_LINK_ROOT)
     assert earlier.returncode == 0, _said(earlier)
-    assert "](../../.apm/apm_modules/" in deployed.read_text(encoding="ascii")
+    mine = world.home / ".claude" / "mine.md"
+    mine.write_bytes(b"# mine\n")
+    if order == "moved-after":
+        _link_claude(world, dots)
+    for rel in rels:
+        assert "/.apm/apm_modules/" in (world.home / rel).read_text(encoding="ascii")
     frozen = driver.run(world, ("install", "--frozen"), scope="user")
     audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert frozen.returncode == 0, _said(frozen)
@@ -902,29 +924,74 @@ def test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place
     kept_lines = _kept_lines(frozen)
     assert len(kept_lines) == 1, f"frozen kept no earlier spelling: {_said(frozen)}"
     (kept,) = kept_lines
-    assert kept.startswith(f"{rel}: links written by an apm older than 1.0.1"), kept
+    assert kept.startswith(f"{', '.join(rels)}: links written by an apm older than 1.0.1"), kept
     assert "skipped" not in _said(frozen), _said(frozen)
+    # I3: audit names the same files as stale, with the user-scope refresh remedy.
+    reported = _said(audited)
+    assert reported.count("rendered by an older apm;") == len(rels), reported
+    for rel in rels:
+        assert f"{rel}: rendered by an older apm; " in reported, reported
+    assert "apm install -g" in reported, reported
     (step,) = re.findall(r"[Rr]un '(apm install -g --no-frozen)'", kept)
     argv = tuple(step.split()[1:]) if step_from == "kept" else ("install",)
     stepped = driver.run(world, argv, scope="user")
     said = _said(stepped)
     assert stepped.returncode == 0, said
     assert "Cleaned" not in said and "skipped" not in said, said
-    modules = os.path.relpath(world.apm_home / "apm_modules", dots / deployed.parent.name)
-    assert f"]({modules}/" in deployed.read_text(encoding="ascii")
-    assert os.path.isdir(os.path.join(deployed.parent, modules)), modules
     lock = world.apm_home / "apm.lock.yaml"
-    assert f"{rel}: sha256:" in lock.read_text(encoding="utf-8")
+    for rel in rels:
+        deployed = world.home / rel
+        real_parent = dots / Path(rel).parent.relative_to(".claude")
+        modules = os.path.relpath(world.apm_home / "apm_modules", real_parent)
+        assert f"]({modules}/" in deployed.read_text(encoding="ascii")
+        assert os.path.isdir(os.path.join(deployed.parent, modules)), modules
+        assert f"{rel}: sha256:" in lock.read_text(encoding="utf-8")
     settled = driver.run(world, ("install", "--frozen"), scope="user")
     assert settled.returncode == 0, _said(settled)
     assert not _kept_lines(settled), _said(settled)
-    before = (deployed.read_bytes(), lock.read_bytes())
+    before = ([(world.home / rel).read_bytes() for rel in rels], lock.read_bytes())
     rerun = driver.run(world, ("install",), scope="user")
     assert rerun.returncode == 0, _said(rerun)
-    assert (deployed.read_bytes(), lock.read_bytes()) == before
+    assert ([(world.home / rel).read_bytes() for rel in rels], lock.read_bytes()) == before
+    assert mine.read_bytes() == b"# mine\n"
     clean = driver.run(world, ("audit", "--ci"), scope="apm-home")
     assert clean.returncode == 0, _said(clean)
     assert "rendered by an older apm" not in _said(clean), _said(clean)
+
+
+@pytest.mark.parametrize("shape", ("agents", "commands"))
+def test_a_users_own_file_under_a_claude_linked_outside_home_is_never_overwritten(
+    lifecycle_world, monkeypatch, shape
+) -> None:
+    """#7597 D2: with ~/.claude linked outside HOME, a file the user wrote where a
+    package deploys, before any install and with no lock row, is skipped as the user's
+    and named once; install, a rerun and --frozen leave its bytes alone and never lock it."""
+    world = lifecycle_world
+    monkeypatch.delitem(world.env, "CLAUDE_CONFIG_DIR", raising=False)
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_dots_only(world, shape)
+    manifest = world.apm_home / "apm.yml"
+    manifest.write_text("name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
+    driver.seed_world_homes(world)
+    _link_claude(world, world.root / "dotfiles" / "claude")
+    rel = _DOTS_ROWS[shape]
+    users = world.home / rel
+    users.parent.mkdir(parents=True, exist_ok=True)
+    users.write_bytes(b"# my own, not APM's\n")
+    lock = world.apm_home / "apm.lock.yaml"
+
+    installed = driver.run(world, ("install", spec), scope="user")
+    said = _said(installed)
+    assert installed.returncode == 0, said
+    assert said.count("not managed by APM") == 1, said
+    assert users.read_bytes() == b"# my own, not APM's\n", said
+    assert f"{rel}:" not in lock.read_text(encoding="utf-8"), said
+    for argv in (("install",), ("install", "--frozen")):
+        again = driver.run(world, argv, scope="user")
+        assert again.returncode == 0, _said(again)
+        assert users.read_bytes() == b"# my own, not APM's\n", _said(again)
+        assert f"{rel}:" not in lock.read_text(encoding="utf-8"), _said(again)
 
 
 def _relock(world, rel: str) -> None:
