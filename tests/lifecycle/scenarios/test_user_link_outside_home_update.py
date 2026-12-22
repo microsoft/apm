@@ -17,12 +17,14 @@ bytes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import use_policy
@@ -70,6 +72,65 @@ def _bodies(version: str) -> dict[str, str]:
     if version == "two":
         bodies["package.json"] = '{"type": "module"}\n'
     return bodies
+
+
+def _sha(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+# What the converged install deploys at #7449 0c4bf80b and at the #7597 head alike, for
+# every leg: the package's "two" sources verbatim, and the JS hooks' Node module type.
+_DEPLOYED = {
+    ".claude/agents/helper.md": f"{_FILES['agent'][1]}Body two.\n",
+    # The command writer drops the body's final newline.
+    ".claude/commands/do-it.md": f"{_FILES['command'][1]}Body two.",
+    ".claude/hooks/p-linked-update/js/run.js": "console.log('Body two.');\n",
+    ".claude/hooks/p-linked-update/package.json": '{\n  "type": "module"\n}\n',
+    ".claude/hooks/p-linked-update/portable/run.sh": "#!/bin/sh\necho Body two.\n",
+    ".claude/skills/linked-skill/SKILL.md": f"{_FILES['skill'][1]}Body two.\n",
+}
+_SKILL_DIR = ".claude/skills/linked-skill"
+# The package's content hash at its "two" revision (sources only, never the commit).
+_CONTENT_HASH = "sha256:e14ff6f6e5bddef756bf95f34c34e295595c912e6552bbb17f499e77f948a89f"
+
+
+def _expected_lock(apm_version: str, resolved_commit: str) -> dict:
+    """The lock the converged install writes, field for field. Only ``resolved_commit``
+    is taken from the run: the world's revision commits are not date-pinned."""
+    hashes = {rel: _sha(text.encode("ascii")) for rel, text in _DEPLOYED.items()}
+    files = sorted([*_DEPLOYED, _SKILL_DIR])
+    return {
+        "lockfile_version": "4",
+        "apm_version": apm_version,
+        "manifest_targets": ["claude"],
+        "dependencies": [
+            {
+                "repo_url": _SLUG,
+                "name": "p-linked-update",
+                "host": "github.com",
+                "resolved_commit": resolved_commit,
+                "resolved_ref": "main",
+                "version": "1.0.0",
+                "package_type": "apm_package",
+                "deployed_files": files,
+                "deployed_file_hashes": hashes,
+                "content_hash": _CONTENT_HASH,
+            }
+        ],
+        "deployments": [
+            {
+                "kind": "project-relative",
+                "target": "claude",
+                "value": rel,
+                "runtime": None,
+                "scope": "user",
+                "owners": [_SLUG],
+                "active_owner": _SLUG,
+                "content_hash": hashes.get(rel),
+            }
+            for rel in files
+        ],
+    }
 
 
 @pytest.mark.parametrize("dotfiles", ("regular", "in-home", "outside-home"))
@@ -138,3 +199,17 @@ def test_an_upstream_update_under_a_linked_claude_rewrites_every_primitive_in_pl
     after = [(world.home / rel).read_bytes() for rel in (*_ROWS.values(), metadata)]
     after.append((world.apm_home / "apm.lock.yaml").read_bytes())
     assert after == before
+
+    # The control oracle (QL 13:59): every leg, linked or not, converges on exactly the
+    # bytes and the lock #7449 0c4bf80b writes for the regular and in-HOME layouts.
+    for rel, text in _DEPLOYED.items():
+        assert (world.home / rel).read_bytes() == text.encode("ascii"), rel
+    version = driver.run(world, ("--version",), scope="apm-home")
+    assert version.returncode == 0, _said(version)
+    reported = re.search(r"CLI version (\S+)", _said(version))
+    assert reported, _said(version)
+    apm_version = reported.group(1)
+    written = yaml.safe_load((world.apm_home / "apm.lock.yaml").read_text(encoding="utf-8"))
+    resolved_commit = written["dependencies"][0]["resolved_commit"]
+    assert re.fullmatch(r"[0-9a-f]{40}", resolved_commit), resolved_commit
+    assert written == _expected_lock(apm_version, resolved_commit)
