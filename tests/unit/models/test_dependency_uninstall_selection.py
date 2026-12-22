@@ -259,3 +259,30 @@ def test_object_form_removal_seeds_the_orphan_scan_from_the_locked_plugin() -> N
     assert child.get_unique_key() in candidates
     unmapped, _ = collect_orphan_candidates(lockfile, [declared])
     assert child.get_unique_key() not in unmapped
+
+
+@pytest.mark.parametrize(
+    ("locked", "known"),
+    [
+        (
+            LockedDependency(repo_url="_local/kept-pkg", source="local", local_path="../kept-pkg"),
+            True,
+        ),
+        (LockedDependency(repo_url="_local/remote-package"), True),
+        (
+            LockedDependency(repo_url="_local/other-pkg", source="local", local_path="../other"),
+            False,
+        ),
+    ],
+)
+def test_a_local_key_is_known_from_any_lock_row_without_a_declaration(
+    locked: LockedDependency, known: bool
+) -> None:
+    """#7534 review: a lock-only row (local by alias, or a remote ``_local/`` repo) keeps
+    the key known, so uninstall keeps its mapping guidance; an unrelated row does not."""
+    from apm_cli.models.dependency.selection import local_key_known
+
+    lockfile = LockFile(dependencies={locked.get_unique_key(): locked})
+    package = "_local/other" if not known else locked.repo_url
+    assert local_key_known(package, [], lockfile) is known
+    assert local_key_known(package, [], None) is False

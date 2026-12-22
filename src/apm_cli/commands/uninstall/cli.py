@@ -88,6 +88,7 @@ from .engine import (
     gate_retired_hook_survivors,
     manifest_dependency_entries,
     project_shrunk_selections,
+    refuse_absent_local_keys,
     retire_dropped_approvals,
 )
 from .engine_support import warn_released_only
@@ -1376,6 +1377,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             logger.error("No packages specified. Specify packages to uninstall.")
             sys.exit(1)
 
+        refuse_absent_local_keys(packages, manifest_path, apm_dir, logger)  # (#7534)
         if scope is InstallScope.USER:
             logger.progress(f"Uninstalling from user scope ({manifest_path.parent}/)")
 

@@ -781,6 +781,38 @@ def manifest_dependency_entries(manifest: object) -> list:
     return entries
 
 
+def refuse_absent_local_keys(packages, manifest_path: Path, apm_dir: Path, logger) -> None:
+    """Exit 1 with one line per key when every *package* is a ``_local/`` key nothing knows.
+
+    Neither apm.yml (by selection or local alias) nor the lockfile (any row, by key
+    or ``repo_url``) answers to it: there is nothing to map, retry or repair, so no
+    progress line, remedy or retry summary is printed (#7534). Any other request
+    falls through to the normal selection. Cost: on the ``_local/`` path only, one
+    manifest and one lockfile read before the command's own reads.
+    """
+    if not packages or not all(str(p).startswith("_local/") for p in packages):
+        return
+    from ...core.remediation import bound_user_scope
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...utils.yaml_io import load_yaml
+
+    try:
+        entries = manifest_dependency_entries(load_yaml(manifest_path))
+    except Exception:  # the normal flow reports an unreadable manifest
+        return
+    lockfile = LockFile.read(get_lockfile_path(apm_dir))
+    for package in packages:
+        selection = select_manifest_dependency(package, entries, lockfile)
+        if selection.status is not DependencySelectionStatus.NOT_FOUND or local_key_known(
+            package, entries, lockfile
+        ):
+            return
+    where = "in the user scope" if bound_user_scope() else "in this project"
+    for package in dict.fromkeys(packages):
+        logger.error(f"{package} is not installed {where}.")
+    raise SystemExit(1)
+
+
 def select_installed_lock_key(
     package: str, manifest: object, lockfile: "LockFile | None"
 ) -> InstalledLockSelection | None:

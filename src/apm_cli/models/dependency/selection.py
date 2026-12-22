@@ -79,6 +79,7 @@ class ManifestSelectionIndex:
                 self._local_by_key.setdefault(key, []).append((index, entry))
                 self._declared_local_aliases.add(dependency.repo_url)
         self._locked_local: dict[str, set[str]] = {}
+        self._lockfile = lockfile
         locked_dependencies = getattr(lockfile, "dependencies", None)
         if isinstance(locked_dependencies, dict):
             for dependency in locked_dependencies.values():
@@ -92,11 +93,16 @@ class ManifestSelectionIndex:
                 self._locked_local.setdefault(repo_url, set()).add(key)
 
     def knows_local(self, package: str) -> bool:
-        """Whether the lock or a declared local entry answers to *package* (its key or alias)."""
-        return (
-            package in self._locked_local
-            or package in self._local_by_key
-            or package in self._declared_local_aliases
+        """Whether a lock row (any source, by key or repo_url) or a declared local entry
+        (by key or alias) answers to *package*."""
+        if package in self._local_by_key or package in self._declared_local_aliases:
+            return True
+        locked = getattr(self._lockfile, "dependencies", None)
+        if not isinstance(locked, dict):
+            return False
+        # Read only on this miss path: one pass over the lock rows, any source.
+        return package in locked or any(
+            getattr(dependency, "repo_url", None) == package for dependency in locked.values()
         )
 
     def select(self, package: str) -> DependencySelection:

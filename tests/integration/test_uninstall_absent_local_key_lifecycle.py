@@ -86,12 +86,9 @@ def test_an_absent_local_key_is_not_installed_and_changes_nothing(
     absent = apm("uninstall", *flags, _ABSENT, expect=1)
 
     # THEN: one line says it is not installed in this scope; no remedy, no write.
-    said = absent.stdout + absent.stderr
     where = "in the user scope" if user else "in this project"
-    assert f"{_ABSENT} is not installed {where}." in said, _evidence(absent)
-    assert said.count(_ABSENT) == 1, _evidence(absent)
-    assert "Run '" not in said, _evidence(absent)
-    assert "could not be mapped" not in said, _evidence(absent)
+    said = " ".join((absent.stdout + absent.stderr).split())
+    assert said == f"[x] {_ABSENT} is not installed {where}.", _evidence(absent)
     assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
 
     # Control: a bare name that matches nothing keeps its message.
@@ -101,6 +98,19 @@ def test_an_absent_local_key_is_not_installed_and_changes_nothing(
         in bare.stdout + bare.stderr
     ), _evidence(bare)
     assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
+
+    # Control: a lock row whose declaration was removed keeps main's mapping guidance.
+    manifest = root / "apm.yml"
+    declared = manifest.read_text(encoding="utf-8")
+    manifest.write_text("name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8")
+    undeclared = ArtifactSnapshotSet.capture(roots)
+    lock_only = apm("uninstall", *flags, "_local/local-pkg", expect=1)
+    assert "_local/local-pkg could not be mapped to one declared local dependency." in " ".join(
+        (lock_only.stdout + lock_only.stderr).split()
+    ), _evidence(lock_only)
+    assert "is not installed" not in lock_only.stdout + lock_only.stderr, _evidence(lock_only)
+    assert_snapshot_set_unchanged(undeclared, ArtifactSnapshotSet.capture(roots))
+    manifest.write_text(declared, encoding="utf-8")
 
     # Control: the installed key still uninstalls.
     removed = apm("uninstall", *flags, "_local/local-pkg")
