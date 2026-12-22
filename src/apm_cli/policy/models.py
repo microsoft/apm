@@ -265,6 +265,12 @@ def _not_run_notifications(checks: list[CheckResult]) -> list[dict]:
     ]
 
 
+def _coverage_incomplete(checks: list[CheckResult]) -> bool:
+    """Whether any check's primitive coverage is incomplete: one predicate for JSON
+    ``complete`` and SARIF ``executionSuccessful``."""
+    return any(entry.status == "incomplete" for check in checks for entry in check.coverage)
+
+
 def _sarif_rules(checks: list[CheckResult]) -> list[dict]:
     """One rule descriptor per reported check name, in first-report order.
 
@@ -292,9 +298,8 @@ class CIAuditResult:
     def complete(self) -> bool:
         """Whether every check examined all it covers: no not-run part (#7358) and no
         incomplete primitive coverage."""
-        return not any(
-            check.not_run or any(entry.status == "incomplete" for entry in check.coverage)
-            for check in self.checks
+        return not (
+            any(check.not_run for check in self.checks) or _coverage_incomplete(self.checks)
         )
 
     @property
@@ -427,11 +432,7 @@ class CIAuditResult:
                     "results": results,
                     "invocations": [
                         {
-                            "executionSuccessful": not any(
-                                entry.status == "incomplete"
-                                for check in self.checks
-                                for entry in check.coverage
-                            ),
+                            "executionSuccessful": not _coverage_incomplete(self.checks),
                             **(
                                 {"toolExecutionNotifications": notifications}
                                 if (notifications := _not_run_notifications(self.checks))
