@@ -3695,13 +3695,14 @@ def test_a_personal_target_without_lsp_support_never_fails_the_team_lsp_write(
 
 
 _PERSONAL_RUNTIME = "--runtime claude is your personal harness; team services follow"
+_PERSONAL_SKIP = "MCP and LSP servers go only to the project's targets"
 
 
 @pytest.mark.parametrize(
     ("flags", "written"),
     [
-        pytest.param(("--target", "claude"), True, id="target"),
-        pytest.param(("--target", "claude", "--runtime", "claude"), True, id="target-and-runtime"),
+        pytest.param(("--target", "claude"), False, id="target"),
+        pytest.param(("--target", "claude", "--runtime", "claude"), False, id="target-and-runtime"),
         pytest.param(("--runtime", "copilot"), True, id="team-runtime"),
         pytest.param(("--target", "claude", "--runtime", "cursor"), False, id="other-runtime"),
     ],
@@ -3709,13 +3710,12 @@ _PERSONAL_RUNTIME = "--runtime claude is your personal harness; team services fo
 def test_a_personal_target_and_runtime_install_the_team_lsp_like_the_target_alone(
     tmp_path: Path, flags: tuple[str, ...], written: bool
 ) -> None:
-    # #6865 review (commands/install.py:1200, QL legit): with team copilot and a root
-    # LSP server, `--target claude --runtime claude` resolves like `--target claude`
-    # alone: the team's LSP write lands on copilot (.github/lsp.json) and one [i] line
-    # names why the personal runtime filter is set aside, never a false "no effective
-    # target supports LSP" refusal. Controls, unchanged: --runtime copilot (a team
-    # harness) filters as before; a --runtime that is neither the team's nor this run's
-    # personal harness (cursor beside --target claude) still refuses.
+    # #6865 review, re-ruled by #7278 (an explicit --target list is exact for services):
+    # with team copilot and a root LSP server, `--target claude` (with or without a
+    # --runtime) names only a personal harness, so no LSP config is written anywhere,
+    # one [i] line names claude, and nothing refuses ("no effective target supports
+    # LSP" never prints). Control, unchanged: --runtime copilot (a team harness) writes
+    # the team's LSP config.
     world = TeamWorld(tmp_path)
     _lsp_team(world, "copilot")
     bob = world.dev("bob", harness="claude")
@@ -3726,14 +3726,16 @@ def test_a_personal_target_and_runtime_install_the_team_lsp_like_the_target_alon
 
     args = _args(bob, result)
     output = result.stdout + result.stderr
-    refused = "no effective target supports LSP" in output
-    assert (result.returncode, refused) == ((0, False) if written else (1, True)), args
+    assert result.returncode == 0, args
+    assert "no effective target supports LSP" not in output, args
+    assert _PERSONAL_RUNTIME not in output, args  # nothing follows the team (#7278)
+    skipped = [line for line in output.splitlines() if _PERSONAL_SKIP in line]
     if written:
         assert "root-lsp" in json.loads(lsp.read_text("utf-8")).get("lspServers", {}), args
+        assert skipped == [], args
     else:
         assert not lsp.exists(), args
-    named = [line for line in output.splitlines() if _PERSONAL_RUNTIME in line]
-    assert len(named) == (1 if "--runtime" in flags and flags[-1] == "claude" else 0), args
+        assert len(skipped) == 1 and "claude is not one of them" in skipped[0], args
 
 
 @pytest.mark.parametrize("harness", ["claude", "cursor"])
@@ -3786,11 +3788,11 @@ def test_a_lone_personal_runtime_writes_no_mcp_into_the_team_lock(
 def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
     tmp_path: Path, flags: tuple[str, ...]
 ) -> None:
-    # #6907 Copilot service_integration:104 (QL FOLD): team kiro, only a root MCP server
-    # (a services-only install), and a hand-written file in the MCP write's governed
-    # directory. `--target claude --runtime claude` lands the MCP write on kiro like
-    # `--target claude` alone, so `unmanaged_files: deny` judges that landing the same
-    # way: the install refuses and kiro's MCP config is never written.
+    # #6907 Copilot service_integration:104, re-ruled by #7278: team kiro, only a root
+    # MCP server (a services-only install), and a hand-written file in kiro's MCP
+    # directory. `--target claude` (with or without --runtime claude) names only a
+    # personal harness, so no MCP write lands anywhere: `unmanaged_files: deny` has
+    # nothing to judge, the install succeeds and kiro's MCP config keeps its bytes.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(
@@ -3818,9 +3820,10 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
     result = bob.apm("install", *flags)
 
     args = _args(bob, result)
-    assert result.returncode == 1, args
-    assert "unmanaged_files" in result.stdout + result.stderr, args
+    assert result.returncode == 0, args
+    assert "unmanaged_files" not in result.stdout + result.stderr, args
     assert (mcp.read_bytes() if mcp.exists() else None) == before, args
+    assert stray.read_text(encoding="utf-8") == "mine\n", args
 
 
 @pytest.mark.parametrize(
@@ -3831,12 +3834,12 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
 def test_a_pipeline_personal_runtime_meets_the_unmanaged_files_policy(
     tmp_path: Path, flags: tuple[str, ...]
 ) -> None:
-    # #6907 Copilot config_writes:224 and service_integration:104 (QL standing rule,
-    # FOLD): with package work present the pipeline judges the MCP write, not the
-    # services-only check. Team kiro, a local package and a root MCP server, and a
-    # hand-written file in kiro's MCP directory: `--target claude --runtime claude` lands
-    # the MCP write on kiro like `--target claude`, so `unmanaged_files: deny` judges it
-    # the same way: the install refuses and no kiro MCP config is created.
+    # #6907 Copilot config_writes:224 and service_integration:104, re-ruled by #7278:
+    # with package work present, team kiro, a local package and a root MCP server, and
+    # a hand-written file in kiro's MCP directory. `--target claude` (with or without
+    # --runtime claude) names only a personal harness, so no MCP write lands on kiro:
+    # `unmanaged_files: deny` has no service write to judge, the install succeeds and
+    # no kiro MCP config is created.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
@@ -3868,9 +3871,10 @@ def test_a_pipeline_personal_runtime_meets_the_unmanaged_files_policy(
     result = bob.apm("install", *flags)
 
     args = _args(bob, result)
-    assert result.returncode == 1, args
-    assert "unmanaged_files" in result.stdout + result.stderr, args
+    assert result.returncode == 0, args
+    assert "unmanaged_files" not in result.stdout + result.stderr, args
     assert not mcp.exists(), args
+    assert stray.read_text(encoding="utf-8") == "mine\n", args
 
 
 @pytest.mark.parametrize(

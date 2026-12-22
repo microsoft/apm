@@ -304,6 +304,8 @@ def team_service_runtime(runtime: str | None, before, after, logger=None) -> str
     # as team_service_decision judges it (Copilot overlay_services:185).
     if runtime not in removed and _profile(runtime) not in removed:
         return runtime
+    if personal_only_projection(after):
+        return None  # no team service is configured: the [i] line says why (#7278)
     if logger is not None:
         team = ", ".join(after.canonical_targets or ())
         logger.progress(
