@@ -1041,7 +1041,12 @@ def _recorded_bundle_keys(spec: str, recorded: Sequence) -> list[str]:
     keys = [b.approval_key for b in recorded if b.source == bundle_source(spec)]
     if keys or not _is_bundle_path(spec):
         return keys
-    package_id, key = _bundle_identity(Path(spec)) or ("", "")
+    try:
+        package_id, key = _bundle_identity(Path(spec)) or ("", "")
+    except (OSError, ValueError) as exc:
+        # Unreadable (a link or special file inside): the miss path names every key.
+        _rich_warning(f"{spec}: the local bundle at this path cannot be read: {exc}")
+        return []
     legacy = [b.approval_key for b in recorded if b.source is None]
     if key in legacy:
         return [key]

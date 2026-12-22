@@ -146,3 +146,36 @@ def test_a_package_name_that_is_also_a_bundle_path_is_refused_naming_both(
     assert len(denied) == 2, (printed, denied)
     assert _BUNDLE_KEY in denied, (printed, denied)
     assert any(entry.split("#", 1)[0] == "acme/hooky" for entry in denied), (printed, denied)
+
+
+def test_a_deny_of_an_unreadable_bundle_path_names_the_recorded_key(
+    tmp_path: Path, apm_engine_command
+) -> None:
+    """A bundle recorded by an earlier APM (no install path) whose folder now holds a
+    link cannot be read: ``apm deny ./kit`` refuses with nothing written and names the
+    recorded key; that command, run verbatim, records the deny."""
+    env = IsolatedApmEnvironment.create(tmp_path / "world", base_env=os.environ)
+    project = env.work_root / "project"
+    kit = project / "kit"
+    kit.mkdir(parents=True)
+    (project / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    (kit / "plugin.json").write_text('{"name": "p-exec", "version": "1.0.0"}', encoding="utf-8")
+    (kit / "elsewhere").symlink_to(tmp_path)
+    record = project / "apm_modules" / ".local-bundle-pending.json"
+    record.parent.mkdir()
+    entry = {"approval_key": _BUNDLE_KEY, "exec_types": ["hook"]}
+    record.write_text(json.dumps({"bundles": {"p-exec": entry}}), encoding="utf-8")
+    manifest = (project / "apm.yml").read_bytes()
+
+    refused, output = _apm(apm_engine_command, env, project, "deny", "./kit")
+
+    assert refused.returncode == 1, output
+    assert "Traceback" not in output, output
+    assert "cannot be read" in output, output
+    assert (project / "apm.yml").read_bytes() == manifest, output
+    printed = _PRINTED.findall(" ".join(output.partition("Run: ")[2].split()))
+    assert printed and all(_BUNDLE_KEY in command for command in printed), output
+    for command in printed:
+        ran, ran_output = _apm(apm_engine_command, env, project, *shlex.split(command)[1:])
+        assert ran.returncode == 0, (command, ran_output)
+    assert _denied(project) == [_BUNDLE_KEY], printed
