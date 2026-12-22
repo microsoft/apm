@@ -58,7 +58,6 @@ def personal_compile_applies(project_root: Path) -> bool:
 
 def compile_personal_instructions(
     project_root: Path,
-    manifest_target,
     explicit_target,
     *,
     dry_run: bool,

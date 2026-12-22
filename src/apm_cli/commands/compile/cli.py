@@ -1123,15 +1123,15 @@ def _manifest_target(root: Path):
     )
 
 
-def _split_before_scripts(target, source_root: Path | None):
-    """``(team targets, personal harnesses)`` as apm.yml declares them before the
-    pre-compile scripts run, or ``None`` without a manifest yet (#7520)."""
+def _split_before_scripts(target, source_root: Path | None) -> tuple[str, ...] | None:
+    """The personal harnesses apm.yml selects before the pre-compile scripts run, or
+    ``None`` without a manifest yet (#7520)."""
     from ...compilation.personal_instructions import personal_harnesses
 
     root = (source_root or Path(".")).resolve()
     if not manifest_file(root).exists():
         return None
-    return _manifest_target(root), personal_harnesses(root, target)
+    return personal_harnesses(root, target)
 
 
 def _team_compile_target(target, root: Path) -> tuple[object, bool]:
@@ -1162,15 +1162,15 @@ def _compile_personal_instructions(
     with_constitution: bool = True,
     prepare=None,
     logger: CommandLogger | None = None,
-    frozen: tuple[object, tuple[str, ...]] | None = None,
+    frozen: tuple[str, ...] | None = None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
 
     *prepare* runs first under the same lock: the pre-compile scripts and project
     check, when no team compile ran them (a personal-only ``--target``). *frozen* is the
-    team targets and personal harnesses taken before those scripts ran: a script that
-    edits ``targets:`` changes neither, as on main (#7520); the policy still judges the
-    edited apm.yml before this render.
+    personal harnesses taken before those scripts ran: a script that edits ``targets:``
+    does not change them, as on main (#7520); the policy still judges the edited apm.yml
+    before this render.
     """
     from ...compilation.personal_instructions import compile_personal_instructions
 
@@ -1186,7 +1186,6 @@ def _compile_personal_instructions(
     config = CompilationConfig.from_apm_yml(root)
     compile_personal_instructions(
         root,
-        frozen[0] if frozen is not None else _manifest_target(root),
         target,
         dry_run=dry_run,
         info=lambda message: _rich_info(message, symbol="info"),
@@ -1197,7 +1196,7 @@ def _compile_personal_instructions(
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
         withheld=withheld_personal(logger),
-        harnesses=frozen[1] if frozen is not None else None,
+        harnesses=frozen,
     )
 
 
