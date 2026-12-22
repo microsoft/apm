@@ -1,12 +1,15 @@
 """``apm install owner/repo#<version> --skill <name>`` through a default registry.
 
 The skill pin is saved as an object entry. It was saved as ``git:``, so the install
-left the default registry and contacted the Git host instead.
+left the default registry and contacted the Git host instead. Under that registry,
+sources it does not claim (a catalog plugin with an absolute Git source, a local path,
+an ``http://`` URL, a user-scope ``git:`` entry) keep their own form and lock row.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import sys
@@ -22,7 +25,7 @@ from tests.integration.test_registry_redirect_origin_lifecycle import (
     REGISTRY_HOST,
     RegistryGateway,
 )
-from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -58,7 +61,8 @@ class _World:
         for name in ("alpha", "beta", "gamma"):
             body = f"---\nname: {name}\ndescription: {name}\n---\n{name}\n"
             files.append((f"skills/{name}/SKILL.md", body))
-        self.gateway.registry.seed(package, "1.0.0", flat_registry_archive(files))
+        self.archive = flat_registry_archive(files)
+        self.gateway.registry.seed(package, "1.0.0", self.archive)
         self.policy = self.isolated.work_root / "org-policy.yml"
         self.policy.write_text(_POLICY, encoding="ascii")
         self.project = self.isolated.work_root / "consumer"
@@ -88,8 +92,11 @@ class _World:
             proxy.clear()  # that first command ran APM's daily version check
             yield proxy
 
+    def attempt(self, *args: str) -> CommandResult:
+        return self.runner.run(args, scenario_id=args[0], cwd=self.project, env=self.env)
+
     def run(self, *args: str) -> None:
-        result = self.runner.run(args, scenario_id=args[0], cwd=self.project, env=self.env)
+        result = self.attempt(*args)
         output = f"{result.stdout}\n{result.stderr}"
         assert result.returncode == 0, output
         assert output.isascii(), output
@@ -259,3 +266,192 @@ def test_skill_requests_keep_an_explicit_git_entry_on_git(
     assert locked.resolved_ref == ref
     every = {"alpha", "beta", "gamma"} | ({"delta"} if ref == "2.0.0" else set())
     assert world.deployed() == (every if expected is None else {"alpha", "beta"})
+
+
+def _git_source(world: _World, owner: str, name: str) -> str:
+    """Serve ``https://github.com/<owner>/<name>`` tag 1.0.0 from a local Git origin."""
+    sources = LocalPackageFactory(world.isolated.package_root)
+    repos = LocalGitRepositoryFactory(
+        world.isolated.repository_root, env=world.isolated.subprocess_env()
+    )
+    package = sources.create(name, version="1.0.0")
+    for skill in ("alpha", "beta", "gamma"):
+        sources.add_skill(package, skill, f"---\nname: {skill}\ndescription: git\n---\n{skill}\n")
+    repo = repos.create(name, source_tree=package.root)
+    commit = repos.commit(repo, message="seed")
+    repos.tag(repo, "1.0.0", commit)
+    repos.install_url_rewrite(repo, f"https://github.com/{owner}/{name}")
+    return commit.sha
+
+
+def test_dev_skill_pin_reuses_the_dev_declaration_in_another_casing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``--skill --dev`` in another casing on the GitHub host updates the declared
+    devDependencies entry: no second entry, no prod entry, the lock row stays a dev
+    registry row and the registry archive is not fetched again."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+    # The fixture registry matches names exactly; a real registry folds casing.
+    archive = world.gateway.registry.download_path("acme/skills", "1.0.0")
+    world.gateway.registry.seed("Acme/Skills", "1.0.0", world.archive)
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["devDependencies"] = {"apm": ["Acme/Skills#1.0.0"]}
+    dump_yaml(manifest, world.project / "apm.yml")
+    downloads = {archive, world.gateway.registry.download_path("Acme/Skills", "1.0.0")}
+
+    with world.serve() as proxy:
+        world.install()
+        before = LockFile.read(world.project / "apm.lock.yaml").get_all_dependencies()
+        proxy.clear()
+        world.install("acme/skills#1.0.0", "--skill", "alpha", "--dev")
+        fetched = [r.path for r in proxy.requests_to(REGISTRY_HOST) if r.path in downloads]
+
+    data = load_yaml(world.project / "apm.yml")
+    assert data["dependencies"]["apm"] == []
+    assert data["devDependencies"]["apm"] == [
+        {"id": "acme/skills", "version": "1.0.0", "skills": ["alpha"]}
+    ]
+    rows = LockFile.read(world.project / "apm.lock.yaml").get_all_dependencies()
+    assert [(row.source, row.is_dev) for row in before] == [("registry", True)]
+    assert [(row.source, row.is_dev, row.skill_subset) for row in rows] == [
+        ("registry", True, ["alpha"])
+    ]
+    assert fetched == [], fetched
+
+
+def test_catalog_plugin_with_an_absolute_git_source_stays_on_git(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``tool@catalog --skill`` on a plugin whose source is an absolute ``owner/repo``
+    ref writes a ``git:`` entry and a Git lock row; the registry is never asked."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+    sha = _git_source(world, "acme", "tool")
+    catalog = world.isolated.root / "catalog"
+    catalog.mkdir()
+    plugin = {
+        "name": "tool",
+        "description": "tool",
+        "source": {"source": "github", "repo": "acme/tool", "ref": "1.0.0"},
+    }
+    (catalog / "marketplace.json").write_text(
+        json.dumps({"name": "catalog", "plugins": [plugin]}), encoding="utf-8"
+    )
+
+    with world.serve() as proxy:
+        world.run("marketplace", "add", str(catalog), "--name", "catalog")
+        proxy.clear()
+        world.install("tool@catalog", "--skill", "alpha")
+        fetched = proxy.requests_to(REGISTRY_HOST)
+
+    text = (world.project / "apm.yml").read_text(encoding="utf-8")
+    assert "id:" not in text, text
+    assert load_yaml(world.project / "apm.yml")["dependencies"]["apm"] == [
+        {"git": "acme/tool", "ref": "1.0.0", "skills": ["alpha"]}
+    ], text
+    (locked,) = LockFile.read(world.project / "apm.lock.yaml").get_all_dependencies()
+    assert (locked.source, locked.resolved_commit, locked.discovered_via) == (
+        None,
+        sha,
+        "catalog",
+    )
+    assert fetched == (), fetched
+    assert world.deployed() == {"alpha"}
+
+
+def test_local_path_skill_pin_writes_a_path_entry_and_a_local_lock_row(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``install ./pkg --skill alpha`` under a default registry writes the local path
+    form and a local lock row; the registry is never asked."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+    sources = LocalPackageFactory(world.project)
+    package = sources.create("pkg", version="1.0.0")
+    for skill in ("alpha", "beta"):
+        sources.add_skill(package, skill, f"---\nname: {skill}\ndescription: local\n---\n{skill}\n")
+
+    with world.serve() as proxy:
+        world.install("./pkg", "--skill", "alpha")
+        fetched = proxy.requests_to(REGISTRY_HOST)
+
+    assert load_yaml(world.project / "apm.yml")["dependencies"]["apm"] == [
+        {"path": "./pkg", "skills": ["alpha"]}
+    ]
+    (locked,) = LockFile.read(world.project / "apm.lock.yaml").get_all_dependencies()
+    assert (locked.source, locked.local_path) == ("local", "./pkg")
+    assert fetched == (), fetched
+    assert world.deployed() == {"alpha"}
+
+
+def test_insecure_url_skill_pin_is_refused_without_allow_insecure(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """An ``http://`` request with ``--skill`` and no ``--allow-insecure`` is refused
+    before any download; apm.yml stays byte-equal and the registry is never asked."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+    before = (world.project / "apm.yml").read_bytes()
+
+    with world.serve() as proxy:
+        result = world.attempt(
+            "install",
+            "--policy",
+            str(world.policy),
+            "http://git.corp.test/acme/skills#1.0.0",
+            "--skill",
+            "alpha",
+        )
+        fetched = proxy.requests_to(REGISTRY_HOST)
+
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 1, output
+    assert (
+        "[x] http://git.corp.test/acme/skills#1.0.0 -- HTTP dependency (unencrypted)\n"
+        "To install:\n"
+        "  1. Set allow_insecure: true on the dep in apm.yml\n"
+        "  2. Pass --allow-insecure to apm install\n"
+        "All packages failed validation. Nothing to install.\n"
+    ) in output, output
+    assert (world.project / "apm.yml").read_bytes() == before
+    assert fetched == (), fetched
+
+
+def test_user_scope_skill_pin_keeps_the_declared_git_fields(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``install -g <pkg>#1.0.0 --skill beta`` on a user ``git:`` declaration keeps
+    ref, alias and targets, adds the skill and locks a Git row; no registry request."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+    sha = _git_source(world, "acme", "skills")
+    declared = {
+        "git": "acme/skills",
+        "ref": "1.0.0",
+        "alias": "kc",
+        "targets": ["claude"],
+        "skills": ["alpha"],
+    }
+    user_manifest = world.isolated.config_root / "apm.yml"
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "0.0.0",
+            "targets": ["claude"],
+            "registries": load_yaml(world.project / "apm.yml")["registries"],
+            "dependencies": {"apm": [declared]},
+        },
+        user_manifest,
+    )
+    (world.isolated.home / ".claude").mkdir()
+
+    with world.serve() as proxy:
+        # --policy is refused at user scope; -g reads the user policy chain.
+        world.run("install", "-g", "acme/skills#1.0.0", "--skill", "beta")
+        fetched = proxy.requests_to(REGISTRY_HOST)
+
+    text = user_manifest.read_text(encoding="utf-8")
+    assert "id:" not in text, text
+    assert load_yaml(user_manifest)["dependencies"]["apm"] == [
+        {**declared, "skills": ["alpha", "beta"]}
+    ], text
+    lock = world.isolated.config_root / "apm.lock.yaml"
+    (locked,) = LockFile.read(lock).get_all_dependencies()
+    assert (locked.source, locked.resolved_commit) == (None, sha)
+    assert fetched == (), fetched

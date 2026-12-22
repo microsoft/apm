@@ -112,8 +112,8 @@ def test_a_github_host_folds_repository_casing(
 ) -> None:
     """On a GitHub host ``Acme/C`` names the declared ``acme/c`` entry: a named
     ``--skill`` adds to it, never replaces it and never writes a registry entry. Under
-    ``GITHUB_HOST`` a second entry in the request's casing is the duplicate deferred to
-    1.0.2; the declared entry still stays as written."""
+    ``GITHUB_HOST`` the request's casing adds a second entry (a known limitation tracked
+    separately); the declared entry still stays as written."""
     if ghes:
         monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
     declared = {"git": git, "ref": "1.0.0", "skills": ["alpha"]}

@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from apm_cli.deps.lockfile import LockFile
 from tests.lifecycle import driver
 
 pytestmark = [
@@ -73,7 +74,7 @@ def _text(result) -> str:
     ],
 )
 def test_install_with_a_ref_changes_only_the_ref_of_an_object_entry(
-    lifecycle_world, args: list, expected: list
+    request: pytest.FixtureRequest, lifecycle_world, args: list, expected: list
 ) -> None:
     """``#v2.0.0`` keeps skills/targets/alias; a bare positional leaves the entry as is;
     ``--skill '*'`` with a ref still resets the entry; a named ``--skill`` keeps it."""
@@ -86,3 +87,7 @@ def test_install_with_a_ref_changes_only_the_ref_of_an_object_entry(
 
     assert result.returncode == 0, _text(result)
     assert _declared(world) == expected, _text(result)
+    if request.node.callspec.id.startswith("skill-named-"):
+        rows = LockFile.read(world.project / "apm.lock.yaml").get_all_dependencies()
+        (locked,) = [row for row in rows if row.repo_url.endswith(_SLUG)]
+        assert locked.source != "registry", _text(result)

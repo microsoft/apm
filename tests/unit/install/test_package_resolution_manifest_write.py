@@ -619,9 +619,12 @@ def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
     data = load_yaml(manifest)
     package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
     assert all(dep.source != "registry" for dep in package.get_apm_dependencies()), text
+    if not declared:
+        # R7 parity guard: a host-named request writes v1.0.0's git: entry bytes.
+        assert entries == [{"git": "github.com/acme/c", "ref": "1.0.0", "skills": ["beta"]}], text
     if ghes and declared:
-        # The declared entry is kept as written; a second entry in the request's
-        # casing is the duplicate QL deferred to 1.0.2 (12:22), never a replacement.
+        # The declared entry is kept as written; the request's casing adds a second
+        # entry (a known limitation tracked separately), never a replacement.
         assert declared[0] in entries, text
     elif declared:
         assert len(entries) == 1 and isinstance(entries[0], dict), text
