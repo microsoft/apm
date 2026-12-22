@@ -66,6 +66,14 @@ _TARGET_ARGS = "_apm_compile_target_args"
 _WITHHELD = "_apm_compile_withheld"
 
 
+def carry_policy_warnings(source: CommandLogger, target: CommandLogger) -> None:
+    """Let *target* know the policy warnings *source* already printed, so a later check
+    in the same command (watch startup) does not print them again (#7520)."""
+    warned = getattr(source, "_apm_policy_warned", None)
+    if isinstance(warned, set):
+        target._apm_policy_warned = warned
+
+
 def _warn_once(logger: CommandLogger, message: str) -> None:
     """One ``[!]`` per message per compile: the entry check and each recheck before a
     render judge the same targets (``_forget_compile_policy`` starts a watch rebuild)."""
@@ -260,6 +268,7 @@ def _target_check(policy: Any, selection: tuple[Any, Any] | None, root: Path) ->
     from ...policy.compilation_target import (
         _check_compilation_target,
         run_selection_enforce_failure,
+        without_team_declare,
     )
 
     if selection is None:
@@ -279,7 +288,54 @@ def _target_check(policy: Any, selection: tuple[Any, Any] | None, root: Path) ->
         check = run_selection_enforce_failure(
             check, run.canonical_targets, user_scope=False, command="compile"
         )
+    elif str(run.source).startswith("auto-detect") and not in_git_checkout(root):
+        converging = _converging_selection(root, policy)
+        if converging:
+            check = run_selection_enforce_failure(
+                check, converging, user_scope=False, command="compile", allowed=converging
+            )
+        else:
+            check = without_team_declare(check)  # its add would fail again: no step prints
     return check
+
+
+def _converging_selection(root: Path, policy: Any) -> tuple[str, ...]:
+    """The ``--target`` an auto-detected compile outside git converges with (#7520): the
+    harnesses install's auto-detection picks here that ``allow`` permits, plus any target
+    ``enforce`` requires that ``allow`` permits, judged by the same check; ``()`` when
+    no such selection passes, so no remedy is printed."""
+    from ...core.errors import NoHarnessError
+    from ...core.scope import manifest_file
+    from ...core.target_detection import (
+        EffectiveTargetDecision,
+        canonical_policy_target_name,
+        canonical_policy_target_names,
+        resolve_manifest_target_decision,
+    )
+    from ...policy.compilation_target import _check_compilation_target
+
+    rules = policy.compilation.target
+    allow = canonical_policy_target_names(rules.allow)
+    enforce = canonical_policy_target_name(rules.enforce)
+    try:
+        detected = resolve_manifest_target_decision(
+            root, manifest_path=manifest_file(root), explicit_target=None, create_config=False
+        ).canonical_targets
+    except NoHarnessError:
+        detected = ()
+    required = ()
+    if enforce:
+        everything = EffectiveTargetDecision("all", "policy").canonical_targets or ()
+        required = everything if enforce == "all" else (enforce,)
+    chosen = [n for n in sorted(detected or ()) if allow is None or n in allow]
+    chosen += [n for n in required if n not in chosen and (allow is None or n in allow)]
+    if not chosen:
+        return ()
+    decision = EffectiveTargetDecision(chosen, "--target flag")
+    verdict = _check_compilation_target(
+        decision.canonical_targets, policy.compilation, deployed=decision.canonical_targets
+    )
+    return tuple(chosen) if verdict.passed else ()
 
 
 def _inferred_team(root: Path, package: Any, run: Any) -> tuple[Any, Any]:

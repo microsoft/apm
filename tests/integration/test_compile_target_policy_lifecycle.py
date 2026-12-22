@@ -281,6 +281,94 @@ def test_a_pre_compile_script_that_adds_a_refused_target_is_refused(
     assert str(policy) in " ".join(_text(status).split()), _text(status)
 
 
+def _personal_target_with_script(tmp_path: Path, binary: Path, rules: str | None, script: bool):
+    """A developer checkout with team ``targets: [copilot]`` and, when *script*, a trusted
+    pre-compile script that adds claude to ``targets:``."""
+    scenario, project, _ = _world(tmp_path, binary, rules=rules)
+    _on_a_developer_box(scenario)
+    lifecycle = (
+        'lifecycle:\n  pre-compile:\n    - type: command\n      run: "./gen.sh"\n' if script else ""
+    )
+    write(project / "apm.yml", f"name: proj\nversion: 1.0.0\ntargets: [copilot]\n{lifecycle}")
+    if script:
+        write(project / "gen.sh", _GEN_SCRIPT)
+        (project / "gen.sh").chmod(0o755)
+    _git(project, scenario.env, "init", "-q")
+    _git(project, scenario.env, "add", "-A")
+    _git(project, scenario.env, "commit", "-q", "-m", "team")
+    if script:
+        scenario.run("lifecycle", "trust", cwd=project)
+    return scenario, project
+
+
+@pytest.mark.parametrize("rules", [None, _ALLOW_COPILOT], ids=["no-policy", "policy-refuses"])
+def test_a_pre_compile_script_cannot_turn_a_personal_target_into_a_silent_skip(
+    tmp_path: Path, apm_binary_path: Path, rules: str | None
+) -> None:
+    """``compile -t claude`` beside team ``targets: [copilot]``, while a pre-compile script
+    adds claude to ``targets:``: the team/personal split is the one taken before the
+    script, so CLAUDE.local.md is written with main's line and bytes (28a08457 wrote
+    nothing and printed nothing). The policy still judges the edited apm.yml: when it
+    refuses claude, compile exits 1 and writes nothing."""
+    scenario, project = _personal_target_with_script(tmp_path, apm_binary_path, rules, True)
+
+    result = scenario.run("compile", "-t", "claude", cwd=project, expect=None)
+
+    assert "targets: [copilot, claude]" in (project / "apm.yml").read_text(encoding="ascii")
+    if rules is not None:
+        assert result.returncode == 1, _text(result)
+        assert [line.strip() for line in _text(result).splitlines()].count(_REFUSAL) == 1
+        assert _compiled(project) == [], _text(result)
+        return
+    assert result.returncode == 0, _text(result)
+    wrote = "[i] Wrote the team's instructions for your claude to CLAUDE.local.md (kept out of git)"
+    assert [line.strip() for line in _text(result).splitlines()].count(wrote) == 1, _text(result)
+    control, control_project = _personal_target_with_script(
+        tmp_path / "control", apm_binary_path, None, False
+    )
+    control.run("compile", "-t", "claude", cwd=control_project)
+    assert (project / "CLAUDE.local.md").read_bytes() == (
+        control_project / "CLAUDE.local.md"
+    ).read_bytes(), _text(result)
+
+
+def test_watch_under_a_warn_policy_warns_once_at_startup(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``compile --watch`` under warn with a refused team target: the command's entry
+    check and the watch's own startup check print the warning once between them, then
+    the first render writes as the one-shot compile does (1bb6da33 printed it twice)."""
+    import signal
+    import time
+
+    scenario, project, _ = _world(
+        tmp_path, apm_binary_path, rules=_ALLOW_COPILOT, enforcement="warn"
+    )
+    _git(project, scenario.env, "init", "-q")
+    log = tmp_path / "watch.log"
+    with log.open("w", encoding="ascii") as sink:
+        watch = subprocess.Popen(
+            (str(apm_binary_path), "compile", "--watch"),
+            cwd=project,
+            env=scenario.env,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            time.sleep(8)
+            alive = watch.poll() is None
+        finally:
+            watch.send_signal(signal.SIGINT)
+            watch.wait(timeout=30)
+
+    printed = log.read_text(encoding="ascii")
+    assert alive, printed
+    warnings = [ln for ln in printed.splitlines() if "Policy violation" in ln]
+    assert len(warnings) == 1 and warnings[0].lstrip().startswith("[!]"), printed
+    assert "not in allowed list ['copilot']" in warnings[0], printed
+    assert (project / "CLAUDE.md").is_file(), printed
+
+
 def test_a_watch_rebuild_that_adds_a_refused_target_is_skipped(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -556,6 +644,75 @@ def test_outside_git_a_github_folder_alone_is_judged_as_copilot(
     assert not (project / "AGENTS.md").exists(), _text(result)
     assert not (project / ".github" / "copilot-instructions.md").exists(), _text(result)
     assert tree_digest(project) == before, _text(result)
+
+
+_ALLOW_CURSOR_CODEX = "compilation:\n  target:\n    allow: [cursor, codex]\n"
+
+
+@pytest.mark.parametrize(
+    ("rules", "folders", "remedy"),
+    [
+        (_ALLOW_CURSOR_CODEX, (".cursor", ".codex"), "codex,cursor"),
+        (_ALLOW_CURSOR_CODEX, (".github",), None),
+        ("compilation:\n  target:\n    enforce: all\n", (".github",), "*"),
+        (
+            "compilation:\n  target:\n    allow: [claude, copilot]\n    enforce: copilot\n",
+            (".claude", ".cursor"),
+            "claude,copilot",
+        ),
+        (
+            "compilation:\n  target:\n    allow: [cursor]\n    enforce: claude\n",
+            (".cursor", ".codex"),
+            None,
+        ),
+    ],
+    ids=[
+        "allowed-folders-detected",
+        "no-allowed-folder",
+        "enforce-all-github-only",
+        "allow-plus-enforce",
+        "nothing-can-pass",
+    ],
+)
+def test_outside_git_an_auto_detected_compile_names_the_allowed_targets(
+    tmp_path: Path, apm_binary_path: Path, rules: str, folders: tuple[str, ...], remedy: str | None
+) -> None:
+    """Outside git, nothing chosen, under block: auto-detection renders every harness, so
+    a policy that refuses that set refuses the compile as #7438 promises (main wrote the
+    forbidden root files). The printed --target is the detected harnesses ``allow``
+    permits plus the targets ``enforce`` requires, judged by the same check first: run as
+    printed it compiles and leaves 'apm compile --check' clean. When no such selection
+    passes, no --target is printed and only the policy-status hint remains."""
+    scenario, project, _ = _world(tmp_path, apm_binary_path, rules=rules)
+    write(project / "apm.yml", "name: proj\nversion: 1.0.0\n")
+    for folder in folders:
+        (project / folder).mkdir()
+    before = tree_digest(project)
+
+    refused = scenario.run("compile", cwd=project, expect=None)
+
+    said = " ".join(_text(refused).split())
+    assert refused.returncode == 1, said
+    assert "[x] Compile blocked by org policy (compilation target)" in said, said
+    assert tree_digest(project) == before, said
+    assert "Run `apm policy status`" in said, said
+    printed = re.findall(r"Run '(apm compile --target [^']+)'", said)
+    if remedy is None:
+        assert printed == [] and "apm targets add" not in said, said
+        status = scenario.run("policy", "status", cwd=project, expect=None)  # the hint, run
+        assert status.returncode == 0, _text(status)
+        return
+    assert len(printed) == 1, said
+    if remedy != "*":
+        assert printed[0] == f"apm compile --target {remedy}", said
+    remedied = scenario.run(*printed[0].split()[1:], cwd=project, expect=None)
+    assert remedied.returncode == 0, _text(remedied)
+    assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    for root_file, harness in (("CLAUDE.md", "claude"), ("GEMINI.md", "gemini")):
+        if harness not in printed[0].split()[-1].split(","):
+            assert not (project / root_file).exists(), (root_file, _text(remedied))
+    checked = scenario.run("compile", "--check", cwd=project, expect=None)
+    assert checked.returncode == 0, _text(checked)
 
 
 @pytest.mark.parametrize(

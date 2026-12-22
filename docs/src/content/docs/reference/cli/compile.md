@@ -102,7 +102,9 @@ no personal instruction file (`CLAUDE.local.md`) and one warning, as with
 `apm install`. Outside a Git repository compile picks its targets as install
 does: `--target`, then `targets:` in `apm.yml`, then a target saved with
 `apm config set target <name>`, then auto-detection; the policy then judges
-that set.
+that set. When the policy refuses an auto-detected set, compile names a
+`--target` that passes it (the allowed harnesses it detected, plus any the
+policy enforces), or none when no such set passes.
 
 Discovery and output are bounded to the active Git checkout. Nested Git
 repositories and linked worktrees below it are excluded, including when

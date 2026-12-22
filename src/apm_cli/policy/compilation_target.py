@@ -149,23 +149,26 @@ def _enforce_failure(
 
 
 def run_selection_enforce_failure(
-    check: CheckResult, selected, *, user_scope, command: str = "install"
+    check: CheckResult, selected, *, user_scope, command: str = "install", allowed=()
 ) -> CheckResult:
     """*check* with a run-selection remedy where ``enforce`` names ``apm targets add``:
     at user scope, or outside a git checkout, ``enforce`` judges the run's own selection,
     so the remedy is that selection plus the missing targets, never a team edit the run
-    would override (QL T2, T3)."""
-    from ..core.remediation import USER_TARGETS_SELECT
+    would override (QL T2, T3). An auto-detected compile outside git that ``allow``
+    refuses gets *allowed* (the allowed harnesses it detected) as its selection (#7520)."""
+    from ..core.remediation import COMPILE_TARGETS_ALLOWED, USER_TARGETS_SELECT
 
     declare = [r for r in check.remediations if r.id == _DECLARE_ID]
-    if check.passed or not declare:
+    if check.passed or not (declare or (command == "compile" and allowed)):
         return check
-    missing = shlex.split(declare[0].command)[3:]
+    entry = USER_TARGETS_SELECT if declare else COMPILE_TARGETS_ALLOWED
+    missing = shlex.split(declare[0].command)[3:] if declare else []
+    selected = selected if declare else allowed
     names = ",".join([*selected, *(name for name in missing if name not in selected)])
     scope = " -g" if user_scope else ""
     # The command that was refused, so the remedy run verbatim is what converges (#7468).
     if command == "compile":
-        remedy = USER_TARGETS_SELECT.with_command(f"apm compile --target {names}")
+        remedy = entry.with_command(f"apm compile --target {names}")
     else:
         remedy = USER_TARGETS_SELECT.with_command(f"apm install{scope} --target {names}")
     kept = tuple(r for r in check.remediations if r.id != _DECLARE_ID)
@@ -173,3 +176,12 @@ def run_selection_enforce_failure(
 
 
 _DECLARE_ID = "team-targets-declare"  # the project add _enforce_failure names
+
+
+def without_team_declare(check: CheckResult) -> CheckResult:
+    """*check* without the ``apm targets add`` remedy, for a run where no selection can
+    pass the policy, so that add would be refused again (#7520)."""
+    kept = tuple(r for r in check.remediations if r.id != _DECLARE_ID)
+    if len(kept) == len(check.remediations):
+        return check
+    return replace(check, remediations=kept, next_step=kept[0].sentence() if kept else "")

@@ -976,6 +976,7 @@ def _run_watch_mode(
         target_label_user=target,
         target_label_config=config_target,
         cli_target=target,
+        entry_logger=logger,
     )
 
 
@@ -1122,6 +1123,17 @@ def _manifest_target(root: Path):
     )
 
 
+def _split_before_scripts(target, source_root: Path | None) -> tuple[str, ...] | None:
+    """The personal harnesses apm.yml selects before the pre-compile scripts run, or
+    ``None`` without a manifest yet (#7520)."""
+    from ...compilation.personal_instructions import personal_harnesses
+
+    root = (source_root or Path(".")).resolve()
+    if not manifest_file(root).exists():
+        return None
+    return personal_harnesses(root, target)
+
+
 def _team_compile_target(target, root: Path) -> tuple[object, bool]:
     """``(target for the shared compiler, personal only)``: where compile has personal
     harnesses, a ``--target`` beyond the team's ``targets:`` is deployed for you only,
@@ -1150,11 +1162,15 @@ def _compile_personal_instructions(
     with_constitution: bool = True,
     prepare=None,
     logger: CommandLogger | None = None,
+    frozen: tuple[str, ...] | None = None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
 
     *prepare* runs first under the same lock: the pre-compile scripts and project
-    check, when no team compile ran them (a personal-only ``--target``).
+    check, when no team compile ran them (a personal-only ``--target``). *frozen* is the
+    personal harnesses taken before those scripts ran: a script that edits ``targets:``
+    does not change them, as on main (#7520); the policy still judges the edited apm.yml
+    before this render.
     """
     from ...compilation.personal_instructions import compile_personal_instructions
 
@@ -1170,7 +1186,6 @@ def _compile_personal_instructions(
     config = CompilationConfig.from_apm_yml(root)
     compile_personal_instructions(
         root,
-        _manifest_target(root),
         target,
         dry_run=dry_run,
         info=lambda message: _rich_info(message, symbol="info"),
@@ -1181,6 +1196,7 @@ def _compile_personal_instructions(
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
         withheld=withheld_personal(logger),
+        harnesses=frozen,
     )
 
 
@@ -1940,6 +1956,7 @@ def compile(  # noqa: PLR0913 -- Click handler
         # re-enter it), so a concurrent `targets` change cannot land between them.
         with nullcontext() if dry_run else lifecycle_operation():
             team_target, personal_only = _team_compile_target(target, source_root)
+            frozen = _split_before_scripts(target, source_root)
             if not personal_only:
                 _run_compilation(
                     logger,
@@ -1977,6 +1994,7 @@ def compile(  # noqa: PLR0913 -- Click handler
                 with_constitution=with_constitution,
                 prepare=prepare,
                 logger=logger,
+                frozen=frozen,
             )
 
     except ImportError as e:
