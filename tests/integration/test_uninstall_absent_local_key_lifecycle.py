@@ -208,3 +208,25 @@ def test_a_key_the_manifest_scopes_answer_to_is_never_called_absent(
     if shape == "malformed":
         assert result.returncode == 1, _evidence(result)
         assert "Failed to read apm.yml" in said, _evidence(result)
+
+
+def test_a_local_spelled_path_on_disk_is_not_an_absent_key(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control (#7534 review): ``_local/demo`` that exists on disk is a path, not a lock
+    key: it keeps main's path handling and is never reported as not installed."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    policy = isolated.work_root / "org-policy.yml"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text(_POLICY, encoding="utf-8")
+    env = isolated.subprocess_env(overrides={"APM_POLICY_SOURCE": str(policy)})
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "project"
+    (project / "_local" / "demo").mkdir(parents=True)
+    (project / "apm.yml").write_text("name: c\nversion: 1.0.0\n", encoding="utf-8")
+
+    result = runner.run(("uninstall", "_local/demo"), cwd=project, env=env)
+
+    said = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, _evidence(result)
+    assert "is not installed in this project" not in said, _evidence(result)

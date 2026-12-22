@@ -721,7 +721,7 @@ def _validate_uninstall_packages(
                 )
         else:
             packages_not_found.append(package)
-            if canonical_for_match.startswith("_local/") and not local_key_known(
+            if _local_keys_only([canonical_for_match]) and not local_key_known(
                 canonical_for_match, current_deps, lockfile
             ):
                 from ...core.remediation import bound_user_scope
@@ -782,7 +782,11 @@ def manifest_dependency_entries(manifest: object) -> list:
 
 
 def _local_keys_only(packages) -> bool:
-    return bool(packages) and all(str(p).startswith("_local/") for p in packages)
+    """Every argument is a ``_local/`` key, not a path on disk (a bundle path such as
+    ``_local/demo`` goes to the bundle selector)."""
+    return bool(packages) and all(
+        str(p).startswith("_local/") and not Path(p).exists() for p in packages
+    )
 
 
 def announce_uninstall(logger, scope, manifest_path: Path, packages):
