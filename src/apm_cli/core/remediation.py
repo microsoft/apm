@@ -431,6 +431,10 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# apm audit's ref-consistency: a newly declared dependency locks on install; a
+# rewritten identity re-resolves everything (#7471).
+REF_MISMATCH_INSTALL = _entry("ref-mismatch-install", "apm install", "update lockfile")
+REF_MISMATCH_UPDATE = _entry("ref-mismatch-update", "apm update", "update lockfile")
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
 )
