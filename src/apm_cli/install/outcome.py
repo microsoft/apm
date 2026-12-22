@@ -291,11 +291,15 @@ def service_pending_count(ctx: Any) -> int:
     install pipeline's own stage, or ``install --frozen`` once the pipeline returns.
     ``apm update``, ``deps update`` and ``lock`` do not, so they judge as before.
     """
-    if getattr(ctx, "service_deploying_owners", None) is not None:
+    candidates = getattr(ctx, "service_candidate_keys", None) or ()
+    if not candidates or getattr(ctx, "service_deploying_owners", None) is not None:
         return 0
-    if getattr(ctx, "reconcile_services", None) is None and not getattr(ctx, "frozen", False):
-        return 0
-    return len(getattr(ctx, "service_candidate_keys", None) or ())
+    if getattr(ctx, "reconcile_services", None) is None:
+        from apm_cli.install.service import InstallService
+
+        if not InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
+            return 0
+    return len(candidates)
 
 
 def service_verdict_pending(result: InstallResult | None) -> bool:
