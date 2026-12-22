@@ -1684,7 +1684,15 @@ def test_a_handler_beside_a_bundles_record_proves_no_owner(
     assert settings.read_bytes() == kept
 
 
-@pytest.mark.parametrize("keeper", ["a-hook-file-of-its-own", "another-owners-entry"])
+@pytest.mark.parametrize(
+    "keeper",
+    [
+        "a-hook-file-of-its-own",
+        "another-owners-entry",
+        "a-native-copilot-bash-hook",
+        "a-kept-handler-with-a-cwd",
+    ],
+)
 def test_a_kept_hook_that_runs_a_placed_script_keeps_it(
     tmp_path: Path, apm_binary_path: Path, keeper: str
 ) -> None:
@@ -1706,6 +1714,17 @@ def test_a_kept_hook_that_runs_a_placed_script_keeps_it(
     runner = {"type": "command", "command": str(script)}
     if keeper == "a-hook-file-of-its-own":
         write(real / "hooks/user.json", json.dumps({"hooks": {"Stop": [{"hooks": [runner]}]}}))
+    elif keeper == "a-native-copilot-bash-hook":
+        native = {"type": "command", "bash": str(script)}
+        write(
+            real / "hooks/user.json", json.dumps({"version": 1, "hooks": {"sessionEnd": [native]}})
+        )
+    elif keeper == "a-kept-handler-with-a-cwd":
+        settings = real / "settings.json"
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        here = {"type": "command", "command": "./start.sh", "cwd": f"hooks/{_NAME}/scripts"}
+        data["hooks"]["Stop"] = [{"hooks": [here], "_apm_source": "acme/tools"}]
+        settings.write_text(json.dumps(data), encoding="utf-8")
     else:
         settings = real / "settings.json"
         data = json.loads(settings.read_text(encoding="utf-8"))
@@ -1724,7 +1743,7 @@ def test_a_kept_hook_that_runs_a_placed_script_keeps_it(
     assert found and not found.group(3), said
     for config, named in _REMOVE.findall(found.group(7)):
         _drop_handlers(Path(config), named)
-    assert script.is_file()
+    assert script.is_file()  # the kept hook still finds the script it runs
 
 
 def test_two_edited_entries_never_name_another_bundles_handler(
