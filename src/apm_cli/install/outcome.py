@@ -6,7 +6,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import PurePath
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from apm_cli.models.results import InstallDisposition, InstallResult
 
@@ -237,6 +237,7 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
+            deploy_eligible_count=deploying_package_count(ctx),
             disposition=(
                 InstallDisposition.FAILED
                 if remote_local_path_refused(ctx)
@@ -262,6 +263,33 @@ def remote_local_path_refused(ctx: InstallContext) -> bool:
     return True
 
 
+def deploying_package_count(ctx: Any) -> int:
+    """Packages this run leaves deployed to a selected target (#2796, #7512).
+
+    A package counts when it owns a deployed file, written now or already current
+    (a frozen install, a replay), or when its native deployment was admitted. A
+    target-excluded or parked plugin, a package its own ``targets:`` skips and a
+    package with no deployable content own none, so they do not count.
+    """
+    files = getattr(ctx, "package_deployed_files", None) or {}
+    native = len(getattr(ctx, "claude_native_plugins", None) or {})
+    native += len(getattr(ctx, "codex_native_plugins", None) or {})
+    return sum(1 for paths in files.values() if paths) + native
+
+
+def _only_target_excluded_plugins(result: InstallResult) -> bool:
+    """Whether target exclusion left no package a selected target receives (#2796, #7512).
+
+    A package whose files are already current (a replay, a frozen install) installs
+    none yet a selected target receives it, so it counts: ``install --frozen`` then
+    agrees with the install that skipped the plugin. A package its own ``targets:``
+    skips does not count.
+    """
+    if not agent_plugin_target_excluded_count(result.diagnostics):
+        return False
+    return not (result.installed_count or result.deploy_eligible_count)
+
+
 def finalize_install_result(
     result: InstallResult,
     *,
@@ -282,7 +310,7 @@ def finalize_install_result(
     if (
         result.disposition is InstallDisposition.FAILED
         or diagnostic_error_count(diagnostics) > 0
-        or (result.installed_count == 0 and agent_plugin_target_excluded_count(diagnostics) > 0)
+        or _only_target_excluded_plugins(result)
         or (has_critical and not force)
     ):
         result.disposition = InstallDisposition.FAILED

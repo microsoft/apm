@@ -415,6 +415,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/_helpers.py::<module> | apm config",
+      "command": "apm config",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::<module> | apm config set github-auth-first true",
+      "command": "apm config set github-auth-first true",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/commands/_helpers.py::_check_and_notify_updates | apm self-update --check",
       "command": "apm self-update --check",
       "placeholders": [],
@@ -1189,16 +1199,6 @@
     {
       "id": "src/apm_cli/commands/install.py::install | apm compile",
       "command": "apm compile",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm config",
-      "command": "apm config",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm config set github-auth-first true",
-      "command": "apm config set github-auth-first true",
       "placeholders": []
     },
     {
@@ -6282,12 +6282,18 @@
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_ref_consistency | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "ref-mismatch-install"
+      ]
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_ref_consistency | apm update",
       "command": "apm update",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "ref-mismatch-update"
+      ]
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_skill_subset_consistency | apm install",
