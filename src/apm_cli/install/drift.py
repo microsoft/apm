@@ -603,8 +603,8 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     diagnostics = DiagnosticCollector(verbose=logger.verbose)
     integrators = _make_integrators()
     if config.user_scope:
-        # Scratch writes, but hook commands name the live user root install -g wrote.
-        integrators["hook"].replay_command_root = deployment_frame[1]
+        # Scratch writes; hook commands name the live roots install -g wrote (#7543).
+        integrators["hook"].replay_command_root = deployment_frame
 
     # Pre-create target root dirs in scratch so integrators with
     # auto_create=False do not skip non-skill primitives during replay.

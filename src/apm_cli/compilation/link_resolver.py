@@ -56,6 +56,11 @@ class DeploymentFrame(tuple):
                 return (live.resolve() if resolve else live) / path.relative_to(base)
         return None
 
+    def __truediv__(self, rel: str) -> Path:
+        """Where *rel* under the replay root lives after install: a user-scope hook
+        command names the live script path install -g wrote (#7543)."""
+        return self.to_live(self[0] / rel) or self[1] / rel
+
     def to_replay(self, live_path: Path) -> Path | None:
         """Where an external target's live *live_path* was replayed, or ``None``."""
         found = [
