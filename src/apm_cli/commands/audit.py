@@ -1967,12 +1967,17 @@ def audit(  # noqa: PLR0913 -- Click handler
     from ..integration.targets import user_scope_link_policy
 
     # A user-scope audit reads through the links -g writes through, as -g does (#5578).
-    ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
+    user_scope = is_user_workspace(project_root)
+    ctx.with_resource(user_scope_link_policy(user_scope))
+    from ..core.remediation import bind_remedy_scope
+
+    # Audited from APM_HOME, every remedy names its -g form (#7471, #7555).
+    bind_remedy_scope(user_scope=user_scope)
     from ..core.scope import manifest_file
     from ..integration.user_root_paths import refuse_shared_root_at_entry
 
-    user_workspace = is_user_workspace(project_root)  # #7543: before any write
-    refuse_shared_root_at_entry(None, manifest_file(project_root), user_scope=user_workspace)
+    # Claude and Copilot on one folder outside HOME, before any read or write (#7543).
+    refuse_shared_root_at_entry(None, manifest_file(project_root), user_scope=user_scope)
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also
         # refuses to certify fields a newer APM wrote that it does not know (#5549).
