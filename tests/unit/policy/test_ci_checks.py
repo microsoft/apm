@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import textwrap
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1042,6 +1043,33 @@ class TestConfigConsistency:
         assert check["not_run"] == [
             {"subject": "deployed MCP config files", "reason": result.not_run[0].reason}
         ]
+
+    def test_incomplete_primitive_coverage_makes_the_report_incomplete(self):
+        """#7607 review: a JSON report is complete only when no check left a part
+        unexamined, whether a not-run part or incomplete primitive coverage."""
+        from apm_cli.policy.models import CheckResult, CIAuditResult, NotRun
+        from apm_cli.security.file_scanner import CoverageEntry
+
+        partial = CoverageEntry(
+            file=".claude/settings.json",
+            target="claude",
+            kind="hooks",
+            pointer="",
+            tracked=True,
+            status="incomplete",
+            diagnostic="malformed JSON",
+        )
+        scanned = CheckResult(name="content-integrity", passed=True, message="ok")
+        cases = {
+            "clean": (scanned, True),
+            "incomplete-coverage": (replace(scanned, coverage=(partial,)), False),
+            "not-run": (replace(scanned, not_run=(NotRun("x", "y"),)), False),
+        }
+        for name, (check, complete) in cases.items():
+            report = CIAuditResult(checks=[check]).to_json()
+            assert report["complete"] is complete, name
+            executed = CIAuditResult(checks=[check]).to_sarif()["runs"][0]["invocations"][0]
+            assert executed["executionSuccessful"] is (name != "incomplete-coverage"), name
 
     def test_fail_mcp_config_drift(self, tmp_path):
         # Manifest declares server with transport override, lockfile has plain

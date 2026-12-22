@@ -289,6 +289,15 @@ class CIAuditResult:
         return all(c.passed for c in self.checks)
 
     @property
+    def complete(self) -> bool:
+        """Whether every check examined all it covers: no not-run part (#7358) and no
+        incomplete primitive coverage."""
+        return not any(
+            check.not_run or any(entry.status == "incomplete" for entry in check.coverage)
+            for check in self.checks
+        )
+
+    @property
     def failed_checks(self) -> list[CheckResult]:
         return [c for c in self.checks if not c.passed]
 
@@ -300,8 +309,9 @@ class CIAuditResult:
         return {
             "schema_version": JSON_SCHEMA_VERSION,
             "passed": self.passed,
-            # False when any check reports a part it did not run (#7358).
-            "complete": not any(c.not_run for c in self.checks),
+            # False when any check reports a part it did not run (#7358), or primitive
+            # coverage is incomplete (SARIF's executionSuccessful says the same).
+            "complete": self.complete,
             "checks": [
                 {
                     "name": c.name,

@@ -254,6 +254,8 @@ _REMEDIATION = {"id": str, "command": str, "fixes": str, "before?": str, "then?"
 AUDIT_CI_REFUSAL = {
     **_V1,
     "passed": bool,
+    # False when a check left a part unexamined (#7358).
+    "complete": bool,
     "checks": [
         {
             "content_findings?": [(_PHYSICAL, _DECODED)],
@@ -265,9 +267,10 @@ AUDIT_CI_REFUSAL = {
             "details": [str],
             "remediation?": _REMEDIATION,
             "remediations?": [_REMEDIATION],
+            "not_run?": [{"subject": str, "reason": str}],
         },
     ],
-    "summary": {"total": int, "passed": int, "failed": int, "warned": int},
+    "summary": {"total": int, "passed": int, "failed": int, "warned": int, "not_run": int},
 }
 # One row per failed or warned policy violation and triggering rule (#6000).
 _POLICY_ATTRIBUTION = {
