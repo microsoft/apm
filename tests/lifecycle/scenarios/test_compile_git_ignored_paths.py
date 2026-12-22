@@ -225,6 +225,40 @@ def test_a_claude_directory_rule_for_an_ignored_folder_is_never_pinned_there(lif
     scenario.finish()
 
 
+def _case_insensitive(path: Path) -> bool:
+    probe = path / "CaseProbe"
+    probe.write_text("", encoding="ascii")
+    try:
+        return (path / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_case_only_rename_of_a_tracked_rule_still_compiles(lifecycle_world):
+    """On a case-insensitive checkout git still lists a renamed rule under its old case;
+    the rule is compiled as on main, never dropped as ignored (0f148bfa dropped it)."""
+    if not _case_insensitive(lifecycle_world.project):
+        pytest.skip("a case-only rename keeps both names on a case-sensitive file system")
+    scenario = _project(lifecycle_world)
+    project = lifecycle_world.project
+    rules = project / ".apm" / "instructions"
+    (rules / "Guide.instructions.md").write_text(
+        "---\ndescription: guide\napplyTo: 'src/**'\n---\n\nFollow the guide.\n",
+        encoding="ascii",
+    )
+    _git(lifecycle_world, "add", "-A")
+    _git(lifecycle_world, "commit", "-q", "-m", "guide")
+    (rules / "Guide.instructions.md").rename(rules / "tmp.md")
+    (rules / "tmp.md").rename(rules / "guide.instructions.md")
+    scenario.source_moved()
+
+    scenario.run("compile")
+
+    compiled = _context_files(project)
+    assert any(b"Follow the guide." in data for data in compiled.values()), sorted(compiled)
+    scenario.finish()
+
+
 @pytest.mark.parametrize("target", ["copilot", "claude", "codex"])
 def test_an_ignore_file_with_no_matches_changes_nothing(lifecycle_world, target):
     """Control: when git ignores none of the project's files, removing .gitignore

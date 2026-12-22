@@ -21,7 +21,14 @@ from pathlib import Path, PurePosixPath
 
 
 def _parts(path: str) -> tuple[str, ...]:
-    return PurePosixPath(path).parts
+    return _fold(PurePosixPath(path).parts)
+
+
+def _fold(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """*parts* case-folded: on a case-insensitive checkout git may list a tracked file
+    under another case than the one on disk (a case-only rename), and a fold can only
+    keep a path, never treat a tracked file as ignored."""
+    return tuple(part.casefold() for part in parts)
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,7 @@ class GitIgnored:
         """Whether the directory at *parts* holds nothing git tracks or would add."""
         if not self.listed or not parts:
             return False
+        parts = _fold(parts)
         if self._in_ignored_dir(parts):
             return True
         return parts not in self.kept_dirs and not self._in_other_dir(parts)
@@ -57,6 +65,7 @@ class GitIgnored:
         """Whether the file at *parts* is ignored and untracked."""
         if not self.listed:
             return False
+        parts = _fold(parts)
         if parts in self.ignored_files or self._in_ignored_dir(parts[:-1]):
             return True
         return parts not in self.kept_files and not self._in_other_dir(parts[:-1])
@@ -96,7 +105,9 @@ def git_ignored(root: Path, probe: Callable[[tuple[str, ...]], bool] = _visible)
     kept_files = frozenset(_parts(path) for path in listing.tracked | listing.other_files)
     kept_dirs = {parts[:depth] for parts in kept_files for depth in range(1, len(parts))}
     kept_dirs |= {parts[:depth] for parts in other_dirs for depth in range(1, len(parts) + 1)}
-    probed = sorted("/".join(parts) for parts in other_dirs if probe(parts))
+    probed = sorted(
+        path.rstrip("/") for path in listing.other_dirs if probe(PurePosixPath(path).parts)
+    )
     try:
         ignored = ignored_under(root, probed) if probed else frozenset()
     except ListingUnknownError:
