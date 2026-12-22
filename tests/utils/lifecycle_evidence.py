@@ -437,18 +437,7 @@ def _scenario_runs(command: str, *ids: str) -> Callable[[tuple[str, ...], str], 
 
 # Product defects the oracle observes on main; each one names its issue and
 # is keyed by the surface family (command, flags, output shape) it occurs in.
-KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = (
-    # Two declared names a replace: table points at one source: install prints, and
-    # deploys, that source's package block once per name.
-    KnownOutputCell(
-        id="install-replace-two-names-one-source",
-        law="I9",
-        issue="#7450",
-        applies=_runs("install"),
-        message=r"repeats a diagnostic: '\[\+\] \S+ \(local\)'",
-        output=r"^\[i\] Replacement: \S+ -> (\S+)$.*^\[i\] Replacement: \S+ -> \1$",
-    ),
-)
+KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = ()
 
 _EXPECTED_VIOLATIONS: ContextVar[frozenset[str]] = ContextVar(
     "apm_expected_output_violations", default=frozenset()

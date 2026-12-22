@@ -20,7 +20,12 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_evidence import expect_output_violation
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
+
+_TWO_NAMES_ONE_SOURCE = (
+    "replace: two names, one source prints the block per name; not planned (#7450, D23)"
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -318,7 +323,8 @@ def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
     def apm(*args: str):
         return runner.run(args, cwd=project, env=env)
 
-    installed = apm("install")
+    with expect_output_violation("I9", reason=_TWO_NAMES_ONE_SOURCE):
+        installed = apm("install")
     out = " ".join((installed.stdout + installed.stderr).split())
     assert installed.returncode == 0, out
     assert _claude_hook_commands(project) == [], out
@@ -332,7 +338,8 @@ def test_a_deny_for_one_declared_name_holds_for_a_source_two_names_share(
     assert f"remove that entry, or run: {lift}" in text, text
     lifted = apm(*shlex.split(lift)[1:])
     assert lifted.returncode == 0, lifted.stdout + lifted.stderr
-    again = apm("install")
+    with expect_output_violation("I9", reason=_TWO_NAMES_ONE_SOURCE):
+        again = apm("install")
     assert again.returncode == 0, again.stdout + again.stderr
     # Which hooks run, not how often: the duplicate registration is #7450.
     assert set(_claude_hook_commands(project)) == {_REPLACEMENT_COMMAND}, again.stdout
