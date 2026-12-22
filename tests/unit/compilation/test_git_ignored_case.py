@@ -51,3 +51,16 @@ def test_a_tracked_file_wins_over_an_ignored_file_folded_to_the_same_path() -> N
 
     assert not listing.covers_file(("public", "x.html"))
     assert not listing.covers_directory(("public",))
+
+
+def test_an_ignored_path_colliding_with_another_spelling_is_kept() -> None:
+    """Case-sensitive checkout, lib/ and Lib/ both untracked, Lib/public/ ignored: the
+    folded Lib/public/ would cover lib/public/, so the ambiguous entry is dropped."""
+    from apm_cli.compilation.git_ignored import _unambiguous
+
+    ignored = frozenset({"Lib/public/", "other/gen/"})
+
+    kept = _unambiguous(ignored, frozenset({"lib", "Lib", "other"}))
+
+    assert kept == frozenset({"other/gen/"})
+    assert _unambiguous(ignored, frozenset({"Lib", "other"})) == ignored

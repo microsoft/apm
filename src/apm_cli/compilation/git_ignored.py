@@ -118,6 +118,7 @@ def git_ignored(root: Path, probe: Callable[[tuple[str, ...]], bool] = _visible)
         ignored = ignored_under(root, probed) if probed else frozenset()
     except ListingUnknownError:
         return NOTHING_IGNORED
+    ignored = _unambiguous(ignored, listing.tracked | listing.other_files | listing.other_dirs)
     return GitIgnored(
         kept_files,
         frozenset(kept_dirs),
@@ -126,3 +127,23 @@ def git_ignored(root: Path, probe: Callable[[tuple[str, ...]], bool] = _visible)
         ignored_files=frozenset(_parts(p) for p in ignored if not p.endswith("/")),
         ignored_dirs=frozenset(_parts(p.rstrip("/")) for p in ignored if p.endswith("/")),
     )
+
+
+def _unambiguous(ignored: frozenset[str], listed: frozenset[str]) -> frozenset[str]:
+    """*ignored* less every path whose folded form collides with a path git lists under
+    another spelling (``Lib/public/`` ignored beside a listed ``lib/``): such a path is
+    kept, as main keeps it, so the fold never excludes a file git lists."""
+    spellings: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
+    for path in listed:
+        raw = PurePosixPath(path).parts
+        for depth in range(1, len(raw) + 1):
+            spellings.setdefault(_fold(raw[:depth]), set()).add(raw[:depth])
+    kept = set()
+    for path in ignored:
+        raw = PurePosixPath(path.rstrip("/")).parts
+        if not any(
+            spellings.get(_fold(raw[:depth]), {raw[:depth]}) - {raw[:depth]}
+            for depth in range(1, len(raw) + 1)
+        ):
+            kept.add(path)
+    return frozenset(kept)

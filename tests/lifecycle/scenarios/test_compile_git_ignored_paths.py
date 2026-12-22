@@ -344,31 +344,33 @@ def test_a_project_opened_through_a_linked_folder_places_as_before(lifecycle_wor
 
 
 def test_a_tracked_file_wins_over_an_ignored_twin_differing_in_case(lifecycle_world):
-    """Case-sensitive checkout: a tracked lib/page.html and an untracked Lib/ holding an
-    ignored page.html fold to one path; the tracked file still counts, so the compiled
-    bytes do not depend on Lib/ (731c41b0 excluded the tracked file)."""
+    """Case-sensitive checkout: a tracked lib/page.html and an untracked Lib/page.html.
+    Ignoring the twin never changes placement (main ignores no file), because the fold
+    keeps every path git lists: the compiled bytes are the same with the twin ignored
+    or not (731c41b0 excluded the tracked file once the twin was ignored)."""
     if _case_insensitive(lifecycle_world.project):
         pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
     scenario, project = _tracked_rule(
         lifecycle_world, "lib.instructions.md", "**/*.html", "lib/app.py"
     )
     (project / "lib" / "page.html").write_text("<html></html>\n", encoding="ascii")
-    (project / ".gitignore").write_text("public/\nLib/page.html\n", encoding="ascii")
     _git(lifecycle_world, "add", "-A")
     _git(lifecycle_world, "commit", "-q", "-m", "page")
     (project / "Lib").mkdir()
     (project / "Lib" / "page.html").write_text("<html></html>\n", encoding="ascii")
     (project / "Lib" / "notes.txt").write_text("kept\n", encoding="ascii")
     scenario.source_moved()
-
     scenario.run("compile")
-    with_twin = _context_files(project)
-    shutil.rmtree(project / "Lib")
+    twin_counted = _context_files(project)
+
+    gitignore = project / ".gitignore"
+    gitignore.write_text(gitignore.read_text(encoding="ascii") + "Lib/page.html\n", "ascii")
     scenario.source_moved()
     scenario.run("compile")
 
-    assert "Class rule." in (project / "lib" / "AGENTS.md").read_text(encoding="utf-8")
-    assert _context_files(project) == with_twin
+    assert any(b"Class rule." in data for data in twin_counted.values()), sorted(twin_counted)
+    assert "Lib/page.html" in gitignore.read_text(encoding="ascii")
+    assert _context_files(project) == twin_counted
     scenario.finish()
 
 
