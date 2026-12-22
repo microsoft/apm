@@ -574,9 +574,6 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         else project_root / "apm_modules"
     )
     live_modules_dir = project_root / "apm_modules"
-    deployment_modules_dir, deployment_frame = replay_deployment_frame(
-        scratch_root, project_root, user_scope=config.user_scope
-    )
     codex_records = None
 
     converged_targets = _filter_targets(
@@ -590,6 +587,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         config.targets,
     )
     targets = replay_targets(converged_targets, lock=lock)
+    deployment_modules_dir, deployment_frame = replay_deployment_frame(
+        scratch_root, project_root, user_scope=config.user_scope, targets=converged_targets
+    )
     from apm_cli.install.replay_transport import replay_sources
 
     downloader, registry_resolver, registries, declared_transports = replay_sources(
