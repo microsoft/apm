@@ -749,12 +749,14 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
                         bold=True,
                     )
                     # Details follow their header's stream (failed checks: stderr).
+                    # A multi-line detail keeps its lines, as install prints them.
                     for detail in check.details:
-                        _rich_echo(
-                            f"    - {printable_ascii_text(detail)}",
-                            color="dim",
-                            err=not check.warned,
-                        )
+                        for index, line in enumerate(str(detail).splitlines() or [""]):
+                            _rich_echo(
+                                f"    {'- ' if index == 0 else ''}{printable_ascii_text(line)}",
+                                color="dim",
+                                err=not check.warned,
+                            )
                     if check.next_step and not check.passed:
                         _rich_echo(f"    {printable_ascii_text(check.next_step)}", err=True)
 

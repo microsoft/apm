@@ -3599,17 +3599,17 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
-      "command": "apm pack",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/install/bundle_admission.py::plugin_bundle_integrity.check | apm pack",
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_integrity_outcome | apm pack",
       "command": "apm pack",
       "placeholders": [],
       "catalog": [
         "bundle-integrity-failed"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
+      "command": "apm pack",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/cache_pin.py::sync_markers_for_lockfile | apm install",
