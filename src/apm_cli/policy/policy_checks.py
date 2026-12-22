@@ -1747,9 +1747,9 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     mcp_list = list(mcp_deps) if mcp_deps is not None else []
 
     def _run(check: CheckResult) -> bool:
-        """Append check and return True if fail-fast should stop."""
+        """Append check and return True if fail-fast should stop (a named stop, #7358)."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # -- Dependency checks (1-6) -----------------------------------
     bundle = bundled_deps if isinstance(bundled_deps, LocalBundleSubjects) else None
@@ -2064,8 +2064,8 @@ def run_policy_checks(
     if _run(_check_scripts_policy(raw_yml, policy.manifest)):
         return result
 
-    # Unmanaged files check (16)
-    _run(
+    # Unmanaged files check (16): the last one, so it appends without a stop (#7358).
+    result.checks.append(
         _check_unmanaged_files(
             project_root,
             lock,

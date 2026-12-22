@@ -614,9 +614,10 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
         raise refusal_exit(error) from error
     import json as _json
 
-    from ..policy.models import CheckResult, CIAuditResult
+    from ..policy.models import CheckResult, CIAuditResult, NotRun
 
     ci_result = CIAuditResult(
+        not_run=[NotRun.stop("lockfile-fields-certifiable", needs_lockfile=True)],
         checks=[
             CheckResult(
                 name="lockfile-fields-certifiable",
@@ -624,7 +625,7 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
                 message=str(error).split("\n", 1)[0],
                 details=list(unknown),
             )
-        ]
+        ],
     )
     payload = ci_result.to_sarif() if report_format == "sarif" else ci_result.to_json()
     _write_ci_report(cfg, _json.dumps(payload, indent=2))
