@@ -254,8 +254,9 @@ _REMEDIATION = {"id": str, "command": str, "fixes": str, "before?": str, "then?"
 AUDIT_CI_REFUSAL = {
     **_V1,
     "passed": bool,
-    # False when a check left a part unexamined (#7358).
+    # False when a check or the audit left a part unexamined (#7358).
     "complete": bool,
+    "not_run?": [{"subject": str, "reason": str}],
     "checks": [
         {
             "content_findings?": [(_PHYSICAL, _DECODED)],

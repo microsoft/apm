@@ -2252,6 +2252,17 @@ class TestCheckDriftCacheMiss:
         assert check_result.name == "drift"
         assert "skipped" in check_result.message.lower()
         assert "apm install" in check_result.message
+        # #7358: a skipped drift replay is reported not run, never as examined.
+        assert [gap.subject for gap in check_result.not_run] == ["drift replay"]
+        report = CIAuditResult(checks=[check_result]).to_json()
+        assert report["complete"] is False
+        assert report["summary"] == {
+            "total": 1,
+            "passed": 1,
+            "failed": 0,
+            "warned": 0,
+            "not_run": 1,
+        }
 
     def test_cache_miss_does_not_block_other_checks(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2539,3 +2550,35 @@ def test_vcs_findings_with_windows_separators_name_their_folder_once() -> None:
     grouped = [finding.path for finding in _group_vcs_findings(findings)]
 
     assert grouped == ["C:/Users/me/.claude/skills/pkg/.git/", f"{live}\\SKILL.md"]
+
+
+@pytest.mark.parametrize("stop", ("fail-fast", "no-lockfile"))
+def test_a_stopped_audit_names_the_checks_it_did_not_run(tmp_path, stop) -> None:
+    """#7358: a fail-fast stop, or a lockfile refusal the rest needs, leaves the later
+    checks unexamined. The report names that once (never as a check, so total, passed
+    and failed stay the checks that ran) and is incomplete."""
+    _write_apm_yml(tmp_path, deps=["owner/repo"])
+    if stop == "fail-fast":
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies: []
+            """),
+        )
+
+    result = run_baseline_checks(tmp_path, fail_fast=True)
+
+    failed = [check.name for check in result.checks if not check.passed]
+    assert len(failed) == 1, failed
+    (gap,) = result.not_run
+    assert gap.subject == "checks after the first failure"
+    assert failed[0] in gap.reason
+    assert ("--no-fail-fast" in gap.reason) is (stop == "fail-fast")
+    report = result.to_json()
+    assert report["complete"] is False
+    assert report["not_run"] == [gap.to_json()]
+    assert report["summary"]["total"] == len(result.checks)
+    assert report["summary"]["failed"] == 1
+    assert report["summary"]["not_run"] == 1 + sum(len(c.not_run) for c in result.checks)

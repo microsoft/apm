@@ -705,6 +705,10 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
     """Render CI check results as a Rich table (text format)."""
 
     console = _get_console()
+    for gap in ci_result.not_run:  # the report's own unrun parts (#7358)
+        _rich_info(
+            printable_ascii_text(f"audit: not run -- {gap.subject}: {gap.reason}"), symbol="info"
+        )
     for check in ci_result.checks:
         _render_coverage(check.coverage, CommandLogger("audit"))
         for note in check.notes:

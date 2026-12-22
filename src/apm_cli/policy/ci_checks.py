@@ -508,13 +508,17 @@ def replay_failure_check(
     The replay error is a single finding; every check that needed the replay
     fails closed, but only the owning check carries its text (RA-005).
     """
+    not_run = (NotRun(f"{name} comparison", "the install replay it compares against failed"),)
     if owner is not None and owner != name:
         return CheckResult(
             name=name,
             passed=False,
             message=f"not verified: the install replay failed (reported under {owner})",
+            not_run=not_run,
         )
-    return CheckResult(name=name, passed=False, message=f"{label}; see details", details=[error])
+    return CheckResult(
+        name=name, passed=False, message=f"{label}; see details", details=[error], not_run=not_run
+    )
 
 
 def _check_skill_subset_consistency(
@@ -1471,6 +1475,12 @@ def _check_drift(
                         f"{DRIFT_SKIP_PREFIX}: install cache not populated "
                         f"({remediation.DRIFT_CACHE_UNPOPULATED.clause()}, or pass --no-drift)"
                     ),
+                    not_run=(
+                        NotRun(
+                            "drift replay",
+                            "the install cache is not populated, so no drift was examined",
+                        ),
+                    ),
                 ),
                 [],
             )
@@ -1831,6 +1841,8 @@ def run_baseline_checks(
     if removed_placeholders is not None:
         result.checks.append(removed_placeholders)
     stop = removed_placeholders is not None and fail_fast
+    if stop:
+        result.not_run.append(NotRun.stop(removed_placeholders.name))
     # A lockfile already found unreadable is always reported: later steps (drift) skip
     # an unreadable lock only when this check says so.
     lockfile_check = unreadable or (
@@ -1841,6 +1853,8 @@ def run_baseline_checks(
 
     # If lockfile doesn't exist or isn't needed, remaining checks can't run
     if lockfile_check is None or not lockfile_check.passed:
+        if lockfile_check is not None:
+            result.not_run.append(NotRun.stop(lockfile_check.name, needs_lockfile=True))
         return result
 
     # If there's no apm.yml or no lockfile, the first check already passed
@@ -1874,7 +1888,10 @@ def run_baseline_checks(
     def _run(check: CheckResult) -> bool:
         """Append check and return True if fail-fast should stop."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        if fail_fast and not check.passed:
+            result.not_run.append(NotRun.stop(check.name))
+            return True
+        return False
 
     # Check 2: Ref consistency (external manifest <-> lockfile identity)
     #

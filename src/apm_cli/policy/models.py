@@ -142,6 +142,16 @@ class NotRun:
     def to_json(self) -> dict[str, str]:
         return {"subject": self.subject, "reason": self.reason}
 
+    @classmethod
+    def stop(cls, after: str, *, needs_lockfile: bool = False) -> NotRun:
+        """The report-level part a stop leaves unexamined: every check after *after*."""
+        reason = (
+            f"{after} failed, and the remaining checks need a valid lockfile"
+            if needs_lockfile
+            else f"the audit stopped after {after} failed; run with --no-fail-fast to run them"
+        )
+        return cls("checks after the first failure", reason)
+
 
 @dataclass
 class CheckResult:
@@ -249,20 +259,25 @@ def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
     }
 
 
-def _not_run_notifications(checks: list[CheckResult]) -> list[dict]:
-    """One note-level tool execution notification per part a check did not run (#7358).
+def _not_run_notifications(result: CIAuditResult) -> list[dict]:
+    """One note-level tool execution notification per part the audit did not run (#7358).
 
     Not a ``results`` entry: a part that never runs would raise a standing alert.
     """
+    parts = [(_REPORT_ID, gap) for gap in result.not_run]
+    parts += [(check.name, gap) for check in result.checks for gap in check.not_run]
     return [
         {
             "level": "note",
-            "message": {"text": f"{check.name}: not run -- {gap.subject}: {gap.reason}"},
-            "descriptor": {"id": check.name},
+            "message": {"text": f"{name}: not run -- {gap.subject}: {gap.reason}"},
+            "descriptor": {"id": name},
         }
-        for check in checks
-        for gap in check.not_run
+        for name, gap in parts
     ]
+
+
+# The name a report-level not-run part is printed and notified under (#7358).
+_REPORT_ID = "audit"
 
 
 def _coverage_incomplete(checks: list[CheckResult]) -> bool:
@@ -289,6 +304,9 @@ class CIAuditResult:
     """Aggregate result of all CI checks."""
 
     checks: list[CheckResult] = field(default_factory=list)
+    # Parts of the audit no check ran, such as the checks a fail-fast stop skipped
+    # (#7358); never a check, so total, passed and failed keep their meaning.
+    not_run: list[NotRun] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -296,10 +314,12 @@ class CIAuditResult:
 
     @property
     def complete(self) -> bool:
-        """Whether every check examined all it covers: no not-run part (#7358) and no
-        incomplete primitive coverage."""
+        """Whether the audit examined all it covers: no not-run part, of the report or of
+        a check (#7358), and no incomplete primitive coverage."""
         return not (
-            any(check.not_run for check in self.checks) or _coverage_incomplete(self.checks)
+            self.not_run
+            or any(check.not_run for check in self.checks)
+            or _coverage_incomplete(self.checks)
         )
 
     @property
@@ -317,6 +337,7 @@ class CIAuditResult:
             # False when any check reports a part it did not run (#7358), or primitive
             # coverage is incomplete (SARIF's executionSuccessful says the same).
             "complete": self.complete,
+            **({"not_run": [item.to_json() for item in self.not_run]} if self.not_run else {}),
             "checks": [
                 {
                     "name": c.name,
@@ -351,7 +372,7 @@ class CIAuditResult:
                 "passed": sum(1 for c in self.checks if c.passed),
                 "failed": sum(1 for c in self.checks if not c.passed),
                 "warned": sum(1 for c in self.checks if c.warned),
-                "not_run": sum(len(c.not_run) for c in self.checks),
+                "not_run": len(self.not_run) + sum(len(c.not_run) for c in self.checks),
             },
         }
 
@@ -435,7 +456,7 @@ class CIAuditResult:
                             "executionSuccessful": not _coverage_incomplete(self.checks),
                             **(
                                 {"toolExecutionNotifications": notifications}
-                                if (notifications := _not_run_notifications(self.checks))
+                                if (notifications := _not_run_notifications(self))
                                 else {}
                             ),
                             "properties": {

@@ -183,6 +183,11 @@ which SARIF reports as `executionSuccessful: false`); text prints one
 `toolExecutionNotifications` entry on the invocation (never a result, so no
 alert). `passed` and the exit code keep their meaning. For example,
 `config-consistency` reports the deployed MCP config files as not run.
+`complete` is false when any part went unexamined: a check's not-run part (the
+deployed MCP config files; a drift replay skipped for a cold install cache; a
+comparison whose install replay failed), the checks a stop left unrun (after a
+failure under the default fail-fast, listed in the report-level `not_run`; or
+after a lockfile the rest needs was refused), or incomplete primitive coverage.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
