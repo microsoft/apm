@@ -15,21 +15,23 @@ cost: none of its own; it reads the compile's one checkout listing
 
 from __future__ import annotations
 
+import os
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 
-def _parts(path: str) -> tuple[str, ...]:
-    return _fold(PurePosixPath(path).parts)
+def _parts(path: str, fold: bool = True) -> tuple[str, ...]:
+    parts = PurePosixPath(path).parts
+    return _fold(parts) if fold else parts
 
 
 def _fold(parts: tuple[str, ...]) -> tuple[str, ...]:
-    """*parts* under the one normaliser git's listing and compile's paths share: Unicode
-    NFC, then case-folded. Git may list a tracked file in another form than the one on
-    disk (NFD names on macOS, a case-only rename on a case-insensitive checkout); a fold
-    can only keep a path git lists, so the exclusion set only shrinks toward main."""
+    """*parts* under the normaliser a case-insensitive checkout needs: Unicode NFC, then
+    case-folded. There git may list a tracked file in another form than the one on disk
+    (NFD names on macOS, a case-only rename), and two spellings are one file. On a
+    case-sensitive checkout git's spelling is the disk's, so paths match exactly."""
     return tuple(unicodedata.normalize("NFC", part).casefold() for part in parts)
 
 
@@ -41,6 +43,8 @@ class GitIgnored:
     kept_dirs: frozenset[tuple[str, ...]] = frozenset()
     other_dirs: frozenset[tuple[str, ...]] = frozenset()
     listed: bool = False
+    # Case-insensitive checkout: compare under :func:`_fold`; else by exact spelling.
+    fold: bool = False
     # Ignored files and folders inside an untracked folder git collapsed.
     ignored_files: frozenset[tuple[str, ...]] = frozenset()
     ignored_dirs: frozenset[tuple[str, ...]] = frozenset()
@@ -58,7 +62,7 @@ class GitIgnored:
         """Whether the directory at *parts* holds nothing git tracks or would add."""
         if not self.listed or not parts:
             return False
-        parts = _fold(parts)
+        parts = _fold(parts) if self.fold else parts
         if parts in self.kept_dirs:
             return False  # tracked wins, before any ignored match the fold may collide with
         if self._in_ignored_dir(parts):
@@ -69,7 +73,7 @@ class GitIgnored:
         """Whether the file at *parts* is ignored and untracked."""
         if not self.listed:
             return False
-        parts = _fold(parts)
+        parts = _fold(parts) if self.fold else parts
         if parts in self.kept_files:
             return False  # tracked wins, before any ignored match the fold may collide with
         if parts in self.ignored_files or self._in_ignored_dir(parts[:-1]):
@@ -105,10 +109,11 @@ def git_ignored(root: Path, probe: Callable[[tuple[str, ...]], bool] = _visible)
         return NOTHING_IGNORED
     if listing is None or not (listing.tracked or listing.other_files or listing.other_dirs):
         return NOTHING_IGNORED
-    other_dirs = frozenset(_parts(path) for path in listing.other_dirs)
+    fold = _folding(root, listing.tracked | listing.other_files)
+    other_dirs = frozenset(_parts(path, fold) for path in listing.other_dirs)
     if () in other_dirs:
         return NOTHING_IGNORED  # `? ./`: the project folder itself is not committed yet
-    kept_files = frozenset(_parts(path) for path in listing.tracked | listing.other_files)
+    kept_files = frozenset(_parts(path, fold) for path in listing.tracked | listing.other_files)
     kept_dirs = {parts[:depth] for parts in kept_files for depth in range(1, len(parts))}
     kept_dirs |= {parts[:depth] for parts in other_dirs for depth in range(1, len(parts) + 1)}
     probed = sorted(
@@ -118,32 +123,25 @@ def git_ignored(root: Path, probe: Callable[[tuple[str, ...]], bool] = _visible)
         ignored = ignored_under(root, probed) if probed else frozenset()
     except ListingUnknownError:
         return NOTHING_IGNORED
-    ignored = _unambiguous(ignored, listing.tracked | listing.other_files | listing.other_dirs)
     return GitIgnored(
         kept_files,
         frozenset(kept_dirs),
         other_dirs,
         listed=True,
-        ignored_files=frozenset(_parts(p) for p in ignored if not p.endswith("/")),
-        ignored_dirs=frozenset(_parts(p.rstrip("/")) for p in ignored if p.endswith("/")),
+        fold=fold,
+        ignored_files=frozenset(_parts(p, fold) for p in ignored if not p.endswith("/")),
+        ignored_dirs=frozenset(_parts(p.rstrip("/"), fold) for p in ignored if p.endswith("/")),
     )
 
 
-def _unambiguous(ignored: frozenset[str], listed: frozenset[str]) -> frozenset[str]:
-    """*ignored* less every path whose folded form collides with a path git lists under
-    another spelling (``Lib/public/`` ignored beside a listed ``lib/``): such a path is
-    kept, as main keeps it, so the fold never excludes a file git lists."""
-    spellings: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
-    for path in listed:
-        raw = PurePosixPath(path).parts
-        for depth in range(1, len(raw) + 1):
-            spellings.setdefault(_fold(raw[:depth]), set()).add(raw[:depth])
-    kept = set()
-    for path in ignored:
-        raw = PurePosixPath(path.rstrip("/")).parts
-        if not any(
-            spellings.get(_fold(raw[:depth]), {raw[:depth]}) - {raw[:depth]}
-            for depth in range(1, len(raw) + 1)
-        ):
-            kept.add(path)
-    return frozenset(kept)
+def _folding(root: Path, listed: frozenset[str]) -> bool:
+    """Whether this checkout's file system is case-insensitive: a listed path that
+    exists is also found under another case. One or two ``lstat`` calls; with no listed
+    path that changes under a case swap, exact spelling is safe."""
+    for path in sorted(listed):
+        swapped = path.swapcase()
+        if swapped == path:
+            continue
+        if os.path.lexists(root / path):
+            return os.path.lexists(root / swapped)
+    return False

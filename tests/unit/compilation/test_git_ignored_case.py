@@ -1,9 +1,10 @@
-"""Git's listing and compile's paths agree whatever the case (#7446 review).
+"""Git's listing and compile's paths agree whatever the file system (#7446 review).
 
-PROMISE: a file git tracks is never treated as ignored and untracked. On a
-case-insensitive checkout a case-only rename leaves git listing the tracked file
-under its old case while discovery sees the new one; the lookup folds case, so the
-file still counts (main compiled it; 0f148bfa dropped it silently).
+PROMISE: a file git tracks or would add is never treated as ignored and untracked,
+and an ignored path never counts. On a case-insensitive checkout git may list a file
+under another case or Unicode form than the disk's, so both sides fold (NFC +
+casefold); on a case-sensitive checkout git's spelling is the disk's, so they match
+exactly and case-twins stay apart.
 OWNER: apm_cli.compilation.git_ignored.GitIgnored
 """
 
@@ -16,51 +17,55 @@ from apm_cli.compilation.git_ignored import GitIgnored, _parts
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
 
 
-def _listed(*tracked: str) -> GitIgnored:
-    kept = frozenset(_parts(path) for path in tracked)
-    dirs = frozenset(parts[:depth] for parts in kept for depth in range(1, len(parts)))
-    return GitIgnored(kept, dirs, frozenset(), listed=True)
+def _listing(
+    tracked=(), other_dirs=(), ignored_files=(), ignored_dirs=(), *, fold: bool
+) -> GitIgnored:
+    kept = frozenset(_parts(path, fold) for path in tracked)
+    others = frozenset(_parts(path, fold) for path in other_dirs)
+    dirs = {parts[:depth] for parts in kept for depth in range(1, len(parts))}
+    dirs |= {parts[:depth] for parts in others for depth in range(1, len(parts) + 1)}
+    return GitIgnored(
+        kept,
+        frozenset(dirs),
+        others,
+        listed=True,
+        fold=fold,
+        ignored_files=frozenset(_parts(path, fold) for path in ignored_files),
+        ignored_dirs=frozenset(_parts(path, fold) for path in ignored_dirs),
+    )
 
 
 def test_a_tracked_file_listed_under_another_case_is_not_ignored() -> None:
-    listing = _listed(".apm/instructions/Guide.instructions.md", "Src/a.py")
+    listing = _listing((".apm/instructions/Guide.instructions.md", "Src/a.py"), fold=True)
 
     assert not listing.covers_file((".apm", "instructions", "guide.instructions.md"))
     assert not listing.covers_directory(("src",))
 
 
 def test_a_file_git_does_not_list_is_still_ignored() -> None:
-    listing = _listed(".apm/instructions/Guide.instructions.md")
+    listing = _listing((".apm/instructions/Guide.instructions.md",), fold=True)
 
     assert listing.covers_file(("public", "index.html"))
     assert listing.covers_directory(("public",))
 
 
 def test_a_tracked_file_wins_over_an_ignored_file_folded_to_the_same_path() -> None:
-    """Case-sensitive checkout: tracked public/x.html beside an untracked Public/ that
-    holds an ignored x.html; both fold to public/x.html, and the tracked file counts."""
-    kept = frozenset({_parts("public/x.html")})
-    listing = GitIgnored(
-        kept,
-        frozenset({_parts("public")}),
-        frozenset({_parts("Public")}),
-        listed=True,
-        ignored_files=frozenset({_parts("Public/x.html")}),
-        ignored_dirs=frozenset({_parts("Public")}),
-    )
+    listing = _listing(("public/x.html",), ("Public",), ("Public/x.html",), ("Public",), fold=True)
 
     assert not listing.covers_file(("public", "x.html"))
     assert not listing.covers_directory(("public",))
 
 
-def test_an_ignored_path_colliding_with_another_spelling_is_kept() -> None:
-    """Case-sensitive checkout, lib/ and Lib/ both untracked, Lib/public/ ignored: the
-    folded Lib/public/ would cover lib/public/, so the ambiguous entry is dropped."""
-    from apm_cli.compilation.git_ignored import _unambiguous
+def test_case_twins_stay_apart_on_a_case_sensitive_checkout() -> None:
+    """lib/ and Lib/ both untracked, Lib/public/ ignored: lib/public/app.py counts, and
+    the ignored Lib/ content does not; a tracked lib/page.html counts, its ignored twin
+    Lib/page.html does not."""
+    listing = _listing(
+        ("lib/page.html",), ("lib", "Lib"), ("Lib/page.html",), ("Lib/public",), fold=False
+    )
 
-    ignored = frozenset({"Lib/public/", "other/gen/"})
-
-    kept = _unambiguous(ignored, frozenset({"lib", "Lib", "other"}))
-
-    assert kept == frozenset({"other/gen/"})
-    assert _unambiguous(ignored, frozenset({"Lib", "other"})) == ignored
+    assert not listing.covers_file(("lib", "public", "app.py"))
+    assert not listing.covers_directory(("lib", "public"))
+    assert not listing.covers_file(("lib", "page.html"))
+    assert listing.covers_file(("Lib", "page.html"))
+    assert listing.covers_directory(("Lib", "public"))

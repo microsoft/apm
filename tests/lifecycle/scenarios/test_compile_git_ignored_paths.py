@@ -344,33 +344,79 @@ def test_a_project_opened_through_a_linked_folder_places_as_before(lifecycle_wor
 
 
 def test_a_tracked_file_wins_over_an_ignored_twin_differing_in_case(lifecycle_world):
-    """Case-sensitive checkout: a tracked lib/page.html and an untracked Lib/page.html.
-    Ignoring the twin never changes placement (main ignores no file), because the fold
-    keeps every path git lists: the compiled bytes are the same with the twin ignored
-    or not (731c41b0 excluded the tracked file once the twin was ignored)."""
+    """Case-sensitive checkout: a tracked lib/page.html and an untracked Lib/ holding an
+    ignored page.html fold to one path; the tracked file still counts, so the compiled
+    bytes do not depend on Lib/ (731c41b0 excluded the tracked file)."""
     if _case_insensitive(lifecycle_world.project):
         pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
     scenario, project = _tracked_rule(
         lifecycle_world, "lib.instructions.md", "**/*.html", "lib/app.py"
     )
     (project / "lib" / "page.html").write_text("<html></html>\n", encoding="ascii")
+    (project / ".gitignore").write_text("public/\nLib/page.html\n", encoding="ascii")
     _git(lifecycle_world, "add", "-A")
     _git(lifecycle_world, "commit", "-q", "-m", "page")
     (project / "Lib").mkdir()
     (project / "Lib" / "page.html").write_text("<html></html>\n", encoding="ascii")
     (project / "Lib" / "notes.txt").write_text("kept\n", encoding="ascii")
     scenario.source_moved()
-    scenario.run("compile")
-    twin_counted = _context_files(project)
 
-    gitignore = project / ".gitignore"
-    gitignore.write_text(gitignore.read_text(encoding="ascii") + "Lib/page.html\n", "ascii")
+    scenario.run("compile")
+    with_twin = _context_files(project)
+    shutil.rmtree(project / "Lib")
     scenario.source_moved()
     scenario.run("compile")
 
-    assert any(b"Class rule." in data for data in twin_counted.values()), sorted(twin_counted)
-    assert "Lib/page.html" in gitignore.read_text(encoding="ascii")
-    assert _context_files(project) == twin_counted
+    assert "Class rule." in (project / "lib" / "AGENTS.md").read_text(encoding="utf-8")
+    assert _context_files(project) == with_twin
+    scenario.finish()
+
+
+def test_an_ignored_case_twin_folder_never_hides_unignored_sources(lifecycle_world):
+    """Case-sensitive checkout, lib/ and Lib/ both untracked, Lib/public/ ignored: the
+    unignored lib/public/app.py counts, so placement matches the run without Lib/
+    (62246488 folded Lib/public/ onto lib/public/ and dropped it)."""
+    if _case_insensitive(lifecycle_world.project):
+        pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
+    scenario = _project(lifecycle_world)
+    project = lifecycle_world.project
+    (project / ".gitignore").write_text("public/\nLib/public/\n", encoding="ascii")
+    (project / "lib" / "public").mkdir(parents=True)
+    (project / "lib" / "public" / "app.py").write_text("z = 3\n", encoding="ascii")
+    (project / "Lib" / "public").mkdir(parents=True)
+    (project / "Lib" / "public" / "gen.py").write_text("g = 4\n", encoding="ascii")
+    (project / "Lib" / "notes.txt").write_text("kept\n", encoding="ascii")
+    scenario.source_moved()
+    scenario.run("compile")
+    with_twin = _context_files(project)
+
+    shutil.rmtree(project / "Lib")
+    scenario.source_moved()
+    scenario.run("compile")
+
+    assert "Use type hints." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert _context_files(project) == with_twin
+    scenario.finish()
+
+
+def test_a_rule_for_an_ignored_case_twin_folder_writes_nothing_there(lifecycle_world):
+    """Case-sensitive checkout, tracked lib/ and an ignored, untracked Lib/: a rule for
+    'Lib/**' never writes AGENTS.md into Lib/ (62246488 folded Lib/ onto lib/ and wrote
+    it there)."""
+    if _case_insensitive(lifecycle_world.project):
+        pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
+    scenario, project = _tracked_rule(
+        lifecycle_world, "twin.instructions.md", "Lib/**", "lib/app.py"
+    )
+    (project / ".gitignore").write_text("public/\nLib/\n", encoding="ascii")
+    (project / "Lib").mkdir()
+    (project / "Lib" / "gen.py").write_text("g = 4\n", encoding="ascii")
+    scenario.source_moved()
+
+    scenario.run("compile")
+
+    assert not (project / "Lib" / "AGENTS.md").exists()
+    assert not [path for path in _context_files(project) if path.startswith("Lib/")]
     scenario.finish()
 
 
