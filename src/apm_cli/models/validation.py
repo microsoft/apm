@@ -344,13 +344,21 @@ def agent_plugin_package(package_dir: Path) -> APMPackage | None:
     or version), never a package manifest of its own. ``None`` when *package_dir*
     is not an Agent Plugin; ``ValueError`` when it is one that cannot be read.
 
-    cost: one stat for folders without a root ``plugin.json``; else one detection.
+    cost: one stat for folders without a root ``plugin.json``; else one native
+    plugin load, shared by detection and validation.
     """
-    if not (Path(package_dir) / "plugin.json").is_file():
+    root = Path(package_dir)
+    if not (root / "plugin.json").is_file():
         return None
-    if detect_package_type(Path(package_dir))[0] is not PackageType.AGENT_PLUGIN:
+    native = detect_agent_plugin(root)
+    if native is None:
         return None
-    validation = validate_apm_package(Path(package_dir), read_only=True)
+    detected = detect_package_type(root, agent_plugin_detection=native)
+    if detected[0] is not PackageType.AGENT_PLUGIN:
+        return None
+    validation = validate_apm_package(
+        root, read_only=True, agent_plugin_detection=native, detected=detected
+    )
     if validation.package is None:
         raise ValueError("; ".join(validation.errors) or f"invalid Agent Plugin: {package_dir}")
     return validation.package

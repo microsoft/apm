@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -217,6 +218,10 @@ def test_a_config_only_apm_yml_beside_the_plugin_is_read_through_its_ir(
     assert LifecycleStateSnapshot.capture(project, targets=targets) == before
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs POSIX permissions that bind the current user",
+)
 def test_an_unreadable_skills_folder_is_reported_as_that_error_not_as_missing(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -237,6 +242,33 @@ def test_an_unreadable_skills_folder_is_reported_as_that_error_not_as_missing(
     assert f"./vendor/kit: {_UNREADABLE} -- " in text, _evidence(audit)
     assert "Permission denied" in text, _evidence(audit)
     assert _MISSING not in text, _evidence(audit)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs POSIX permissions that bind the current user",
+)
+def test_an_unreadable_selected_skill_file_is_reported_as_that_error(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot thread ci_checks_support.py:108: the loader skips a selected skill it
+    cannot read (an error diagnostic, not a validation error); audit reports that
+    read error instead of finding the skill by its folder name."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    selected = project / "apm_modules" / "_local" / "kit" / "skills" / "two" / "SKILL.md"
+    selected.chmod(0)
+    try:
+        audit = apm("audit", "--ci")
+    finally:
+        selected.chmod(0o644)
+
+    text = audit.stdout + audit.stderr
+    assert audit.returncode == 1, _evidence(audit)
+    assert f"./vendor/kit: {_UNREADABLE} -- " in text, _evidence(audit)
+    assert _MISSING not in text, _evidence(audit)
+    assert (project / "apm_modules" / "_local" / "kit" / "skills" / "two").is_dir()
 
 
 def test_a_parked_codex_bundle_never_makes_a_target_skip_install_succeed(

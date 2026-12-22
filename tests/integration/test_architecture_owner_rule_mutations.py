@@ -4796,8 +4796,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="marketplace-integrations-agent-plugin-package-reader",
         rule_id="marketplace-integrations-agent-plugin-package-reader",
         path="src/apm_cli/deps/reachability.py",
-        old="            return agent_plugin_package(manifest_dir)",
-        new="            return APMPackage.from_apm_yml(manifest_file(manifest_dir))",
+        old="        package = agent_plugin_package(manifest_dir)",
+        new="        package = APMPackage.from_apm_yml(manifest_file(manifest_dir))",
         intent="Reachability reads an Agent Plugin's config-only apm.yml as its manifest again.",
     ),
     MutationCase(

@@ -376,15 +376,15 @@ def _read_node(manifest_dir: Path, *, local: bool) -> APMPackage | None:
     reads both (#7511); any other directory without ``apm.yml`` that is not a leaf
     format raises ``FileNotFoundError`` (unverifiable).
     """
-    from apm_cli.models.validation import PackageType, agent_plugin_package
+    from apm_cli.models.validation import agent_plugin_package
 
     package = _normalized_local_plugin(manifest_dir) if local else None
+    if package is None and manifest_dir.is_dir():
+        package = agent_plugin_package(manifest_dir)
     if package is None:
         kind = _node_type(manifest_dir)
         if kind is not None and kind.value in _MANIFESTLESS_LEAVES:
             return None
-        if kind is PackageType.AGENT_PLUGIN:
-            return agent_plugin_package(manifest_dir)
         package = APMPackage.from_apm_yml(manifest_file(manifest_dir), source_path=manifest_dir)
     return package
 
@@ -456,26 +456,20 @@ _MANIFESTLESS_LEAVES = frozenset({"claude_skill", "skill_bundle", "hook_package"
 
 
 def _node_type(package_dir: Path) -> PackageType | None:
-    """Return the detected type of a package directory ``apm.yml`` does not decide.
+    """Return the detected type of a package directory without ``apm.yml``.
 
-    APM dependencies live only in ``apm.yml`` or an Agent Plugin's canonical
-    IR. A materialized skill, skill bundle or hook package without ``apm.yml`` is
-    a leaf (``_MANIFESTLESS_LEAVES``); any other directory without one (missing,
-    empty, or an unnormalized plugin) stays unverifiable so callers fail closed.
-    Beside ``apm.yml`` only a root ``plugin.json`` is probed: an Agent Plugin keeps
-    its config-only sidecar (``includes: []``) and is still an Agent Plugin.
-    ``None`` when the directory is missing or ``apm.yml`` decides it.
+    APM dependencies live only in ``apm.yml`` or an Agent Plugin's canonical IR
+    (read first, by ``agent_plugin_package``). A materialized skill, skill bundle
+    or hook package without ``apm.yml`` is a leaf (``_MANIFESTLESS_LEAVES``); any
+    other directory without one (missing, empty, or an unnormalized plugin) stays
+    unverifiable so callers fail closed. ``None`` when the directory is missing or
+    ``apm.yml`` decides it.
     """
-    from apm_cli.models.validation import PackageType, detect_package_type
+    from apm_cli.models.validation import detect_package_type
 
-    if not package_dir.is_dir():
+    if not package_dir.is_dir() or manifest_file(package_dir).exists():
         return None
-    if not manifest_file(package_dir).exists():
-        return detect_package_type(package_dir)[0]
-    if not (package_dir / "plugin.json").is_file():
-        return None
-    kind = detect_package_type(package_dir)[0]
-    return kind if kind is PackageType.AGENT_PLUGIN else None
+    return detect_package_type(package_dir)[0]
 
 
 def _normalized_local_plugin(source_dir: Path) -> APMPackage | None:

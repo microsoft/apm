@@ -72,6 +72,29 @@ def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
         return rel_paths
 
 
+def _unreadable_selected_skills(plugin: object, subset: list[str]) -> list[str]:
+    """Load errors on the selected skills of an Agent Plugin (#7511).
+
+    The loader skips a skill it cannot read with an error diagnostic, and the
+    skill folder alone would still be found by name: a read error is reported as
+    that error, never as a present (or missing) skill.
+    """
+    from ..agent_plugins.ir import DiagnosticSeverity
+    from ..models.dependency.subsets import skill_subset_selects_all
+
+    every = skill_subset_selects_all(subset)
+    wanted = {f"skill:{name}" for name in subset}
+    return [
+        diagnostic.message
+        for diagnostic in getattr(plugin, "diagnostics", ()) or ()
+        if diagnostic.severity is DiagnosticSeverity.ERROR
+        and diagnostic.component is not None
+        and (
+            diagnostic.component in wanted or (every and diagnostic.component.startswith("skill:"))
+        )
+    ]
+
+
 def _recorded_skill_subset_mismatch(
     modules_root: Path,
     dep_ref: DependencyReference,
@@ -96,8 +119,8 @@ def _recorded_skill_subset_mismatch(
     from ..models.dependency.subsets import skill_subset_selects_all
     from ..models.validation import PackageType, validate_apm_package
 
-    install_path = dep_ref.get_install_path(modules_root)
     try:
+        install_path = dep_ref.get_install_path(modules_root)
         resolved_package_type = PackageType(package_type) if package_type else None
         package_info = SimpleNamespace(
             install_path=install_path, package_type=resolved_package_type, package=None
@@ -106,6 +129,9 @@ def _recorded_skill_subset_mismatch(
             validation = validate_apm_package(install_path, read_only=True)
             if validation.package is None and validation.errors:
                 raise AgentPluginError("; ".join(validation.errors))
+            unreadable = _unreadable_selected_skills(validation.agent_plugin, subset)
+            if unreadable:
+                raise AgentPluginError("; ".join(unreadable))
             package_info.package = validation.package
         available = SkillIntegrator.available_skill_names(package_info, admission=False)
     except FileNotFoundError:
