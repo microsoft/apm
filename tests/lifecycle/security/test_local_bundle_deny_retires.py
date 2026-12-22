@@ -99,7 +99,7 @@ def _wired(world: World, hooks: set[str]) -> tuple[bool, bool]:
     return any((world.project / hook).is_file() for hook in hooks), server
 
 
-def _deployed_bundle(world: World) -> tuple[str, str, set[str]]:
+def _deployed_bundle(world: World, spec: str | None = None) -> tuple[str, str, set[str]]:
     """Install the bundle by path, approve it as printed, install it again.
 
     Returns the bundle path as installed, the approval key the install printed and
@@ -108,7 +108,7 @@ def _deployed_bundle(world: World) -> tuple[str, str, set[str]]:
     use_policy(world, "exec-gate-on")
     sibling = _run(world, "install", world.packages["p-skill:git"].spec)
     assert sibling.returncode == 0, _output(sibling)
-    bundle = world.packages["p-exec:bundle"].spec
+    bundle = spec or world.packages["p-exec:bundle"].spec
     parked = _run(world, "install", bundle)
     assert parked.returncode == 0, _output(parked)
     hint = _APPROVE.search(_output(parked))
@@ -261,3 +261,71 @@ def test_a_deny_of_a_removed_bundle_an_earlier_install_recorded_names_the_key_to
     retired = _run(world, "install")
     assert retired.returncode == 0, _output(retired)
     assert _wired(world, hooks) == (False, False), _output(retired)
+
+
+def test_a_deny_by_a_removed_link_reaches_the_bundle_installed_through_it(
+    lifecycle_world: World,
+) -> None:
+    """A bundle installed through a link (``dist/current.zip``) is denied by that link
+    after it was removed: the install recorded the path as spelled."""
+    world = lifecycle_world
+    link = world.project / "dist" / "current.zip"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(world.packages["p-exec:bundle"].spec)
+    _bundle, key, hooks = _deployed_bundle(world, str(link))
+    link.unlink()
+
+    denied = _run(world, "deny", str(link))
+
+    assert denied.returncode == 0, _output(denied)
+    assert f"Denied {key}" in _output(denied), _output(denied)
+    retired = _run(world, "install")
+    assert retired.returncode == 0, _output(retired)
+    assert _wired(world, hooks) == (False, False), _output(retired)
+
+
+def test_a_removed_bare_relative_archive_an_earlier_install_recorded_names_its_key(
+    lifecycle_world: World,
+) -> None:
+    """``dist/x.zip`` (no ``./``), installed by an earlier APM and then removed: the deny
+    names the recorded key with the command to run, as ``./dist/x.zip`` does."""
+    world = lifecycle_world
+    archive = world.project / "dist" / "x.zip"
+    archive.parent.mkdir(parents=True)
+    shutil.copyfile(world.packages["p-exec:bundle"].spec, archive)
+    _bundle, key, hooks = _deployed_bundle(world, "dist/x.zip")
+    _change_bundle_at(world, str(archive), "legacy-removed")
+
+    denied = _run(world, "deny", "dist/x.zip")
+
+    assert denied.returncode == 1, _output(denied)
+    hint = re.search(r"Run: (apm deny \S+)", " ".join(_output(denied).split()))
+    assert hint is not None and key in hint.group(1), _output(denied)
+    assert _run(world, *shlex.split(hint.group(1))[1:]).returncode == 0
+    retired = _run(world, "install")
+    assert retired.returncode == 0, _output(retired)
+    assert _wired(world, hooks) == (False, False), _output(retired)
+
+
+def test_a_deny_naming_an_installed_dependency_never_resolves_to_a_bundle_path(
+    lifecycle_world: World,
+) -> None:
+    """A bundle installed from a folder spelled like an installed dependency's name: the
+    deny of that name denies the dependency and leaves the bundle as it is."""
+    world = lifecycle_world
+    name = world.packages["p-skill:git"].spec.split("#", 1)[0]
+    folder = world.project / name
+    with zipfile.ZipFile(world.packages["p-exec:bundle"].spec) as archive:
+        archive.extractall(world.root / "extracted")
+    (root,) = [p.parent for p in (world.root / "extracted").rglob("plugin.json")][:1]
+    shutil.copytree(root, folder)
+    _bundle, key, hooks = _deployed_bundle(world, f"./{name}")
+
+    denied = _run(world, "deny", name)
+
+    assert denied.returncode == 0, _output(denied)
+    assert f"Denied {name}" in _output(denied), _output(denied)
+    assert key not in _output(denied), _output(denied)
+    kept = _run(world, "install")
+    assert kept.returncode == 0, _output(kept)
+    assert _wired(world, hooks) == (True, True), _output(kept)

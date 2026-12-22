@@ -1014,14 +1014,19 @@ def _bundle_paths_as_keys(manifest: Path, specs: Sequence[str]) -> tuple[str, ..
     without a path is matched by the content key the path holds now, or by its package
     identity. Any other spec is kept, so nothing unrecorded is denied (#4189).
     """
-    from ..install.local_bundle_handler import bundle_source
+    from ..install.local_bundle_handler import bundle_source_matches
     from ..install.local_bundle_pending import recorded_bundles
     from .uninstall.local_bundle import _bundle_identity, _is_bundle_path
 
     recorded = recorded_bundles(manifest.parent)
     resolved: list[str] = []
     for spec in specs:
-        keys = [b.approval_key for b in recorded if b.source == bundle_source(spec)]
+        if not recorded or _selects_installed_dependency(manifest, spec):
+            resolved.append(spec)  # an installed dependency's name is never a bundle path
+            continue
+        keys = [
+            b.approval_key for b in recorded if b.source and bundle_source_matches(b.source, spec)
+        ]
         if not keys and _is_bundle_path(spec):
             package_id, key = _bundle_identity(Path(spec)) or ("", "")
             legacy = [b.approval_key for b in recorded if b.source is None]
@@ -1029,6 +1034,22 @@ def _bundle_paths_as_keys(manifest: Path, specs: Sequence[str]) -> tuple[str, ..
             keys = keys or [k for k in legacy if package_id and k.split("#", 1)[0] == package_id]
         resolved.extend(keys or [spec])
     return tuple(resolved)
+
+
+def _selects_installed_dependency(manifest: Path, spec: str) -> bool:
+    """Whether *spec* selects an ``apm.lock.yaml`` row, as ``apm uninstall`` selects one."""
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..models.dependency.manifest_host import manifest_host_scope_for
+    from ..models.manifest_io import load_manifest
+    from .uninstall.engine import select_installed_lock_key
+
+    try:
+        data = load_manifest(manifest) if manifest.is_file() else None
+        lockfile = LockFile.read(get_lockfile_path(manifest.parent))
+        with manifest_host_scope_for(data):
+            return select_installed_lock_key(spec, data, lockfile) is not None
+    except ValueError:
+        return False
 
 
 def _keys_for_a_gone_bundle(manifest: Path, pkg: str) -> list[str]:
@@ -1041,7 +1062,8 @@ def _keys_for_a_gone_bundle(manifest: Path, pkg: str) -> list[str]:
     from ..install.local_bundle_pending import recorded_bundles
     from ..models.apm_package import DependencyReference
 
-    if Path(pkg).expanduser().exists() or not DependencyReference.is_local_path(pkg):
+    archive = pkg.lower().endswith((".zip", ".tar.gz", ".tgz"))
+    if Path(pkg).expanduser().exists() or not (archive or DependencyReference.is_local_path(pkg)):
         return []
     return sorted(b.approval_key for b in recorded_bundles(manifest.parent) if b.source is None)
 
