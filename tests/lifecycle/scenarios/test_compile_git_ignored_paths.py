@@ -305,19 +305,19 @@ def test_a_rule_for_a_non_ascii_folder_places_there(lifecycle_world):
 
 
 def test_a_folder_renamed_only_in_case_still_places_its_rule(lifecycle_world):
-    """Git tracks Src/ while the disk holds src/ (a case-only folder rename): the folder
-    is never read as ignored, so the rule places in src/ (0f148bfa: root only)."""
+    """Git tracks Lib/ while the disk holds lib/ (a case-only folder rename): the folder
+    is never read as ignored, so the rule places in lib/ (0f148bfa: root only)."""
     if not _case_insensitive(lifecycle_world.project):
         pytest.skip("a case-only rename keeps both names on a case-sensitive file system")
     scenario, project = _tracked_rule(
-        lifecycle_world, "src.instructions.md", "src/**", "Src/app.py"
+        lifecycle_world, "lib.instructions.md", "lib/**", "Lib/app.py"
     )
-    (project / "Src").rename(project / "tmpdir")
-    (project / "tmpdir").rename(project / "src")
+    (project / "Lib").rename(project / "tmpdir")
+    (project / "tmpdir").rename(project / "lib")
 
     scenario.run("compile")
 
-    assert "src/AGENTS.md" in _placed(project), _context_files(project).keys()
+    assert _placed(project) == ["lib/AGENTS.md"], _context_files(project).keys()
     scenario.finish()
 
 
