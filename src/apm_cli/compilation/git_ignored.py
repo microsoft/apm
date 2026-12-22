@@ -15,6 +15,7 @@ cost: none of its own; it reads the compile's one checkout listing
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -25,10 +26,11 @@ def _parts(path: str) -> tuple[str, ...]:
 
 
 def _fold(parts: tuple[str, ...]) -> tuple[str, ...]:
-    """*parts* case-folded: on a case-insensitive checkout git may list a tracked file
-    under another case than the one on disk (a case-only rename), and a fold can only
-    keep a path, never treat a tracked file as ignored."""
-    return tuple(part.casefold() for part in parts)
+    """*parts* under the one normaliser git's listing and compile's paths share: Unicode
+    NFC, then case-folded. Git may list a tracked file in another form than the one on
+    disk (NFD names on macOS, a case-only rename on a case-insensitive checkout); a fold
+    can only keep a path git lists, so the exclusion set only shrinks toward main."""
+    return tuple(unicodedata.normalize("NFC", part).casefold() for part in parts)
 
 
 @dataclass(frozen=True)

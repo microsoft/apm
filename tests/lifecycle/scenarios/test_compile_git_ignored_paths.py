@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -257,6 +258,85 @@ def test_a_case_only_rename_of_a_tracked_rule_still_compiles(lifecycle_world):
     compiled = _context_files(project)
     assert any(b"Follow the guide." in data for data in compiled.values()), sorted(compiled)
     scenario.finish()
+
+
+def _tracked_rule(lifecycle_world, name: str, apply_to: str, source: str):
+    """The project plus a committed rule *name* for *apply_to* and a source at *source*."""
+    scenario = _project(lifecycle_world)
+    project = lifecycle_world.project
+    (project / ".apm" / "instructions" / name).write_text(
+        f"---\ndescription: class\napplyTo: '{apply_to}'\n---\n\nClass rule.\n",
+        encoding="utf-8",
+    )
+    (project / source).parent.mkdir(parents=True, exist_ok=True)
+    (project / source).write_text("x = 1\n", encoding="ascii")
+    _git(lifecycle_world, "add", "-A")
+    _git(lifecycle_world, "commit", "-q", "-m", "class")
+    scenario.source_moved()
+    return scenario, project
+
+
+def _placed(project: Path) -> list[str]:
+    return sorted(path for path, data in _context_files(project).items() if b"Class rule." in data)
+
+
+def test_a_rule_whose_name_is_nfd_on_disk_still_compiles(lifecycle_world):
+    """A tracked rule named in NFD (as macOS may store it) while git lists it in NFC: it
+    compiles as on main (0f148bfa dropped it as ignored)."""
+    nfd = unicodedata.normalize("NFD", "caf\u00e9.instructions.md")
+    scenario, project = _tracked_rule(lifecycle_world, nfd, "src/**", "src/app.py")
+
+    scenario.run("compile")
+
+    assert _placed(project) == ["src/AGENTS.md"], _context_files(project).keys()
+    scenario.finish()
+
+
+def test_a_rule_for_a_non_ascii_folder_places_there(lifecycle_world):
+    """Git lists a non-ASCII path unescaped (-z): its folder still places (control)."""
+    scenario, project = _tracked_rule(
+        lifecycle_world, "demo.instructions.md", "d\u00e9mo/**", "d\u00e9mo/app.py"
+    )
+
+    scenario.run("compile")
+
+    assert _placed(project) == ["d\u00e9mo/AGENTS.md"], _context_files(project).keys()
+    scenario.finish()
+
+
+def test_a_folder_renamed_only_in_case_still_places_its_rule(lifecycle_world):
+    """Git tracks Src/ while the disk holds src/ (a case-only folder rename): the folder
+    is never read as ignored, so the rule places in src/ (0f148bfa: root only)."""
+    if not _case_insensitive(lifecycle_world.project):
+        pytest.skip("a case-only rename keeps both names on a case-sensitive file system")
+    scenario, project = _tracked_rule(
+        lifecycle_world, "src.instructions.md", "src/**", "Src/app.py"
+    )
+    (project / "Src").rename(project / "tmpdir")
+    (project / "tmpdir").rename(project / "src")
+
+    scenario.run("compile")
+
+    assert "src/AGENTS.md" in _placed(project), _context_files(project).keys()
+    scenario.finish()
+
+
+def test_a_project_opened_through_a_linked_folder_places_as_before(lifecycle_world):
+    """The project reached through a symlinked parent folder: git and compile see one
+    checkout, so the tracked rule places as on main (control)."""
+    from tests.lifecycle.driver import driver_command, driver_env
+    from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+
+    _, project = _tracked_rule(lifecycle_world, "linked.instructions.md", "src/**", "src/app.py")
+    link = project.parent.parent / "linked-parent"
+    link.symlink_to(project.parent, target_is_directory=True)
+
+    result = ApmLifecycleRunner(driver_command()).run(
+        ("compile",), cwd=link / project.name, env=driver_env(lifecycle_world.env)
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _placed(project) == ["src/AGENTS.md"], _context_files(project).keys()
 
 
 @pytest.mark.parametrize("target", ["copilot", "claude", "codex"])
