@@ -285,10 +285,34 @@ def deploying_package_count(ctx: Any) -> int:
 
 
 def service_pending_count(ctx: Any) -> int:
-    """Packages declaring servers whose services-stage report is still to come (#7559)."""
-    if getattr(ctx, "service_deploying_owners", None) is not None:
+    """Packages declaring servers whose services-stage report is still to come (#7559).
+
+    Only a caller that settles the verdict after its services stage defers it: the
+    install pipeline's own stage, or ``install --frozen`` once the pipeline returns.
+    ``apm update``, ``deps update`` and ``lock`` do not, so they judge as before.
+    """
+    candidates = getattr(ctx, "service_candidate_keys", None) or ()
+    if not candidates or getattr(ctx, "service_deploying_owners", None) is not None:
         return 0
-    return len(getattr(ctx, "service_candidate_keys", None) or ())
+    if getattr(ctx, "reconcile_services", None) is None:
+        from apm_cli.install.service import InstallService
+
+        if not InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
+            return 0
+    return len(candidates)
+
+
+def service_verdict_pending(result: InstallResult | None) -> bool:
+    """Whether the #2796 verdict waits on what the services stage configured (#7559).
+
+    Only a run that skipped a target-excluded plugin and holds a server declaration
+    does; any other run never reads the staged lockfile for it.
+    """
+    return bool(
+        result is not None
+        and result.service_pending_count
+        and agent_plugin_target_excluded_count(result.diagnostics)
+    )
 
 
 def settle_service_deployments(result: InstallResult, owners: frozenset[str]) -> None:
@@ -318,8 +342,9 @@ def _only_target_excluded_plugins(result: InstallResult) -> bool:
 
 
 TARGET_EXCLUDED_REFUSAL = (
-    "No selected target received a package: every dependency is an Agent Plugin the "
-    "selected targets exclude; run the step printed for it above."
+    "No selected target received a package: an Agent Plugin was skipped for the "
+    "selected targets and no other dependency deployed to them; run the step printed "
+    "for it above."
 )
 
 
