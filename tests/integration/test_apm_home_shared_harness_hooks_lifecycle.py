@@ -362,3 +362,26 @@ def test_a_project_without_its_lockfile_still_retires_a_dropped_targets_hooks(
     said = narrowed.stdout + narrowed.stderr
     assert said.isascii() and "Kept APM's hooks" not in said, said
     assert not hooks.exists() or "echo p-guard" not in hooks.read_text(encoding="utf-8"), said
+
+
+def test_a_retired_hook_targets_old_hooks_are_still_retired_at_user_scope(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6694 control (QL 01:13): a retired hook target's (Windsurf) APM hooks left by an
+    older install are retired at user scope even when this home's readable lockfile no
+    longer records their package, as on main."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    homes.a("install", "-g")
+    windsurf = homes.home / ".codeium/windsurf"
+    entry = {"command": "echo old-guard"}
+    write(windsurf / "hooks.json", json.dumps({"hooks": {"pre_run_command": [entry]}}))
+    write(
+        windsurf / "apm-hooks.json",
+        json.dumps({"pre_run_command": [{**entry, "_apm_source": "acme/old-pkg"}]}),
+    )
+
+    again = homes.a("install", "-g")
+    said = again.stdout + again.stderr
+    assert "Kept APM's hooks" not in said, said
+    hooks = windsurf / "hooks.json"
+    assert not hooks.exists() or "echo old-guard" not in hooks.read_text(encoding="utf-8"), said

@@ -121,7 +121,7 @@ def reconcile_dropped_targets(
                 user_scope=target_user_scope(scoped),
                 shared=_only_own_entries(
                     other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
-                    own_markers,
+                    None if retired_hook_target(name) else own_markers,
                     unrecorded,
                 ),
             )
