@@ -339,17 +339,47 @@ def test_a_plugin_without_a_skills_folder_audits_clean(
     assert not (project / "vendor" / "kit" / "skills").exists()
 
 
+@pytest.mark.parametrize("selected", [True, False], ids=["subset", "no-subset"])
 def test_a_root_skill_md_beside_the_skills_folder_keeps_the_selection(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, selected: bool
 ) -> None:
     """Copilot thread skill_integrator.py:814: an Agent Plugin may hold a root
     ``SKILL.md`` and ``skills/two/SKILL.md``; audit reads the plugin's canonical
     skills, so the recorded ``skills: [two]`` is present, not missing."""
-    project, _targets, apm = _cli(tmp_path, apm_binary_path, "skipped-by-targets")
+    project, _targets, apm = _cli(
+        tmp_path, apm_binary_path, "skipped-by-targets", selected=selected
+    )
     _write(project / "vendor" / "kit" / "SKILL.md", _skill("kit"))
     installed = apm("install")
     assert installed.returncode == 0, _evidence(installed)
     assert (project / "apm_modules" / "_local" / "kit" / "SKILL.md").is_file()
+
+    audit = apm("audit", "--ci")
+
+    assert audit.returncode == 0, _evidence(audit)
+    assert _MISSING not in audit.stdout + audit.stderr, _evidence(audit)
+
+
+def test_a_skill_bundle_with_a_recorded_subset_audits_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Healthy control (Regent): a non-plugin skill bundle with ``skills: [two]`` keeps
+    the integrator's selectable names; install and audit agree at 0."""
+    project, _targets, apm = _cli(tmp_path, apm_binary_path, "copilot")
+    shutil.rmtree(project / "vendor" / "kit")
+    for name in ("one", "two"):
+        _write(project / "vendor" / "bundle" / "skills" / name / "SKILL.md", _skill(name))
+    _write(
+        project / "apm.yml",
+        "name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./vendor/bundle\n      skills: [two]\n",
+    )
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    lock = load_yaml(project / "apm.lock.yaml")
+    row = next(dep for dep in lock["dependencies"] if dep["name"] == "bundle")
+    assert row["skill_subset"] == ["two"], row
+    assert row.get("package_type") != "agent_plugin", row
 
     audit = apm("audit", "--ci")
 
