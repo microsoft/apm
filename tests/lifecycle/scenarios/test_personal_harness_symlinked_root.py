@@ -14,9 +14,11 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle.team_world import Dev, TeamWorld
 
@@ -56,9 +58,34 @@ def _team(world: TeamWorld) -> None:
     ana.commit_push("team declares agent-skills")
 
 
+def _govern(world: TeamWorld, dev: Dev) -> None:
+    """Enforce an org policy (block) that allows the team's and the personal harness."""
+    org = "policy-7633"
+    tree = world.root / f"policy-src-{org}"
+    tree.mkdir()
+    document = {
+        "name": org,
+        "version": "1.0",
+        "enforcement": "block",
+        "compilation": {"target": {"allow": ["agent-skills", "claude"]}},
+    }
+    (tree / "apm-policy.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    world.base.services.publish(f"{org}/.github", tree, tag=None)
+    url = f"https://github.com/{org}/consumer.git"
+    subprocess.run(
+        ("git", "-C", str(dev.project), "remote", "set-url", "origin", url),
+        env=dev.env,
+        check=True,
+    )
+    status = dev.apm("policy", "status", "--check", "--json")
+    assert status.returncode == 0 and '"outcome": "found"' in status.stdout, _args(status)
+
+
 def _developer(world: TeamWorld, *, linked: bool = True) -> Dev:
-    """Bob has Claude in HOME; his clone links Claude's skills folder to the team's."""
+    """Bob has Claude in HOME; his clone links Claude's skills folder to the team's.
+    His remote is governed by an enforced org policy (policy ON)."""
     bob = world.dev("bob", harness="claude")
+    _govern(world, bob)
     (bob.project / ".agents" / "skills").mkdir(parents=True)
     (bob.project / ".claude").mkdir()
     if linked:
@@ -85,9 +112,9 @@ def _team_state(bob: Dev) -> dict[str, str]:
 
 @pytest.mark.parametrize("flags", list(FLAGS.values()), ids=list(FLAGS))
 def test_a_symlinked_personal_root_is_withheld_and_the_team_installs(
-    tmp_path: Path, flags: tuple[str, ...]
+    tmp_path: Path, lifecycle_world, flags: tuple[str, ...]
 ) -> None:
-    world = TeamWorld(tmp_path)
+    world = TeamWorld(tmp_path, base=lifecycle_world)
     _team(world)
     bob = _developer(world)
     before = bob.snapshot()
@@ -125,8 +152,10 @@ def test_a_symlinked_personal_root_is_withheld_and_the_team_installs(
     assert audit.returncode == 0, ("I3 audit --ci disagrees with install", _args(audit))
 
 
-def test_the_printed_targets_remove_remedy_silences_the_warning(tmp_path: Path) -> None:
-    world = TeamWorld(tmp_path)
+def test_the_printed_targets_remove_remedy_silences_the_warning(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    world = TeamWorld(tmp_path, base=lifecycle_world)
     _team(world)
     bob = _developer(world)
     first = bob.apm("install")
@@ -147,9 +176,9 @@ def test_the_printed_targets_remove_remedy_silences_the_warning(tmp_path: Path) 
 
 
 def test_the_printed_regular_directory_remedy_deploys_the_personal_harness(
-    tmp_path: Path,
+    tmp_path: Path, lifecycle_world
 ) -> None:
-    world = TeamWorld(tmp_path)
+    world = TeamWorld(tmp_path, base=lifecycle_world)
     _team(world)
     bob = _developer(world)
     first = bob.apm("install")
@@ -166,9 +195,11 @@ def test_the_printed_regular_directory_remedy_deploys_the_personal_harness(
     assert (bob.project / _TEAM_SKILL).read_text(encoding="utf-8") == _SKILL, args
 
 
-def test_control_a_regular_claude_folder_deploys_the_personal_harness(tmp_path: Path) -> None:
+def test_control_a_regular_claude_folder_deploys_the_personal_harness(
+    tmp_path: Path, lifecycle_world
+) -> None:
     """Negative control, green on main: with no link the personal harness deploys silently."""
-    world = TeamWorld(tmp_path)
+    world = TeamWorld(tmp_path, base=lifecycle_world)
     _team(world)
     bob = _developer(world, linked=False)
 
@@ -179,3 +210,22 @@ def test_control_a_regular_claude_folder_deploys_the_personal_harness(tmp_path: 
     assert _claude_warnings(result) == [], args
     assert (bob.project / _CLAUDE_SKILL).read_text(encoding="utf-8") == _SKILL, args
     assert (bob.project / _TEAM_SKILL).read_text(encoding="utf-8") == _SKILL, args
+
+
+def test_a_harness_named_by_target_flag_keeps_the_refusal(tmp_path: Path, lifecycle_world) -> None:
+    """--target claude makes claude the run's own target, judged with the team: the
+    symlink refusal stands, as on main, and the refused install writes nothing."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _team(world)
+    bob = _developer(world)
+    before = bob.snapshot()
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(result)
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, args
+    assert "Refusing deployment through a symlinked path component: .claude/skills" in text, args
+    assert bob.snapshot() == before, ("I7 a refused install changed the clone", args)
+    assert not (bob.project / "apm.lock.yaml").exists(), args
+    assert _claude_warnings(result) == [], args
