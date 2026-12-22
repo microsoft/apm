@@ -1,0 +1,22 @@
+{
+  "issue": 7523,
+  "pr": 7544,
+  "fixed_in": "Unreleased",
+  "summary": "With ~/.agents and ~/.apm moved into a dotfiles folder after install, install -g --frozen refused the deployed skill with 'no trustworthy local deployment baseline' while apm audit --ci passed with a stale-render warning whose tip refused too, and on main the tip left audit reporting drift (I3 split). #7449's single owner of an earlier-spelled render (install/retired_renders.trusts_earlier_spelling), asked by --frozen's keep, install's adoption baseline and audit's stale decision, gives one verdict: --frozen keeps the file with one line, audit calls it stale, install adopts it, and the printed step converges all three. #7544 adds the binding cells for the shape written by this apm, policy on.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "links.scope_policy"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope.py::test_linked_homes_moved_after_install_agree_and_the_step_converges",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_relinked_home_agrees_on_an_earlier_lock_and_its_step_converges[agents-and-apm-moved]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_regular_homes_keep_their_bytes_and_audit_clean",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_earlier_home_moved_into_dots_gets_one_verdict_and_its_tip_converges[K0]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_earlier_home_moved_into_dots_gets_one_verdict_and_its_tip_converges[T2a]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_earlier_home_moved_into_dots_gets_one_verdict_and_its_tip_converges[T2b]"
+  ],
+  "why_missed": "Linked-home cells installed into an already-linked layout (fresh receipts under the new spelling) or kept a lock an earlier link rule wrote with intact receipts; no cell moved ~/.agents and ~/.apm after an install and compared the frozen and audit verdicts before the tip (I3). A3's world (dots inside HOME, a skill linking its package's own context file, a v1.0.0-written lock) was not covered: there the skill preflight rendered with the project link rule, so --frozen and install refused while audit passed (1/1/0 on 2220455b).",
+  "negative_control": "On main 6f0a7b47 the cell fails at the pre-tip --frozen (rc 1, no trustworthy baseline) while audit passes; on #7449 351f064f (before the single owner) --frozen keeps the file while audit's parallel receipt check refused it (rc 1), and the printed step did not converge. Within the cell, a replay given its own (earlier) link rule (_EARLIER_LINK_ROOT + _LINK_PROOF_OFF) reports the converged state as drift, and an edited deployed SKILL.md is still reported."
+}
