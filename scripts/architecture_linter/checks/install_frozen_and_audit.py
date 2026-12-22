@@ -982,7 +982,8 @@ def check_uninstall_reachability(provider: FactsProvider) -> tuple[Violation, ..
 _AUDIT_REPLAY_OWNER = "src/apm_cli/install/audit_replay.py"
 _AUDIT_ROOTS_OWNER = "src/apm_cli/install/audit_target_roots.py"
 _LINK_RESOLVER_OWNER = "src/apm_cli/compilation/link_resolver.py"
-_LIVE_LINK_FRAME = "target_location = live_root / target_location.relative_to(replay_root)"
+# Every replay-to-live map goes through DeploymentFrame.to_live (#7481).
+_LIVE_LINK_FRAME = "return _to_live(ctx.deployment_frame, target_location) or target_location"
 _LOCKFILE_OWNER = "src/apm_cli/deps/lockfile.py"
 _SELF_ENTRY_CONSTRUCTOR = re.compile(r"""repo_url\s*=\s*["']<self>["']""")
 
