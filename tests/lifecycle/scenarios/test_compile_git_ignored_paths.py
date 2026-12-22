@@ -374,17 +374,17 @@ def test_a_tracked_file_wins_over_an_ignored_twin_differing_in_case(lifecycle_wo
 
 def test_an_ignored_case_twin_folder_never_hides_unignored_sources(lifecycle_world):
     """Case-sensitive checkout, lib/ and Lib/ both untracked, Lib/public/ ignored: the
-    unignored lib/public/app.py counts, so placement matches the run without Lib/
-    (62246488 folded Lib/public/ onto lib/public/ and dropped it)."""
+    unignored lib/public/b.go counts beside the tracked src/a.go, so the Go rule places
+    at their common root as on v1.0.0, with or without Lib/ (62246488 folded Lib/public/
+    onto lib/public/, dropped b.go and placed the rule in src/ only)."""
     if _case_insensitive(lifecycle_world.project):
         pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
-    scenario = _project(lifecycle_world)
-    project = lifecycle_world.project
+    scenario, project = _tracked_rule(lifecycle_world, "go.instructions.md", "**/*.go", "src/a.go")
     (project / ".gitignore").write_text("public/\nLib/public/\n", encoding="ascii")
     (project / "lib" / "public").mkdir(parents=True)
-    (project / "lib" / "public" / "app.py").write_text("z = 3\n", encoding="ascii")
+    (project / "lib" / "public" / "b.go").write_text("package b\n", encoding="ascii")
     (project / "Lib" / "public").mkdir(parents=True)
-    (project / "Lib" / "public" / "gen.py").write_text("g = 4\n", encoding="ascii")
+    (project / "Lib" / "public" / "gen.go").write_text("package g\n", encoding="ascii")
     (project / "Lib" / "notes.txt").write_text("kept\n", encoding="ascii")
     scenario.source_moved()
     scenario.run("compile")
@@ -394,7 +394,11 @@ def test_an_ignored_case_twin_folder_never_hides_unignored_sources(lifecycle_wor
     scenario.source_moved()
     scenario.run("compile")
 
-    assert "Use type hints." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Class rule." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert (
+        not (project / "src" / "AGENTS.md").exists()
+        or b"Class rule." not in (project / "src" / "AGENTS.md").read_bytes()
+    )
     assert _context_files(project) == with_twin
     scenario.finish()
 
