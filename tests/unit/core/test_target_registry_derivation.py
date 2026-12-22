@@ -91,8 +91,9 @@ _CANONICAL_SIGNAL = {
 _DESCRIPTIONS = {
     "agent-skills": ".agents/skills/ only (cross-client shared skills -- no agents, hooks, or "
     "commands)",
-    "antigravity": "AGENTS.md + .agents/rules/ + .agents/skills/ + .agents/hooks.json + "
-    ".agents/mcp_config.json (explicit --target only)",
+    # Intended delta (#2990): antigravity lists .agents/agents/, where it now deploys agents.
+    "antigravity": "AGENTS.md + .agents/agents/ + .agents/rules/ + .agents/skills/ + "
+    ".agents/hooks.json + .agents/mcp_config.json (explicit --target only)",
     "claude": "AGENTS.md + CLAUDE.md + .claude/commands/ + .claude/agents/ + .claude/skills/",
     "codex": "AGENTS.md + .agents/skills/ + .codex/agents/ + .codex/hooks.json",
     "copilot": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
