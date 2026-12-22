@@ -543,30 +543,27 @@ def _proves_stale(inputs: RenderInputs, expected: list[str], file_path: Path) ->
         return False
 
 
-def _claim(
-    path: str, scratch_root: Path, deployment_root: Path, external: Mapping[Path, TargetProfile]
-) -> tuple[Path, str, Path] | None:
+def _claim(path: str, frame) -> tuple[Path, str, Path] | None:
     """``(replayed file, locked-hash key, live file)`` for a finding's *path*.
 
-    A relative path sits under *deployment_root*. An absolute path names a file
-    under an external target's live root (#6449); its render was replayed under
-    that target's projection root, the key of *external* mapping to the target.
+    A relative path sits under the frame's live deployment root. An absolute path
+    names a file under an external target's live root (#6449); the replay frame
+    says where its render was replayed (#7481).
     """
+    scratch_root, deployment_root = frame
     live = Path(path)
     if not live.is_absolute():
         return scratch_root / path, path, deployment_root / path
     from apm_cli.utils.path_security import resolve_for_containment
 
-    for replay_root, target in external.items():
-        live_root = target.managed_deploy_root
-        if live_root is None or not live.is_relative_to(live_root):
-            continue
-        try:
-            key = str(resolve_for_containment(live))  # as the target's locator resolves
-        except (OSError, RuntimeError, ValueError):
-            return None
-        return replay_root / live.relative_to(live_root), key, live
-    return None
+    replayed = frame.to_replay(live)
+    if replayed is None:
+        return None
+    try:
+        key = str(resolve_for_containment(live))  # as the target's locator resolves
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return replayed, key, live
 
 
 def mark_stale(
@@ -583,28 +580,21 @@ def mark_stale(
     *targets* profile with a managed deploy root) names the absolute live path;
     its render was replayed under the target's scratch projection (#6449).
     """
-    from apm_cli.install.audit_target_roots import external_replay_root
+    from apm_cli.install.audit_target_roots import deployment_frame
 
     scratch = scratch_root.resolve()
     captured = _CAPTURES.get(str(scratch), {})
-    external = {
-        external_replay_root(scratch, target): target
-        for target in targets
-        if target.managed_deploy_root is not None
-    }
+    external = [target for target in targets if target.managed_deploy_root is not None]
+    frame = deployment_frame(scratch, deployment_root, external)
     locked: dict[str, list[str]] | None = None
     marked: list[DriftFinding] = []
     for finding in findings:
-        claim = (
-            _claim(finding.path, scratch, deployment_root, external)
-            if finding.kind == "modified"
-            else None
-        )
+        claim = _claim(finding.path, frame) if finding.kind == "modified" else None
         inputs = captured.get(str(claim[0])) if claim is not None else None
         spelled = user_scope and claim is not None and claim[2].suffix in LINK_SPELLING_SUFFIXES
         if (inputs is not None or spelled) and locked is None:
             # Once per audit, only when a capture or a user-scope Markdown file applies.
-            locked = _locked_hashes(lock, deployment_root, external.values())
+            locked = _locked_hashes(lock, deployment_root, external)
         if (inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2])) or (
             spelled and _replay_proves_link_spelling(claim, locked.get(claim[1], []))
         ):
