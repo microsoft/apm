@@ -14,11 +14,13 @@ whether apm.lock.yaml records everything the install deploys, with the same
 remedy. With the row of a deployed skill folder, or of one of its files, missing
 (the other rows and the files stay), the no-op path, the full path and ``audit --ci``
 all refuse, name the row and print one remedy; run verbatim, it records the row and
-all three pass (#7381). A local package dropped from apm.yml with its lock row kept
+all three pass (#7381). With the folder row missing and a file of the user's own
+in that folder, install keeps the folder as the user's and writes no row for it:
+all three pass and change nothing, as on v1.0.0. A local package dropped from apm.yml with its lock row kept
 still passes ``--frozen`` and fails ``audit --ci``: a strict known failure (#7670).
 
 CELL: OP={install --frozen, audit --ci} SRC=git PRIM=skill SCOPE=project
-      LOCK={missing-folder-row, missing-file-row}
+      LOCK={missing-folder-row, missing-file-row, missing-folder-row+own-file}
 """
 
 from __future__ import annotations
@@ -238,7 +240,6 @@ def _folder_row_dropped_beside_an_extra_file(world) -> bytes:
 # Each case: its setup, and the subject every refusal of that state must name.
 _I3_CASES = {
     "folder-row": (lambda world: _installed_with_a_row_dropped(world, _FOLDER), _FOLDER),
-    "folder-row-extra-file": (_folder_row_dropped_beside_an_extra_file, _FOLDER),
     "file-row": (lambda world: _installed_with_a_row_dropped(world, _FILE), _FILE),
     "orphan-local": (_orphaned_local_package, "./pkgs/loc"),  # #7670
 }
@@ -320,8 +321,31 @@ def test_frozen_and_audit_agree_on_one_lockfile(lifecycle_world, case: str) -> N
     again = _frozen(world, full=False, argv=tuple(shlex.split(remedy)[1:]))
     assert again.returncode == 0, again.stdout + again.stderr
     assert law_c.capture(roots) == settled, "a repeated remedy changed the project"
-    if case == "folder-row-extra-file":
-        assert (world.project / _EXTRA).read_text(encoding="ascii") == "my notes\n"
+
+
+def test_a_skill_folder_holding_a_file_of_your_own_passes_every_leg(lifecycle_world) -> None:
+    """#7381's limit: with the folder row missing and a file the lock does not list in
+    that folder, install keeps the folder as a local skill and writes no row for it, so
+    the no-op path, the full path and ``audit --ci`` all pass, as on v1.0.0. Frozen says
+    it skipped the folder; nothing changes a byte."""
+    world = lifecycle_world
+    edited = _folder_row_dropped_beside_an_extra_file(world)
+    lock_path = world.project / "apm.lock.yaml"
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    legs = _legs(world)
+
+    for name, result in legs.items():
+        said = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 0, (name, said)
+        assert "[x]" not in said, (name, said)
+        assert result.stdout.isascii() and result.stderr.isascii(), (name, said)
+        if name != "audit-ci":
+            assert "1 file skipped -- local files exist, not managed by APM" in said, said
+    assert lock_path.read_bytes() == edited, "a leg rewrote apm.lock.yaml"
+    assert (world.project / _EXTRA).read_text(encoding="ascii") == "my notes\n"
+    assert law_c.capture(roots) == before, "a leg changed the project"
 
 
 def test_a_complete_lock_passes_every_leg_and_stays_byte_equal(lifecycle_world) -> None:
