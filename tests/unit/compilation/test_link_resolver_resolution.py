@@ -496,3 +496,46 @@ class TestInstallSplitsTheLinkBeforeAnyNameLookup:
         resolver = UnifiedLinkResolver(Path("/project"))
         assert resolver._is_context_link(link, compile_lookup=False) is install
         assert resolver._is_context_link(link, compile_lookup=True) is compile
+
+
+def _render_skill(deploy_root: Path, target_file: Path, frame, package: Path) -> str:
+    """Render a skill link the way install (frame None) or the audit replay does."""
+    source_file = package / ".apm" / "skills" / "p" / "SKILL.md"
+    resolver = UnifiedLinkResolver(deploy_root)
+    resolver.package_root = package
+    resolver.deployment_package_root = package
+    resolver.deployment_frame = frame
+    content = "Read [the guide](../../../docs/guide.md) first."
+    return resolver.resolve_links_for_installation(content, source_file, target_file)
+
+
+def test_an_external_replay_root_renders_where_install_deployed_it(tmp_path: Path) -> None:
+    """#7481: a skill replayed under an external target's scratch root renders the link
+    install wrote under that target's recorded live root; an external replay root the
+    frame does not record keeps the scratch -> deploy root mapping (QL negative control)."""
+    from apm_cli.compilation.link_resolver import DeploymentFrame
+
+    package = tmp_path / "home" / ".apm" / "apm_modules" / "_local" / "p"
+    (package / ".apm" / "skills" / "p").mkdir(parents=True)
+    (package / ".apm" / "skills" / "p" / "SKILL.md").write_text("x\n", encoding="ascii")
+    (package / "docs").mkdir()
+    (package / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
+    home, scratch = tmp_path / "home", tmp_path / "scratch"
+    claude = tmp_path / "dotfiles" / "claude"
+    replay_claude = scratch / ".apm-audit-targets" / "claude"
+    frame = DeploymentFrame(scratch, home, [(replay_claude, claude)])
+    skill = Path("skills") / "p" / "SKILL.md"
+
+    installed = _render_skill(claude, claude / skill, None, package)
+    replayed = _render_skill(scratch, replay_claude / skill, frame, package)
+    assert "](../../../../home/.apm/apm_modules/_local/p/docs/guide.md)" in installed
+    assert replayed == installed
+
+    other = scratch / ".apm-audit-targets" / "other"
+    unrecorded = _render_skill(scratch, other / skill, frame, package)
+    as_home = _render_skill(home, home / ".apm-audit-targets" / "other" / skill, None, package)
+    assert unrecorded == as_home != installed
+    assert frame.to_replay(claude / skill) == replay_claude / skill
+    assert frame.to_replay(home / ".claude" / skill) is None
+    scratch_target, live_target = frame
+    assert (scratch_target, live_target) == (scratch, home)
