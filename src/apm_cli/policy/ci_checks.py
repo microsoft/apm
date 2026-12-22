@@ -13,8 +13,10 @@ Exit-code contract (consumed by the ``apm audit --ci`` command):
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from stat import S_ISREG
 from typing import TYPE_CHECKING, Sequence, cast  # noqa: UP035
 
 from apm_cli.core.scope import manifest_file
@@ -217,13 +219,13 @@ def _check_ref_consistency(
     # rewritten, so re-resolve everything from the manifest instead.
     if unlocked and not requires_update:
         requires_update = not _check_no_orphans(manifest, lock).passed
-    repair_command = "apm update" if requires_update else "apm install"
+    fix = remediation.REF_MISMATCH_UPDATE if requires_update else remediation.REF_MISMATCH_INSTALL
     n = len(mismatches)
     noun = "mismatch" if n == 1 else "mismatches"
     return CheckResult(
         name="ref-consistency",
         passed=False,
-        message=(f"{n} ref {noun} -- run '{repair_command}' to update lockfile"),
+        message=f"{n} ref {noun} -- {fix.clause()}",
         details=mismatches,
     )
 
@@ -620,7 +622,8 @@ def _check_skill_subset_consistency(
         name="skill-subset-consistency",
         passed=False,
         message=(
-            f"{len(mismatches)} skill subset mismatch(es) -- regenerate lockfile (apm install)"
+            f"{len(mismatches)} skill subset mismatch(es) -- regenerate lockfile "
+            f"({remediation.scoped_command('apm install')})"
         ),
         details=mismatches,
     )
@@ -792,7 +795,7 @@ def _check_config_consistency(
         passed=False,
         message=(
             f"{len(details)} MCP config inconsistenc(ies) -- "
-            "repeat 'apm install' with the intended selection "
+            f"repeat '{remediation.scoped_command('apm install')}' with the intended selection "
             f"('--only apm' for skills-only) to reconcile{policy_note}"
         ),
         details=details,
@@ -953,6 +956,26 @@ def resolve_claim_scope(
     return deploy_root, user_scope, claim_targets
 
 
+def _claim_place(value: str, root: Path, roots: dict[Path, object]) -> object:
+    """Where a claim lands: (physical identity of its locator root, root-relative path).
+
+    *root* is the configured root the lock locator names: the deployment root
+    for a project-relative claim, the target's managed root for a
+    target-relative one; never a root inferred from the resolved file. Each
+    root is stat'ed once per verification (*roots* caches it).
+    """
+    # Native separators: a backslash is a separator only on Windows; on POSIX it is
+    # part of a file name, so `a\\b.md` and `a/b.md` stay two places.
+    parts = PureWindowsPath(value).parts if os.name == "nt" else PurePosixPath(value).parts
+    if root not in roots:
+        try:
+            found = root.stat()
+            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
+        except OSError:
+            roots[root] = root.as_posix()
+    return (roots[root], "/".join(parts))
+
+
 def verify_deployed_file_hashes(
     deploy_root: Path,
     lock: LockFile,
@@ -969,25 +992,15 @@ def verify_deployed_file_hashes(
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
     from ..integration.targets import KNOWN_TARGETS
-    from ..utils.content_hash import compute_file_hash
+    from ..utils.content_hash import hash_of_identity, names_identity
 
     ledger = DeploymentLedgerCodec.from_lockfile(lock)
-
-    def _has_symlink_component(path: Path) -> bool:
-        try:
-            relative = path.relative_to(deploy_root)
-        except ValueError:
-            return path.is_symlink()
-        current = deploy_root
-        for part in relative.parts:
-            current = current / part
-            if current.is_symlink():
-                return True
-        return False
 
     # Per-file hash verification across canonical deployment records.
     hash_mismatches: list[DeployedHashDrift] = []
     unresolved_hash_paths: list[str] = []
+    claimed: list[tuple[str, str, str, Path, object, object]] = []
+    roots: dict[Path, object] = {}
     for record in ledger.records.values():
         expected_hash = record.content_hash
         if expected_hash is None:
@@ -1007,6 +1020,7 @@ def verify_deployed_file_hashes(
             )
             if target is None:
                 continue
+            locator_root = target.managed_deploy_root
             try:
                 resolved = DeploymentLedgerCodec.resolve_locator(
                     locator,
@@ -1016,30 +1030,52 @@ def verify_deployed_file_hashes(
             except (OSError, RuntimeError, ValueError):
                 unresolved_hash_paths.append(locator.value)
                 continue
-            if isinstance(resolved, str):
+            if isinstance(resolved, str) or locator_root is None:
                 unresolved_hash_paths.append(locator.value)
                 continue
             file_path = resolved
-        if not file_path.exists():
+        root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else locator_root
+        try:
+            stat_result = file_path.stat()
+            # The locked file itself, as the locator spells it, before any resolve.
+            leaf_link = (root / locator.value).is_symlink()
+        except (FileNotFoundError, NotADirectoryError):
             continue  # _check_deployed_files_present owns this signal
-        # A locked file replaced by a symlink is never followed: it fails the
-        # check (#3994). Only a symlinked parent directory (a shared root) skips.
-        if (
-            locator.kind == LocatorKind.PROJECT_RELATIVE
-            and not file_path.is_symlink()
-            and _has_symlink_component(file_path)
-        ):
+        except OSError:
+            unresolved_hash_paths.append(locator.value)  # unreadable: never a silent pass
             continue
-        if file_path.is_symlink() or not file_path.is_file():
+        # A locked file replaced by a symlink is never followed: it fails the
+        # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
+        # shared skills root) is followed: the physical bytes are judged (#7480).
+        if leaf_link or file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
-        actual_hash = compute_file_hash(file_path)
-        if actual_hash != expected_hash:
-            hash_mismatches.append(
-                DeployedHashDrift(
-                    record.active_owner or "", locator.value, expected_hash, actual_hash
-                )
-            )
+        place = _claim_place(locator.value, root, roots)
+        inode = (stat_result.st_dev, stat_result.st_ino) if stat_result.st_ino else file_path
+        claimed.append(
+            (record.active_owner or "", locator.value, expected_hash, file_path, inode, place)
+        )
+
+    # Each claim is judged against its own locked hash. Claims naming one place
+    # (one root-relative path under one physical locator root: two targets
+    # configured on the same folder) share their locked hashes. Each file is
+    # hashed once.
+    locked_by_place: dict[object, set[str]] = {}
+    for _owner, _value, expected_hash, _path, _inode, place in claimed:
+        locked_by_place.setdefault(place, set()).add(expected_hash)
+    observed: dict[object, str | None] = {}
+    for owner, value, expected_hash, file_path, inode, place in claimed:
+        if inode not in observed:
+            observed[inode] = hash_of_identity(file_path, inode)
+        elif not names_identity(file_path, inode):
+            unresolved_hash_paths.append(value)  # an alias replaced after its file was read
+            continue
+        actual_hash = observed[inode]
+        if actual_hash is None:  # replaced since it was judged: never another file's hash
+            unresolved_hash_paths.append(value)
+            continue
+        if actual_hash not in locked_by_place[place]:
+            hash_mismatches.append(DeployedHashDrift(owner, value, expected_hash, actual_hash))
 
     return hash_mismatches, unresolved_hash_paths
 

@@ -99,13 +99,22 @@ def build_resolved_update_plan(ctx: InstallContext, lockfile: LockFile | None) -
             record_package_digests(ctx, key, digests)
     from apm_cli.install.pipeline_entry import verified_marketplace_sources
 
-    return build_update_plan(
+    plan = build_update_plan(
         lockfile,
         ctx.deps_to_install,
         complete_resolved_dep_keys=ctx.update_plan_complete_dep_keys if ctx.only_packages else None,
         resolved_content_hashes=ctx.package_hashes,
         verified_sources=verified_marketplace_sources(ctx),
     )
+    if lockfile is None:
+        return plan
+    from dataclasses import replace
+
+    from apm_cli.install.frozen_selection import frozen_selection_changes
+
+    # The resolved, merged selections, as ``--frozen`` compares them (#7507).
+    changes = tuple(frozen_selection_changes(ctx.deps_to_install, lockfile))
+    return replace(plan, selection_changes=changes)
 
 
 def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: UpdatePlan) -> dict:
