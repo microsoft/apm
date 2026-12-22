@@ -373,18 +373,18 @@ def test_a_tracked_file_wins_over_an_ignored_twin_differing_in_case(lifecycle_wo
 
 
 def test_an_ignored_case_twin_folder_never_hides_unignored_sources(lifecycle_world):
-    """Case-sensitive checkout, lib/ and Lib/ both untracked, Lib/public/ ignored: the
-    unignored lib/public/b.go counts beside the tracked src/a.go, so the Go rule places
-    at their common root as on v1.0.0, with or without Lib/ (62246488 folded Lib/public/
-    onto lib/public/, dropped b.go and placed the rule in src/ only)."""
+    """Case-sensitive checkout, lib/ and Lib/ both untracked, Lib/gen/ ignored: the
+    unignored lib/gen/b.go counts beside the tracked src/a.go, so the Go rule places
+    at their common root as on v1.0.0, with or without Lib/ (62246488 folded Lib/gen/
+    onto lib/gen/, dropped b.go and placed the rule in src/ only)."""
     if _case_insensitive(lifecycle_world.project):
         pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
     scenario, project = _tracked_rule(lifecycle_world, "go.instructions.md", "**/*.go", "src/a.go")
-    (project / ".gitignore").write_text("public/\nLib/public/\n", encoding="ascii")
-    (project / "lib" / "public").mkdir(parents=True)
-    (project / "lib" / "public" / "b.go").write_text("package b\n", encoding="ascii")
-    (project / "Lib" / "public").mkdir(parents=True)
-    (project / "Lib" / "public" / "gen.go").write_text("package g\n", encoding="ascii")
+    (project / ".gitignore").write_text("public/\nLib/gen/\n", encoding="ascii")
+    (project / "lib" / "gen").mkdir(parents=True)
+    (project / "lib" / "gen" / "b.go").write_text("package b\n", encoding="ascii")
+    (project / "Lib" / "gen").mkdir(parents=True)
+    (project / "Lib" / "gen" / "gen.go").write_text("package g\n", encoding="ascii")
     (project / "Lib" / "notes.txt").write_text("kept\n", encoding="ascii")
     scenario.source_moved()
     scenario.run("compile")

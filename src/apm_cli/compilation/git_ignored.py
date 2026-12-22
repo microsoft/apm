@@ -23,16 +23,17 @@ from pathlib import Path, PurePosixPath
 
 
 def _parts(path: str, fold: bool = True) -> tuple[str, ...]:
-    parts = PurePosixPath(path).parts
-    return _fold(parts) if fold else parts
+    return _norm(PurePosixPath(path).parts, fold)
 
 
-def _fold(parts: tuple[str, ...]) -> tuple[str, ...]:
-    """*parts* under the normaliser a case-insensitive checkout needs: Unicode NFC, then
-    case-folded. There git may list a tracked file in another form than the one on disk
-    (NFD names on macOS, a case-only rename), and two spellings are one file. On a
-    case-sensitive checkout git's spelling is the disk's, so paths match exactly."""
-    return tuple(unicodedata.normalize("NFC", part).casefold() for part in parts)
+def _norm(parts: tuple[str, ...], fold: bool) -> tuple[str, ...]:
+    """*parts* under the one normaliser git's listing and compile's paths share: Unicode
+    NFC always (git on macOS lists precomposed names while the disk may hold NFD ones),
+    then case-folded on a case-insensitive checkout, where a case-only rename leaves git
+    listing another case and two spellings are one file. On a case-sensitive checkout
+    git's case is the disk's, so case twins stay apart."""
+    nfc = tuple(unicodedata.normalize("NFC", part) for part in parts)
+    return tuple(part.casefold() for part in nfc) if fold else nfc
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ class GitIgnored:
     kept_dirs: frozenset[tuple[str, ...]] = frozenset()
     other_dirs: frozenset[tuple[str, ...]] = frozenset()
     listed: bool = False
-    # Case-insensitive checkout: compare under :func:`_fold`; else by exact spelling.
+    # Case-insensitive checkout: :func:`_norm` also folds case; else case is exact.
     fold: bool = False
     # Ignored files and folders inside an untracked folder git collapsed.
     ignored_files: frozenset[tuple[str, ...]] = frozenset()
@@ -62,7 +63,7 @@ class GitIgnored:
         """Whether the directory at *parts* holds nothing git tracks or would add."""
         if not self.listed or not parts:
             return False
-        parts = _fold(parts) if self.fold else parts
+        parts = _norm(parts, self.fold)
         if parts in self.kept_dirs:
             return False  # tracked wins, before any ignored match the fold may collide with
         if self._in_ignored_dir(parts):
@@ -73,7 +74,7 @@ class GitIgnored:
         """Whether the file at *parts* is ignored and untracked."""
         if not self.listed:
             return False
-        parts = _fold(parts) if self.fold else parts
+        parts = _norm(parts, self.fold)
         if parts in self.kept_files:
             return False  # tracked wins, before any ignored match the fold may collide with
         if parts in self.ignored_files or self._in_ignored_dir(parts[:-1]):
