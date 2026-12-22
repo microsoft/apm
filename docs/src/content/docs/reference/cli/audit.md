@@ -175,6 +175,19 @@ and also carries `"warned": true`; `summary.warned` counts those checks (0 on
 a clean run). SARIF reports each one as a result at level `warning`, with the
 same rule ID and artifact it uses when it fails; the verdict and exit code do
 not change.
+A check never claims what it did not examine: such a part is listed in CI JSON
+under the check's `not_run` (`subject`, `reason`), counted in `summary.not_run`,
+and makes the top-level `complete` false (so does incomplete primitive coverage,
+which SARIF reports as `executionSuccessful: false`); text prints one
+`<check>: not run -- <subject>: <reason>` line and SARIF one `note`-level
+`toolExecutionNotifications` entry on the invocation (never a result, so no
+alert). `passed` and the exit code keep their meaning. For example,
+`config-consistency` reports the deployed MCP config files as not run.
+`complete` is false when any part went unexamined: a check's not-run part (the
+deployed MCP config files; a drift replay skipped for a cold install cache; a
+comparison whose install replay failed), the checks a stop left unrun (after a
+failure under the default fail-fast, listed in the report-level `not_run`; or
+after a lockfile the rest needs was refused), or incomplete primitive coverage.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.

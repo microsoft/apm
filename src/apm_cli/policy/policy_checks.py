@@ -1759,9 +1759,9 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     mcp_list = list(mcp_deps) if mcp_deps is not None else []
 
     def _run(check: CheckResult) -> bool:
-        """Append check and return True if fail-fast should stop."""
+        """Append check and return True if fail-fast should stop (a named stop, #7358)."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # -- Dependency checks (1-6) -----------------------------------
     bundle = bundled_deps if isinstance(bundled_deps, LocalBundleSubjects) else None
@@ -2018,23 +2018,24 @@ def run_policy_checks(
     hash_check = _check_dependency_content_hashes(
         lock, policy.security.integrity, project_root=project_root
     )
-    stop = fail_fast and not dep_result.passed
+    # A stop names the checks it skips as one report-level not-run part (#7358).
+    stop = result.stopped(next((c for c in dep_result.checks if not c.passed), None), fail_fast)
     if not stop and trust_check is not None:
         result.checks.append(trust_check)
-        stop = fail_fast and not trust_check.passed
+        stop = result.stopped(trust_check, fail_fast)
     if stop:
         if not hash_check.passed:
             result.checks.append(hash_check)
         return result
 
     result.checks.append(hash_check)
-    if fail_fast and not hash_check.passed:
+    if result.stopped(hash_check, fail_fast):
         return result
 
     def _run(check: CheckResult) -> bool:
         """Append check and return True if fail-fast should stop."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # -- Disk-level checks that only apply to full-project audits --
 
@@ -2074,8 +2075,8 @@ def run_policy_checks(
     if _run(_check_scripts_policy(raw_yml, policy.manifest)):
         return result
 
-    # Unmanaged files check (16)
-    _run(
+    # Unmanaged files check (16): the last one, so it appends without a stop (#7358).
+    result.checks.append(
         _check_unmanaged_files(
             project_root,
             lock,

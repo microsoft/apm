@@ -516,7 +516,7 @@ HOOK = ".github/hooks/p-exec-session.json"
 
 _CHECK_FAILED = r"check\(s\) failed"
 _UNAVAILABLE = r"Org policy unavailable \("
-_CONSENT_OK = r"config-consistency\s*\|\s*MCP configs match lockfile baseline"
+_CONSENT_OK = r"config-consistency\s*\|\s*MCP declarations agree with apm\.lock\.yaml"
 _POLICY_DENY_PKG = r"Policy: org:policy-deny-pkg/\.github -- enforcement=block"
 # The org dependency deny list names a local bundle as ``_local/<name>``.
 _BUNDLE_DENIED = r"_local/p-exec -- denied by pattern: \*\*/p-exec"

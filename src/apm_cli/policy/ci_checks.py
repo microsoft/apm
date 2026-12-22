@@ -31,7 +31,8 @@ from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
 from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
-from .models import CheckResult, CIAuditResult
+from .models import DRIFT_REPLAY_SKIPPED, CheckResult, CIAuditResult, NotRun
+from .replay_failure import replay_failure_check
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
 
 if TYPE_CHECKING:
@@ -502,23 +503,6 @@ def _check_no_orphans(
     )
 
 
-def replay_failure_check(
-    name: str, error: str, *, owner: str | None = None, label: str = "replay failed"
-) -> CheckResult:
-    """Report one failed install replay once: in full under *owner*, else a pointer.
-
-    The replay error is a single finding; every check that needed the replay
-    fails closed, but only the owning check carries its text (RA-005).
-    """
-    if owner is not None and owner != name:
-        return CheckResult(
-            name=name,
-            passed=False,
-            message=f"not verified: the install replay failed (reported under {owner})",
-        )
-    return CheckResult(name=name, passed=False, message=f"{label}; see details", details=[error])
-
-
 def _check_skill_subset_consistency(
     manifest: APMPackage,
     lock: LockFile,
@@ -700,6 +684,15 @@ def audit_mcp_view(
     return view, admission
 
 
+# config-consistency compares declarations with the lockfile only (#7358); the
+# deployed MCP config files are judged, where they are, by the native-mcp-* checks.
+DEPLOYED_MCP_CONFIGS_NOT_READ = NotRun(
+    "deployed MCP config files",
+    "this check compares the MCP servers apm.yml declares with apm.lock.yaml and does "
+    "not read the config files the servers were written to",
+)
+
+
 @pending_mcp_retirements
 def _check_config_consistency(
     manifest: APMPackage,
@@ -711,7 +704,7 @@ def _check_config_consistency(
     no_policy: bool = False,
     claims: Any = None,
 ) -> CheckResult:
-    """Verify MCP server configs match lockfile baseline; kept claims are not judged here."""
+    """MCP declarations agree with the lockfile; deployed configs are not read (#7358)."""
     if prepared_replay_error is not None:
         return replay_failure_check(
             "config-consistency",
@@ -745,10 +738,11 @@ def _check_config_consistency(
             name="config-consistency",
             passed=True,
             message=(
-                f"MCP configs match lockfile baseline; {len(changed)} server(s) parked "
+                f"MCP declarations agree with apm.lock.yaml; {len(changed)} server(s) parked "
                 "because the definition changed since approval: "
                 f"{', '.join(changed)}. Review: apm approve --pending{policy_note}"
             ),
+            not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
         )
         if changed
         else None
@@ -791,7 +785,8 @@ def _check_config_consistency(
         return CheckResult(
             name="config-consistency",
             passed=True,
-            message=f"MCP configs match lockfile baseline{policy_note}",
+            message=f"MCP declarations agree with apm.lock.yaml{policy_note}",
+            not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
         )
     return CheckResult(
         name="config-consistency",
@@ -802,6 +797,7 @@ def _check_config_consistency(
             f"('--only apm' for skills-only) to reconcile{policy_note}"
         ),
         details=details,
+        not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
     )
 
 
@@ -1494,6 +1490,7 @@ def _check_drift(
                         f"{DRIFT_SKIP_PREFIX}: install cache not populated "
                         f"({remediation.DRIFT_CACHE_UNPOPULATED.clause()}, or pass --no-drift)"
                     ),
+                    not_run=(DRIFT_REPLAY_SKIPPED,),
                 ),
                 [],
             )
@@ -1854,7 +1851,7 @@ def run_baseline_checks(
     )
     if removed_placeholders is not None:
         result.checks.append(removed_placeholders)
-    stop = removed_placeholders is not None and fail_fast
+    stop = removed_placeholders is not None and result.stopped(removed_placeholders, fail_fast)
     # A lockfile already found unreadable is always reported: later steps (drift) skip
     # an unreadable lock only when this check says so.
     lockfile_check = unreadable or (
@@ -1865,6 +1862,7 @@ def run_baseline_checks(
 
     # If lockfile doesn't exist or isn't needed, remaining checks can't run
     if lockfile_check is None or not lockfile_check.passed:
+        result.stopped(lockfile_check, True, needs_lockfile=True)
         return result
 
     # If there's no apm.yml or no lockfile, the first check already passed
@@ -1898,7 +1896,7 @@ def run_baseline_checks(
     def _run(check: CheckResult) -> bool:
         """Append check and return True if fail-fast should stop."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # Check 2: Ref consistency (external manifest <-> lockfile identity)
     #
