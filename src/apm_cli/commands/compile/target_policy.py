@@ -268,6 +268,7 @@ def _target_check(policy: Any, selection: tuple[Any, Any] | None, root: Path) ->
     from ...policy.compilation_target import (
         _check_compilation_target,
         run_selection_enforce_failure,
+        without_team_declare,
     )
 
     if selection is None:
@@ -293,6 +294,8 @@ def _target_check(policy: Any, selection: tuple[Any, Any] | None, root: Path) ->
             check = run_selection_enforce_failure(
                 check, converging, user_scope=False, command="compile", allowed=converging
             )
+        else:
+            check = without_team_declare(check)  # its add would fail again: no step prints
     return check
 
 

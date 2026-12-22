@@ -698,7 +698,9 @@ def test_outside_git_an_auto_detected_compile_names_the_allowed_targets(
     assert "Run `apm policy status`" in said, said
     printed = re.findall(r"Run '(apm compile --target [^']+)'", said)
     if remedy is None:
-        assert printed == [], said
+        assert printed == [] and "apm targets add" not in said, said
+        status = scenario.run("policy", "status", cwd=project, expect=None)  # the hint, run
+        assert status.returncode == 0, _text(status)
         return
     assert len(printed) == 1, said
     if remedy != "*":

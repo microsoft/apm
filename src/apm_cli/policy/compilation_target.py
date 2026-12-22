@@ -176,3 +176,12 @@ def run_selection_enforce_failure(
 
 
 _DECLARE_ID = "team-targets-declare"  # the project add _enforce_failure names
+
+
+def without_team_declare(check: CheckResult) -> CheckResult:
+    """*check* without the ``apm targets add`` remedy, for a run where no selection can
+    pass the policy, so that add would be refused again (#7520)."""
+    kept = tuple(r for r in check.remediations if r.id != _DECLARE_ID)
+    if len(kept) == len(check.remediations):
+        return check
+    return replace(check, remediations=kept, next_step=kept[0].sentence() if kept else "")
