@@ -8,7 +8,9 @@ the checkout through one git listing.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -248,3 +250,52 @@ def test_an_ignored_primitive_in_an_untracked_apm_folder_never_compiles(
     assert "Team rule." in agents
     assert "Private rule." not in agents
     assert len([argv for argv in spawns if "ls-files" in argv]) == 2, spawns
+
+
+_NFC, _NFD = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
+
+
+def _aliased(root: Path, name: str, twin: str) -> bool:
+    (root / name).write_text("", encoding="ascii")
+    try:
+        return (root / twin).exists()
+    finally:
+        (root / name).unlink()
+
+
+@pytest.mark.parametrize(("kept", "twin"), [(_NFC, _NFD), ("lib", "Lib")], ids=["unicode", "case"])
+def test_an_ignored_twin_folder_never_hides_its_unignored_twin(tmp_path, kept, twin) -> None:
+    """Where the file system keeps NFC and NFD cafe/ (or lib/ and Lib/) apart, only the
+    twin's gen/ is ignored, so the unignored gen/b.go counts and the Go rule places at
+    the root, as without the twin. Real case twins +A.md and +a.MD sort first, so a
+    probe that trusted existence would turn case folding on (5d5ebc1e merged the twin
+    names, dropped b.go and placed the rule in src/ only)."""
+    root = tmp_path
+    if _aliased(root, kept, twin):
+        pytest.skip(f"{twin!a} and {kept!a} are one entry on this file system")
+    _git(root, "init", "-q")
+    _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
+    _write(
+        root,
+        ".apm/instructions/go.instructions.md",
+        "---\ndescription: go\napplyTo: '**/*.go'\n---\n\nGo rule.\n",
+    )
+    _write(root, "src/a.go", "package a\n")
+    _write(root, "+A.md")
+    _write(root, "+a.MD")
+    _write(root, ".gitignore", f"{twin}/gen/\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "team")
+    _write(root, f"{kept}/gen/b.go", "package b\n")
+    _write(root, f"{twin}/gen/gen.go", "package g\n")
+    _write(root, f"{twin}/notes.txt")
+
+    _compile(root)
+    assert (root / "AGENTS.md").exists(), "the Go rule did not place at the root"
+    with_twin = (root / "AGENTS.md").read_bytes()
+    shutil.rmtree(root / twin)
+    _compile(root)
+
+    assert b"Go rule." in with_twin
+    assert (root / "AGENTS.md").read_bytes() == with_twin
+    assert not (root / "src" / "AGENTS.md").exists()
