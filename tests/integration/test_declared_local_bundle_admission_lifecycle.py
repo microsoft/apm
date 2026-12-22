@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 from pathlib import Path
 
@@ -435,14 +434,12 @@ def test_a_local_bundle_that_cannot_be_read_fails_install_and_audit_alike(
     assert "plugin.json" in reason, _evidence(audit_json)
     assert install.returncode == 1 and reason in install.stderr, _evidence(install)
     remedy = check["details"][check["details"].index(check["message"]) + 1]
-    assert remedy == (
-        "Repair the bundle's plugin.json, then run 'apm install' to install the repaired bundle."
-    ), _evidence(audit_json)
+    assert remedy == "Repair the bundle's plugin.json, then run the same install again.", _evidence(
+        audit_json
+    )
 
-    manifest.write_bytes(packed_manifest)  # the remedy's manual step
-    command = re.search(r"run '([^']+)'", remedy)
-    assert command is not None, remedy
-    rerun = world.apm(cwd, *command.group(1).split()[1:])
+    manifest.write_bytes(packed_manifest)  # the remedy: repair, then the same install
+    rerun = world.apm(cwd, *argv)
     audit = world.apm(cwd, "audit", "--ci")
 
     assert rerun.returncode == 0, _evidence(rerun)
