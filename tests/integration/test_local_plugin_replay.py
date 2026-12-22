@@ -319,9 +319,9 @@ def test_a_skill_directory_another_package_deploys_takes_the_full_path(world: _W
 
     assert _planned(calls) == (2, 2), calls
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
-    # The full path's last-installed-wins outcome, as today.
-    assert "1 skill replaced by a different package" in again.stdout + again.stderr
-    assert world.deployed("alpha")["SKILL.md"].startswith(b"---\nname: gamma-s0")
+    # The full path's outcome: alpha is declared first, so its copy stays (#6300).
+    assert "replaced by a different package" not in again.stdout + again.stderr
+    assert world.deployed("alpha") == world.source("alpha")
 
 
 @pytest.mark.parametrize("same", [True, False], ids=["identical-bytes", "different-bytes"])

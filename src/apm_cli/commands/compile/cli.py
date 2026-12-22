@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,9 +36,13 @@ from ...core.target_catalog import (
     target_all_exclusion_help,
     target_help_fragment,
 )
-from ...core.target_detection import TargetParamType, should_compile_agents_md
+from ...core.target_detection import (
+    TargetParamType,
+    merge_repeated_target_option,
+    should_compile_agents_md,
+)
 from ...deps.lockfile_write_authority import LockfileWriter, lockfile_writer
-from ...install.locking import serialized_lifecycle_unless
+from ...install.locking import lifecycle_operation, serialized_lifecycle_unless
 from ...primitives.discovery import clear_discovery_cache, discover_primitives
 from ...utils import perf_stats
 from ...utils.console import (
@@ -45,6 +50,7 @@ from ...utils.console import (
     _rich_error,
     _rich_info,
     _rich_panel,
+    _rich_warning,
 )
 from .._helpers import (
     _check_orphaned_packages,
@@ -363,7 +369,21 @@ def _resolve_effective_target(
             config_target = config_target[0]
 
     compile_target = _resolve_compile_target(target)
-    compile_config_target = _resolve_compile_target(config_target)
+    if config_target == []:
+        # targets: [] declares no team harness (req-mf-030), yet AGENTS.md is
+        # harness-neutral team content (amendment 0.1.105, #6981): a plain compile
+        # writes AGENTS.md only, never a harness's own root file.
+        if compile_target is None:
+            return frozenset({"agents"}), "apm.yml targets: [] (team AGENTS.md only)", config_target
+        compile_config_target = None
+    else:
+        compile_config_target = _resolve_compile_target(config_target)
+    if config_target is None and compile_target is None:
+        # No targets: the team inferred from git picks the root files, never a
+        # personal folder detected in this checkout (#6981, red-team D5).
+        inferred = _inferred_compile_target(_root)
+        if inferred is not None:
+            return (*inferred, config_target)
 
     if isinstance(compile_target, frozenset):
         return compile_target, "explicit --target flag", config_target
@@ -376,6 +396,29 @@ def _resolve_effective_target(
         config_target=compile_config_target if isinstance(compile_config_target, str) else None,
     )
     return detected_target, detection_reason, config_target
+
+
+INFERRED_TEAM_REASON = "team inferred from apm.lock.yaml and git-tracked harness folders"
+UNKNOWN_TEAM_REASON = "team unknown: harness-neutral AGENTS.md only"
+
+
+def _inferred_compile_target(root: Path) -> tuple[CompileTargetType, str] | None:
+    """The compile target of the team inferred from git, or ``None`` when none is known."""
+    from ...compilation.root_context_protection import team_target_names, team_unknown
+    from ...core.target_detection import detect_target
+
+    names = team_target_names(root)
+    if names is None:
+        return None
+    if not names:
+        return frozenset({"agents"}), (
+            UNKNOWN_TEAM_REASON if team_unknown(root) else INFERRED_TEAM_REASON
+        )
+    resolved = _resolve_compile_target(list(names))
+    if isinstance(resolved, frozenset):
+        return resolved, INFERRED_TEAM_REASON
+    target = detect_target(project_root=root, explicit_target=None, config_target=resolved)[0]
+    return target, INFERRED_TEAM_REASON
 
 
 def _global_compile_targets(source_root: Path) -> tuple[list[TargetProfile], list[str] | None]:
@@ -586,9 +629,16 @@ def _handle_global_flag(dry_run: bool, logger: CommandLogger, *, clean: bool = F
 
 
 def _display_user_path(path: Path) -> str:
-    """Render paths under HOME with a stable tilde prefix for CLI output."""
+    """Render paths under HOME with a stable tilde prefix for CLI output.
+
+    A link that resolves nowhere is named as itself: following a loop raises
+    before Python 3.13, and a missing target is not the file kept (#7322).
+    """
+    from apm_cli.utils.user_link_policy import resolves_nowhere
+
+    shown = path.parent.resolve() / path.name if resolves_nowhere(path) else path.resolve()
     try:
-        rel = path.resolve().relative_to(Path.home().resolve())
+        rel = shown.relative_to(Path.home().resolve())
     except ValueError:
         return str(path)
     return f"~/{rel.as_posix()}"
@@ -974,6 +1024,19 @@ def _report_distributed_live_success(
         logger.success("Compilation completed successfully!", symbol="check")
 
 
+def _report_compile_warnings(logger: CommandLogger, warnings: list[str]) -> None:
+    """Print compile warnings; a hand-written AGENTS.md notice is one ``[i]`` (#6981)."""
+    from ...compilation.root_context_protection import is_agents_md_protection_note
+
+    for note in (w for w in warnings if is_agents_md_protection_note(w)):
+        logger.progress(note, symbol="info")
+    real = [w for w in warnings if not is_agents_md_protection_note(w)]
+    if real:
+        logger.warning(f"Compilation completed with {len(real)} warning(s):")
+        for warning in real:
+            logger.warning(f"  {warning}")
+
+
 def _report_protected_no_write(
     logger: CommandLogger,
     stats: dict[str, object],
@@ -1037,9 +1100,75 @@ def _report_target_without_compile_output(
     return True
 
 
+def _manifest_target(root: Path):
+    """apm.yml's team target selection, or ``None`` without a manifest."""
+    from ...models.apm_package import APMPackage, package_target_selection
+
+    manifest = manifest_file(root)
+    return (
+        package_target_selection(APMPackage.from_apm_yml(manifest)) if manifest.exists() else None
+    )
+
+
+def _team_compile_target(target, root: Path) -> tuple[object, bool]:
+    """``(target for the shared compiler, personal only)``: where compile has personal
+    harnesses, a ``--target`` beyond the team's ``targets:`` is deployed for you only,
+    so it never reaches the team files."""
+    from ...compilation.personal_instructions import compile_team_split, personal_compile_applies
+
+    if not personal_compile_applies(root):
+        return target, False
+    split = compile_team_split(root, target)
+    if split is None or split.mode == "legacy" or not split.outside:
+        return target, False
+    if not split.team:
+        return target, True
+    return list(split.team), False
+
+
+@serialized_lifecycle_unless("dry_run")
+def _compile_personal_instructions(
+    target,
+    dry_run: bool,
+    source_root: Path | None,
+    *,
+    redirected: bool,
+    local_only: bool,
+    no_links: bool = False,
+    with_constitution: bool = True,
+    prepare=None,
+) -> None:
+    """The team's instructions for your personal harnesses, after the team compile (#6672).
+
+    *prepare* runs first under the same lock: the pre-compile scripts and project
+    check, when no team compile ran them (a personal-only ``--target``).
+    """
+    from ...compilation.personal_instructions import compile_personal_instructions
+
+    if prepare is not None:
+        prepare()
+    root = (source_root or Path(".")).resolve()
+    if not manifest_file(root).exists():
+        return
+    config = CompilationConfig.from_apm_yml(root)
+    compile_personal_instructions(
+        root,
+        _manifest_target(root),
+        target,
+        dry_run=dry_run,
+        info=lambda message: _rich_info(message, symbol="info"),
+        warn=lambda message: _rich_warning(message, symbol="warning"),
+        redirected=redirected,
+        local_only=local_only,
+        exclude=config.exclude or (),
+        resolve_links=config.resolve_links and not no_links,
+        with_constitution=with_constitution,
+    )
+
+
 @serialized_lifecycle_unless("dry_run")
 @lockfile_writer(LockfileWriter.COMPILE)
-def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
+def _run_compilation(
     logger: CommandLogger,
     target: str | list[str] | None,
     output: str,
@@ -1104,6 +1233,11 @@ def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
     elif detection_reason == "apm.yml target":
         _provenance_targets = _coerce_provenance_targets(config_target)
         _provenance_source = "apm.yml"
+    elif detection_reason in (INFERRED_TEAM_REASON, UNKNOWN_TEAM_REASON):
+        from ...compilation.root_context_protection import team_target_names
+
+        _provenance_targets = list(team_target_names(_src) or ["agents"])
+        _provenance_source = detection_reason
     else:
         if isinstance(effective_target, frozenset):
             _provenance_targets = sorted(effective_target)
@@ -1380,10 +1514,7 @@ def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
                     _display_next_steps(output)
 
     # Display warnings for all compilation modes
-    if result.warnings:
-        logger.warning(f"Compilation completed with {len(result.warnings)} warning(s):")
-        for warning in result.warnings:
-            logger.warning(f"  {warning}")
+    _report_compile_warnings(logger, result.warnings)
 
     if result.errors:
         logger.error(f"Compilation failed with {len(result.errors)} errors:")
@@ -1442,7 +1573,9 @@ def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=f"Target platform (comma-separated). {target_help_fragment('compile')} "
     "'antigravity' (alias 'agy') deploys to .agents/ and is explicit-only -- not part of 'all'. "
@@ -1548,6 +1681,17 @@ def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
     ),
 )
 @click.option(
+    "--check",
+    "check",
+    is_flag=True,
+    default=False,
+    help=(
+        "Exit non-zero when the APM-owned AGENTS.md content is out of date with "
+        "its sources; writes nothing (like 'uv lock --check'). Hand-written text "
+        "is never judged."
+    ),
+)
+@click.option(
     "--global",
     "-g",
     "global_",
@@ -1581,6 +1725,7 @@ def compile(  # noqa: PLR0913 -- Click handler
     no_dedup,
     root,
     global_,
+    check,
 ):
     """Compile APM context into distributed AGENTS.md files.
 
@@ -1611,6 +1756,24 @@ def compile(  # noqa: PLR0913 -- Click handler
       by matching user rules is removed; edited roots are retained.
     """
     logger = CommandLogger("compile", verbose=verbose, dry_run=dry_run)
+
+    if check:
+        from .check import refused_with_check, run_check
+
+        flags = {
+            "--global": global_,
+            "--root": root,
+            "--target": target,
+            "--all": compile_all,
+            "--dry-run": dry_run,
+            "--watch": watch,
+            "--clean": clean,
+            "--output": output != AGENTS_MD_FILENAME,
+        }
+        if refused := refused_with_check(flags):
+            logger.error(refused)
+            sys.exit(2)
+        sys.exit(run_check(logger, Path.cwd()))
 
     # --all flag: equivalent to --target all, with deprecation path
     if compile_all:
@@ -1718,6 +1881,11 @@ def compile(  # noqa: PLR0913 -- Click handler
         _enforce_dependency_policy(logger, [source_root, Path.cwd()])
 
         if watch:
+            if _team_compile_target(target, source_root) != (target, False):
+                raise click.UsageError(
+                    "--watch compiles the team's targets only: --target names a harness "
+                    "outside 'targets:' in apm.yml, whose personal file watch does not write"
+                )
             _run_watch_mode(
                 logger,
                 target,
@@ -1731,22 +1899,47 @@ def compile(  # noqa: PLR0913 -- Click handler
             )
             return
 
-        _run_compilation(
-            logger,
-            target,
-            output,
-            dry_run,
-            no_links,
-            chatmode,
-            with_constitution,
-            single_agents,
-            verbose,
-            local_only,
-            clean,
-            no_dedup,
-            source_root=source_root,
-            run_scripts=run_scripts,
-        )
+        # One lifecycle lock spans the split and both phases (the inner phases
+        # re-enter it), so a concurrent `targets` change cannot land between them.
+        with nullcontext() if dry_run else lifecycle_operation():
+            team_target, personal_only = _team_compile_target(target, source_root)
+            if not personal_only:
+                _run_compilation(
+                    logger,
+                    team_target,
+                    output,
+                    dry_run,
+                    no_links,
+                    chatmode,
+                    with_constitution,
+                    single_agents,
+                    verbose,
+                    local_only,
+                    clean,
+                    no_dedup,
+                    source_root=source_root,
+                    run_scripts=run_scripts,
+                )
+            prepare = None
+            if personal_only and run_scripts:
+
+                def prepare() -> None:
+                    _pre_compile_then_validate(logger, verbose, source_root, clean=clean, run=True)
+
+            if target is None and _manifest_target(source_root or Path(".")) == []:
+                # targets: []: a plain compile writes the team's AGENTS.md only; your
+                # personal file is `apm compile --target <harness>`'s (#6981 part 2).
+                return
+            _compile_personal_instructions(
+                target,
+                dry_run,
+                source_root,
+                redirected=bool(root),
+                local_only=local_only,
+                no_links=no_links,
+                with_constitution=with_constitution,
+                prepare=prepare,
+            )
 
     except ImportError as e:
         logger.error(f"Compilation module not available: {e}")

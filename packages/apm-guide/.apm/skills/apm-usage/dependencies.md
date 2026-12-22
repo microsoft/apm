@@ -2,6 +2,8 @@
 
 ## String forms (in apm.yml `dependencies.apm`)
 
+`dependencies.apm` and `dependencies.mcp` (and their `devDependencies` twins) are lists. A single value such as `apm: ./pkg` (or a mapping) is refused with the fix, write `apm: ["./pkg"]`; the [manifest reference](https://microsoft.github.io/apm/reference/manifest-schema/#4-dependencies) lists the commands that refuse it.
+
 ```yaml
 dependencies:
   apm:
@@ -76,14 +78,27 @@ package is resolved relative to THAT package's own directory (npm/pip/cargo
 parity). Sibling layouts that resolve outside the consuming project root
 (e.g. `../sibling-pkg` from a local dep at the project edge) are
 supported -- the consuming developer authored the manifest chain and
-already trusts the layout.
+already trusts the layout. At user scope (`-g`), entries in `~/.apm/apm.yml`
+have no declaring package, so they must be absolute or `~/...`; relative
+ones are rejected. Links inside a local package must stay inside it.
 
 Remote-cloned packages may declare a relative `path:` only when it resolves
-inside the same authenticated remote repo root. APM expands that path to the
-parent's remote host/repo and fetches the sibling from the same origin at the
-commit the parent resolved at; the lockfile pins it to that commit.
-Absolute paths, paths that escape the repo root, and cross-repo local paths
-are rejected.
+inside the same remote repository, at the commit the declaring package resolved
+to. APM expands that path to the parent's remote host/repo and fetches the
+sibling from the same origin at the commit the parent resolved at; the lockfile
+pins it to that commit. When neither the parent's fetch nor its lock row
+records a full commit, the sibling is refused rather than fetched at a moving
+branch (`apm update` resolves the parent's ref and pins both). If that
+resolution fails on authentication, the auth error is reported; if the origin
+is unreachable, the refusal says so. `apm install --frozen` refuses a sibling
+the lockfile records at another commit than its parent, naming both. Absolute
+paths, paths that escape the repo root, and cross-repo local paths are
+rejected, as is every `path:` a registry package declares. Whether a package
+may name local paths is decided by how it was fetched (the root project and
+local packages may; git packages only inside their repo), never by its
+metadata. A refusal names the path, the package and a reason code such as
+`(reason: outside-repository)`, never a location on your machine, and the
+refusal fails the install with exit 1 before anything is committed.
 
 Individual-file dependencies, including inherited `git: parent` references,
 can recover from confirmed GitHub API throttling through sparse Git. A separate
@@ -107,6 +122,13 @@ escape the repository, are broken or loop fail the install with an error
 naming the link. See [Install packages: when things go
 wrong](https://microsoft.github.io/apm/consumer/install-packages/#when-things-go-wrong).
 
+Archives from `PROXY_REGISTRY_URL` or a registry (`zip` or `tar.gz`, tar
+hard links included) follow the same rule: a link that stays inside the
+archive installs as a copy, and an absolute, escaping, broken or looping link
+fails the install. Copies count toward the archive size and entry limits. A
+`path:` dependency resolves only the links inside that subdirectory.
+Bundles (`apm install ./bundle`) still refuse links.
+
 ### Line endings in dependency checkouts
 
 APM checks out dependencies with `core.autocrlf=false` and `core.eol=lf` on
@@ -127,6 +149,8 @@ fallback enabled with `--allow-protocol-fallback`).
 - Use the `ssh://` form to specify an SSH port
   (e.g. `ssh://git@host:7999/owner/repo.git`). The SCP shorthand
   `git@host:path` **cannot** carry a port -- the `:` is the path separator.
+  `apm install` keeps that `ssh://` URL in `apm.yml` (`git:` form). An entry
+  written before 1.0.1 as `host:PORT/...` was lossy: re-add it with its `ssh://` URL.
 - For HTTPS, prefer a full URL or object form when entering a custom port.
   APM may write the dependency to `apm.yml` as
   `host:PORT/owner/repo[#ref]`; the parser accepts this shorthand and
@@ -183,7 +207,10 @@ Cross-protocol retry remains off unless `--allow-protocol-fallback`,
 `APM_ALLOW_PROTOCOL_FALLBACK=1`, or
 `apm config set allow-protocol-fallback true` enables it.
 The selected protocol also governs remote tag enumeration when APM resolves a
-Git-source semver range.
+Git-source semver range. It also governs the install checks: under SSH, APM checks that the
+repository exists over SSH (a private github.com repository installs with an
+SSH key and no token), and the `--update` access check of a non-GitHub host
+runs over SSH too.
 
 Match local `git clone` behavior by configuring `insteadOf` once:
 
@@ -318,7 +345,8 @@ package relative to the project root (`../` for a monorepo sibling in the same
 Git repository, or, outside any repository, for a sibling sharing a parent
 directory other than `/`, a drive root, or your home directory or its parents),
 so clones at different paths write the same lockfile. Anything else records an
-absolute path.
+absolute path, and `apm install` prints one `[i]` line naming each one (a
+`[local-path]` label in CI).
 
 Local strings and `path:` objects can select one `.agent.md`, `.instructions.md`,
 or `.prompt.md` file as well as a directory package. The selected file goes
@@ -607,6 +635,12 @@ Routing rules when a default registry is active:
 | `- git:` object | Git (explicit override) |
 | `- path:` object | Local filesystem |
 
+A project's `registries.default` routes only that manifest's own
+shorthand dependencies; a transitive shorthand uses the registry only if
+its intermediate package's `apm.yml` declares `registries.default`, or a
+user-scope default (`apm config set registry.<name>.default true`) is
+set, which applies to direct and transitive dependencies alike.
+
 A shorthand entry with no ref (`acme/foo`) is **rejected** when routed to a
 registry -- a semver version selector is always required. Non-semver refs
 (labels, `v`-prefixed tags, branch names) are also rejected for registry
@@ -658,8 +692,10 @@ package-content validation still apply. The actual package shape -- APM package
 time. See [install validation](commands.md#install-validation-chain-virtual-subdirectory-packages).
 
 Compatibility-only `.codex-plugin/plugin.json` uses the same local or pinned
-Git dependency syntax, not a new reference format. Use `-g --target codex`
-with the entire bundle and its executable types approved. See the
+Git dependency syntax, not a new reference format. Use `-g --target codex`;
+with the executables gate on, approve the entire bundle first (with the gate
+off, the default, it registers without an approval; a bundle that ships `bin/`
+also needs `--trust-bin` in a non-interactive run). See the
 [native Codex contract](https://microsoft.github.io/apm/consumer/installing-from-marketplaces/#codex-compatibility-bundles-through-apm)
 for exact version, scope, and measured-platform limits. Do not select a skill subset. Native
 transport generations never replace the original dependency pin or publisher
@@ -770,6 +806,12 @@ dependencies:
       transport: stdio                          # stdio|sse|http|streamable-http (MCP transport names, not URL schemes; remote connects over HTTPS)
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # A static value here (LOG_LEVEL: debug) is written as authored only by
+        # OpenCode (not for an oci package); Codex, Hermes, Windsurf and
+        # user-scope Antigravity write the apm.yml value; project-scope
+        # Antigravity skips the server. Other targets write a runtime reference
+        # (${VAR}; ${env:VAR} for Cursor and JetBrains): export the variable
+        # (Claude Code and Copilot warn when it is unset).
       args: ["--port", "3000"]
       version: "1.5.0"
       package: npm                              # npm|pypi|oci
@@ -793,7 +835,7 @@ dependencies:
         #                            Gemini: kept as ${VAR}; Gemini expands it.
         #                            Windsurf: resolved at install time.
         #                            Codex (project and -g): a stdio env value that
-        #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
+        #                            is exactly KEY: ${KEY} (or ${env:KEY})
         #                            becomes env_vars = ["KEY"], read from the
         #                            environment that launches Codex and never
         #                            written. Any other env reference cannot be
@@ -814,7 +856,9 @@ dependencies:
         #                            and reinstall with the same scope/targets.
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
-        #   <VAR>                 -> deprecated; auto-translated, emits a warning
+        #   <VAR>                 -> removed in v1.0.0: install fails and names
+        #                            the ${VAR} fix; a dependency's server is
+        #                            held back with one warning
         # A server a DEPENDENCY declares with a value starting with "!" is not
         # configured on any harness (some run it as a command).
         # Registry-declared optional env/input fields are omitted when unset;
@@ -1026,9 +1070,13 @@ fail with both dependency paths and requested refs; unequal ref strings alone
 are not a conflict when they resolve to the same commit. Align the root or
 parent manifest refs, then run `apm install` to regenerate the lockfile.
 `--frozen` rejects locked commits that drop an immutable transitive requirement.
-Semver ranges keep the release the shallowest declaration selects; when that
-release misses another declared range, install and `--frozen` fail naming both
-chains. APM does not search for a release that satisfies every range.
+Semver ranges keep the release the shallowest declaration selects when it
+satisfies every range; otherwise install takes the highest release that
+satisfies them all, and a deeper range that excludes a selected release makes
+APM select that package again, only lower (a locked release that a new range
+excludes is selected fresh once, which can be higher). No common release fails naming each
+range and chain; `--frozen` keeps the locked release and fails if a range
+misses it.
 Short pins must match the locked full commit's prefix. Unchanged locked refs
 use recorded commits without ref discovery, including moved or deleted tags.
 New named refs may need a Git lookup to establish equivalence.

@@ -71,12 +71,13 @@ from apm_cli.core.remediation import (
     USER_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils import interactive
 
 from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger
 from ..core.deprecations import UPDATE_REFRESHES_DEPENDENCIES, deprecation_message
 from ..core.target_catalog import target_help_fragment
-from ..core.target_detection import TargetParamType
+from ..core.target_detection import TargetParamType, merge_repeated_target_option
 from ..deps.github_downloader import GitHubPackageDownloader
 from ..deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ..deps.revision_pins import (
@@ -405,6 +406,10 @@ def _gate_retirements_pending(
 
 def _reconcile_note(exec_reconcile_required: bool, gate_retirement: bool) -> str | None:
     """The info line for an update that reconciles deployed state without moving refs."""
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():  # its after-commit steps never ran (#7007)
+        return "Finishing an interrupted update: completing its committed deployment."
     if gate_retirement:
         return "Re-checking deployed items against the current gates, as install does."
     if exec_reconcile_required:
@@ -692,6 +697,10 @@ def _handle_service_only_update(
     """Reconcile service-only manifests and return whether update is complete."""
     if apm_package.has_any_apm_dependencies():
         return False
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():
+        return False  # a killed run's commit settled: the install pass finishes it (#7007)
     from apm_cli.core.scope import InstallScope, get_apm_dir, get_deploy_root
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
@@ -898,7 +907,9 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         f"Agent target(s) to update for. {target_help_fragment('update')} "  # noqa: S608
@@ -969,6 +980,9 @@ def update(
     )
 
     ctx.with_resource(user_scope_link_policy(global_))
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     manifest_path, refused = (None, None) if global_ else _project_manifest()
     if ctx.meta.get(FORMAT_META, "text").lower() == "json":
         from ._update_json import run_update_json
@@ -1050,6 +1064,10 @@ def update(
                 symbol="info",
             )
 
+    from apm_cli.marketplace.catalog_policy import declare_catalog_policy
+
+    # Catalog reads judge marketplace.allow at this project's root (G-MARKETPLACE-DENY-FETCH).
+    declare_catalog_policy(project_root, no_policy=False)
     _run_dep_update(
         assume_yes=assume_yes,
         dry_run=dry_run,
@@ -1271,11 +1289,15 @@ def _manifest_restored_on_failure(backup: list, staged: tuple = ()):
         raise
 
 
-def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run: bool) -> None:
+def _refuse_manifest_then_reconcile_hooks(
+    apm_package, scope, *, logger, dry_run: bool, target=None
+) -> None:
     """Refuse a manifest update cannot honour, then reconcile bundle hooks.
 
     The refusal runs before any hook, script or lock write (#5455); either
-    failure prints one [x] line and exits 1.
+    failure prints one [x] line and exits 1. ``--target`` (*target*) is judged as
+    install judges it: naming only disabled experimental targets prints the
+    enable hints and exits 0 with nothing written (#6328, #6608).
     """
     from apm_cli.install.local_bundle_hook_trust import (
         BundleHookRetirementIncomplete,
@@ -1283,7 +1305,14 @@ def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run
     )
 
     try:
-        reject_manifest_before_write(apm_package, logger)
+        reject_manifest_before_write(
+            apm_package,
+            logger,
+            cli_target=None if dry_run else target,
+            create_config=not dry_run,
+            preview=dry_run,
+            scope=scope,
+        )
         reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
     except (BundleHookRetirementIncomplete, DirectDependencyError) as e:
         logger.error(str(e))  # one [x] line naming what was kept, as install and prune
@@ -1378,13 +1407,13 @@ def _run_dep_update_locked(
     logger = InstallLogger(
         verbose=verbose, dry_run=dry_run, partial=bool(packages), command="update"
     )
-    # Recover what a killed install or migrating update left before apm.yml is
-    # read: planning must see the restored root, never the migrated entry (#5676).
+    # Refuse <VAR> (#6297), then recover what a killed install or migrating update left
+    # before apm.yml is read: planning sees the restored root, never the migrated entry (#5676).
     from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.install.transaction import replay_before_install_entry
+    from apm_cli.install.removed_placeholders import prepare_install_entry
 
     try:
-        replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
+        prepare_install_entry(scope, dry_run=dry_run, logger=logger)
     except InstallFailureAlreadyRendered:
         sys.exit(1)
 
@@ -1400,7 +1429,9 @@ def _run_dep_update_locked(
     # package must be declared even when apm.yml declares no APM dependencies
     # (#4263), so this runs before any reconcile or service-only path.
     only_packages = _resolve_only_packages(packages, project_manifest_dependencies(apm_package))
-    _refuse_manifest_then_reconcile_hooks(apm_package, scope, logger=logger, dry_run=dry_run)
+    _refuse_manifest_then_reconcile_hooks(
+        apm_package, scope, logger=logger, dry_run=dry_run, target=target
+    )
     if _handle_service_only_update(
         apm_package=apm_package,
         scope=scope,
@@ -1474,7 +1505,7 @@ def _run_dep_update_locked(
 
         _refuse_unconfirmed()
 
-        proceed = click.confirm("Apply these changes?", default=False, show_default=True)
+        proceed = interactive.confirm("Apply these changes?", default=False, show_default=True)
         plan_state.proceeded = proceed
         if not proceed:
             _decline_plan()
@@ -1518,7 +1549,12 @@ def _run_dep_update_locked(
             if reconcile_note:
                 logger.info(reconcile_note)
             elif (
-                not _cache_rehydration_required and not _restored_provenance and not has_pin_repairs
+                not _cache_rehydration_required
+                and not _restored_provenance
+                and not has_pin_repairs
+                # A resolved skills:/targets: selection the lock does not record:
+                # install would redeploy and record it, so update does too (#7507).
+                and not plan.selection_changes
             ):
                 # No changes to apply: pre-update runs as it always has.
                 _fire_pre_update()

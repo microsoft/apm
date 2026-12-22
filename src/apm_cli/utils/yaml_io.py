@@ -11,11 +11,14 @@ Public API::
     dump_yaml(data, path)           -- write dict -> .yml/.yaml file
     load_yaml_roundtrip(path)       -- read YAML while preserving comments
     dump_yaml_roundtrip(data, path) -- write round-trip YAML data
+    yaml_roundtrip_for(path, data)  -- render it as *path*'s next text (keeps a BOM)
     yaml_to_str(data)               -- serialize dict -> YAML string
 """
 
 import copy
+import sys
 import threading
+from collections.abc import Callable, Iterable
 from io import StringIO
 from pathlib import Path
 from typing import Any, NoReturn
@@ -414,8 +417,20 @@ def sealed_bytes(path: str | Path) -> bytes | None:
     """
     from .sealed_probe import loaded_sealed_files
 
+    journal = sys.modules.get("apm_cli.install.manifest_journal")
+    staged = None if journal is None else journal.staged_manifest_bytes(path)
+    if staged is not None:  # an apm.yml install staged for its commit point (#6383)
+        return staged
     registry = loaded_sealed_files()
     return None if registry is None else registry.sealed(path)
+
+
+def read_served_text(path: str | Path) -> str:
+    """``Path(path).read_text(encoding="utf-8")``, as this command serves it (:func:`sealed_bytes`)."""
+    served = sealed_bytes(path)
+    if served is None:
+        return Path(path).read_text(encoding="utf-8")
+    return served.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")  # as read_text
 
 
 def load_yaml(path: str | Path) -> dict[str, Any] | None:
@@ -645,11 +660,132 @@ def dump_yaml_roundtrip(data: Any, path: str | Path) -> None:
 
     from .atomic_io import atomic_write_text, umask_file_mode
 
-    text = yaml_roundtrip_to_str(data)
+    text = yaml_roundtrip_for(path, data)
     target = Path(path)
     if target.is_symlink():
         target = Path(os.path.realpath(target))
     atomic_write_text(target, text, new_file_mode=umask_file_mode(target))
+
+
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def yaml_roundtrip_for(path: str | Path, data: Any) -> str:
+    """Round-trip YAML *data* rendered as the next text of the file at *path*.
+
+    A leading UTF-8 byte order mark is the user's, not part of the document:
+    loading drops it and :func:`yaml_roundtrip_to_str` never writes one. Every
+    rewrite of an existing file therefore re-emits the BOM that file carries
+    now, and a file without one never gains it. A missing, unreadable or
+    non-regular file (a FIFO is never waited on) has no BOM to keep.
+    """
+    from .path_security import open_regular_file
+
+    text = yaml_roundtrip_to_str(data)
+    try:
+        with open_regular_file(Path(path), follow_links=True) as handle:
+            keep = handle.read(len(_UTF8_BOM)) == _UTF8_BOM
+    except OSError:
+        keep = False
+    return "\ufeff" + text if keep and not text.startswith("\ufeff") else text
+
+
+def drop_sequence_items(
+    mapping: Any, key: Any, keep: Callable[[Any], bool], append: Iterable[Any] = ()
+) -> None:
+    """Delete the items of the round-trip sequence ``mapping[key]`` that *keep* rejects,
+    never their comments, then append *append*.
+
+    ruamel stores the text after an item (its end-of-line note and the full-line
+    comments that follow) on that item, so deleting it would delete user text. Each
+    dropped item's comment moves to the kept item before it, else after the last item
+    when every item was replaced, else after the key's value; a sequence still empty after *append* is written ``[]`` so that comment
+    follows it, and one that is not keeps its style.
+    """
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    sequence = mapping[key]
+    moved: dict[int, list[str]] = {}
+    tails: dict[int, list[str]] = {}
+    previous = -1
+    kept = [keep(item) for item in sequence]
+    for index, keeps in enumerate(kept):
+        if keeps:
+            previous = index
+            continue
+        slot = sequence.ca.items.get(index)
+        if slot and slot[0] is not None and slot[0].value:
+            moved.setdefault(previous, []).append(slot[0].value)
+        trailing = _mapping_item_trailing_lines(sequence[index])
+        if trailing:
+            tails.setdefault(previous, []).append(trailing)
+    for index in reversed(range(len(sequence))):
+        if not kept[index]:
+            del sequence[index]  # ruamel drops and re-indexes the item comments
+    _place_mapping_tails(sequence, kept, tails, moved)
+    sequence.extend(append)
+    if not sequence:
+        sequence.fa.set_flow_style()
+    for origin, comments in moved.items():
+        if origin >= 0:
+            slots, at, position = sequence.ca.items, sum(kept[:origin]), 0
+        elif sequence and not any(kept):  # every item replaced: it follows the new last one
+            slots, at, position = sequence.ca.items, len(sequence) - 1, 0
+        else:
+            slots, at, position = mapping.ca.items, key, 2
+        slot = slots.setdefault(at, [None, None, None, None])
+        existing = slot[position]
+        text = existing.value if existing is not None else ""
+        for comment in comments:
+            # A comment that opens with a line break follows a line that is already
+            # ended once *text* holds a comment; an end-of-line note becomes a line.
+            text += comment[1:] if text and comment.startswith("\n") else comment
+        mark = existing.start_mark if existing is not None else CommentMark(0)
+        slot[position] = CommentToken(text, mark)  # the kept note keeps its column
+
+
+def _mapping_item_trailing_lines(item: Any) -> str:
+    """The full-line comments ruamel stores on a block-mapping item's last key.
+
+    They follow the item in the file (user text between entries), unlike the
+    end-of-line note before the first line break, which is the entry's own.
+    """
+    comments = getattr(getattr(item, "ca", None), "items", None)
+    if not isinstance(comments, dict) or not len(item):
+        return ""
+    slot = comments.get(list(item.keys())[-1])
+    token = slot[2] if slot and len(slot) > 2 else None
+    value = getattr(token, "value", "") or ""
+    trailing = value.split("\n", 1)[1] if "\n" in value else ""
+    return trailing if trailing.strip() else ""
+
+
+def _place_mapping_tails(
+    sequence: Any, kept: list[bool], tails: dict[int, list[str]], moved: dict[int, list[str]]
+) -> None:
+    """Re-home dropped mapping items' trailing lines (#6993): after the kept mapping
+    before them, else before the first kept item, else after the key's value."""
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    for origin, lines in tails.items():
+        text = "".join(lines)
+        target = sequence[sum(kept[:origin])] if origin >= 0 else None
+        if target is not None and getattr(target, "ca", None) is not None and len(target):
+            last = list(target.keys())[-1]
+            slot = target.ca.items.setdefault(last, [None, None, None, None])
+            existing = slot[2]
+            value = existing.value if existing is not None else "\n"
+            mark = existing.start_mark if existing is not None else CommentMark(0)
+            slot[2] = CommentToken(value + text, mark)
+        elif origin < 0 and len(sequence):
+            slot = sequence.ca.items.setdefault(0, [None, None])
+            if slot[1] is None:
+                slot[1] = []
+            slot[1].append(CommentToken(text, CommentMark(0)))
+        else:
+            moved.setdefault(-1, []).append("\n" + text)
 
 
 def yaml_roundtrip_to_str(data: Any) -> str:
@@ -945,7 +1081,13 @@ def load_frontmatter(fd: Any, encoding: str = "utf-8-sig") -> Any:
     """
     text = ""
     if isinstance(fd, (str, Path)):
-        text = Path(fd).read_text(encoding=encoding)
+        from apm_cli.utils.sealed_probe import verified_bytes
+
+        verified = verified_bytes(fd)
+        if verified is None:
+            text = Path(fd).read_text(encoding=encoding)
+        else:  # a sealed member's verified bytes (#5838), newlines as read_text reads them
+            text = verified.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
     elif hasattr(fd, "read"):
         text = fd.read()
         if isinstance(text, bytes):
@@ -1059,20 +1201,25 @@ def write_yaml_text_atomic(
     content: str,
     *,
     tmp_suffix: str = ".tmp",
+    newline: str = "\n",
 ) -> None:
     """Atomically replace a YAML file with already-rendered text.
 
     The canonical atomic writer creates the replacement beside the target
     before moving it into place. If the write or replace fails, the original
     file remains untouched. Its deterministic LF policy keeps the on-disk
-    bytes identical on every OS.
+    bytes identical on every OS; ``newline="\r\n"`` instead keeps a user's
+    CRLF file in CRLF when an edit rewrites it in place.
     """
     from .atomic_io import atomic_write_text
 
     target = Path(path)
+    if newline == "\r\n":
+        content = content.replace("\r\n", "\n").replace("\n", "\r\n")
     atomic_write_text(
         target,
         content,
         temp_prefix=f".{target.name}.",
         temp_suffix=tmp_suffix,
+        normalize_line_endings=newline != "\r\n",
     )

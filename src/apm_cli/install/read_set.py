@@ -20,16 +20,18 @@ POSIX only: on Windows nothing is captured and nothing is recorded.
 from __future__ import annotations
 
 import builtins
+import contextlib
 import hashlib
 import io
 import os
-import shutil
 import stat
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
+from apm_cli.install import read_set_rmtree
 from apm_cli.install.static_notices import socket_probe
 
 # File times can trail the clock (coarse kernel clocks; 2 s on FAT).
@@ -114,6 +116,9 @@ class ReadSet:
         # may be declared inputs, are judged like any other path (#6053 H2).
         self._scratch = frozenset(os.path.abspath(p) for p in scratch)
         self._own: set[str] = set()
+        # Folders an owner holds open for dir_fd operations, fd -> path (#6649).
+        self.folders: dict[int, str] = {}
+        self._named = threading.local()  # the held-folder open in flight: (name, path)
         self.journaled: set[str] = set()
         # Paths a no-op chmod touched (their ctime moves with no change).
         self.chmodded: set[str] = set()
@@ -164,6 +169,12 @@ class ReadSet:
         self._own.add(path)
         return True
 
+    def at(self, path: Any, dir_fd: Any) -> str | None:
+        """*path* in the held folder *dir_fd*, absolute; None for any other fd (#6649)."""
+        folder = self.folders.get(dir_fd) if type(dir_fd) is int else None
+        ok = folder is not None and isinstance(path, (str, bytes))
+        return os.path.join(folder, os.fsdecode(path)) if ok else None
+
     def in_rmtree(self) -> bool:
         return getattr(self._rmtree, "depth", 0) > 0
 
@@ -179,9 +190,12 @@ class ReadSet:
         if isinstance(path, int):
             return  # by fd: covered by the open that made the fd
         if dir_fd not in (None, -1):
-            if not self.in_rmtree():
-                self.doubt(f"{event} relative to a directory fd")
-            return  # inside shutil.rmtree: judged by the tree's own path
+            named = self.at(path, dir_fd)
+            if named is None:
+                if not self.in_rmtree():
+                    self.doubt(f"{event} relative to a directory fd")
+                return  # inside shutil.rmtree: judged by the tree's own path
+            path = named
         absolute = self._path(path)
         if absolute is None:
             return
@@ -223,6 +237,9 @@ class ReadSet:
     def open(self, path: Any, mode: Any, flags: Any) -> None:
         if path is None or isinstance(path, int):
             return
+        named = getattr(self._named, "path", None)
+        if named is not None and path == named[0]:
+            path = named[1]  # the open audit event names it relative to the held folder
         writes = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
             isinstance(flags, int) and flags & _WRITE_FLAGS
         )
@@ -372,15 +389,25 @@ def _wrap_absence(key: str, real: Any) -> Any:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         # The open audit event carries no dir_fd: a path relative to a directory fd
         # would be keyed as cwd/name, so such a call is a doubt (AUD residual).
+        reads = None
         if _ADD is not None and kwargs.get("dir_fd") is not None:
-            _ACTIVE[-1].doubt(f"{key} relative to a directory fd")
+            name = args[0] if args else None
+            named = _ACTIVE[-1].at(name, kwargs["dir_fd"])
+            if named is None:
+                _ACTIVE[-1].doubt(f"{key} relative to a directory fd")
+            else:  # a held folder's entry: keyed by the path it names (#6649)
+                reads = _ACTIVE[-1]
+                reads._named.path = (name, named)
         try:
             result = real(*args, **kwargs)
         except (FileNotFoundError, NotADirectoryError):
             if _ACTIVE:
                 path = args[0] if args else kwargs.get("file", kwargs.get("path", "."))
-                _note_absent(path)
+                _note_absent(path if reads is None else reads._named.path[1])
             raise
+        finally:
+            if reads is not None:
+                reads._named.path = None
         if _SEEN is not None and not kwargs.get("dir_fd"):
             _SEEN(args[0] if args else kwargs.get("file", kwargs.get("path", ".")))
         return result
@@ -395,7 +422,11 @@ def _wrap_stat(name: str, real: Any) -> Any:
     def wrapper(path: Any, *, dir_fd: Any = None, follow_symlinks: bool = True) -> Any:
         if _ADD is not None:
             if dir_fd is not None:
-                _ACTIVE[-1].doubt(f"{name} relative to a directory fd")
+                named = _ACTIVE[-1].at(path, dir_fd)
+                if named is None:
+                    _ACTIVE[-1].doubt(f"{name} relative to a directory fd")
+                else:
+                    _ADD(named)  # a held folder's entry (#6649)
             elif type(path) is str:
                 _ADD(path)
             elif type(path) is not int:
@@ -459,6 +490,25 @@ def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
         local.depth -= 1
 
 
+@contextlib.contextmanager
+def holding(fd: int | None, folder: Any) -> Iterator[None]:
+    """While *folder* is held open as *fd*, its fd-relative events name paths (#6649)."""
+    reads = _ACTIVE[-1] if _ACTIVE and fd is not None else None
+    if reads is not None:
+        reads.folders[fd] = os.path.abspath(folder)
+    try:
+        yield
+    finally:
+        if reads is not None:
+            reads.folders.pop(fd, None)
+
+
+def creates(path: Any) -> None:
+    """*path*, absent, is this run's own: like a journal, gone by the snapshot (#6649)."""
+    if _ACTIVE and _lstat(os.path.abspath(path)) is None:
+        _ACTIVE[-1]._own.add(os.path.abspath(path))
+
+
 def start(
     ignore: tuple[str, ...] = (), transient: tuple[str, ...] = (), scratch: tuple[str, ...] = ()
 ) -> ReadSet | None:
@@ -473,9 +523,7 @@ def start(
         for name in ("stat", "lstat", "access", "readlink"):
             if name not in _REAL:
                 _install_os(name, _wrap(name))
-        if "rmtree" not in _REAL:
-            _REAL["rmtree"] = shutil.rmtree
-            shutil.rmtree = _rmtree
+        read_set_rmtree.install(_REAL, _rmtree)
         if "io.open" not in _REAL:
             builtins.open = io.open = _wrap_absence("io.open", io.open)  # one object
         for name in ("open", "listdir", "scandir"):
@@ -505,8 +553,8 @@ def stop(reads: ReadSet | None) -> None:
                     builtins.open = io.open = real
                 elif name.startswith("os."):
                     _restore_os(name[3:], real)
-                elif name == "rmtree":
-                    shutil.rmtree = real
+                elif name in read_set_rmtree.NAMES:
+                    read_set_rmtree.restore(name, real)
                 else:
                     _restore_os(name, real)
             _REAL.clear()

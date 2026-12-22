@@ -1,0 +1,6 @@
+{
+  "id": "routing.requests_keep_declared_origin",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Every request APM makes for a declared source (a dependency, a policy, a marketplace) goes to that source's origin: its scheme, host and port. A non-default HTTPS port is kept, and an SSH port never becomes an HTTPS port."
+}

@@ -53,7 +53,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
-    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
@@ -85,6 +85,47 @@ jobs:
       with:
         base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
 
+  # Rule H4 on the tree that lands (#6750): Lint's H4 step judges a PR against the
+  # main it ran on, so a known cell another PR added later escapes it. This job
+  # judges the checked-out merged tree (refs/pull/N/merge, the merge-queue commit,
+  # or a train or main-push head) for the PRs it carries, read from GitHub in one
+  # GraphQL query per PR (closingIssuesReferences plus the body and commit
+  # keywords). A tree without PRs passes with no query. Admin merges call the
+  # same owner first: python -m tests.quality.known_cell_closing --pr N --merge MAIN HEAD.
+  known-cells-closing:
+    name: Known Cells Closing (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # closingIssuesReferences resolves the issues a PR closes (GraphQL).
+      issues: read
+      pull-requests: read
+    steps:
+    # Full history: a train or main push names its PRs in base..HEAD.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+    - name: Known cells cite no issue the landing tree closes
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        BASE_SHA: ${{ inputs.base_sha }}
+      run: |
+        # A merge group's tree also lands every PR queued ahead of its own.
+        case "$EVENT_NAME" in
+          pull_request) set -- --pr "$PR_NUMBER" ;;
+          merge_group) set -- --queue-ref "$QUEUE_REF" --range "$QUEUE_BASE..HEAD" ;;
+          *) set -- --range "${BASE_SHA:-$(git rev-parse HEAD^1)}..HEAD" ;;
+        esac
+        uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$@"
+
   # Windows compatibility gate -- runs at PR time (not just post-merge
   # in build-release.yml) so Windows-only path, encoding, process, and
   # junction regressions are caught before merge (#4115). Each shard runs:
@@ -103,7 +144,9 @@ jobs:
   windows-compat-gate-1:
     name: Windows Compatibility Gate (1/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    # RC3 used 96% of a 20-minute cap and runners vary 1.25-1.43x on the same
+    # tests (#7026); a timeout still cancels the job, which fails the gate.
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -114,7 +157,7 @@ jobs:
 
     - name: Set up Node.js
       if: env.SHARD == '1'
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '24'
         package-manager-cache: false
@@ -133,7 +176,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -186,7 +229,7 @@ jobs:
   windows-compat-gate-2:
     name: Windows Compatibility Gate (2/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -196,7 +239,7 @@ jobs:
   windows-compat-gate-3:
     name: Windows Compatibility Gate (3/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -206,7 +249,7 @@ jobs:
   windows-compat-gate-4:
     name: Windows Compatibility Gate (4/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -256,7 +299,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
@@ -311,7 +354,7 @@ jobs:
         python-version: ${{ matrix.python-version }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
@@ -367,6 +410,61 @@ jobs:
         finally:
             source.write_bytes(original)
 
+  # #7056: the OS default LongPathsEnabled=0. Hosted runners enable long paths,
+  # so the job disables them before any Python process starts, then installs a
+  # git: + path: dependency whose cache checkout holds 260+ character paths.
+  windows-long-paths-disabled:
+    name: Windows Long Paths Disabled (#7056)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        persist-credentials: false
+
+    - name: Disable Windows long paths (the OS default)
+      shell: pwsh
+      run: >-
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
+        -Name LongPathsEnabled -Value 0 -Type DWord
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+
+    - name: Install dependencies
+      run: uv sync --frozen --extra dev
+
+    # A PR head older than #7056 lacks the repro script, so on pull_request only
+    # it skips with a notice. merge_group and push always run it, so a change that
+    # deletes the script still fails there.
+    - name: Report a head that predates the long-path repro
+      if: github.event_name == 'pull_request' && hashFiles('scripts/windows_long_paths_repro.ps1') == ''
+      shell: pwsh
+      run: |
+        Write-Output "::notice::scripts/windows_long_paths_repro.ps1 is absent at this head (it predates #7056); the long-path cells are skipped."
+
+    - name: Install a dependency whose cache checkout passes MAX_PATH
+      if: github.event_name != 'pull_request' || hashFiles('scripts/windows_long_paths_repro.ps1') != ''
+      shell: pwsh
+      run: ./scripts/windows_long_paths_repro.ps1
+
+    - name: Prove the long-path copy cells with long paths disabled
+      if: github.event_name != 'pull_request' || hashFiles('scripts/windows_long_paths_repro.ps1') != ''
+      run: >-
+        uv run --frozen --extra dev pytest -p no:cacheprovider -v
+        tests/unit/utils/test_extended_length_path.py
+
   # Separate the two unchanged workloads so setup and cleanup fit each cap.
   # The contract corpus grew past 5 minutes; a job that hits its cap ends as
   # "cancelled", hiding the ratchet result, so the cap keeps ample headroom.
@@ -386,7 +484,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -414,6 +512,7 @@ jobs:
           tests/quality/test_cli_docs_surface.py \
           tests/quality/test_journey_index.py \
           tests/quality/test_journey_gate.py \
+          tests/quality/test_twin_layout.py \
           tests/quality/test_generated_obligations.py \
           tests/quality/test_known_cells_cite_open_issues.py \
           tests/quality/test_known_cell_closing.py \
@@ -446,7 +545,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -482,7 +581,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -555,7 +654,7 @@ jobs:
 
     - name: Set up Node.js
       if: matrix.shard == 1
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '24'
         package-manager-cache: false
@@ -574,7 +673,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -606,7 +705,7 @@ jobs:
     - name: Run tests with coverage
       run: |
         uv run python -m pytest @shard-files.txt \
-          -n auto --dist worksteal \
+          -n auto --dist worksteal -o faulthandler_timeout=600 \
           --cov --cov-report= --cov-fail-under=60
 
     - name: Rename coverage data for shard
@@ -714,7 +813,7 @@ jobs:
         } >> "$GITHUB_ENV"
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -770,7 +869,7 @@ jobs:
       # committed managed files are preserved: content-integrity detects
       # tampered file hashes and the drift replay compares the committed tree
       # (including .agents/skills/) against a fresh cache-free replay.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -845,7 +944,7 @@ jobs:
   # loadgroup preserves xdist_group serialization for HOME-mutating tests,
   # matching the merge-group integration scheduler. The cap includes
   # checkout/setup/sync/cleanup; hosted job duration is the release authority.
-  # scripts/ci_sharding.py balances the ten shards by the measured
+  # scripts/ci_sharding.py balances the eleven shards by the measured
   # lifecycle smoke durations in .github/ci-durations/lifecycle-smoke.json
   # (weights, not an allowlist; #4943) and writes each shard's disjoint test
   # file list; the drift guard below compares them with a full collect.
@@ -876,7 +975,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Set up Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '24'
         package-manager-cache: false
@@ -884,7 +983,7 @@ jobs:
     - name: Install uv
       # A stalled install fails as a named step, not at the 20-minute job cap (#5824).
       timeout-minutes: 5
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -902,7 +1001,7 @@ jobs:
     - name: Select shard test files
       run: |
         uv run --no-editable --extra dev python -m scripts.ci_sharding files \
-          --shard-count 10 --shard-index "$LIFECYCLE_SHARD" \
+          --shard-count 11 --shard-index "$LIFECYCLE_SHARD" \
           --shard-durations .github/ci-durations/lifecycle-smoke.json \
           -m 'lifecycle_smoke and not lifecycle_merge_group' --out shard-files.txt \
           tests/integration tests/lifecycle
@@ -916,7 +1015,7 @@ jobs:
         printf 'Runner logical CPUs: '
         nproc
         uv run --no-editable --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
-          -n 4 --dist loadgroup --durations=20 \
+          -n 4 --dist loadgroup --durations=20 -o faulthandler_timeout=600 \
           -m 'lifecycle_smoke and not lifecycle_merge_group' @shard-files.txt
 
     # The M-GATE spines write their visited cells to build/gate-cells/;
@@ -1020,11 +1119,21 @@ jobs:
       LIFECYCLE_SHARD: "10"
     steps: *lifecycle-smoke-steps
 
+  lifecycle-smoke-shard-11:
+    name: Lifecycle Smoke Shard 11 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "11"
+    steps: *lifecycle-smoke-steps
+
   # M-GATE (#4031): the union of every lifecycle shard's visited cells must
   # include both scope spines and cover tests/quality/gate_cell_obligations.json.
   gate-cell-coverage:
     name: GATE Cell Coverage (Linux)
-    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, lifecycle-smoke-shard-6, lifecycle-smoke-shard-7, lifecycle-smoke-shard-8, lifecycle-smoke-shard-9, lifecycle-smoke-shard-10]
+    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, lifecycle-smoke-shard-6, lifecycle-smoke-shard-7, lifecycle-smoke-shard-8, lifecycle-smoke-shard-9, lifecycle-smoke-shard-10, lifecycle-smoke-shard-11]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1040,7 +1149,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
@@ -1062,7 +1171,7 @@ jobs:
 
   lifecycle-smoke:
     name: Lifecycle Smoke (Linux)
-    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, lifecycle-smoke-shard-6, lifecycle-smoke-shard-7, lifecycle-smoke-shard-8, lifecycle-smoke-shard-9, lifecycle-smoke-shard-10, gate-cell-coverage]
+    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, lifecycle-smoke-shard-6, lifecycle-smoke-shard-7, lifecycle-smoke-shard-8, lifecycle-smoke-shard-9, lifecycle-smoke-shard-10, lifecycle-smoke-shard-11, gate-cell-coverage]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1080,10 +1189,11 @@ jobs:
         SHARD_8_RESULT: ${{ needs.lifecycle-smoke-shard-8.result }}
         SHARD_9_RESULT: ${{ needs.lifecycle-smoke-shard-9.result }}
         SHARD_10_RESULT: ${{ needs.lifecycle-smoke-shard-10.result }}
+        SHARD_11_RESULT: ${{ needs.lifecycle-smoke-shard-11.result }}
         GATE_COVERAGE_RESULT: ${{ needs.gate-cell-coverage.result }}
       run: |
-        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ] || [ "$SHARD_4_RESULT" != success ] || [ "$SHARD_5_RESULT" != success ] || [ "$SHARD_6_RESULT" != success ] || [ "$SHARD_7_RESULT" != success ] || [ "$SHARD_8_RESULT" != success ] || [ "$SHARD_9_RESULT" != success ] || [ "$SHARD_10_RESULT" != success ]; then
-          echo "::error::Every lifecycle shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT', '$SHARD_3_RESULT', '$SHARD_4_RESULT', '$SHARD_5_RESULT', '$SHARD_6_RESULT', '$SHARD_7_RESULT', '$SHARD_8_RESULT', '$SHARD_9_RESULT' and '$SHARD_10_RESULT'."
+        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ] || [ "$SHARD_4_RESULT" != success ] || [ "$SHARD_5_RESULT" != success ] || [ "$SHARD_6_RESULT" != success ] || [ "$SHARD_7_RESULT" != success ] || [ "$SHARD_8_RESULT" != success ] || [ "$SHARD_9_RESULT" != success ] || [ "$SHARD_10_RESULT" != success ] || [ "$SHARD_11_RESULT" != success ]; then
+          echo "::error::Every lifecycle shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT', '$SHARD_3_RESULT', '$SHARD_4_RESULT', '$SHARD_5_RESULT', '$SHARD_6_RESULT', '$SHARD_7_RESULT', '$SHARD_8_RESULT', '$SHARD_9_RESULT', '$SHARD_10_RESULT' and '$SHARD_11_RESULT'."
           exit 1
         fi
         if [ "$GATE_COVERAGE_RESULT" != success ]; then

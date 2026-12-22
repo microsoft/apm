@@ -63,7 +63,7 @@ not admitted.
 | Flag | Default | Description |
 |---|---|---|
 | `--update` | off | Re-resolve dependencies to the latest version or Git ref allowed by `apm.yml` and rewrite `apm.lock.yaml`. Mutable Git refs must resolve against upstream; APM does not fall back to stale refs from the local bare Git cache. Mutually exclusive with `--frozen`. For interactive use with a confirmation prompt, use [`apm update`](../update/) instead. |
-| `--frozen` / `--no-frozen` | off; on in CI with a lockfile | Require `apm.lock.yaml`, replay its pins, and never rewrite it. Refuse declaration and local-source drift; verify unavailable package MCP evidence after hydration, before deployment. Fail if any deployed file differs from its locked hash, both before deployment (for every primitive type) and after it, or an APM-managed entry in a merged hook config was edited (restore or remove that entry, keeping the file, then run `apm install`, or `apm install -g`). See **Frozen mode** and **Cold frozen restoration** below for validation timing and recorded-file checks. Not a network freshness check. Mutually exclusive with `--update`, positional package additions, and `--mcp`. When `CI` is set to anything other than empty, `0` or `false` (any case) and the scope's `apm.lock.yaml` exists, plain `apm install` runs as `--frozen`; without a lockfile it resolves and writes one. `--no-frozen`, `--update`, `--refresh`, positional packages and `--mcp` stay non-frozen. |
+| `--frozen` / `--no-frozen` | off; on in CI with a lockfile | Require `apm.lock.yaml`, replay its pins, and never rewrite it. Refuse declaration and local-source drift; verify unavailable package MCP evidence after hydration, before deployment. Fail if any deployed file differs from its locked hash, both before deployment (for every primitive type) and after it, or an APM-managed entry in a merged hook config was edited (restore or remove that entry, keeping the file, then run `apm install`, or `apm install -g`). See **Frozen mode** and **Cold frozen restoration** below for validation timing and recorded-file checks. Not a network freshness check. Mutually exclusive with `--update`, positional package additions, and `--mcp`. When `CI` is set to anything other than empty, `0` or `false` (any case) and the scope's `apm.lock.yaml` exists, plain `apm install` runs as `--frozen`; without a lockfile it resolves and writes one. `--no-frozen`, `--update`, `--refresh`, positional packages and `--mcp` stay non-frozen. There, every plain `apm install` a command prints as a next step names `--no-frozen` (keeping `-g` or `--root`), so it runs as printed. |
 | `--dry-run` | off | [Preview without writing](#preview-without-writing); contacts dependency sources like an install. Positional packages and ref changes are validated and previewed without changing an existing `apm.yml`. Without an `apm.yml`, bootstrap plans against a temporary manifest and prints `Would create apm.yml`; global bootstrap also leaves the APM home (`$APM_HOME`, default `~/.apm`) uncreated. `-g --mcp` writes no user manifest, lockfile, or runtime configuration. |
 | `--force` | off | Overwrite locally-authored files on collision **and** bypass the security scan's critical-finding block. Does **not** suppress general install errors (any reported error still exits `1`, matching npm / pip / cargo) or select ref freshness. Add `--update` or `--refresh` to resolve mutable refs upstream; [`apm update`](../update/) does so with or without `--force`. Use only after independent verification. |
 | `--verbose`, `-v` | off | Show per-file paths and full error context in the diagnostic summary. |
@@ -91,8 +91,8 @@ use the user installation's lockfile; retain `--global` when retrying.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--target`, `-t VALUE` | auto-detect | Force deployment targets. Comma-separated for multiple (`-t claude,cursor`). Values: `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `intellij`, `agent-skills`, `hermes`, `grok-bot`, `all`; experimental `copilot-cowork`, `copilot-app`, `openclaw`, and `grok-cloud` (skills only) are also accepted when enabled. Aliases: `agents` for `copilot`, `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. Hermes and grok-bot are stable but explicit-only. IntelliJ-specific integration is MCP-only and writes JetBrains Copilot's user-scope MCP config; package file primitives use the Copilot profile. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, `intellij`, and all experimental targets; combine them explicitly to add them, for example `all,hermes`. Explicit MCP target lists are exact: `intellij,claude` writes only those two MCP configs. See the precedence note below. With nothing to detect, install exits `2` with a teaching message. |
-| `--runtime VALUE` | unset | Legacy alias for `--target` (single value only). Still accepted; prefer `--target`. |
+| `--target`, `-t VALUE` | auto-detect | Force deployment targets. Comma-separated or repeated for multiple (`-t claude,cursor` or `-t claude -t cursor`). Values: `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `pi`, `intellij`, `agent-skills`, `hermes`, `grok-bot`, `all`; experimental `copilot-cowork`, `copilot-app`, `openclaw`, and `grok-cloud` (skills only) are also accepted when enabled. Aliases: `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. `--target agents` was removed in v1.0.0: use `copilot` (`.github/`) or `agent-skills` (`.agents/skills/`). Hermes and grok-bot are stable but explicit-only. IntelliJ-specific integration is MCP-only and writes JetBrains Copilot's user-scope MCP config; package file primitives use the Copilot profile. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, `intellij`, and all experimental targets; combine them explicitly to add them, for example `all,hermes`. Explicit MCP target lists are exact: `intellij,claude` writes only those two MCP configs. See the precedence note below. With nothing to detect, install exits `2` with a teaching message. |
+| `--runtime VALUE` | unset | Legacy alias for `--target` (single value only). Still accepted; prefer `--target`. Judged exactly like `--target`, including the team/personal split. |
 | `--exclude VALUE` | unset | Skip one runtime from the resolved MCP/LSP target set (explicit selection, manifest, saved config, or auto-detection). |
 | `--only apm\|mcp` | both | Install only APM packages or MCP/LSP service dependencies. Use `--only=apm` to skip service configuration and `--only=mcp` to select MCP and LSP services only. |
 | `-g`, `--global` | off | Install to user scope under the APM home (`$APM_HOME`, default `~/.apm`) instead of the current project. `apm install -g --mcp NAME` creates or updates `$APM_HOME/apm.yml`, then deploys only to global-capable runtimes, such as Copilot CLI, Claude Code, Cursor, OpenCode, Codex CLI, Gemini CLI, Antigravity CLI, Hermes, Kiro, Windsurf, and JetBrains Copilot. `APM_HOME` does not move target files; see the [`APM_HOME` path contract](../../environment-variables/#apm_home-path-contract). Mixed selections skip workspace-only targets with a warning. A selection with no global-capable target exits `2` before changing the user manifest, lockfile, or runtime configuration. |
@@ -106,7 +106,9 @@ installs. If Git works in your terminal but `apm doctor` reports
 to check whether executable discovery is the cause.
 
 File primitives resolve targets in this order: `--target`, manifest
-`targets:`, `apm config set target ...`, then auto-detection. MCP resolves
+`targets:`, the saved `apm config set target ...` (deprecated), then, in a
+git checkout, the team inferred from `apm.lock.yaml` and git-tracked harness
+folders, then auto-detection. MCP resolves
 `--runtime` / `--target`, then manifest targets, saved config, then
 auto-detection only when `apm.yml` declares no targets.
 
@@ -131,7 +133,7 @@ recorded hashes. See
 | Flag | Default | Description |
 |---|---|---|
 | `--no-policy` | off | Skip org policy enforcement for this invocation. Loudly logged. Does not bypass `apm audit --ci`. Env: `APM_POLICY_DISABLE=1`. With `APM_POLICY_SOURCE` set, a usage error (exit 2). |
-| `--policy SOURCE` | none | Also enforce this policy: a local path, `owner/repo`, or `https://` URL (same forms as `apm audit --policy`). It combines with any auto-discovered org policy and can only add constraints. Use it on remotes auto-discovery cannot reach (plain git) and in air-gapped installs (a local path needs no network). A source that cannot be loaded (unreachable, missing, malformed, or publishing no policy) fails the command before anything is written, whatever `policy.fetch_failure_default` says; a cached copy within the stale-cache window counts as loaded. Not valid with `--global` or `--no-policy`. See [Enforce a policy discovery cannot reach](../../../enterprise/apm-policy/#enforce-a-policy-discovery-cannot-reach). |
+| `--policy SOURCE` | none | Also enforce this policy: a local path, `owner/repo`, or `https://` URL (same forms as `apm audit --policy`). A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference. It combines with any auto-discovered org policy and can only add constraints. Use it on remotes auto-discovery cannot reach (plain git) and in air-gapped installs (a local path needs no network). A source that cannot be loaded (unreachable, missing, malformed, or publishing no policy) fails the command before anything is written, whatever `policy.fetch_failure_default` says; a cached copy within the stale-cache window counts as loaded. Not valid with `--global` or `--no-policy`. See [Enforce a policy discovery cannot reach](../../../enterprise/apm-policy/#enforce-a-policy-discovery-cannot-reach). |
 | `--audit <off\|warn\|block>` | (config/policy) | Run a content audit over the files this install deploys. `warn` records findings in the summary; `block` halts the install on critical findings and restores the files it deployed to their previous bytes. Overrides your `audit-on-install` config but cannot relax an org policy floor. Requires the `external-scanners` experimental flag. |
 | `--no-audit` | off | Disable the install-time audit for this invocation (equivalent to `--audit off`). Cannot relax an org policy `block` floor. |
 | `--trust-transitive-mcp` | off | Deploy, for this run only, MCP servers from transitive packages that are self-defined or set their own `registry:` URL or `env`, `headers`, `args`, `url`, `command`, `cwd` or extra keys, including a pinned one whose definition changed. Install warns that consent is not saved: the next install without the flag removes them. To keep one, run [`apm approve`](../approve/#pinned-approvals) on its package and commit `apm.yml`. The flag never writes `apm.yml` and does not bypass the executables gate or org policy. |
@@ -188,6 +190,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
 
 ## Behavior
 
+- **Changed config files are named.** A merged hook line names the config and
+  its `apm-hooks.json` sidecar (`1 hook integrated -> .claude/settings.json,
+  .claude/apm-hooks.json`), and each MCP server line names the config file it
+  wrote (`+- wrote: .cursor/mcp.json (Cursor)`). An install that changes
+  neither names neither.
 - **Unmanaged skill conflicts fail by default.** A differing user-owned file
   at any selected skill destination refuses the complete selected deployment
   plan before native writes, success-shaped manifest/lock updates, or cleanup.
@@ -240,7 +247,7 @@ still cleans up its managed files, subject to the usual user-edit protections.
 - **Package target narrowing.** A package `targets:` list narrows the active targets. Packages declaring `agent-skills` are also accepted by the `grok-bot` target. With an explicit `--target`, the install fails only when no dependency has a compatible target, or when a package named on the command line and its whole subtree have none; other filtered dependencies warn. For targets from `apm.yml`, config, or auto-detect, filtering only warns.
 - **Primitives a target cannot carry.** When a package ships agents, prompts, instructions or hooks that a target has no place for, install prints one `[!]` line per target and package naming those kinds, for example `pi target does not support these primitives; my-pkg (agents, hooks) will not deploy them`. Prompts count as carried where the target has commands, and instructions where it compiles a context file (`apm compile`). Nothing is written for those kinds, and the install still exits 0.
 - **Grok Bot installs.** For a live Grok Bot, use `apm install --target grok-bot --global`. Grok Bot reads skills from `~/agent-data/workflows/`; a project-scope install only lands in `./agent-data/workflows/` under the current folder.
-- **One effective target.** Package primitives, MCP servers, and LSP servers consume one target decision per invocation: `--target` > `apm.yml targets:` > `apm config set target ...` > auto-detect. A saved target therefore applies to `apm install`, `apm install --mcp`, and later `apm update` runs without another flag.
+- **One effective target.** Package primitives, MCP servers, and LSP servers consume one target decision per invocation: `--target` > `apm.yml targets:` > `apm config set target ...` (deprecated) > (git checkout) the inferred team > auto-detect. A saved target therefore applies to `apm install`, `apm install --mcp`, and later `apm update` runs without another flag.
 - **Narrowed MCP cleanup.** An install narrowed with `--target` keeps a skipped runtime's MCP entry while the server is still declared and admitted there and the manifest still selects that runtime. Undeclared servers, and servers whose `targets:` exclude the runtime, are still removed.
 - **Claude LSP discovery.** Project installs write the APM-managed plugin at
   `.claude/skills/apm-lsp/.claude-plugin/plugin.json`; global installs write
@@ -387,7 +394,7 @@ still cleans up its managed files, subject to the usual user-edit protections.
   Inactive package lock entries without MCP declarations do not require hydration. This does not exempt active packages whose source evidence is still unavailable, or skip newly added declarations when the locked MCP set is empty.
   `--only=mcp` does not hydrate package sources, so it refuses unavailable MCP evidence rather than deferring it. Use the full `apm install --frozen` command to restore those sources. Root MCP precedence, transitive trust and native-plugin MCP ownership remain unchanged. Frozen replay does not refresh a discovery catalog or follow its latest selection: a locked marketplace entry replays without the catalog or its registration, and an unlocked one fails. The exception is a package whose MCP or LSP servers the lock records but which has no `apm_modules/` copy; it reads the catalog for those server definitions only, and fails if the catalog now selects a different commit than the lock (run `apm update` for it). The lockfile does not contain package bytes: an uncached runner still needs access and any required credentials for the pinned source.
 - **Frozen mode fails rather than rewriting.** Before the pipeline, `--frozen` compares every deployed file with its `deployed_file_hashes` value and exits `1` on a mismatch, without deploying anything. An edited instruction, agent, command or skill fails the same way, so install cannot quietly restore one edit and keep another. The tip names the restore: delete the listed files, rerun `apm install`, and commit the result. If `apm.yml` dropped a target whose files `apm.lock.yaml` still records, `--frozen` exits `1` before the pipeline with no writes, naming the target and its files; run `apm install` without `--frozen` to retire the target, then commit `apm.lock.yaml`. `apm audit --ci` fails the same state (`lockfile-targets-current`). A receipted file no package in `apm.lock.yaml` claims any more (for example after a pull dropped its package) also exits `1`, naming `orphaned: <path>` and deleting nothing, once every collision and overwrite check has passed; `apm audit --ci` reports the same files. Run `apm install` without `--frozen` to remove them. After the pipeline, `--frozen` runs four more checks and exits `1` if any fails:
-  - **Unrecorded files.** The install deployed files that the committed `apm.lock.yaml` does not record. A file with no lockfile row has no recorded hash, so `content-integrity` would skip both its hash comparison and its hidden-Unicode scan. Before refusing, `--frozen` removes the unrecorded files it wrote, so the project matches the lockfile again. A file it cannot prove it wrote (no deployment receipt) is kept and named.
+  - **Unrecorded files.** The install deployed files that the committed `apm.lock.yaml` does not record. A file with no lockfile row has no recorded hash, so `content-integrity` would skip both its hash comparison and its hidden-Unicode scan. Before refusing, `--frozen` removes the unrecorded files it wrote, so the project matches the lockfile again. A file it cannot prove it wrote (no deployment receipt) is kept and named. A file whose `deployed_files` row is missing fails the same way even when its `deployed_file_hashes` row survives, on the fast no-op path too; run `apm install --no-frozen` to record it, then commit `apm.lock.yaml`.
   - **Missing files.** A file `apm.lock.yaml` records is no longer on disk, for example a hook removed because `apm deny` or a removed approval now gates its package. The error names each file; a file the executables gate retired reads `<path>: retired because <source>`, where the source is `org policy denies <package>`, `<package> is denied locally` or `<package> is no longer approved locally`. This is the same check `apm audit --ci` runs (gitignored paths are skipped). Deny still wins: the hook stays removed, and a second `--frozen` run changes nothing more and fails the same way. `apm install --dry-run` lists such retirements under "Executables that would be retired" without removing anything. Run `apm install` without `--frozen` and commit `apm.lock.yaml`.
   - **Stale executables decision.** A package's recorded `exec_status` is no longer the executables gate's decision, for example after `apm deny` or an org policy that now denies executables. This also covers targets with a shared config such as Claude `settings.json`, where no recorded file goes missing. The error names the package with its recorded and current status. `apm audit --ci` runs the same check (`exec-status-current`), and `apm update` uses the same staleness test. Deny still wins: the hooks stay removed. Run `apm install` without `--frozen` and commit `apm.lock.yaml`.
   - **Hash drift.** A deployed file's on-disk bytes differ from its `deployed_file_hashes` value. The error names each path with its expected and observed hash. This is the same check `apm audit --ci` runs, so `apm install --frozen && apm audit --ci` gives one answer. It catches an APM upgrade that renders a locked file differently. One exception: a file whose bytes equal, after line-ending normalization only, what a known retired APM renderer produces from this lock's inputs (for example a Copilot hook file APM 0.39.x wrote as nested groups) is stale but valid. The install keeps it, writes nothing, prints one `[i]` line naming the release that retired that shape and `apm install --no-frozen` to adopt the current shape, then commit, and exits `0`. Edited, tampered, unknown-shape and lock-mismatched files still fail.
@@ -397,16 +404,25 @@ still cleans up its managed files, subject to the usual user-edit protections.
   Late MCP checks use the complete resolved package graph, not just the packages selected for installation.
 - **Local `.apm/` deployment.** After dependencies are integrated, primitives in the project's own `.apm/` directory are deployed to the same targets. Local files win on collision. A project skill with the same name as a dependency's skill shadows it: the dependency's copy of that skill is not deployed, and `apm.lock.yaml` records the path under the project, so `--frozen` and installs from committed files replay it. Skipped with `--only mcp`. At `--global` the source root is `$HOME`, so `~/.apm/` primitives deploy to user-scope targets and are recorded in `$APM_HOME/apm.lock.yaml`: a later `apm install -g` updates them when you edit the source, and still skips a file APM did not deploy.
 - **User-scope skill paths.** Global skill installation reads the lockfile from the APM user home (`$APM_HOME`, default `~/.apm/`), separate from the skill deployment root. `HOME` or `APM_HOME` directory symlink aliases work without extra flags; package-descendant symlinks remain rejected.
-- **Dotfiles-managed links (`-g`).** At user scope, a symlink you own at or below a harness root (a linked `~/.claude` or `~/.cursor`, a linked `skills/` directory, or a linked `~/.claude/settings.json`), or your Claude config `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) is written through: files land in the link's target, the link stays a link, and the lockfile records the path you configured (`.claude/...`). Removing APM's MCP servers or hook entries rewrites the target the same way. A link that resolves nowhere (dangling or a loop), to a FIFO or device, or that lies outside those locations is refused and named. `apm.yml` is written in place through a link (the link is kept); `apm.lock.yaml` and receipts refuse a link at any scope. Project scope, including a project rooted at your home directory, keeps refusing every linked config or directory. Explicit dependency `alias:` placement is separate; unrelated user files remain protected.
+- **Dotfiles-managed links (`-g`).** At user scope, a symlink you own at or below a harness root (a linked `~/.claude` or `~/.cursor`, a linked `skills/` directory, or a linked `~/.claude/settings.json`), or your Claude config `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) is written through: files land in the link's target, the link stays a link, and the lockfile records the path you configured (`.claude/...`). Removing APM's MCP servers or hook entries rewrites the target the same way. A link that resolves nowhere (dangling or a loop), to a FIFO or device, or that lies outside those locations is refused and named, with the fix: make the link, its target and the target's folder yours, keep the link under a harness root pointing outside APM's and any package's files, or replace it with a regular file. Every `-g` write through a link, an in-place one included, lands in the file APM checked or is refused. `apm.yml` is written in place through a link (the link is kept); `apm.lock.yaml` and receipts refuse a link at any scope. Project scope, including a project rooted at your home directory, keeps refusing every linked config or directory. Explicit dependency `alias:` placement is separate; unrelated user files remain protected.
 - **Hook config shared by a home-rooted project and `-g`.** A project rooted at your home directory and user scope both merge hooks into `~/.claude/settings.json`. Each scope owns its own entries: install, update, uninstall and prune in one scope change only that scope's entries, and the file is never deleted while the other scope still records a package. When both scopes install the same package, each keeps its own copy of its hooks; an inline hook copy that both scopes render alike is removed only when no scope still ships that exact event, matcher and command. If the other scope's `apm.lock.yaml` cannot be read, `apm install` and `apm update` exit 1 and change nothing, but only when the run would write the shared file (one of its targets, or a target its own lockfile records).
 - **Shared skill assets.** When dependencies at different depths ship a skill
   with the same name, the shallower declaration wins: a package you declare in
   `apm.yml` is deployed in every skill folder over a transitive one, and the
-  deeper copy is not written (one warning names both). When dependencies at the
-  same depth deploy the same skill directory,
-  matching managed files still use last-writer behavior (one warning names both
-  packages and notes that this rule may change in a future release), but reinstalling one
-  package preserves the other's unique assets. This applies to project and
+  deeper copy is not written (one warning per skill names the kept and
+  skipped packages; `--verbose` lists each skipped copy). When dependencies at the
+  same depth ship a skill with the same name, the first declared one wins
+  (manifest order, direct dependencies first, transitive ones in lockfile
+  order, which sorts by depth and then repository URL, so a marketplace
+  dependency keeps its manifest position): it owns the skill's `SKILL.md` and
+  every file both ship, in every skill folder, and the others still deploy
+  their own unique files. The first install that changes a
+  project's winner prints one line naming the skill, the new winner and the
+  replaced package; a repeat install prints none. Skills whose own names
+  differ but deploy under one name (`Review` and `review`) follow the same
+  rule; the install that brings them together prints one warning naming both
+  packages and both names, so you can rename one. Reinstalling one package
+  preserves the other's unique assets. This applies to project and
   global installs, including shared `.agents/skills/` destinations. Ownership
   and hashes record successfully deployed files, not unrelated destination files.
   Overwrite warnings name the previous owner when known and suggest removing
@@ -417,6 +433,13 @@ still cleans up its managed files, subject to the usual user-edit protections.
   of overlapping files instead of restoring a relinquished claim.
   An unreadable or missing expected source directory fails installation rather
   than treating an incomplete scan as a successful replacement.
+- **Same-name agents, prompts and instructions.** When two dependencies ship
+  one that deploys to the same file, the same rule decides on every install:
+  the shallower declaration wins, and at the same depth the first declared
+  one wins. The other packages' copies are not written, and `apm.lock.yaml`
+  records the file under the winner only. Install prints one warning per
+  deployed path with the number of packages, the kept one and the skipped ones;
+  `--verbose` lists each skipped copy and the rename that would deploy both.
 - **User-scope root context hint.** Compilation stays explicit. After `apm install -g`, targets with native user-scope instruction files pick up global instructions during install. Targets whose user-scope instruction surface is a root context file require [`apm compile --global`](../compile/#global-compilation); install prints a one-line `[i]` hint and writes no root context file.
 - **OpenCode user scope.** `apm install -g --target opencode` deploys skills to
   `~/.agents/skills/`, which OpenCode reads. Run `apm compile -g` to refresh
@@ -524,8 +547,8 @@ under `Would retire N hook entries that <package> no longer ships:`, with the
 real run's lines, for every package whose source is on disk (a local path, or
 a locked release already in `apm_modules/`). A package whose new release is
 not in `apm_modules/` yet is named once with `Run 'apm install' ...`; the
-preview fetches no package content for it. Stale-file integration cleanup is
-not previewed.
+preview fetches no package content for it. Stale-file integration cleanup and
+same-name skill winners are not previewed.
 
 ### Redirect writes to a scratch directory
 
@@ -553,6 +576,11 @@ without a description gets one from its leading Markdown heading, else its
 name. An agent that cannot be rendered, or whose name or body is empty (Codex
 rejects those), is skipped with a warning.
 
+A target you select (`--target`, or `targets:` in `apm.yml`) whose root folder
+does not exist yet gets it, as a package install does: with `-g`, `~/.codex`
+(or a missing `$CODEX_HOME`), `~/.cursor`, `~/.gemini` or `~/.kiro` is created
+and the bundle's approved hooks are written there. `--dry-run` lists those files.
+
 :::note[Claude bundles only]
 This imperative route deploys Claude plugin bundles (the default `apm pack`
 output). The bundle's `hooks.json` and `hooks/` scripts are registered through
@@ -563,8 +591,8 @@ and `apm prune` re-checks that exact key against current approvals and org
 policy and retires those `hooks.json` entries and `hooks/` scripts when it no
 longer holds, in every hook target of the scope, including one the bundle was
 installed into with `--target`; `apm audit --ci` reports them first. A bundle Markdown file, such
-as a command `.md` or a `SKILL.md`, whose frontmatter declares `hooks` (or cannot
-be read) waits for the same approval: it is skipped and named until the key is
+as a command `.md` or a `SKILL.md`, whose frontmatter declares `hooks` (in any
+case), or that is not readable UTF-8 text, waits for the same approval: it is skipped and named until the key is
 approved. The approval is recorded in `apm-bundle-markdown-hooks.json` at the
 target root (commit it with the deployed files). When it is later revoked or
 denied, or no record names a deployed file, the next `apm install`, `apm update`
@@ -575,7 +603,8 @@ the extensions the new bundle content no longer ships. Retiring one bundle's
 extensions never removes another bundle's or anything outside the target's
 extensions directory, and an extension you edited is kept.
 Org policy `dependencies.deny` applies to the bundle's package
-name (as `_local/<name>`) and to every package its `apm.lock.yaml` records: a
+name (as `_local/<name>`, also when the bundle path is declared in `apm.yml`),
+to the bundle path as given, and to every package its `apm.lock.yaml` records: a
 denied bundle is refused before any file is written. `dependencies.allow`
 judges the bundle only by the packages its `apm.lock.yaml` records, never by its
 name; under an allow list, a bundle that records no packages is a violation.
@@ -604,7 +633,7 @@ apm install owner/skill-bundle --skill '*'         # reset to all skills
 | Code | Meaning |
 |---|---|
 | `0` | Successful install or `--dry-run` preview. A preview does not certify real install success. For Agent Plugins v1 packages, a mixed install still succeeds when target exclusion skips one package but at least one other package deploys. |
-| `1` | Install failure: security scan blocked a critical finding, auth error, manifest or required MCP/LSP config write error, dependency resolution error, Agent Plugins v1 target exclusion left no package deployed on a non-dry-run install, `--frozen` with a missing lockfile, a direct dependency absent from `apm.lock.yaml`, or an install that deploys files `apm.lock.yaml` does not record, any reported install error (the diagnostic summary closes with `Installation failed with N error(s)`), or unhandled exception. `--force` does **not** suppress general install errors. The diagnostic summary names the cause. |
+| `1` | Install failure: security scan blocked a critical finding, auth error, manifest or required MCP/LSP config write error, dependency resolution error, Agent Plugins v1 target exclusion left no package deployed on a non-dry-run install, `--frozen` with a missing lockfile, a direct dependency absent from `apm.lock.yaml`, a refused `path:` that a remote package declares (nothing is committed), or an install that deploys files `apm.lock.yaml` does not record, any reported install error (the diagnostic summary closes with `Installation failed with N error(s)`), or unhandled exception. `--force` does **not** suppress general install errors. The diagnostic summary names the cause. |
 | `2` | Usage error: no deployment target detectable (no `--target`, no `target(s):` in `apm.yml`, no default target configured via `apm config set target <value>`, and no harness signal in the project), `--ssh` and `--https` both passed, `--frozen` and `--update` both passed, `--root` combined with `--global`, or a Click flag conflict. |
 
 ## Notes
@@ -614,7 +643,8 @@ apm install owner/skill-bundle --skill '*'         # reset to all skills
 - **Declared marketplaces are reconciled first.** With `-g`, `apm install` first applies the user manifest's `marketplaces:` list: it registers missing entries, updates changed ones and removes the ones it added that are no longer listed, leaving `apm marketplace add` registrations untouched. An invalid entry or a failed fetch exits `1` and removes nothing; `--dry-run` previews the changes without fetching or writing. See [Declare marketplaces in your user manifest](../../../consumer/installing-from-marketplaces/#declare-marketplaces-in-your-user-manifest).
 - **Target contraction is reconciled.** A narrowed `targets:` in `apm.yml` is reconciled on the next non-dry-run install: deployed files, lockfile ownership, and merge-hook config/sidecar entries for the dropped target are cleaned up, even when no dependency itself changed. A package's own `target:` / `targets:` declaration applies an additional restriction within that effective set. See [Hooks and commands](../../../producer/write-primitives/#hooks-and-commands) for the full intersection and merge-hook config/sidecar details. `apm lock` may refresh the lockfile rows, but it never deletes deployed files from disk.
 - **Claude target prompt rewrite.** When deploying to `.claude/commands/`, prompt files with an `input:` front-matter key are rewritten to Claude's `arguments:` shape and `${input:name}` placeholders become `$name`. Argument names must match `^[A-Za-z][\w-]{0,63}$`; rejected names are dropped with a warning.
-- **MCP env-var passthrough.** Copilot CLI and Kiro translate `${env:VAR}` and `<VAR>` to `${VAR}` in their MCP configs. Kiro writes `.kiro/settings/mcp.json` and `~/.kiro/settings/mcp.json` with `0o600` permissions. JetBrains Copilot preserves env references as `${env:VAR}` in `github-copilot/intellij/mcp.json`. Plaintext secrets are never written to disk for these runtime-resolved targets; legacy targets resolve placeholders at install time.
+- **OpenCode command inputs.** For `.opencode/commands/`, `${input:name}` becomes positional `$1..$n` in `input:` order, with no `arguments:` key. A body that also uses native `$1` or `$ARGUMENTS`, and a command target with no argument placeholders, keep the text with a warning.
+- **MCP env-var passthrough.** Copilot CLI and Kiro translate `${env:VAR}` to `${VAR}` in their MCP configs. `<VAR>` in `apm.yml` was removed in v1.0.0: install fails before any write and names the `${VAR}` fix; a dependency's such server is held back with one warning. Kiro writes `.kiro/settings/mcp.json` and `~/.kiro/settings/mcp.json` with `0o600` permissions. JetBrains Copilot preserves env references as `${env:VAR}` in `github-copilot/intellij/mcp.json`. Plaintext secrets are never written to disk for these runtime-resolved targets; legacy targets resolve placeholders at install time.
 - **MCP config formatting.** When APM updates an existing `.mcp.json`, `.github/mcp.json`, `~/.claude.json` or JetBrains `mcp.json`, it keeps the file's indentation, final newline, line endings, leading byte order mark and non-ASCII text; other layout, such as inline arrays, is normalized. Only APM's entries are added, changed or removed. New or single-line files use 2-space indentation.
 
 ### Install from a private registry (experimental)

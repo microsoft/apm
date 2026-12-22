@@ -325,8 +325,10 @@ class TestInstallCommandBranches:
             with patch(
                 "apm_cli.commands.install._split_argv_at_double_dash", return_value=([], ())
             ):
-                with patch("apm_cli.commands.install._validate_registry_url", return_value=None):
-                    with patch("apm_cli.commands.install._validate_mcp_conflicts"):
+                with patch(
+                    "apm_cli.commands.install_argv.validate_registry_url", return_value=None
+                ):
+                    with patch("apm_cli.commands.install_argv.validate_mcp_conflicts"):
                         with patch(
                             "apm_cli.integration.targets.should_use_legacy_skill_paths",
                             return_value=False,
@@ -362,8 +364,10 @@ class TestInstallCommandBranches:
             with patch(
                 "apm_cli.commands.install._split_argv_at_double_dash", return_value=([], ())
             ):
-                with patch("apm_cli.commands.install._validate_registry_url", return_value=None):
-                    with patch("apm_cli.commands.install._validate_mcp_conflicts"):
+                with patch(
+                    "apm_cli.commands.install_argv.validate_registry_url", return_value=None
+                ):
+                    with patch("apm_cli.commands.install_argv.validate_mcp_conflicts"):
                         result = runner.invoke(
                             install, ["--mcp", "myserver", "--skill", "my-skill"]
                         )
@@ -380,8 +384,10 @@ class TestInstallCommandBranches:
             with patch(
                 "apm_cli.commands.install._split_argv_at_double_dash", return_value=([], ())
             ):
-                with patch("apm_cli.commands.install._validate_registry_url", return_value=None):
-                    with patch("apm_cli.commands.install._validate_mcp_conflicts"):
+                with patch(
+                    "apm_cli.commands.install_argv.validate_registry_url", return_value=None
+                ):
+                    with patch("apm_cli.commands.install_argv.validate_mcp_conflicts"):
                         with patch(
                             "apm_cli.integration.targets.should_use_legacy_skill_paths",
                             return_value=False,

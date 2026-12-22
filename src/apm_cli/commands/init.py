@@ -12,6 +12,7 @@ from apm_cli.core.remediation import (
     INIT_TARGETS_UNDETECTED,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils import interactive
 
 from ..bundle.formats import PREFERRED_PLUGIN_FORMAT, BundleFormat
 from ..bundle.plugin_layout import find_plugin_root_sources
@@ -26,6 +27,7 @@ from ..core.target_detection import (
     EXPLICIT_ONLY_TARGETS,
     TargetParamType,
     detect_signals,
+    merge_repeated_target_option,
 )
 from ..install.locking import serialized_lifecycle_unless
 from ..models.manifest_io import InvalidManifestError
@@ -131,7 +133,9 @@ def _option_targets_or_exit(target_flag, logger):
 @click.option(
     "--target",
     "target_flag",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help="Comma-separated target list (skip prompt, write directly)",
 )
@@ -430,7 +434,7 @@ def _perform_init(
                     logger.error(refusal)
                     sys.exit(1)
                 try:
-                    confirm = click.confirm("Continue and overwrite?")
+                    confirm = interactive.confirm("Continue and overwrite?")
                 except click.exceptions.Abort:
                     # No answer (closed stdin): refuse with the way forward.
                     logger.error(refusal)
@@ -707,7 +711,7 @@ def _interactive_project_setup(
     auto_version = version if version is not None else "1.0.0"
 
     try:
-        from rich.prompt import Prompt  # type: ignore
+        from rich.prompt import Prompt  # noqa: F401  # availability probe for the click fallback
 
         from apm_cli.utils.console import new_console
 
@@ -716,28 +720,28 @@ def _interactive_project_setup(
         console.print("[muted]Press ^C at any time to quit.[/muted]\n")
 
         while True:
-            name = Prompt.ask("Project name", default=default_name).strip()
+            name = interactive.rich_prompt("Project name", default=default_name).strip()
             if _validate_project_name(name):
                 break
             console.print(f"[error]{_invalid_project_name_message(name)}[/error]")
 
-        version = Prompt.ask("Version", default=auto_version).strip()
-        description = Prompt.ask("Description", default=auto_description).strip()
-        author = Prompt.ask("Author", default=auto_author).strip()
+        version = interactive.rich_prompt("Version", default=auto_version).strip()
+        description = interactive.rich_prompt("Description", default=auto_description).strip()
+        author = interactive.rich_prompt("Author", default=auto_author).strip()
 
     except (ImportError, NameError):
         logger.progress("Setting up your APM project...")
         logger.progress("Press ^C at any time to quit.")
 
         while True:
-            name = click.prompt("Project name", default=default_name).strip()
+            name = interactive.prompt("Project name", default=default_name).strip()
             if _validate_project_name(name):
                 break
             click.echo(f"{ERROR}{_invalid_project_name_message(name)}{RESET}")
 
-        version = click.prompt("Version", default=auto_version).strip()
-        description = click.prompt("Description", default=auto_description).strip()
-        author = click.prompt("Author", default=auto_author).strip()
+        version = interactive.prompt("Version", default=auto_version).strip()
+        description = interactive.prompt("Description", default=auto_description).strip()
+        author = interactive.prompt("Author", default=auto_author).strip()
 
     return {
         "name": name,
@@ -757,7 +761,7 @@ def _confirm_setup_summary(config: dict, logger) -> None:
 
     try:
         from rich.panel import Panel  # type: ignore
-        from rich.prompt import Confirm  # type: ignore
+        from rich.prompt import Confirm  # noqa: F401  # availability probe for the click fallback
 
         from apm_cli.utils.console import new_console
 
@@ -771,7 +775,7 @@ def _confirm_setup_summary(config: dict, logger) -> None:
         )
         console.print(Panel(summary_content, title="About to create", border_style="cyan"))
 
-        if not Confirm.ask("\nIs this OK?", default=True):
+        if not interactive.rich_confirm("\nIs this OK?", default=True):
             console.print("[info]Aborted.[/info]")
             sys.exit(0)
     except (ImportError, NameError):
@@ -782,7 +786,7 @@ def _confirm_setup_summary(config: dict, logger) -> None:
         click.echo(f"  author: {config['author']}")
         click.echo(f"  targets: {targets_line}")
 
-        if not click.confirm("\nIs this OK?", default=True):
+        if not interactive.confirm("\nIs this OK?", default=True):
             logger.progress("Aborted.")
             sys.exit(0)
 
@@ -1076,7 +1080,7 @@ def _prompt_target_selection(
     )
 
     while True:
-        response = click.prompt(
+        response = interactive.prompt(
             f"Toggle (1-{len(targets)}, ranges, 'all'/'none', or Enter to confirm)",
             default="",
             show_default=False,
@@ -1102,7 +1106,7 @@ def _prompt_target_selection(
             "\n    filesystem on every compile (e.g. .github/ -> copilot)."
             f"\n    To pin targets later, list them under 'targets:' in apm.yml.{RESET}"
         )
-        if click.confirm("\nContinue without pinning targets?", default=True):
+        if interactive.confirm("\nContinue without pinning targets?", default=True):
             return None
         return _prompt_target_selection(prechecked, signal_hints)
 

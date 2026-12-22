@@ -131,12 +131,39 @@ def _check_git_cache_identity(provider: FactsProvider) -> tuple[Violation, ...]:
             _RID_CACHE,
             _TIERED,
             (
-                "self._git_cache.bare_ref_sha(dep_ref.to_github_url(), ref)",
+                "self._cache_remote = CacheRemotes(cli_pref=cli_pref)",
+                "remote = self._cache_remote(dep_ref)",
+                "self._git_cache.read_resolved_ref(remote, ref)",
+                "self._git_cache.bare_ref_sha(remote, ref)",
                 "return normalize_repo_url(dep_ref.to_github_url())",
             ),
             "Tiered ref resolution must reuse the persistent Git cache identity",
         )
     )
+    # One remote per dependency for every persistent Git cache reader and writer (#7269).
+    for path, needles in (
+        (
+            _GH_DOWNLOADER,
+            (
+                "remote = cache_remote(dep_ref, self.auth_resolver, ",
+                "cache.remember_resolved_ref(cache_remote, dep_ref.reference, locked_sha)",
+            ),
+        ),
+        (
+            "src/apm_cli/install/diff_apply.py",
+            ("cache.get_checkout(cache_remote(ref), dep.resolved_ref, locked_sha=sha)",),
+        ),
+    ):
+        findings.extend(
+            _require_subs(
+                provider,
+                inv,
+                _RID_CACHE,
+                path,
+                needles,
+                "Persistent Git cache readers and writers must key by deps/cache_remote.cache_remote",
+            )
+        )
     findings.extend(
         _require_subs(
             provider,

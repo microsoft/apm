@@ -157,9 +157,9 @@ class ClaudeClientAdapter(CopilotClientAdapter):
     # Own post-install aggregation buckets: the parent's mutable ClassVars
     # are shared by reference, so without these Claude's diagnostics would
     # be reported (and worded) as Copilot CLI's.
-    _legacy_angle_offenders_by_server: ClassVar[dict] = {}
     _security_upgraded_keys: ClassVar[set] = set()
     _unset_env_keys_by_server: ClassVar[dict] = {}
+    _unwritten_overlay_keys: ClassVar[set] = set()
     _install_run_summary_emitted: ClassVar[bool] = False
 
     # Extra guidance appended to the security-upgrade notice: replacing a
@@ -328,7 +328,7 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         :meth:`_record_env_diagnostics` override below.
         """
         self._last_env_placeholder_keys = set()
-        self._last_legacy_angle_vars = set()
+        self._authored_env = dict((server_info or {}).get("_apm_env_overlay") or {})
         if not self._supports_runtime_env_substitution:
             return None
         key = self.determine_config_key(server_url, server_name, server_info)
@@ -343,10 +343,6 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         if self._supports_runtime_env_substitution:
             if self._is_user_scope():
                 type(self)._summary_user_scope = True
-            if self._last_legacy_angle_vars:
-                self._legacy_angle_offenders_by_server[config_key] = set(
-                    self._last_legacy_angle_vars
-                )
             if isinstance(previously_baked, dict):
                 for _path, text in _expanded_leaves(previously_baked, server_config):
                     self._security_upgraded_keys.update(
@@ -358,6 +354,7 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         """Track unset references without a default in every expanded field."""
         if not self._supports_runtime_env_substitution:
             return
+        self._note_unwritten_overlay(server_config)
         names = {
             m.group(1) for text in _string_leaves(server_config) for m in _ENV_VAR_RE.finditer(text)
         }

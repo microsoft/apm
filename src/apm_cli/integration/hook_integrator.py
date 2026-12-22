@@ -44,9 +44,10 @@ from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
-from apm_cli.integration.copilot_hook_paths import copilot_hook_target
+from apm_cli.integration.copilot_hook_paths import copilot_hook_target, kept_unmanaged_hook_file
 from apm_cli.integration.hook_bundle import (
     copy_deployed_hook_bundle,
+    decide_relocated_hook_folders,
     hook_cleanup_root,
     iter_deployable_hook_bundle_files,
 )
@@ -94,7 +95,6 @@ from apm_cli.integration.hook_ownership import (
     drop_source_entries,
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
-    merge_config_target,
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,
@@ -264,6 +264,7 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "UserPromptSubmit": "UserPromptSubmit",
         "userPromptSubmit": "UserPromptSubmit",
         "promptSubmit": "UserPromptSubmit",
+        "userPromptSubmitted": "UserPromptSubmit",
         "Stop": "Stop",
         "stop": "Stop",
         "AgentStop": "Stop",
@@ -1060,13 +1061,12 @@ class HookIntegrator(BaseIntegrator):
 
         root_dir = target.root_dir if target else ".github"
         hooks_dir = project_root / root_dir / "hooks"
+        decide_relocated_hook_folders(target, project_root, package_name)
         write_seam.mkdir(hooks_dir, parents=True, exist_ok=True)
         deploy_root_for_rewrite = self._deploy_root_for_hook_rewrite(project_root, user_scope)
         home_reference = self._home_reference_for_hook_rewrite(target, user_scope)
 
-        hooks_integrated = 0
-        scripts_copied = 0
-        scripts_adopted = 0
+        hooks_integrated = scripts_copied = scripts_adopted = 0
         target_paths: list[Path] = []
         display_payloads: list = []
         materializations: list[MaterializationResult] = []
@@ -1095,8 +1095,8 @@ class HookIntegrator(BaseIntegrator):
             # A FIFO or other special file is refused by name, never read (#5561).
             read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
-            if self.check_collision(
-                target_path, rel_path, managed_files, force, diagnostics=diagnostics
+            if kept_unmanaged_hook_file(
+                self, target_path, rel_path, rewritten, managed_files, force, diagnostics
             ):
                 continue
 
@@ -1224,6 +1224,7 @@ class HookIntegrator(BaseIntegrator):
                 exclude_json_files=True,
                 source_plan=source_plan,
                 selected_bundle_files=hook_sources.bundle_for("copilot"),
+                target=target,
             )
             scripts_copied += copy_result.scripts_copied
             scripts_adopted += copy_result.files_adopted
@@ -1246,6 +1247,7 @@ class HookIntegrator(BaseIntegrator):
     # Shared JSON-merge implementation for Claude / Cursor / Codex
     # ------------------------------------------------------------------
 
+    @write_seam.link_site_scope()
     def _integrate_merged_hooks(
         self,
         config: "_MergeHookConfig",
@@ -1333,8 +1335,7 @@ class HookIntegrator(BaseIntegrator):
         json_path = target_dir / config.config_filename
         shared = merge_owner(self, package_info, target, json_path, project_root, user_scope)
         keeps = shared.keeps  # the other scope's and a same-marker neighbour's (#5595, #5671)
-        config_file = merge_config_target(json_path, user_scope=user_scope)
-        json_config = read_merged_hook_config(config_file, project_root, user_scope=user_scope)
+        json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
         disk_config = reserved_container_snapshot(config.target_key, json_config)
 
         # Load external ownership metadata before reconciling native entries.
@@ -1420,7 +1421,7 @@ class HookIntegrator(BaseIntegrator):
                 elif config.target_key == "codex":
                     entries = _to_codex_hook_entries(entries)
                 elif config.target_key == "gemini":
-                    entries = _to_gemini_hook_entries(entries)
+                    entries = _to_gemini_hook_entries(entries, event_name)
                 elif config.target_key == "antigravity":
                     entries = _to_antigravity_hook_entries(
                         entries, event_name, (package_name, hook_file.name)
@@ -1567,8 +1568,10 @@ class HookIntegrator(BaseIntegrator):
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
-        if config.schema_strict:  # An edited entry keeps its claim (R134).
-            edits.write_sidecar(json_config[container], sidecar_path, project_root, user_scope)
+        # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
+        sidecar_changed = config.schema_strict and edits.write_sidecar(
+            json_config[container], sidecar_path, project_root, user_scope
+        )
         edits.warn(diagnostics, self, package_info, project_root, target, json_path)
 
         # Display only finalized, schema-clean native entries.
@@ -1604,6 +1607,7 @@ class HookIntegrator(BaseIntegrator):
         result.retired_hook_entries = retired_since(  # an event the package dropped (#5541)
             owned_before, owned_after, json_path, bool(changed)
         )
+        result.sidecar_changed = sidecar_changed is True
         return result
 
     def integrate_package_hooks_claude(
@@ -1941,9 +1945,7 @@ class HookIntegrator(BaseIntegrator):
             build_hook_reintegration_source_plan,
             merged_hook_state,
         )
-        from apm_cli.models.apm_package import (
-            surviving_dependency_refs_for_reintegration,
-        )
+        from apm_cli.models.apm_package import surviving_dependency_refs_for_reintegration
         from apm_cli.security.executables import closed_exec_map, resolve_project_exec_allow_map
 
         from .targets import resolve_targets
@@ -2000,14 +2002,15 @@ class HookIntegrator(BaseIntegrator):
 
         for dep_ref, pkg_info, target_selection, source_plan in rebuild_plan:
             try:
-                for target in target_selection.targets:
-                    self.integrate_hooks_for_target(
-                        target,
-                        pkg_info,
-                        project_root,
-                        user_scope=user_scope,
-                        source_plan=source_plan,
-                    )
+                with self.survivor_ownership(lockfile, dep_ref.get_unique_key(), project_root):
+                    for target in target_selection.targets:
+                        self.integrate_hooks_for_target(
+                            target,
+                            pkg_info,
+                            project_root,
+                            user_scope=user_scope,
+                            source_plan=source_plan,
+                        )
             except Exception as e:
                 stats["errors"] = stats.get("errors", 0) + 1
                 pkg_id = (

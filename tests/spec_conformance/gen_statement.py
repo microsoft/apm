@@ -1,8 +1,8 @@
-"""Generate the OpenAPM v0.1 conformance statement.
+"""Generate the OpenAPM 1.0.0 conformance statement.
 
 Reads:
   - build/conformance-coverage.json (written by conftest at collection)
-  - docs/.../openapm-v0.1.requirements.yml (manifest)
+  - docs/.../openapm-v1.0.0.requirements.yml (manifest)
   - test source files (for waiver/assertion extraction via ast)
 
 Writes:
@@ -35,8 +35,8 @@ STATUSES = ("active", "partial", "skipped", "xfail", "text-only", "unbound")
 CONFORMANCE_JSON = REPO_ROOT / "CONFORMANCE.json"
 CONFORMANCE_MD = REPO_ROOT / "CONFORMANCE.md"
 
-SPEC_VERSION = "v0.1.1"
-GENERATOR = "gen_statement.py v2"
+SPEC_VERSION = "OpenAPM 1.0.0"
+GENERATOR = "gen_statement.py v3"
 USER_SCOPE_DISCLOSURE = {
     "manifest_location": "~/.apm/apm.yml",
     "lockfile_location": "~/.apm/apm.lock.yaml",
@@ -45,8 +45,8 @@ USER_SCOPE_DISCLOSURE = {
     ),
 }
 DEPLOYED_PROMPT_AUDIT = (
-    "APM claims the proposed deployed-prompt-audit capability (req-pl-019, req-pl-020), "
-    "subject to the pending Section 9.3 amendment process, not adopted-spec approval. "
+    "APM claims the optional deployed-prompt-audit capability (req-pl-019, req-pl-020), "
+    "adopted in OpenAPM 1.0.0 (amendment 0.1.42). "
     "APM's own Consumer deployment implementation supplies the definitions: "
     "project and user scopes follow TargetProfile deployment roots and PrimitiveMapping "
     "formats, including shared native hook settings via native_hook_config. "
@@ -58,14 +58,14 @@ DEPLOYED_PROMPT_AUDIT = (
     "excluded. Detection does not grant execution, ownership or remediation authority."
 )
 ADDITIVE_AUDIT_POLICY = (
-    "APM implements the proposed audit extension to req-pl-022. Each --policy-add "
-    "tightens the discovered or explicitly selected base in order. A named source "
-    "that cannot load fails the audit. This extension is not adopted."
+    "APM implements an audit extension beyond OpenAPM 1.0.0: each --policy-add "
+    "tightens the discovered or explicitly selected base in order (req-pl-022 rules), "
+    "and a named source that cannot load fails the audit. OpenAPM 1.0.0 does not "
+    "specify it."
 )
 STAGED_REPLACEMENT_RECOVERY = (
-    "APM implements the proposed staged-replacement recovery capability (req-lk-023). "
-    "Section 9.3 review and public comment remain pending; this source statement "
-    "does not establish specification adoption or released CLI support. "
+    "APM implements the optional staged-replacement recovery capability (req-lk-023), "
+    "adopted in OpenAPM 1.0.0 (amendment 0.1.52). "
     "The conformance oracles exercise real filesystem state with injected operation "
     "denials. Actual non-admin Windows acceptance is established separately by the "
     "native lifecycle job, not inferred from collection or portable tests."
@@ -75,35 +75,21 @@ STAGED_REPLACEMENT_RECOVERY = (
 # Requirements APM implements only in part. An otherwise active requirement
 # is reported `partial` with this scope statement.
 PARTIAL_CONFORMANCE = {
-    "req-rs-001": (
-        "breadth-first traversal in declaration order and fail-closed conflicts are implemented; "
-        "a package reached through several constraints takes the release of its shallowest, "
-        "then lexically first, declaration, and the install fails closed when that release "
-        "misses any declared range, even when another release would satisfy them all "
-        "(no intersection-pick, clause 1); resolved_by is not recorded"
-    ),
     "req-lk-018": (
         "default frozen in CI when a lockfile exists; without a lockfile, resolve normally"
     ),
-    "req-pl-009": (
-        "unknown keys warn and never fail parsing, except in a policy that sets "
-        "schema_required: true, which fails closed on any unknown top-level or nested key "
-        "(amendment ahead: proposed 0.1.92 in the editor's draft; pinned by "
-        "tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)"
-    ),
-    "req-rs-015": (
-        "an entry whose dependency reference names a registry proxy host is exempt from the "
-        "reachability verification even without a consumer proxy configuration; tracked in #5021"
-    ),
-    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
-    "req-mf-005": (
-        "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, "
-        "which v0.1 requires rejecting; every other unregistered value is rejected"
-    ),
-    "req-tg-008": (
-        "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical "
-        "`targets:` tokens, which v0.1 does not register; every other unregistered token is "
-        "rejected"
+    # Final-cut deviation text (#2818); clause (h) wording approved by QL for #7048
+    # (record 7858979780): the strict frozen reader is unscheduled, so no version.
+    "req-mf-016": (
+        "Under `apm install --frozen`, APM does not read a locked local entry's "
+        "`declaring_parent`: it recomputes each anchor from the manifest that declares the "
+        "entry in the current dependency walk. A `declaring_parent` that names a row no "
+        "longer in the lockfile therefore does not fail a frozen install, where OpenAPM "
+        "1.0.0 req-mf-016 (h) requires it to fail closed. Such lockfiles are written only by "
+        "`apm prune` in APM 1.0.0; from 1.0.1 `apm prune` no longer writes them (#7151). A "
+        "strict reader is tracked in #7048. "
+        "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for: marketplace "
+        "classification through marketplace resolution (clause (e)(3))."
     ),
 }
 
@@ -184,7 +170,8 @@ def _aggregate_status(rows: list[dict[str, str]]) -> str:
         return "text-only"
     statuses = {r["status"] for r in rows}
     if "active" in statuses:
-        return "active"
+        # A red (xfail) cell beside a green one is partial conformance, never active.
+        return "partial" if "xfail" in statuses else "active"
     if "xfail" in statuses:
         return "xfail"
     return "skipped"
@@ -215,7 +202,7 @@ def build_json() -> dict:
             entry["oracle"] = r.oracle
         if r.id in waivers:
             entry["waivers"] = sorted(waivers[r.id])
-        if entry["status"] == "active" and r.id in PARTIAL_CONFORMANCE:
+        if entry["status"] in ("active", "partial") and r.id in PARTIAL_CONFORMANCE:
             entry["status"] = "partial"
             entry["partial"] = PARTIAL_CONFORMANCE[r.id]
         entries.append(entry)
@@ -255,8 +242,10 @@ def build_md(doc: dict) -> str:
     preamble = (
         f"# OpenAPM Conformance Statement -- {SPEC_VERSION}\n\n"
         f"Generator: {GENERATOR}.\n"
-        "Spec: [docs/src/content/docs/specs/openapm-v0.1.md]"
-        "(docs/src/content/docs/specs/openapm-v0.1.md)\n\n"
+        "Spec: [docs/src/content/docs/specs/openapm-v1.0.0.md]"
+        "(docs/src/content/docs/specs/openapm-v1.0.0.md); requirements manifest "
+        "`docs/public/specs/manifests/openapm-v1.0.0.requirements.yml`. The OpenAPM v0.1 "
+        "Working Draft stays published with its bytes.\n\n"
         "This file is generated. Do NOT edit by hand. Run\n"
         "`uv run python -m tests.spec_conformance.gen_statement` to regenerate.\n\n"
         "## Honesty contract\n\n"
@@ -341,7 +330,7 @@ def build_md(doc: dict) -> str:
     ]
     for e in doc["requirements"]:
         rows.append(
-            f"| [{e['id']}](docs/src/content/docs/specs/openapm-v0.1.md#{e['id']}) "
+            f"| [{e['id']}](docs/src/content/docs/specs/openapm-v1.0.0.md#{e['id']}) "
             f"| {e['keyword']} | {e['section']} | {e['conformance_class']} "
             f"| {e['status']} | {len(e['behavioral_tests'])} / {e['test_count']} "
             f"| {e.get('oracle', '-')} |"

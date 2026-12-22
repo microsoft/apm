@@ -44,9 +44,11 @@ from apm_cli.core.auth_chain import (  # AdoAuthChainExhaustedError: re-exported
     AdoAuthChainExhaustedError,  # noqa: F401
     AuthAttemptLog,
     HelperCredentialCache,
+    anonymous_git_env,
     authorization_headers,
     helper_cache_key,
     run_ado_chain,
+    ssh_origin_fence,
 )
 from apm_cli.core.auth_outcome import (  # noqa: F401 -- SecretRedactionFilter re-exported
     AuthAttemptFailed,
@@ -77,6 +79,7 @@ from apm_cli.models.dependency.host_virtual import (
     dependency_repository_owner,
     repository_owner_from_reference_text,
 )
+from apm_cli.utils.credential_rendering import RegistersResolvedCredential
 from apm_cli.utils.credential_rendering import redact_secrets as _redact_secrets  # noqa: F401
 from apm_cli.utils.git_env_support import drop_git_helper_fence_intent, fence_git_credential_helpers
 from apm_cli.utils.github_host import (
@@ -203,7 +206,7 @@ class HostInfo:
 
 
 @dataclass
-class AuthContext:
+class AuthContext(RegistersResolvedCredential):
     """Resolved authentication for a single (host, org) pair.
 
     Treat as immutable after construction -- fields are never mutated.
@@ -377,6 +380,10 @@ class AuthResolver:
         compatibility_token = os.environ.get(compatibility_name)
         if source_only:
             return compatibility_name if compatibility_token else None
+        if compatibility_token:
+            from apm_cli.utils.secret_registry import register_secret
+
+            register_secret(compatibility_token)  # resolved: masked in every output (#6768)
         return compatibility_token or None
 
     def _cache_key(self, host, org, port, host_type, path, remote_url) -> AuthCacheKey:
@@ -782,12 +789,10 @@ class AuthResolver:
         retries with ``gh auth token`` and then ``git credential fill``
         before giving up.
         """
-        host_info = self.classify_host(
-            host,
-            port=port,
-            host_type=host_type,
-        )
-        if host_info.kind == "ado":
+        # An origin declared by an ssh:// source goes anonymously (#7253).
+        fenced, result = ssh_origin_fence(self, host, port, remote_url, operation, base_env)
+        host_info = self.classify_host(host, port=port, host_type=host_type)
+        if not fenced and host_info.kind == "ado":
             ado_ctx = self._handle(host, org, path, port=port, host_type=host_type).context()
 
             def _ado_env(attempt_ctx: AuthContext) -> dict[str, str]:
@@ -795,7 +800,7 @@ class AuthResolver:
                     return self.git_env_for_remote(attempt_ctx, remote_url, base_env=base_env)
                 return self.git_env_for_context(attempt_ctx, base_env=base_env)
 
-            return run_ado_chain(
+            result = run_ado_chain(
                 self,
                 ado_ctx.host_info,
                 operation,
@@ -805,6 +810,9 @@ class AuthResolver:
                 log=lambda line: self._emit_auth_trace(line, verbose_callback),
                 attempts=attempts if attempts is not None else AuthAttemptLog(),
             )
+            fenced = True
+        if fenced:
+            return result
         # issue #2545: the opt-out only changes callers that would otherwise
         # try anonymously first, so it is consulted (and its one-time warning
         # emitted) only when unauth_first is set. For exact-host github.com
@@ -1852,11 +1860,12 @@ class AuthResolver:
     ) -> dict[str, str]:
         """Build the canonical noninteractive Git environment for one remote.
 
-        Host and transport policy belongs to the provider registry. This method
-        only applies that selected policy to the resolved context, keeping
-        marketplace and dependency consumers from branching on transport.
+        The provider registry owns host and transport policy; this method applies
+        it to the resolved context so consumers never branch on transport.
         """
         policy = git_transport_policy(ctx.host_info.kind, remote_url)
+        if policy.isolate_home:
+            return anonymous_git_env(self, base_env)
         base_env = self.hardened_git_base_env() if base_env is None else dict(base_env)
         if policy.use_resolved_credentials:
             env = self.git_env_for_context(ctx, base_env=base_env)
@@ -1893,6 +1902,8 @@ class AuthResolver:
     ) -> dict[str, str]:
         """Build a header-free Git environment that retains native helpers."""
         policy = git_transport_policy(host_info.kind, remote_url)
+        if policy.isolate_home:
+            return anonymous_git_env(self, None)
         env = self.build_noninteractive_git_env(
             base_env=self.hardened_git_base_env(),
             host_kind=host_info.kind,
@@ -1925,13 +1936,8 @@ class AuthResolver:
 
     @staticmethod
     def _clear_platform_token_env(env: dict, *, remove: bool = False) -> None:
-        """Scrub raw platform token sources before spawning git.
-
-        GitPython treats ``env`` as an overlay on the parent process, so
-        deleting a key from the overlay leaves the ambient value intact.
-        The default empty values mask those sources in GitPython and direct
-        subprocesses. Complete subprocess environments may remove them.
-        """
+        """Scrub raw platform token sources before spawning git (empty values mask
+        them in GitPython overlays; complete environments may remove them)."""
         from apm_cli.utils.git_env import clear_git_platform_token_env
 
         clear_git_platform_token_env(env, remove=remove)

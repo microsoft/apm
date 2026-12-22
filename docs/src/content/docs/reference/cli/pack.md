@@ -5,29 +5,6 @@ sidebar:
   order: 17
 ---
 
-## Write directly into a directory
-
-```sh
-apm pack --format directory --output ./plugin
-```
-
-This writes the same Claude plugin bundle directly into `./plugin`, without a
-`name-version/` subdirectory. Use `--output .` to pack alongside your source
-manifest. Source files and unrelated files remain in place. A conflicting file
-that pack cannot identify as unchanged generated output causes a refusal before
-publication; `--force` does not override this protection. Repacking updates the
-recorded generated files without deleting other files. Source primitives already
-at their destination are kept unchanged. Edit source primitives, not generated copies.
-
-In-place directory packing preserves the project lockfile's install provenance
-and adds pack metadata. A dry run leaves legacy `apm.lock` files in place.
-
-`--dry-run` checks and reports the exact output directory without publishing it.
-Directory mode cannot be combined with `--archive`; use the existing plugin
-format for archives. A shared directory containing source files or other extra
-files is intended for native plugin hosts; `apm install` continues to require a
-standalone bundle with no unlisted files. Use `--format plugin` to produce one.
-
 ## Synopsis
 
 ```bash
@@ -40,19 +17,33 @@ apm pack [OPTIONS]
 
 - `dependencies:` mapping present -> a bundle (directory by default, or archive with `--archive`; see `--archive-format`). An explicit empty mapping (`dependencies: {}`) produces a bundle of the package's local content; an omitted or null `dependencies:` value does not.
 - `marketplace:` block present -> selected marketplace artifacts.
-- `targets:` (or deprecated singular `target:`) field containing `claude`, `copilot`, or `codex` -> ecosystem-specific `plugin.json` files. `--format directory` writes its bundle manifests only inside the chosen output.
+- `targets:` (or deprecated singular `target:`) field containing `claude`, `copilot`, or `codex` -> ecosystem-specific `plugin.json` files.
 - Both blocks present -> bundle plus selected marketplace artifacts in a single run.
 
 The bundle is built from `apm.lock.yaml`. An enriched copy of the lockfile (per-file SHA-256 in `bundle_files`, plus `pack:` metadata) is embedded inside the bundle so `apm install <bundle>` can verify integrity at install time. In the default Claude plugin format, a project with no `apm.lock.yaml` (for example `dependencies: {}` with only local primitives) still gets an embedded lockfile with an empty dependency list and the full `bundle_files` manifest. `--format agent-plugin` needs the lockfile only when `apm.yml` declares dependencies, so a fresh `apm plugin init` scaffold packs as is; `--format apm` requires the project lockfile.
 
 Bundles are target-agnostic. The consumer's project decides where files land at install time -- the bundle carries no harness binding. Flags whose scope does not match the detected outputs are silent no-ops, not errors, so the same `apm pack` invocation works in CI across projects that produce only a bundle, only a marketplace, or both.
 
+## Publishing local plugins
+
+Run `apm pack --marketplace all` to publish the catalog and the native
+files in each local plugin folder that has an `apm.yml`. Commit the generated
+`plugin.json`, any `.mcp.json` from `dependencies.mcp`, and the hook outputs
+(`hooks.json` and `.claude-plugin/plugin.json`) alongside
+`.apm-native-files.json`, which records their hashes. Consumers install
+these folders directly. The bundle output directory stays separate.
+
+Use `--check-clean` with the marketplace selection to check existing generated
+files without writing. Missing files produce a notice. Pack refuses to replace
+authored or edited files and leaves obsolete files in place. Plain `apm pack`,
+`--marketplace none` and remote entries do not publish local files.
+
 ## Options
 
 | Flag | Default | Description |
 |---|---|---|
 | `--claude-plugin` | on (no-flag default) | Select the Claude Code plugin bundle: `plugin.json` plus plugin-native subdirs (`agents/`, `skills/`, `commands/`, `instructions/`, `hooks/`). This is what `apm pack` produces with zero flags. |
-| `--format plugin\|agent-plugin\|claude\|claude-plugin\|apm\|directory` | `claude-plugin` | Bundle format selector. `directory` writes the Claude plugin bundle directly into `--output`. `agent-plugin` is the sole opt-in for the portable Agent Plugins v1 bundle. `plugin` is a compatibility alias for the Claude Code plugin bundle, not for `agent-plugin`. `claude` and `claude-plugin` also select the Claude Code plugin bundle (the no-flag default). `apm` emits the legacy APM bundle layout, kept for tooling that still consumes it (e.g. `microsoft/apm-action@v1` restore mode). Passing more than one selector (`--claude-plugin`, `--format`) is a usage error. |
+| `--format plugin\|agent-plugin\|claude\|claude-plugin\|apm` | `claude-plugin` | Bundle format selector. `agent-plugin` is the sole opt-in for the portable Agent Plugins v1 bundle. `plugin` is a compatibility alias for the Claude Code plugin bundle, not for `agent-plugin`. `claude` and `claude-plugin` also select the Claude Code plugin bundle (the no-flag default). `apm` emits the legacy APM bundle layout, kept for tooling that still consumes it (e.g. `microsoft/apm-action@v1` restore mode). Passing more than one selector (`--claude-plugin`, `--format`) is a usage error. |
 | `--archive` | off | Produce a `.zip` archive instead of a directory (previous default: `.tar.gz`; use `--archive-format tar.gz` for legacy CI pipelines). Bundle only. |
 | `--archive-format zip\|tar.gz` | `zip` | Archive format when `--archive` is set. `zip` is natively extractable on Windows and matches the format expected by Claude Code and plugin hosts. `tar.gz` is typically smaller for text-heavy bundles and preserves the previous default for pipelines that depend on it. |
 | `-o`, `--output PATH` | `./build` | Bundle output directory. Does not affect the `marketplace.json` path. |
@@ -348,12 +339,13 @@ The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `
 
 #### Credential stripping (Claude `mcpServers`)
 
-`.mcp.json` routinely embeds secrets that an MCP host injects at startup, so they are removed before the manifest is written -- a committed `plugin.json` never leaks them. Stripping is recursive and applies at any nesting depth:
+`.mcp.json` routinely embeds secrets that an MCP host injects at startup, so they are removed before the manifest is written -- a committed `plugin.json` never leaks them. The same stripping applies to the `.mcp.json` a Claude plugin bundle carries. Stripping is recursive and applies at any nesting depth:
 
 - Credential-bearing keys are dropped: `env`/`environment`/`headers`/`authorization` blocks, plus any key whose name contains `token`, `secret`, `password`, `credential`, `apikey`, or `key`.
-- Secret-shaped values are redacted even when the key name is innocuous: `user:pass@host` URL userinfo, inline `--token=...` flags, space-separated `--token value` pairs, shell `ENV=secret` prefixes, `Bearer`/`Basic` auth headers, and bare provider tokens (GitHub, OpenAI, Slack, AWS, Google, GitLab, npm, PyPI, HuggingFace, Stripe, SendGrid, Supabase, Databricks, and other recognised provider token prefixes) passed as positional `args`.
+- Secret-shaped values are redacted (replaced with `***REDACTED***`) even when the key name is innocuous: `user:pass@host` URL userinfo, inline `--token=...` flags, space-separated `--token value` pairs, shell `ENV=secret` prefixes, `Bearer`/`Basic` auth headers, and bare provider tokens (GitHub, OpenAI, Slack, AWS, Google, GitLab, npm, PyPI, HuggingFace, Stripe, SendGrid, Supabase, Databricks, and other recognised provider token prefixes) passed as positional `args`.
+- A pure reference (`${MY_TOKEN}`, `$MY_TOKEN`, `${env:MY_TOKEN}`, `${{ secrets.MY_TOKEN }}`) names a value held elsewhere, so it is kept wherever a redaction would apply: as the value after `--token`, in `--token=${MY_TOKEN}` and `MY_TOKEN=${MY_TOKEN}`, and as the value of a credential-named key. Of an `env` or `headers` block only its pure-reference entries are kept. A reference with a default (`${MY_TOKEN:-value}`) or joined to other text (`Bearer ${MY_TOKEN}`, `${{ secrets.MY_TOKEN }}-suffix`) is not pure and is stripped as before.
 
-A warning lists everything dropped or redacted, led by the consequence (secrets withheld from commit).
+A warning lists everything dropped or redacted, led by the consequence (secrets withheld from commit). A bundle packed by APM 1.0.0 may carry `***REDACTED***` in place of a pure reference; `apm install` of such a bundle prints one warning naming each server and field that deploys it.
 
 #### Overwrite and dry-run
 

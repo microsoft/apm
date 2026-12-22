@@ -103,7 +103,7 @@ def test_a_later_minor_pin_loads_with_one_warning(schema: str, newer: str) -> No
 @pytest.mark.parametrize(
     ("schema", "major"),
     [
-        (f"{_SCHEMAS}policy-1.0.0.schema.json", "1"),
+        (f"{_SCHEMAS}policy-2.0.0.schema.json", "2"),
         (f"{_SCHEMAS}policy-v2.0.schema.json", "2"),
         (f"{_SCHEMAS}policy-10.3.1.schema.json", "10"),
     ],
@@ -114,7 +114,7 @@ def test_an_unknown_major_refuses_to_load_naming_the_supported_major(
     with pytest.raises(UnsupportedPolicySchemaError) as caught:
         load_policy(_doc(schema))
     message = str(caught.value)
-    assert f"major {major}" in message and "major 0" in message, message
+    assert f"major {major}" in message and "major 0 or major 1" in message, message
     assert "upgrade apm" in message.lower(), message
     assert isinstance(caught.value, PolicyValidationError)
 
@@ -155,11 +155,11 @@ def test_a_local_policy_with_an_unknown_major_is_unsupported_schema(
     tmp_path: Path, cache_root: Path
 ) -> None:
     path = tmp_path / "apm-policy.yml"
-    path.write_text(_doc(f"{_SCHEMAS}policy-1.0.0.schema.json"), encoding="utf-8")
+    path.write_text(_doc(f"{_SCHEMAS}policy-2.0.0.schema.json"), encoding="utf-8")
     result = _load_from_file(path)
     assert result.outcome == "unsupported_schema"
     assert result.policy is None
-    assert "major 0" in (result.error or "")
+    assert "major 0 or major 1" in (result.error or "")
 
 
 def test_the_pin_survives_the_policy_cache(cache_root: Path) -> None:
@@ -196,7 +196,7 @@ def test_the_leaf_pin_survives_an_extends_merge(tmp_path: Path, cache_root: Path
 def test_a_parent_with_an_unknown_major_blocks_the_chain(tmp_path: Path, cache_root: Path) -> None:
     parent = tmp_path / "parent.yml"
     parent.write_text(
-        f"$schema: '{_SCHEMAS}policy-1.0.0.schema.json'\nname: parent\n", encoding="utf-8"
+        f"$schema: '{_SCHEMAS}policy-2.0.0.schema.json'\nname: parent\n", encoding="utf-8"
     )
     leaf = tmp_path / "leaf.yml"
     leaf.write_text(f"name: leaf\nextends: '{parent}'\n", encoding="utf-8")
@@ -232,7 +232,9 @@ def test_a_newer_minor_is_announced_once_across_extends_and_phases(
     assert lines == [
         "[!] policy uses schema 0.3, newer than this APM supports (0.1); "
         "unknown fields are ignored. Upgrade APM to a release that reads "
-        "OpenAPM policy schema 0.3."
+        "OpenAPM policy schema 0.3, or set $schema to "
+        "https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json, "
+        "a published policy schema this APM reads."
     ], out
 
 
@@ -501,7 +503,9 @@ def test_status_shows_one_newest_notice_across_extends(tmp_path: Path, cache_roo
     assert notices == [
         "policy uses schema 0.3, newer than this APM supports (0.1); "
         "unknown fields are ignored. Upgrade APM to a release that reads "
-        "OpenAPM policy schema 0.3."
+        "OpenAPM policy schema 0.3, or set $schema to "
+        "https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json, "
+        "a published policy schema this APM reads."
     ], result.warnings
 
 
@@ -525,7 +529,9 @@ def test_a_trust_reader_announces_the_newer_minor_once(
     assert lines == [
         "[!] policy uses schema 0.9, newer than this APM supports (0.1); "
         "unknown fields are ignored. Upgrade APM to a release that reads "
-        "OpenAPM policy schema 0.9."
+        "OpenAPM policy schema 0.9, or set $schema to "
+        "https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json, "
+        "a published policy schema this APM reads."
     ], out
 
 
@@ -686,3 +692,28 @@ def test_a_valid_mcp_block_warns_nothing() -> None:
         "  transport:\n    allow: [stdio]\n"
     )
     assert warnings == [], warnings
+
+
+def test_an_overlong_numeric_pin_refuses_instead_of_crashing() -> None:
+    """A 5000-digit patch is not a published id: unsupported_schema, never a traceback."""
+    with pytest.raises(
+        UnsupportedPolicySchemaError, match="is not a published OpenAPM policy schema"
+    ):
+        load_policy(_doc(f"{_SCHEMAS}policy-v0.1.{'9' * 5000}.schema.json"))
+
+
+def test_a_cached_chain_keeps_its_policy_contract() -> None:
+    # #7210 review: restoring the cached rule's origin keeps the $schema / schema_required
+    # contract the parser recorded on the cached policy, as a chain with no floors did.
+    from apm_cli.policy.attribution import with_cached_unmanaged
+    from apm_cli.policy.parser import load_policy, policy_schema_pin, policy_schema_required
+
+    cached, _warnings = load_policy(
+        f"$schema: '{KNOWN}'\nschema_required: true\nname: org\n"
+        "unmanaged_files:\n  action: deny\n  directories: [docs]\n"
+    )
+    reread = with_cached_unmanaged(cached, {"unmanaged_origin": "file:/p/org.yml"})
+
+    assert reread.unmanaged_files.origin == "file:/p/org.yml"
+    assert policy_schema_pin(reread) == KNOWN
+    assert policy_schema_required(reread) is True

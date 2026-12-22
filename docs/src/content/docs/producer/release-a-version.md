@@ -117,7 +117,8 @@ jobs:
 with a `.sha256` file next to it, and creates the GitHub release for the tag.
 On GitLab CI, Azure Pipelines or Jenkins, install APM, run
 `apm pack --archive` and upload `build/<name>-<version>.zip` with your host's
-release tool. A repository that also builds a marketplace adds release checks:
+release tool. The package needs a `dependencies:` block for `apm pack` to build
+a bundle; `dependencies: {}` packs its own content. A repository that also builds a marketplace adds release checks:
 [Publish to a marketplace](../publish-to-a-marketplace/#release-the-marketplace).
 
 ## Verify

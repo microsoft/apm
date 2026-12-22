@@ -35,7 +35,15 @@ BEHAVIORAL_IMPORT_ROOTS: tuple[str, ...] = (
     "tests.integration",
     "tests.unit",
 )
-BEHAVIORAL_TEST_HELPERS: frozenset[str] = frozenset({"tests.utils.apm_lifecycle_runner"})
+# Each runs the real APM CLI: the lifecycle runner, the lifecycle family's driver
+# (tests/lifecycle/driver.py) and the team world that drives it.
+BEHAVIORAL_TEST_HELPERS: frozenset[str] = frozenset(
+    {
+        "tests.lifecycle.driver",
+        "tests.lifecycle.team_world",
+        "tests.utils.apm_lifecycle_runner",
+    }
+)
 NON_BEHAVIORAL_IMPORTS: frozenset[str] = frozenset(
     {
         "apm_cli.constants",

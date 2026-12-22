@@ -131,7 +131,7 @@ jobs:
         python-version: ${{ env.PYTHON_VERSION }}
 
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: true
         save-cache: false
@@ -172,6 +172,7 @@ jobs:
           tests/quality/test_cli_docs_surface.py \
           tests/quality/test_journey_index.py \
           tests/quality/test_journey_gate.py \
+          tests/quality/test_twin_layout.py \
           tests/quality/test_generated_obligations.py \
           tests/quality/test_known_cells_cite_open_issues.py \
           tests/quality/test_known_cell_closing.py \
@@ -196,6 +197,7 @@ jobs:
     if: github.event.deleted != true && needs.scope.outputs.scope == 'full'
     permissions:
       contents: read
+      issues: read
       pull-requests: read
     uses: ./.github/workflows/ci.yml
     with:

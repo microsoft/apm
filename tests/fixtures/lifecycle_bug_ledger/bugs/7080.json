@@ -1,0 +1,18 @@
+{
+  "issue": 7080,
+  "pr": 7183,
+  "fixed_in": "Unreleased",
+  "summary": "On a project with no targets: in apm.yml, install infers the team from git (the lock's harnesses plus git-tracked harness folders), but the first apm targets add wrote only the named harnesses and said nothing about the inferred ones it left out: the next install stopped targeting them and removed their files. That first add now prints one [!] line before apm.yml is written, naming each inferred team harness it leaves out and the command that keeps it (apm targets add <harness>, then apm install, and commit apm.yml and apm.lock.yaml). What it records and what the next install does are unchanged (scope record on #7080); a declared targets: list, a --local add, a checkout outside git, or an unreadable team input prints nothing; only a known harness is named and remedied: any other lock target string is no install target and is never printed (review, #7183).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_developer_axis.py::test_the_first_team_targets_add_names_each_inferred_harness_it_leaves_out",
+    "tests/lifecycle/scenarios/test_team_developer_axis.py::test_a_hostile_lock_target_never_reaches_the_left_out_warning"
+  ],
+  "why_missed": "The team-target cells pinned that targets add writes the named harnesses comment-preserving and that install infers the team when targets: is absent, but no cell ran targets add on an inferred team and compared what the command said with what its write did to the next install (law: a command's output matches the state it leaves).",
+  "negative_control": "On main 13fe45d6 [inferred-team] fails with assert 0 == 1 (no [!] line) while [declared-team] passes; with this PR both pass, apm.yml records targets: [claude] and the next install removes .agents/skills/review/SKILL.md as in 1.0.0. Mutation: add_team_target ignores left_out (before_write never calls it) -> only [inferred-team] fails. Mutation: the line prints on every add (first_declaration ignored) -> only [declared-team] fails."
+}

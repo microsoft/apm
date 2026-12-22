@@ -17,6 +17,13 @@ steps:
   - n: 1
     run: [apm install --mcp io.github.github/github-mcp-server --transport http]
     exit: 0
+    docs:
+      page: quickstart.mdx
+      commands: [apm install --mcp io.github.github/github-mcp-server --transport http]
+      output:
+        - "[i] Targets: claude, copilot  (source: apm.yml)"
+        - "|  [+]  io.github.github/github-mcp-server -> Claude Code, Copilot CLI (configured)"
+        - "[*] Configured 1 server"
     files: [apm.yml, apm.lock.yaml, .mcp.json]
     key_lines:
       - "io.github.github/github-mcp-server -> Claude Code, Copilot CLI (configured)"
@@ -57,4 +64,21 @@ steps:
     note: removing the entry from apm.yml and installing removes the server from every harness config
     files: [apm.lock.yaml, .mcp.json]
     key_lines: ["[i] Removed stale MCP server 'filesystem' from .mcp.json"]
+  - n: 6
+    edit:
+      - replace: apm.lock.yaml
+        old: "deployments:\n"
+        new: "deployments:\n- kind: uri\n  target: mcp\n  value: stray\n  runtime: claude\n  scope: project\n  owners:\n  - .\n  active_owner: .\n"
+    run: [apm audit --ci]
+    exit: 1
+    note: a lock row no claim and no pending retirement covers fails config-consistency (#6655); its printed 'apm install' rewrites the lockfile without it
+    files: [apm.lock.yaml]
+    key_lines:
+      - "MCP server 'stray' (claude): apm.lock.yaml records a deployment that no claim and no pending retirement covers"
+      - "run 'apm install' to rewrite apm.lock.yaml"
+    remediate:
+      - advice: apm install
+        outcome:
+          lacks: {apm.lock.yaml: ["value: stray"]}
+    rerun: [apm audit --ci]
 known_cells:

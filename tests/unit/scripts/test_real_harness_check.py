@@ -101,7 +101,11 @@ def test_committed_expectations_name_only_known_cells() -> None:
     known = {
         f"{harness}-{env}-{scope}"
         for harness in probe.HARNESSES
-        for env in probe.ENVS + probe.DIAG_ENVS + probe.COLLISION_ENVS + probe.HOOK_ENVS
+        for env in probe.ENVS
+        + probe.DIAG_ENVS
+        + probe.COLLISION_ENVS
+        + probe.HOOK_ENVS
+        + probe.PACKED_ENVS
         for scope in probe.SCOPES
     }
     known |= _strict_cells()
@@ -161,6 +165,78 @@ def test_a_required_cell_that_never_ran_fails_as_missing(tmp_path: Path) -> None
 
 
 _RUNTIME = {"mcp_initialized": True, "mcp_tools_listed": True, "hook_fired": True}
+
+
+@pytest.mark.parametrize(
+    ("recorded", "problem"),
+    [
+        ({"install": 1, "audit": 1, "audit_rc": 0}, None),
+        (None, "expected apm reports"),
+        ({"install": 1, "audit": 0, "audit_rc": 0}, "got {'install': 1, 'audit': 0"),
+        ({"install": 1, "audit": 1, "audit_rc": 1}, "'audit_rc': 1"),
+    ],
+    ids=["reported-at-install-and-audit", "never-recorded", "audit-silent", "audit-exit-changed"],
+)
+def test_a_strict_cell_fails_unless_apm_reports_the_policy_at_install_and_audit(
+    tmp_path: Path, recorded: dict | None, problem: str | None
+) -> None:
+    # #6411 (folded into #6431): the named report at install AND audit, exit codes unchanged.
+    out = tmp_path / "out"
+    expected = tmp_path / "expected.json"
+    reports = {"install": 1, "audit": 1, "audit_rc": 0}
+    cell = "claude-strict-remote-only-apm-user-cold"
+    expected.write_text(
+        json.dumps({"cells": {cell: {"verdict": "DOES NOT LOAD", "reports": reports}}}),
+        encoding="utf-8",
+    )
+    _cell(out, cell, "DOES NOT LOAD", **({"apm_reports": recorded} if recorded else {}))
+
+    problems = probe.check(out, expected)
+
+    if problem is None:
+        assert problems == []
+    else:
+        assert len(problems) == 1 and problem in problems[0], problems
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [None, {"install": 0, "audit": 1, "audit_rc": 0}, {"install": 1, "audit": 1, "audit_rc": 2}],
+    ids=["never-recorded", "install-silent", "audit-exit-changed"],
+)
+def test_a_blocked_strict_session_never_exempts_the_apm_report(
+    tmp_path: Path, recorded: dict | None
+) -> None:
+    # VL: apm's report needs no harness auth, so a BLOCKED session (no token at PR
+    # time) still fails a missing or wrong report; without a token BLOCKED alone passes.
+    out = tmp_path / "out"
+    expected = tmp_path / "expected.json"
+    cell = "claude-strict-remote-only-apm-user-warm"
+    reports = {"install": 1, "audit": 1, "audit_rc": 0}
+    expected.write_text(
+        json.dumps({"cells": {cell: {"verdict": "DOES NOT LOAD", "reports": reports}}}),
+        encoding="utf-8",
+    )
+    _cell(out, cell, "BLOCKED", **({"apm_reports": recorded} if recorded else {}))
+
+    problems = probe.check(out, expected)
+
+    assert len(problems) == 1 and "expected apm reports" in problems[0], problems
+    _cell(tmp_path / "ok", cell, "BLOCKED", apm_reports=reports)
+    assert probe.check(tmp_path / "ok", expected) == []
+
+
+def test_committed_strict_apm_cells_pin_the_policy_report() -> None:
+    """The remote-only apm cells report at install and audit; a permissive file never does."""
+    expected = json.loads(
+        (Path(probe.__file__).with_name("expected.json")).read_text(encoding="utf-8")
+    )["cells"]
+    for scope in probe.SCOPES:
+        for cache in strict_cells.CACHES:
+            blocked = expected[f"claude-strict-remote-only-apm-{scope}-{cache}"]["reports"]
+            assert blocked == {"install": 1, "audit": 1, "audit_rc": 0}
+            open_ = expected[f"claude-strict-permissive-apm-{scope}-{cache}"]["reports"]
+            assert open_ == {"install": 0, "audit": 0, "audit_rc": 0}
 
 
 @pytest.mark.parametrize(
@@ -427,6 +503,7 @@ def test_a_frozen_refusal_that_writes_under_home_is_not_refused(tmp_path: Path) 
     assert roots == {
         "project": cell.project,
         "home": cell.home,
+        "home-shared": cell.shared_home,
         "home-clone": cell.clone_homes["clone"],
         "home-fork": cell.clone_homes["fork"],
     }
@@ -474,6 +551,108 @@ def test_a_clone_row_never_passes_on_the_original_checkouts_copy(tmp_path: Path)
     assert upgrade_cells.version_verdict("v2", {**seen, "paths": []})[0] == "PARTIAL"
     elsewhere_in_clone = {**seen, "paths": [str(clone / "vendor" / "rh-up")]}
     assert upgrade_cells.version_verdict("v2", elsewhere_in_clone)[0] == "PARTIAL"
+
+
+def test_a_name_resolved_session_must_load_the_named_checkouts_copy(tmp_path: Path) -> None:
+    """#6431: outside a checkout, the plugin root is the last-session checkout's, never cwd."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    outside = tmp_path / "outside"
+    seen = {"started": True, "hook": ["RH_UP_V2"], "versions": ["1.1.0"], "cwd": str(outside)}
+
+    def at(root: Path) -> dict:
+        return {**seen, "paths": [str(root / ".agents" / "plugins" / "rh-up")]}
+
+    assert upgrade_cells.by_name_verdict("v2", at(first), first)[0] == "LOADS"
+    assert upgrade_cells.by_name_verdict("v2", at(second), first)[0] == "PARTIAL"
+    assert upgrade_cells.by_name_verdict("v2", {**seen, "paths": []}, first)[0] == "PARTIAL"
+    assert upgrade_cells.by_name_verdict("v1", at(first), first)[0] == "DOES NOT LOAD"
+
+
+@pytest.mark.parametrize("exit_code", [1, 124], ids=["remedy-fails", "remedy-times-out"])
+def test_a_failed_remedy_makes_the_shared_remedy_row_a_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    # VL: a failed or timed-out 'claude plugin marketplace remove' is an ERROR row,
+    # never a later session read as the remedy working.
+    cell = upgrade_cells.UpgradeCell(tmp_path / "cells", "claude", "upgrade", "project")
+    failed = subprocess.CompletedProcess(["claude"], exit_code, "", "no such marketplace")
+    monkeypatch.setattr(cell, "run", lambda *args, **kwargs: failed)
+
+    reason = cell.apply_remedy(tmp_path)
+
+    assert reason is not None and f"exit {exit_code}" in reason, reason
+    cell.add_row("shared-remedy", "ERROR", reason)
+    out = tmp_path / "out"
+    _cell(out, cell.rows[0]["cell"], cell.rows[0]["verdict"])
+    expected = tmp_path / "expected.json"
+    expected.write_text(
+        json.dumps({"cells": {"claude-upgrade-shared-remedy-project": {"verdict": "LOADS"}}}),
+        encoding="utf-8",
+    )
+    problems = probe.check(out, expected)
+    assert len(problems) == 1 and "expected LOADS, got ERROR" in problems[0], problems
+
+
+def test_a_split_session_loads_own_files_and_the_last_sessions_hooks(tmp_path: Path) -> None:
+    """#6431 record 7763696654: files and skills per checkout, hooks per HOME entry."""
+    own = tmp_path / "different"
+    seen = {
+        "started": True,
+        "cwd": str(own),
+        "versions": ["1.0.0"],
+        "paths": [str(own / ".agents" / "plugins" / "rh-up")],
+        "skills": ["rh-up:rh-up-skill"],
+        "hook": ["RH_UP_V2"],
+    }
+    assert upgrade_cells.split_verdict("v1", "v2", seen)[0] == "LOADS"
+    # VL: no skill observed from this checkout is never a pass.
+    assert upgrade_cells.split_verdict("v1", "v2", {**seen, "skills": []})[0] == "PARTIAL"
+    no_skills = {k: v for k, v in seen.items() if k != "skills"}
+    assert upgrade_cells.split_verdict("v1", "v2", no_skills)[0] == "PARTIAL"
+    assert upgrade_cells.split_verdict("v1", "v1", seen)[0] == "DOES NOT LOAD"
+    assert upgrade_cells.split_verdict("v2", "v2", seen)[0] == "PARTIAL"
+    elsewhere = {**seen, "paths": [str(tmp_path / "first" / ".agents" / "plugins" / "rh-up")]}
+    assert upgrade_cells.split_verdict("v1", "v2", elsewhere)[0] == "PARTIAL"
+
+
+def test_a_post_remedy_session_must_run_its_own_hook(tmp_path: Path) -> None:
+    """VL: after the remedy, a stale hook or a session that never started fails the row."""
+    own = tmp_path / "different"
+    loads = {
+        "started": True,
+        "cwd": str(own),
+        "versions": ["1.0.0"],
+        "paths": [str(own / ".agents" / "plugins" / "rh-up")],
+        "hook": ["RH_UP_V1"],
+    }
+    assert upgrade_cells.remedy_session_problem(loads) is None
+    stale = upgrade_cells.remedy_session_problem({**loads, "hook": ["RH_UP_V2"]})
+    assert stale is not None and stale[0] == "DOES NOT LOAD", stale
+    never = upgrade_cells.remedy_session_problem({"cwd": str(own), "started": False})
+    assert never is not None and never[0] == "ERROR", never
+
+
+def test_shared_reports_count_each_kind_of_other_checkout_line() -> None:
+    warn = (
+        f"[!] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_WARN}. Sessions started\n"
+        "    in this checkout load its own plugin files and skills but run plugin hooks\n"
+        "    from /a, the last checkout a Claude Code session ran in."
+    )
+    info = f"[i] x lists marketplace 'm' at /a, {upgrade_cells.SHARED_INFO}, so ..."
+    assert upgrade_cells.shared_reports(warn) == {"warn": 1, "info": 0, "hooks": 1}
+    assert upgrade_cells.shared_reports(info) == {"warn": 0, "info": 1, "hooks": 0}
+    assert upgrade_cells.shared_reports("[+] installed") == {"warn": 0, "info": 0, "hooks": 0}
+
+
+def test_committed_shared_home_rows_pin_the_other_checkout_reports() -> None:
+    expected = json.loads(
+        (Path(probe.__file__).with_name("expected.json")).read_text(encoding="utf-8")
+    )["cells"]
+    rows = {step: expected[f"claude-upgrade-{step}-project"] for step in upgrade_cells.SHARED_STEPS}
+    assert all(row["verdict"] == "LOADS" and "issue" not in row for row in rows.values())
+    assert rows["shared-different"]["reports"] == {"warn": 1, "info": 0, "hooks": 1}
+    assert rows["shared-identical"]["reports"] == {"warn": 0, "info": 1, "hooks": 0}
+    assert expected["claude-upgrade-v1-project"]["reports"] == {"warn": 0, "info": 0, "hooks": 0}
 
 
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"

@@ -170,18 +170,6 @@ def _named_calls(nodes: Sequence[ast.AST], name: str) -> tuple[ast.Call, ...]:
     )
 
 
-def _keyword_preserves_dry_run(call: ast.Call) -> bool:
-    """Directory staging may add read-only source handling, never disable a dry run."""
-    return any(
-        keyword.arg == "read_only"
-        and isinstance(keyword.value, ast.BoolOp)
-        and isinstance(keyword.value.op, ast.Or)
-        and [getattr(value, "id", None) for value in keyword.value.values]
-        == ["dry_run", "source_read_only"]
-        for keyword in call.keywords
-    )
-
-
 def _keyword_is_name(call: ast.Call, keyword_name: str, value_name: str) -> bool:
     """Return whether a call has `keyword_name=value_name`."""
     return any(
@@ -307,13 +295,7 @@ def check_lockfile_read_resolution(provider: FactsProvider) -> tuple[Violation, 
                 for keyword in calls[0].keywords
             )
             if scope is not None or consumer_path == "src/apm_cli/commands/outdated.py"
-            else (
-                _keyword_is_name(calls[0], "read_only", "dry_run")
-                or (
-                    consumer_path == "src/apm_cli/bundle/plugin_exporter.py"
-                    and _keyword_preserves_dry_run(calls[0])
-                )
-            )
+            else _keyword_is_name(calls[0], "read_only", "dry_run")
         )
         if (
             "resolve_lockfile_path_for_read" not in imported
@@ -698,13 +680,13 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
                 "Dependency discovery must consume canonical materialization and lockfile paths",
             )
         )
-    # #3699: root declarations whose package directories nest are rejected by
-    # the materialization owner before any package is fetched.
+    # #3699: nesting roots are rejected by the materialization owner before any fetch.
     resolver, errors = _facts_for(provider, "src/apm_cli/deps/apm_resolver.py", rule_id)
-    findings.extend(errors)
-    if not errors and (
+    roots, root_errors = _facts_for(provider, "src/apm_cli/deps/root_declarations.py", rule_id)
+    findings.extend(missing := [*errors, *root_errors])
+    if not missing and (
         not _present_re(materialization, re.compile(r"^def nested_materialization_pairs\("))
-        or not _present(resolver, "nested = nested_materialization_pairs(")
+        or not _present(roots, "nested = nested_materialization_pairs(")
     ):
         findings.append(
             _summary(

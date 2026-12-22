@@ -33,6 +33,7 @@ def _make_dep(
 
 def _make_ctx(update_refs=True, deps=None):
     ctx = MagicMock()
+    ctx.allow_protocol_fallback = False  # an InstallContext carries a bool here
     ctx.deps_to_install = deps or [_make_dep()]
     ctx.update_refs = update_refs
     return ctx
@@ -534,3 +535,29 @@ class TestPreflightTransportMirrorsSelector:
         assert probe_url.startswith("https://"), (
             f"Tokened shorthand must probe HTTPS, not SSH; got: {probe_url}"
         )
+
+
+@pytest.mark.parametrize(
+    ("stderr", "reported"),
+    [
+        ("git@gitlab.com: Permission denied (publickey).", True),
+        ("git@gitea.example.org: Permission denied (publickey,password).", True),
+        ("Received disconnect: Too many authentication failures", True),
+        ("Gitea: User permission denied for reading acme/tools.", False),
+        ("Host key verification failed.", False),
+        ("ssh: connect to host gitea.example.org port 22: Connection refused", False),
+    ],
+    ids=["publickey", "publickey-password", "too-many", "server-text", "host-key", "refused"],
+)
+def test_off_azure_devops_the_preflight_reports_only_openssh_auth_refusals(
+    stderr: str, reported: bool
+) -> None:
+    """Off Azure DevOps Services the --update preflight reports OpenSSH's own
+    authentication refusals only; a server's "permission denied" text after a
+    successful key authentication is left to the download phase (#7454)."""
+    from apm_cli.install.repository_access import preflight_reports_ssh_failure
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    dep = DependencyReference.parse("gitea.example.org/acme/tools")
+
+    assert preflight_reports_ssh_failure(dep, stderr) is reported

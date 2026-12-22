@@ -39,6 +39,15 @@ on:
   schedule:
     - cron: '23 2 * * *'
   workflow_dispatch:
+    inputs:
+      packed_artifact:
+        # #5752: the packed artifact the packed cells build and load. Only names in
+        # scripts/real_harness/packed_artifacts.json; packed_cells.py re-checks it
+        # and builds the bundle from this run's SHA (no submitted file is installed).
+        description: Packed plugin to build with apm pack and load in every harness
+        type: choice
+        options: [rh-probe]
+        default: rh-probe
   pull_request:
     paths:
       - scripts/real_harness/**
@@ -104,12 +113,12 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Exact version: its npm (10.9.9) is the one that wrote the pin lockfiles.
           node-version: '22.23.5'
@@ -156,6 +165,7 @@ jobs:
       - name: Probe every cell
         env:
           HARNESS: ${{ matrix.harness }}
+          RH_PACKED_ARTIFACT: ${{ inputs.packed_artifact || 'rh-probe' }}
           COPILOT_TOKEN: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.token || '' }}
           SESSION: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
         run: |
@@ -185,6 +195,9 @@ jobs:
             # #5749 (journey J29): v1 -> update v2 -> edit -> rollback, a session per step.
             python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
               --scope project --env upgrade
+            # #5752: the probe plugin packed with apm pack, the exact bundle installed.
+            python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
+              --env packed
           fi
           if [ "$HARNESS" = claude ]; then
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \
@@ -239,7 +252,7 @@ jobs:
           for path in */cell.json */*/cell.json */logs */markers */home/.claude */home/.claude.json \
               */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
               */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
-              */work/*/apm.yml */work/*/apm.lock.yaml; do
+              */work/*/apm.yml */work/*/apm.lock.yaml */packed/*.tar; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
           done
           if ! python3 "$GITHUB_WORKSPACE/scripts/real_harness/probe.py" scan "$RUNNER_TEMP/evidence"; then
@@ -247,6 +260,29 @@ jobs:
             echo "::error::The Copilot token appears in the evidence; nothing is uploaded."
             exit 1
           fi
+
+      # #5752: one evidence record per packed cell, scanned with the token before it
+      # is written; the attest job signs them, so they outlive this artifact.
+      - name: Write evidence records
+        id: records
+        if: always() && matrix.harness != 'pi'
+        env:
+          HARNESS: ${{ matrix.harness }}
+          PIN: ${{ matrix.version }}
+          RH_PACKED_ARTIFACT: ${{ inputs.packed_artifact || 'rh-probe' }}
+          SESSION: ${{ matrix.harness != 'copilot' || (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
+          COPILOT_TOKEN: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.token || '' }}
+        run: |
+          python3 scripts/real_harness/evidence_record.py records "$RUNNER_TEMP/rh" \
+            --dest "$RUNNER_TEMP/records" --harness "$HARNESS" --pin "$PIN" --session "$SESSION"
+
+      - name: Upload evidence records
+        if: always() && steps.records.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: real-harness-records-${{ matrix.harness }}-${{ matrix.version }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/records/
+          retention-days: 14
 
       - name: Upload evidence
         if: always() && steps.stage.outcome == 'success'
@@ -266,7 +302,8 @@ jobs:
           if [ "$SESSION" = true ]; then set -- --fail-blocked; fi
           # A strict-mode (#5750) or upgrade (#5749) cell that never ran fails as missing.
           if [ "$HARNESS" != pi ]; then
-            set -- "$@" --require "$HARNESS-strict-" --require "$HARNESS-upgrade-"
+            set -- "$@" --require "$HARNESS-strict-" --require "$HARNESS-upgrade-" \
+              --require "$HARNESS-packed-"
           fi
           python3 scripts/real_harness/probe.py check "$RUNNER_TEMP/rh" "$@"
 
@@ -304,3 +341,64 @@ jobs:
     strategy: *copilot-pins
     env: *probe-env
     steps: *probe-steps
+
+  # #5752: sign the evidence records of a main run so they outlive the 14-day
+  # artifacts. Holds no Copilot token and runs no harness and no artifact: it
+  # merges the record files (stdlib only, scanned again) and attests them against
+  # each packed artifact's sha256: the digest of the bundle's deterministic tar
+  # (staged as evidence; `evidence_record.py bundle-tar <bundle> --out b.tar`
+  # rebuilds it from any copy of the bundle). Read back with `gh attestation verify
+  # b.tar --repo microsoft/apm --signer-workflow
+  # microsoft/apm/.github/workflows/real-harness.yml --source-ref refs/heads/main
+  # --predicate-type https://microsoft.github.io/apm/real-harness-evidence/v1` (the
+  # ref matters: a branch PR can attest under refs/pull/N/merge with the same path);
+  # evidence_record.accepted_attestation pins the same identity. A run with no packed
+  # digest (every packed cell missing or errored) attests its records file instead:
+  # `evidence_record.py records-file <predicate.json> --out records.json` rebuilds it
+  # from the attestation's predicate, then `gh attestation verify records.json ...`.
+  attest:
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    needs: [probe, probe-copilot]
+    name: Attest evidence records
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: real-harness
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the evidence records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: real-harness-records-*
+          path: ${{ runner.temp }}/records
+
+      - name: Merge and scan the records
+        id: merge
+        run: |
+          # One upload lands in the download root itself, several in a directory each.
+          # A failing lister fails the step (bash -e); it never reads as "no records".
+          sources="$(python3 scripts/real_harness/evidence_record.py sources "$RUNNER_TEMP/records")"
+          jobs=()
+          if [ -n "$sources" ]; then mapfile -t jobs <<< "$sources"; fi
+          if [ "${#jobs[@]}" -eq 0 ]; then
+            echo "::warning::no evidence records to attest"
+            echo "subjects=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 scripts/real_harness/evidence_record.py merge "${jobs[@]}" \
+            --dest "$RUNNER_TEMP/attest"
+          echo "subjects=$(wc -l < "$RUNNER_TEMP/attest/subjects.txt")" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the records against each packed artifact
+        if: steps.merge.outputs.subjects != '0'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/attest/subjects.txt
+          predicate-type: https://microsoft.github.io/apm/real-harness-evidence/v1
+          predicate-path: ${{ runner.temp }}/attest/records.json

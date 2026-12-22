@@ -22,16 +22,16 @@ the blast radius of a deeper DI rewrite.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import remediation
+from apm_cli.core import invocation_memo, remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install import local_edits, verdict_record
+from apm_cli.install.ci_frozen import ci_freezes_lockfile, ci_selects_frozen
 from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
     _changed_selections,
@@ -85,12 +85,6 @@ class FrozenDisposition:
         return self.replay
 
 
-def ci_selects_frozen(environ: Mapping[str, str] | None = None) -> bool:
-    """req-lk-018: ``CI`` is truthy when present and not ``""``, ``"0"`` or ``"false"``."""
-    value = (os.environ if environ is None else environ).get("CI")
-    return value is not None and value.lower() not in {"", "0", "false"}
-
-
 def resolve_frozen(
     frozen: bool | None,
     resolve_intent: Any,
@@ -116,7 +110,7 @@ def resolve_frozen(
         lockfile_dir = Path(root)
     else:
         lockfile_dir = get_lockfile_dir(InstallScope.USER if global_ else InstallScope.PROJECT)
-    if not (lockfile_dir / "apm.lock.yaml").is_file():
+    if not ci_freezes_lockfile(lockfile_dir, environ):
         return False
     from apm_cli.utils.console import _rich_info
 
@@ -290,6 +284,7 @@ class InstallService:
         return frozenset(deferred)
 
     @lockfile_writer(LockfileWriter.INSTALL)
+    @invocation_memo.invocation_scoped
     def run(self, request: InstallRequest) -> InstallResult:
         """Execute the install pipeline and return the structured result.
 
@@ -318,8 +313,7 @@ class InstallService:
         from apm_cli.core.scope import InstallScope
         from apm_cli.marketplace.project_marketplaces import bind_project_marketplaces
 
-        # The root project's ``marketplaces:`` map resolves this install,
-        # previews included (#2903). Each path enters the scope once.
+        # The root ``marketplaces:`` map resolves this install, previews too (#2903); once per path.
         marketplace_scope = bind_project_marketplaces(
             getattr(request.apm_package, "marketplaces", None),
             user_scope=request.scope is InstallScope.USER,
@@ -332,8 +326,10 @@ class InstallService:
         runner = self._build_script_runner(request)
         event = self._build_event("pre-install", request)
 
-        with marketplace_scope:
-            reject_manifest_before_write(request.apm_package, request.logger)  # before scripts
+        with marketplace_scope, runner.hold_pre_install(request):
+            reject_manifest_before_write(  # before scripts
+                request.apm_package, request.logger, scope=request.scope
+            )
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)
@@ -362,6 +358,7 @@ class InstallService:
         # replace the real cause with a confusing lockfile complaint.
         if withheld is not None and install_worked:
             self._enforce_frozen_no_rewrite(request, withheld, result.active_package_keys)
+            withheld.accept()  # personal retire and publish wait for the verdict (I7)
 
         if install_worked:
             request.hold_deploy_evidence()  # before a post-install script resets the memos
@@ -849,8 +846,8 @@ class InstallService:
                 reasons=reasons,
                 tip=(
                     "Tip: review the restored sources and lockfile before running "
-                    "'apm install --no-frozen' to record the intended declarations. "
-                    "MCP configuration has not been activated."
+                    f"'{remediation.scoped_command('apm install --no-frozen')}' to record the intended "
+                    "declarations. MCP configuration has not been activated."
                 ),
             )
 
@@ -893,11 +890,8 @@ class InstallService:
         committed = LockFile.read(lockfile_path)
         if committed is None:  # nothing declared, nothing locked (#4050)
             return
-        # DeploymentLedgerCodec owns the deployed-files vocabulary (see
-        # `scripts/lint-architecture-boundaries.sh`); ask it directly rather
-        # than borrowing drift.py's private wrapper around the same call.
-        committed_paths = set(DeploymentLedgerCodec.legacy_deployed_file_claims(committed))
-
+        # DeploymentLedgerCodec owns the deployed-files vocabulary and the
+        # unrecorded-set decision the fast path asks too (#7388).
         changed_selections: dict[str, str] = {}
         unclaimed: set[str] = set()
         for payload in withheld:
@@ -905,8 +899,8 @@ class InstallService:
             if committed.is_semantically_equivalent(candidate):
                 continue
             changed_selections.update(_changed_selections(committed, candidate))
-            claimed = set(DeploymentLedgerCodec.legacy_deployed_file_claims(candidate))
-            unclaimed |= claimed - committed_paths
+            claimed = DeploymentLedgerCodec.legacy_deployed_file_claims(candidate)
+            unclaimed |= DeploymentLedgerCodec.unrecorded_claims(committed, claimed)
         if changed_selections:
             # An older lockfile recorded one parent's selection where the
             # graph now merges every declaring edge (#3735).
@@ -967,7 +961,9 @@ class InstallService:
         if deployed:
             from apm_cli.install.local_edits import frozen_deployed_tip
 
-            tip = frozen_deployed_tip(drifted, unresolved, lockfile_path, repair=_FROZEN_REPAIR_TIP)
+            tip = frozen_deployed_tip(
+                drifted, unresolved, lockfile_path, repair=_frozen_repair_tip()
+            )
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
             advice = frozen_file_advice(drifted, committed, user_scope)
@@ -985,10 +981,12 @@ class InstallService:
         )
 
 
-_FROZEN_REPAIR_TIP = (
-    "Tip: the files were still deployed; only the lockfile write was withheld. "
-    f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
-)
+def _frozen_repair_tip() -> str:
+    """Rendered when the refusal is raised, so the bound command scope applies (#7365)."""
+    return (
+        "Tip: the files were still deployed; only the lockfile write was withheld. "
+        f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
+    )
 
 
 def _frozen_lockfile_path(request: InstallRequest) -> Path:

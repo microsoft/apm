@@ -12,7 +12,6 @@ separate decisions owned elsewhere.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -22,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 import click
 import yaml
 
-from ..core.apm_yml import parse_targets_field
+from ..core.apm_yml import declares_empty_team, parse_targets_field
 from ..core.deprecations import deprecation_message
 from ..core.target_catalog import (
     DEPRECATED_TARGET_ALIASES,
@@ -33,7 +32,6 @@ from ..core.target_catalog import (
     normalize_target_name,
 )
 from ..core.target_detection import (
-    AgentsTargetDeprecationWarning,
     EffectiveTargetDecision,
     parse_target_field,
 )
@@ -300,6 +298,8 @@ class ManifestTargetDeclaration:
         if "targets" in data:
             # Also rejects a manifest that declares both keys.
             parsed = parse_targets_field(data)
+            if declares_empty_team(data):
+                return [], []
             return (list(parsed) or None), list(parsed)
         value = parse_target_field(data.get("target"), source_path=self.source_path)
         values = value if isinstance(value, list) else [value] if isinstance(value, str) else []
@@ -324,7 +324,8 @@ class ManifestTargetDeclaration:
         """Validated selection handed to target decisions (spelling-preserving).
 
         Singular ``target: all`` stays ``"all"`` (expanded by the decision);
-        plural ``targets: [all]`` folds to ``None`` (unrestricted).
+        plural ``targets: [all]`` folds to ``None`` (unrestricted), and
+        ``targets: []`` stays ``[]`` (the team commits no harness files).
         """
         return self._validated[0]
 
@@ -341,9 +342,14 @@ class ManifestTargetDeclaration:
         )
 
     @property
+    def empty_team(self) -> bool:
+        """``targets: []``: a declared team that commits no harness files (req-mf-030)."""
+        return declares_empty_team(dict(self.fields))
+
+    @property
     def explicit(self) -> bool:
-        """A valid, nonempty declaration that does not rely on legacy ``all``."""
-        return bool(self.selection) and not self.legacy_all
+        """A valid declaration (nonempty, or the empty team) without legacy ``all``."""
+        return (bool(self.selection) or self.empty_team) and not self.legacy_all
 
     def restriction(self, *, strict: bool = False) -> list[str] | None:
         """Declared names that restrict deployment, with legacy ``all`` folded.
@@ -368,9 +374,21 @@ class ManifestTargetDeclaration:
                     self._raise_invalid_selection()
             return None
         names, _vendor = _split_vendor_targets(
-            parse_targets_field(data, allow_empty_singular=not strict)
+            parse_targets_field(self._singular_resolved(data), allow_empty_singular=not strict)
         )
+        if self.empty_team:
+            return []
         return names or None
+
+    def _singular_resolved(self, data: dict[str, Any]) -> dict[str, Any]:
+        """A valid singular ``target:`` with aliases resolved as install resolves them.
+
+        The singular key still admits ``agents`` (OpenAPM 4.2.1), which the plural
+        vocabulary refuses, so its names go through :attr:`canonical` first (#7111).
+        """
+        if self.spelling != "target" or "targets" in data or not self._is_valid():
+            return data
+        return {"target": list(self.canonical)} if self.canonical else data
 
     def _raise_invalid_selection(self) -> None:
         from ..core.errors import TargetResolutionError
@@ -494,10 +512,7 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
         rewritten = {**dict(declaration.fields), "targets": names}
         _ = ManifestTargetDeclaration.from_mapping(rewritten, declaration.source_path).selection
         return tuple(names)
-    with warnings.catch_warnings():
-        # Rewriting away from the alias is the fix this warning asks for.
-        warnings.simplefilter("ignore", AgentsTargetDeprecationWarning)
-        selection = declaration.selection
+    selection = declaration.selection
     vendor = declaration.vendor_targets  # normalized: X-Acme-Agent reads x-acme-agent
     if selection is None:
         # Vendor-only (x-acme-agent): nothing deploys, but the declaration stays.

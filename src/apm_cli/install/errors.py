@@ -112,12 +112,69 @@ def reject_duplicate_local_declarations(apm_package: Any) -> None:
     )
 
 
+def _plain_local(ref: Any) -> bool:
+    """Whether *ref* is owned at ``apm_modules/_local/<name>`` (a local source, no alias)."""
+    owner = ref.ownership_reference
+    return bool(owner.is_local and owner.local_path and not owner.alias)
+
+
+def _nesting_candidates(roots: list[Any]) -> list[Any]:
+    """*roots* whose directories can nest, judged on canonical ownership paths.
+
+    A plain local root lands at ``apm_modules/_local/<name>``, beside every
+    other root, so it is dropped (sparing its path resolution) unless another
+    root's directory starts with ``_local`` (an alias or a repository owner
+    spelled so). A local replacement of a Git root keeps its Git ownership path.
+    """
+    others = [ref for ref in roots if not _plain_local(ref)]
+    shares_local = any(
+        str(ref.ownership_reference.alias or ref.ownership_reference.repo_url or "")
+        .split("/", 1)[0]
+        .casefold()
+        == "_local"
+        for ref in others
+    )
+    return roots if shares_local else others
+
+
+def reject_nested_root_declarations(apm_package: Any) -> None:
+    """Refuse a repository declared beside its own subdirectory package (#3699).
+
+    Decided from apm.yml alone (root declarations through ``replace:``), so it
+    refuses before any hook, script or lock write (#6448). Marketplace
+    declarations resolve later; the resolver judges those with the same wording.
+    """
+    from apm_cli.deps.root_declarations import dev_root_kept
+    from apm_cli.models.dependency.materialization import (
+        nested_materialization_pairs,
+        nested_root_declaration_message,
+    )
+    from apm_cli.models.dependency.replacement import project_manifest_dependencies
+
+    try:
+        production = project_manifest_dependencies(apm_package, include_dev=False)
+        refs = project_manifest_dependencies(apm_package)
+    except (ValueError, TypeError):
+        return  # an unbindable or rootless replace table is the resolver's to report
+    # The resolver's own root selection: a dev root production already selects is skipped.
+    selected = {ref.get_resolution_key() for ref in production}
+    kept = production + [ref for ref in refs[len(production) :] if dev_root_kept(ref, selected)]
+    roots = _nesting_candidates([ref for ref in kept if not ref.is_marketplace])
+    nested = nested_materialization_pairs(roots, Path("apm_modules"))
+    if nested:
+        raise DirectDependencyError(
+            "\n".join(nested_root_declaration_message(outer, inner) for outer, inner in nested)
+        )
+
+
 def reject_manifest_before_write(
     apm_package: Any,
     logger: Any,
     *,
     cli_target: str | list[str] | None = None,
     create_config: bool = True,
+    preview: bool = False,
+    scope: Any = None,
 ) -> None:
     """Refuse a manifest install cannot honour, before the command writes anything.
 
@@ -126,13 +183,24 @@ def reject_manifest_before_write(
     target exits 2 (``phases.targets``); one local dependency directory declared
     twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
     disabled experimental targets prints the enable hints and raises
-    :class:`NoEnabledTargetRequested` (#6328).
+    :class:`NoEnabledTargetRequested` (#6328). A repository declared beside its
+    own subdirectory package raises :class:`DirectDependencyError` (#6448),
+    except in a *preview*, which reports it as incomplete. A ``--target`` outside apm.yml's
+    declared ``targets:`` deploys as a personal harness (install/harness_overlay.py, #5955).
     """
+    from apm_cli.core.scope import InstallScope
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
     from apm_cli.install.target_hints import only_disabled_experimental_targets
 
+    if scope is InstallScope.USER:  # req-mf-030 (g): refuse before any script (FSjWe)
+        from apm_cli.core.target_detection import reject_user_scope_empty_team
+        from apm_cli.models.apm_package import package_target_selection
+
+        reject_user_scope_empty_team(package_target_selection(apm_package))
     reject_undeployable_manifest_targets(apm_package, logger)
     reject_duplicate_local_declarations(apm_package)
+    if not preview:
+        reject_nested_root_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
         raise NoEnabledTargetRequested
 
@@ -155,22 +223,31 @@ def _declared_local_refs(data: Any) -> list[Any]:
     return refs
 
 
-def reject_disabled_targets_before_entry(manifest_path: Path, cli_target: Any, logger: Any) -> None:
+def reject_disabled_targets_before_entry(
+    manifest_path: Path, cli_target: Any, logger: Any, *, packages: bool = False
+) -> None:
     """:func:`reject_manifest_before_write` on the manifest file, for a disabled-only ``--target``.
 
     Runs at install entry, before policy discovery, marketplace reconcile and
     positional package probes, so the refusal needs no network and the
-    manifest checks keep their precedence (#6328). Any other ``--target``
-    costs no manifest read.
+    manifest checks keep their precedence (#6328). With no manifest, an
+    install naming *packages* refuses too (#6447); a bare install keeps its
+    missing-manifest error. Any other ``--target`` costs no manifest read.
     """
     from apm_cli.install.target_hints import only_disabled_experimental_targets
     from apm_cli.models.apm_package import APMPackage
 
     if not only_disabled_experimental_targets(cli_target, None):
         return
+    if not manifest_path.exists():
+        if packages:
+            only_disabled_experimental_targets(cli_target, logger)
+            raise NoEnabledTargetRequested
+        return  # a bare install keeps its missing-manifest error
     try:
+        # An invalid manifest raises its exit-2 UsageError here, before any probe (#5815).
         apm_package = APMPackage.from_apm_yml(manifest_path)
-    except Exception:  # the normal flow reports a missing or unparsable manifest
+    except (ValueError, OSError):  # the normal flow reports an unreadable manifest, named
         return
     reject_manifest_before_write(apm_package, logger, cli_target=cli_target)
 
@@ -288,6 +365,14 @@ class RequiredIntegrationError(RuntimeError):
     """Raised when a declared MCP or LSP write cannot be completed."""
 
 
+class McpOwnershipRefusal(RequiredIntegrationError):
+    """A removal refused because the native entry does not prove APM's unchanged content.
+
+    The one refusal a caller may turn into a kept-entry warning; a malformed config,
+    a link refusal or a failed write keeps its own diagnosis (#4864).
+    """
+
+
 class AuthenticationError(RuntimeError):
     """Raised when a remote host rejects credentials or none are available.
 
@@ -347,12 +432,12 @@ class FrozenInstallError(RuntimeError):
 
 def symlinked_deploy_cause(error: BaseException) -> Exception | None:
     """The symlinked-deploy refusal behind *error*, however it was wrapped (#5287)."""
-    from apm_cli.utils.path_security import SymlinkedDeployError
+    from apm_cli.utils.path_security import LinkedDestinationError, SymlinkedDeployError
 
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
-        if isinstance(current, SymlinkedDeployError):
+        if isinstance(current, (SymlinkedDeployError, LinkedDestinationError)):
             return current
         seen.add(id(current))
         # An implicit context counts only when not suppressed (``raise ... from None``).

@@ -638,7 +638,8 @@ def test_a_clone_with_different_plugins_warns_and_audit_reports_it(
     assert f"[!] {world.known} lists marketplace '{world.name()}' at {other}" in text, _evidence(
         result
     )
-    assert "Sessions started in this checkout load its own plugins." in text
+    assert "Sessions started in this checkout load its own plugin files and skills" in text
+    assert f"but run plugin hooks from {other}, the last checkout" in text
     assert (
         "then run 'apm install' to have Claude Code resolve the marketplace from this checkout."
         in text
@@ -675,3 +676,36 @@ def test_a_clone_with_different_plugins_warns_and_audit_reports_it(
     assert entry["source"]["path"] == str((clone / ".agents/plugins").resolve())
     receipt = json.loads(world.receipt.read_text("utf-8"))["entries"]
     assert [r["root"] for r in receipt.values()] == [str((clone / ".agents/plugins").resolve())]
+
+
+@pytest.mark.parametrize("argv", [("install",), ("install", "--no-policy")], ids=["replay", "full"])
+@pytest.mark.parametrize("entry", ["this", "another"])
+def test_an_install_reads_the_claude_registry_once(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], entry: str, argv: tuple[str, ...]
+) -> None:
+    """#6431: the replay check and the full install share one read of the registry, whether
+    its entry names this checkout or another one, on the replay path and the full path."""
+    from tests.fixtures.perf.counters import run_counted
+
+    world = _World(tmp_path, Path(apm_engine_command[0]))
+    world.runner = ApmLifecycleRunner(apm_engine_command)
+    name = world.name()
+    location = (
+        world.project / ".agents" / "plugins"
+        if entry == "this"
+        else world.isolated.work_root / "elsewhere" / ".agents" / "plugins"
+    )
+    location.mkdir(parents=True, exist_ok=True)
+    before = _seed(
+        world.known, (json.dumps({name: _foreign_entry(location.resolve())}) + "\n").encode()
+    )
+    world.ok("install")  # converged: the counted run below may replay
+
+    env = {**world.env, "APM_PERF_COUNT_OPENED": "known_marketplaces.json"}
+    result, counts = run_counted(
+        [*apm_engine_command, *argv], cwd=world.project, env=env, log=tmp_path / "count.jsonl"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert counts["fs"].get("opened.known_marketplaces.json") == 1, (counts["fs"], result.stderr)
+    assert world.known.read_bytes() == before

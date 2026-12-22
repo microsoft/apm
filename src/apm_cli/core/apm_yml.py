@@ -44,7 +44,8 @@ _LEGACY_ALL_TARGET_NAME = "all"
 _EMPTY_TARGETS_MESSAGE = (
     "'targets:' in apm.yml is empty\n"
     "\n"
-    "The targets list must contain at least one target.\n"
+    "Name at least one target, or write 'targets: []' if the team commits no\n"
+    "harness files.\n"
     "\n"
     "Fix with one of:\n"
     "\n"
@@ -162,6 +163,12 @@ def _validate_and_fold_legacy_all(tokens: list[str]) -> list[str]:
     return tokens
 
 
+def declares_empty_team(yaml_data: dict) -> bool:
+    """Whether apm.yml declares ``targets: []``: the team commits no harness files."""
+    raw = yaml_data.get("targets")
+    return isinstance(raw, list) and len(raw) == 0 and "target" not in yaml_data
+
+
 def parse_targets_field(
     yaml_data: dict,
     *,
@@ -170,7 +177,9 @@ def parse_targets_field(
     """Parse targets/target from raw apm.yml data dict.
 
     Returns a canonical list of target names. Empty list means neither
-    key was present (caller should fall through to auto-detect). Existing
+    key was present (caller should fall through to auto-detect) or
+    ``targets: []`` declares a team that commits no harness files
+    (OpenAPM req-mf-030); :func:`declares_empty_team` tells them apart. Existing
     consumers retain the historical empty-singular fallback by default;
     authoritative readers can set ``allow_empty_singular=False`` to fail
     closed instead.
@@ -184,7 +193,9 @@ def parse_targets_field(
 
     if has_targets:
         raw = yaml_data["targets"]
-        if raw is None or (isinstance(raw, list) and len(raw) == 0):
+        if isinstance(raw, list) and len(raw) == 0:
+            return []
+        if raw is None:
             raise EmptyTargetsListError(_EMPTY_TARGETS_MESSAGE)
         if not isinstance(raw, list):
             # Single value under targets: key, treat as one-element list

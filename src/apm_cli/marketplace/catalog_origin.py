@@ -20,6 +20,7 @@ from ..core.remediation import (
     MARKETPLACE_ORIGIN_REINSTALL,
     either_sentence,
 )
+from ..core.scope import invocation_user_scope as invocation_user_scope  # re-exported
 from .errors import MarketplaceError, MarketplaceOriginConflictError, MarketplaceProvenanceError
 from .registry import get_marketplace_by_name
 from .source_identity import (
@@ -31,23 +32,6 @@ from .source_identity import (
 if TYPE_CHECKING:
     from ..deps.lockfile import LockedDependency, LockFile
     from .models import MarketplaceSource
-
-
-def invocation_user_scope() -> bool:
-    """Whether the running ``apm`` command was invoked at user scope (``-g``).
-
-    Read from the Click invocation, so a refusal raised below a command that
-    does not thread its scope still renders the remedy for that scope. Outside
-    a Click invocation (library use) the scope is the project.
-    """
-    import click
-
-    ctx = click.get_current_context(silent=True)
-    while ctx is not None:
-        if ctx.params.get("global_"):
-            return True
-        ctx = ctx.parent
-    return False
 
 
 def require_locked_catalog_origin(
@@ -260,7 +244,9 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
             require_locked_catalog_origin(alias, plugin, lockfile)
             try:
                 # Origin only: ref pins stay with install and update resolution.
-                resolution = resolve_marketplace_plugin(plugin, alias, enforce_ref_pins=False)
+                resolution = resolve_marketplace_plugin(
+                    plugin, alias, enforce_ref_pins=False, report_shadows=False
+                )
                 admit_marketplace_resolution(resolution)
             except MarketplaceError as exc:
                 raise MarketplaceProvenanceError(
@@ -279,9 +265,10 @@ def _declared_row_keeps_provenance(lockfile: LockFile, declared: Iterable[object
                 try:
                     label = resolve_marketplace_plugin(
                         dep.marketplace_plugin_name,
-                        dep.discovered_via,
+                        _catalog_read_alias(dep.discovered_via, alias),
                         enforce_ref_pins=False,
                         cached_only=True,
+                        report_shadows=False,
                     )
                     admit_marketplace_resolution(label)
                     moved = key != _source_key(label)
@@ -315,6 +302,24 @@ def _source_key(resolution: object) -> str:
         resolution.canonical  # type: ignore[attr-defined]
     )
     return resolved.get_unique_key()
+
+
+def _catalog_read_alias(locked_alias: str, read_alias: str) -> str:
+    """The alias to read *locked_alias*'s declaration through, offline (#6478).
+
+    Catalog caches are keyed by alias, so another alias of the catalog this
+    loop just read could still hold the catalog from before a move. Reading
+    the declaration through *read_alias* when both name one catalog on one
+    registered ref uses the current catalog instead; another ref is another
+    snapshot, so it never stands in.
+    """
+    try:
+        locked = get_marketplace_by_name(locked_alias)
+        read = get_marketplace_by_name(read_alias)
+    except MarketplaceError:
+        return locked_alias
+    same = locked.ref == read.ref and same_marketplace_catalog(locked, read)
+    return read_alias if same else locked_alias
 
 
 def _declared_elsewhere(dep: LockedDependency, declared: list[object]) -> bool:
@@ -415,7 +420,9 @@ def reverify_locked_provenance(
         require_locked_row_origin(dep)
         try:
             # Origin only: ref pins stay with install and update resolution.
-            resolution = resolve_marketplace_plugin(plugin, alias, enforce_ref_pins=False)
+            resolution = resolve_marketplace_plugin(
+                plugin, alias, enforce_ref_pins=False, report_shadows=False
+            )
             admit_marketplace_resolution(resolution)
         except MarketplaceError as exc:
             raise MarketplaceProvenanceError(

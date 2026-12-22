@@ -45,8 +45,12 @@ def _reject_symlinked_lock(base: Path, lock_path: Path) -> None:
 
 
 def _validate_lifecycle_lock_path(lock_path: Path) -> None:
-    """Reject lock paths that traverse a symlink into the APM metadata root."""
-    _reject_symlinked_lock(get_apm_home().absolute().parent, lock_path)
+    """Reject a lock path with a linked component below the APM home folder.
+
+    The home folder itself may be a link (a dotfiles ``~/.apm``, or ``APM_HOME``
+    naming a link or a path through one); installs write through it (#7284).
+    """
+    _reject_symlinked_lock(get_apm_home().absolute(), lock_path)
 
 
 def _process_lock(lock_path: Path) -> FileLock:
@@ -321,12 +325,39 @@ def acquire_lifecycle_lock(
     return LifecycleLockHandle(deployment, metadata)
 
 
+# The click context key the CLI's reader gate leaves for the lock owner (#6383): an
+# install that held or awaited the lifecycle lock may have died while this command
+# waited for it, so the gate runs again each time this process holds the lock.
+_LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
+
+
+def lifecycle_recheck() -> Callable[[], None] | None:
+    """The reader gate's check for the running command, else ``None`` (#6383).
+
+    A thread with no Click context (``compile --watch``'s observer) takes it
+    from the command's thread and passes it to :func:`lifecycle_operation`.
+    """
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    return None if ctx is None else ctx.meta.get(_LIFECYCLE_RECHECK)
+
+
 @contextlib.contextmanager
-def lifecycle_operation(*, nested_command: str | None = None) -> Iterator[None]:
-    """Serialize one complete APM state mutation."""
+def lifecycle_operation(
+    recheck: Callable[[], None] | None = None, *, nested_command: str | None = None
+) -> Iterator[None]:
+    """Serialize one complete APM state mutation, gated again once the lock is held."""
     lock = acquire_lifecycle_lock(nested_command=nested_command)
     try:
-        yield
+        check = recheck or lifecycle_recheck()
+        if check is not None:
+            check()  # the reader gate again, before anything is captured (#6383)
+        from apm_cli.deps.previous_user_state import captured_for_command
+
+        # Before the command reads or edits state: the pair a -g rollback restores (#6330).
+        with captured_for_command():
+            yield
     finally:
         lock.release()
 

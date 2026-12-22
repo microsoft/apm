@@ -164,7 +164,7 @@ function Initialize-Runtimes {
     $env:PATH = "$runtimeDir;$env:PATH"
 
     $copilotVersion = (& copilot --version 2>&1 | Out-String).Trim()
-    $pinPattern = "(^|[^0-9.])" + [regex]::Escape($copilotPin) + "[.]?(\s|$)"
+    $pinPattern = "(^|\s)v?" + [regex]::Escape($copilotPin) + "[.]?(\s|$)"
     if ($LASTEXITCODE -ne 0 -or $copilotVersion -match 'no platform package' -or $copilotVersion -notmatch $pinPattern) {
         Write-ErrorText "GitHub Copilot CLI is unusable or not the pinned ${copilotPin}: $copilotVersion"
         exit 1

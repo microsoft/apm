@@ -408,18 +408,19 @@ def test_a_path_another_package_writes_is_not_kept_for_the_parked_package(
         "interface": {"displayName": "Demo"},
     }
     commit = world.publish("Updated skill.", descriptor)
+    # The writer is declared first: at equal depth the first declared writes (#6300).
     deps = [
-        {
-            "git": "fixture/marketplace",
-            "path": _SUBDIR,
-            "ref": commit,
-            "targets": ["codex", "claude"],
-        },
         {
             "git": "fixture/marketplace",
             "path": f"plugins/{writer}",
             "ref": commit,
             "targets": ["claude"],
+        },
+        {
+            "git": "fixture/marketplace",
+            "path": _SUBDIR,
+            "ref": commit,
+            "targets": ["codex", "claude"],
         },
     ]
     world.manifest.write_text(
@@ -433,18 +434,19 @@ def test_a_path_another_package_writes_is_not_kept_for_the_parked_package(
 
 
 def _deps(commit: str, writer: str) -> list[dict]:
+    """The writer first: at equal depth the first declared writes (#6300)."""
     return [
-        {
-            "git": "fixture/marketplace",
-            "path": _SUBDIR,
-            "ref": commit,
-            "targets": ["codex", "claude"],
-        },
         {
             "git": "fixture/marketplace",
             "path": f"plugins/{writer}",
             "ref": commit,
             "targets": ["claude"],
+        },
+        {
+            "git": "fixture/marketplace",
+            "path": _SUBDIR,
+            "ref": commit,
+            "targets": ["codex", "claude"],
         },
     ]
 

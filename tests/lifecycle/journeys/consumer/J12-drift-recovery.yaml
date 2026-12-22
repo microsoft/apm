@@ -64,6 +64,8 @@ steps:
     run: [apm audit --strip --dry-run, apm audit --strip, apm audit --ci --no-drift]
     exit: 0
     drift: true
+    # O8a (#6510): the dry-run's advice runs as printed; a read-only rerun no longer advises.
+    advice_in_step: {advice: apm audit --strip, rerun: [apm audit --strip --dry-run]}
     files: [.agents/skills/p-skill/SKILL.md]
     docs:
       page: reference/cli/audit.md
@@ -117,4 +119,60 @@ steps:
     files: []
     key_lines:
       - "Dry run: applying profile 'mine' would write:"
+  # Step 9: only the lock's legacy hash mirror is edited; the deployments ledger
+  # and the files are unchanged. The CI gate fails and names the rewrite (#6609).
+  - n: 9
+    edit:
+      - lockfile: apm.lock.yaml
+        dependencies: {deployed_file_hashes: {.agents/skills/p-skill/SKILL.md: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+    run: [apm audit --ci]
+    exit: 1
+    drift: true
+    files: []
+    key_lines:
+      - "lockfile-mirror-consistent"
+      - "Run 'apm install' to rewrite the lockfile mirror."
+  # Step 10 runs step 9's install as printed: the mirror is rewritten from the
+  # deployments ledger and the CI gate passes.
+  - n: 10
+    hint:
+      from: 9
+      advice: apm install
+      values: {}
+      outcome:
+        lacks: {apm.lock.yaml: ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]}
+    run: [apm install, apm audit --ci]
+    exit: 0
+    # install trusts the edited mirror, so it also re-integrates the skill.
+    files: [apm.lock.yaml, .agents/skills/p-skill/SKILL.md]
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]"]
+  # Step 11: the same mirror-only edit under CI. A plain install would resolve
+  # frozen there and leave the mirror, so the gate names --no-frozen (#6609).
+  - n: 11
+    edit:
+      - lockfile: apm.lock.yaml
+        dependencies: {deployed_file_hashes: {.agents/skills/p-skill/SKILL.md: "sha256:1111111111111111111111111111111111111111111111111111111111111111"}}
+    env: {CI: "true"}
+    run: [apm audit --ci]
+    exit: 1
+    drift: true
+    files: []
+    key_lines:
+      - "Run 'apm install --no-frozen' to rewrite the lockfile mirror, then commit apm.lock.yaml."
+  # Step 12 runs step 11's install as printed, still under CI: the mirror is
+  # rewritten and the gate passes.
+  - n: 12
+    hint:
+      from: 11
+      advice: apm install --no-frozen
+      values: {}
+      outcome:
+        lacks: {apm.lock.yaml: ["sha256:1111111111111111111111111111111111111111111111111111111111111111"]}
+    env: {CI: "true"}
+    run: [apm install --no-frozen, apm audit --ci]
+    exit: 0
+    files: [apm.lock.yaml]
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]"]
 known_cells:

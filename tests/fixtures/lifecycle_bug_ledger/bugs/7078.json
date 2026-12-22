@@ -1,0 +1,21 @@
+{
+  "issue": 7078,
+  "pr": 7180,
+  "fixed_in": "Unreleased",
+  "summary": "An archive install that selected a subdirectory (path:) kept link members outside it only so selected links could resolve through them (#3110, #6944), and those left-out links never went through the archive's duplicate-path claims: an archive whose left-out link shared a path with another member, exactly or case-folded, or whose two left-out links differed only by case, was accepted, against OpenAPM req-sc-004 (d). Every link member, left out or selected, is now claimed as a leaf in its own input claim set and checked against the regular members before any expansion or write, separately from the claims on the expanded output; the archive is refused with the existing duplicate or conflicting entry error and nothing is written. Containment and the supported links are unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_archive.py::test_every_input_member_is_claimed_before_the_first_write",
+    "tests/unit/deps/test_download_strategies_artifactory_archive.py::TestDownloadArtifactoryArchive::test_a_path_install_refuses_a_left_out_link_that_collides",
+    "tests/unit/deps/test_download_strategies_artifactory_archive.py::TestDownloadArtifactoryArchive::test_a_path_install_without_a_collision_keeps_left_out_links_unwritten",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_a_left_out_link_that_collides_refuses_a_path_update_and_keeps_the_install"
+  ],
+  "why_missed": "The #3110 cells pinned that a left-out link is not written and still passes the name checks, but none put a left-out link on the same path as another member; the duplicate check was asserted only for links the extraction planned, whose expanded copies reach the output claims (law: a refused archive leaves no entry extracted and the command reports the refusal).",
+  "negative_control": "On 46038ad6 test_every_input_member_is_claimed_before_the_first_write fails all 5 cells (DID NOT RAISE), test_a_path_install_refuses_a_left_out_link_that_collides fails all 5 issue shapes, and the lifecycle cell's update is accepted (rc=0); the no-collision control passes on both. Mutation: _LinkTable.link drops its input claim -> the guard reports transport-platform-archive-extraction-limits (MutationCase) and only the link-versus-link cells fail ([two-left-out-links-case-fold], [left-out-links-case-fold], [left-out-links-with-absolute-targets]). Mutation: expand skips the link check against the member claims -> the guard reports and only the link-versus-member cells fail ([left-out-link-and-file-case-fold], [left-out-link-over-a-file-below-it], [file-below-a-left-out-link-case-fold], [selected-link-over-a-file-below-it], [left-out-link-then-file], [file-then-left-out-link])."
+}

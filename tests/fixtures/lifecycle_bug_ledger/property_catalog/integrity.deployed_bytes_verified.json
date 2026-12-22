@@ -1,0 +1,6 @@
+{
+  "id": "integrity.deployed_bytes_verified",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Every reader that deploys a member of a package image APM verified deploys the verified bytes; a member changed after verification is refused and nothing deploys."
+}

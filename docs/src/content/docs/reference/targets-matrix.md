@@ -67,7 +67,8 @@ priority:
 
 1. `--target` / `--all` on the command line.
 2. `targets:` in `apm.yml`.
-3. `apm install` only: the saved `apm config set target` default.
+3. `apm install` only: the saved `apm config set target` default (deprecated; use
+   `apm targets add <harness> --local`).
 4. Auto-detection from filesystem signals (table below).
 
 For MCP installation, the equivalent explicit legacy `--runtime` flag also
@@ -201,8 +202,9 @@ Claude Code.
   Claude Code at the project root (or `/cd` there). See
   [Start Claude Code at the project root](../../consumer/install-plugins/#start-claude-code-at-the-project-root).
 - **Compile output.** Root and nested `AGENTS.md`, plus a `CLAUDE.md`
-  beside each that imports `@AGENTS.md`. A Claude-only compile omits
-  instructions already under `.claude/rules/`. A hand-authored root
+  beside each that imports `@AGENTS.md`. With declared `targets:`,
+  `AGENTS.md` keeps every instruction; without them, a Claude-only compile
+  omits instructions already under `.claude/rules/`. A hand-authored root
   `CLAUDE.md` without `@AGENTS.md` keeps every instruction in
   `.claude/rules/`. User scope keeps every instruction in
   `~/.claude/rules/`. See
@@ -264,7 +266,7 @@ Gemini CLI.
   - agents: `.gemini/agents/<name>.md` (project) or `~/.gemini/agents/<name>.md` (user scope)
   - commands: `.gemini/commands/<name>.toml`
   - skills: `.agents/skills/<name>/SKILL.md`
-  - hooks: merged into `.gemini/settings.json` under Gemini CLI's event names, as its own Claude migration maps them: `PreToolUse` to `BeforeTool`, `PostToolUse` to `AfterTool`, `UserPromptSubmit` (and `userPromptSubmitted`) to `BeforeAgent`, `PreCompact` to `PreCompress`, `Stop` to `AfterAgent` (both fire after every agent turn). An event with no [Gemini CLI hook event](https://geminicli.com/docs/hooks/) (for example `SubagentStop`) is skipped with one warning.
+  - hooks: merged into `.gemini/settings.json` under Gemini CLI's event names, as its own Claude migration maps them: `PreToolUse` to `BeforeTool`, `PostToolUse` to `AfterTool`, `UserPromptSubmit` (and `userPromptSubmitted`) to `BeforeAgent`, `PreCompact` to `PreCompress`, `Stop` to `AfterAgent` (both fire after every agent turn). An event with no [Gemini CLI hook event](https://geminicli.com/docs/hooks/) (for example `SubagentStop`) is skipped with one warning. `BeforeTool` and `AfterTool` matchers are translated name by name, as the same migration translates them: `Bash` -> `run_shell_command`, `Edit` -> `replace`, `Read` -> `read_file`, `Write` -> `write_file`, `Glob` -> `glob`, `Grep` -> `grep`, `LS` -> `ls`, so `Bash|Edit` is written as `run_shell_command|replace`. `*`, an empty matcher and any other name are written as declared.
 - **Compile output.** `GEMINI.md`. Gemini CLI does not read per-file rules from `.gemini/rules/`, so `instructions` is compile-only.
 - **Agents.** Qualified against Gemini CLI v0.70.0
   [local subagents](https://github.com/google-gemini/gemini-cli/blob/v0.70.0/docs/core/subagents.md).
@@ -350,6 +352,7 @@ Windsurf / Cascade.
   - instructions: `.windsurf/rules/<name>.md`
   - skills: `.agents/skills/<name>/SKILL.md`
   - commands: `.windsurf/workflows/<name>.md`
+  - mcp: `~/.codeium/windsurf/mcp_config.json` under `mcpServers`. Windsurf has no workspace MCP config, so this file is user-wide even at project scope: every Windsurf workspace reads it. A project install that writes it prints one `[!]` line naming the absolute path.
 - **Hooks.** Not supported. Windsurf (now Devin Local) reads project hooks only from `.devin/hooks.v1.json` ([Devin hooks](https://docs.devin.ai/cli/extensibility/hooks/overview.md#where-hooks-live), linked from [Windsurf hooks](https://docs.windsurf.com/windsurf/cascade/hooks.md)), never the `.windsurf/hooks.json` earlier APM releases wrote. `apm install` writes no Windsurf hooks, names a package's skipped hooks once, and removes the entries an earlier release wrote there (your own entries stay).
 - **Agents.** Not deployed. Cascade auto-invokes any `SKILL.md` by its `description:` frontmatter, so a separate agents primitive would collide with skills on the same path. Ship personas as skills under `.apm/skills/<name>/SKILL.md` instead.
 - **User scope.** Partial. `instructions` is excluded at user scope; Windsurf stores global memory in a single `~/.codeium/windsurf/memories/global_rules.md` file with a different format.
@@ -482,7 +485,7 @@ Hermes Agent.
 - **File conventions.**
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
     `$HERMES_HOME/skills/<name>/SKILL.md` (user)
-  - mcp: `$HERMES_HOME/config.yaml` under the `mcp_servers:` block
+  - mcp: `$HERMES_HOME/config.yaml` under the `mcp_servers:` block, at project scope too. The file is user-wide: every Hermes workspace reads it, and a project install that writes it prints one `[!]` line naming the absolute path.
   - compiled instructions: `AGENTS.md`
 - **Compile behavior.** `apm compile --target hermes` emits `AGENTS.md`.
 
@@ -563,7 +566,7 @@ Most targets with a `skills` primitive deploy to
 `.agents/skills/<name>/SKILL.md`. Claude, Grok Build, Kiro, and experimental
 Grok Cloud keep target-native skill directories; Hermes and Pi do at user scope.
 
-To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag. Without the flag, `apm install` retires skill copies an earlier layout left under a per-target root (`.github/skills/`, `~/.copilot/skills/`, ...), at project and user scope, even when `apm.lock.yaml` no longer records them. It removes a copy only when every file matches what the package renders; edited files, renamed folders and symlinks stay and are reported.
+To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag. Without the flag, `apm install` retires skill copies an earlier layout left under a per-target root (`.github/skills/`, `~/.copilot/skills/`, ...), at project and user scope, even when `apm.lock.yaml` no longer records them. It removes a copy only when every file matches what the package renders; edited files, renamed folders and symlinks stay and are reported. At user scope it never deletes through a link: a legacy skill folder that is a symlink or junction, or sits below one, stays untouched with its target, and one `Kept ...: it is a link to ...` line names the folder and its link target.
 
 ### User-scope skill folders
 
@@ -590,7 +593,7 @@ MCP is not a `TargetProfile` primitive; it is wired by a separate
 integrator that writes per-client config files (e.g.
 `.mcp.json` for Copilot and Claude, `.cursor/mcp.json`, `.claude.json`, `.kiro/settings/mcp.json`) for every
 target in the active set that has an MCP client adapter. Active set
-follows the same `--target` > `targets:` > `apm config set target` >
+follows the same `--target` > `targets:` > `apm config set target` (deprecated) > inferred team >
 auto-detect chain as `apm install`: a runtime with an adapter but outside the active set
 is skipped and APM emits an `[i] Skipped MCP config for X  (active
 targets: Y)` line so the gate decision is observable. The matrix

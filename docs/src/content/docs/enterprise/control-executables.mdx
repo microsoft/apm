@@ -11,12 +11,15 @@ a process; a plugin can ship `bin/` executables. This page shows a platform team
 decide, for every repository at once, which packages may deploy them, and how to govern
 the lifecycle scripts APM itself runs during install.
 
-Skills, instructions, agents and prompts are text and are never gated.
+Skills, instructions, agents and prompts are text and are never gated, except a skill
+whose frontmatter declares hooks, which waits for the package's approval like its hook
+files.
 
 ## How the gate works
 
-The executables gate covers hooks, MCP servers, LSP servers, `bin/` executables and
-canvas extensions from dependencies. It is **off by default**: everything deploys. It
+The executables gate covers hooks (hook files, and skills whose `SKILL.md` frontmatter
+declares `hooks`), MCP servers, LSP servers, `bin/` executables and canvas extensions
+from dependencies. It is **off by default**: everything deploys. It
 turns on when any of these holds:
 
 - the repository's `apm.yml` has an `executables:` block, even an empty one (the older
@@ -26,8 +29,8 @@ turns on when any of these holds:
 
 Once on, a dependency's executables are **parked**: not deployed until someone approves
 them. In CI or any non-interactive run, `apm install` still succeeds and lists what it
-parked; in a terminal it asks whether to trust each package, and a yes deploys on the
-next install. Every decision follows one
+parked; in a terminal it asks whether to trust each package, and a yes deploys it in
+the same run. Every decision follows one
 ladder, and deny wins: org deny, user deny, project deny, project allow, user allow, org
 recommend, else parked.
 
@@ -83,7 +86,7 @@ team reviewed.
 line in a pull request. Personal grants (`apm approve --user`, or a yes at the install
 prompt) stay in that machine's APM config, and `apm audit` ignores them.
 
-## Approvals pin content <Badge text="New in 0.37" variant="note" />
+## Approvals pin content
 
 From APM 0.37, `apm approve` pins each hook file and each MCP server definition to a
 SHA-256 fingerprint, and a native plugin to one fingerprint over its whole folder. If a
@@ -132,8 +135,11 @@ A failing script never aborts the APM command.
   approved hook or server may do.
 - Pins cover what APM copies. Code a hook downloads at run time (`npx`, `curl`) is not
   covered.
-- Org policy governs project installs. User-scope installs (`apm install -g`) are not
-  governed, including `deny_all`.
+- Org policy governs project installs. When the `policy-source` key is unset, user-scope
+  installs (`apm install -g`) are not governed by org policy, including its `deny_all`. See
+  [Govern user-scope installs](../apm-policy/#govern-user-scope-installs). A
+  [machine policy](../apm-policy/#set-a-machine-policy-as-an-administrator) still applies
+  to them with no opt-in, including `executables.deny_all`.
 
 ## Related
 

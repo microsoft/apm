@@ -241,6 +241,41 @@ def _reset_console() -> None:
         _console_stderr = False
 
 
+def _mask_resolved(text: Any) -> Any:
+    """*text* through the output sink owner: resolved credential values masked (#6768)."""
+    from apm_cli.utils.credential_rendering import mask_resolved_values
+
+    return mask_resolved_values(text)
+
+
+def emit_intentional_stdout(text: str) -> None:
+    """Write *text* and a newline (LF) to the process's current stdout (fd 1).
+
+    The one writer of output a command prints on purpose for a caller to
+    consume, such as ``apm auth --export``'s ``export`` line. It writes to fd 1
+    itself, never through a stream that holds a console handle from earlier:
+    on Windows, Click's console writer keeps the standard output handle it
+    found at import, and once fd 1 has been re-pointed (``os.dup2``) and
+    restored that handle is closed, so a native console reports "Windows
+    error 6" (#6775). The newline is LF on every platform: the output is for a
+    program such as ``eval "$(...)"``, and a POSIX shell's command substitution
+    strips only LF, so a CR would end up inside the value.
+    """
+    sys.stdout.flush()
+    data = (text + "\n").encode("utf-8")
+    while data:
+        data = data[os.write(1, data) :]
+
+
+def write_aborted() -> None:
+    """End an interrupt the way click ends one: a newline, then "Aborted!" (#7235).
+
+    Plain bytes on stderr, for an interrupt that arrives before click runs.
+    """
+    sys.stderr.write("\nAborted!\n")
+    sys.stderr.flush()
+
+
 def _rich_echo(
     message: str,
     color: str = "white",
@@ -263,6 +298,7 @@ def _rich_echo(
     if symbol and symbol in STATUS_SYMBOLS:
         symbol_char = STATUS_SYMBOLS[symbol]
         message = f"{symbol_char} {message}"
+    message = _mask_resolved(message)
 
     err = err or color == "red" or symbol == "error"
     # A hard-wrapped URL is split into lines that no longer open (#3994).
@@ -351,6 +387,7 @@ def _rich_info(
 
 def _rich_panel(content: str, title: str = None, style: str = "cyan"):  # noqa: RUF013
     """Display content in a Rich panel with fallback."""
+    content = _mask_resolved(content)
     console = _get_console()
     if console and Panel:
         try:

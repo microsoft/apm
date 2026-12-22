@@ -79,11 +79,13 @@ def test_the_summary_block_parses_to_the_json_copies_shape() -> None:
     assert list_oracle.summary(TEXT) == {
         "total": 3,
         "locked": 1,
+        "personal": 0,
         "modified": 1,
         "missing": 0,
         "orphaned": 0,
         "edits_not_tracked": 0,
         "untracked": 1,
+        "kept": 0,
         "not_checked": 0,
         "project_scope": 2,
         "user_scope": 1,
@@ -275,3 +277,20 @@ def test_i2_flags_a_repeated_list_that_prints_different_bytes(tmp_path: Path) ->
     other = CommandResult(argv, 0, "two\n", "", tmp_path)
     found = _i2_read_only(seen, seen, other, op)
     assert [(v.law, v.message) for v in found] == [("I2", "repeated list printed different output")]
+
+
+def test_the_kept_status_is_an_additive_contract_row() -> None:
+    """QL (#6985): `kept` joins the list JSON contract ADDITIVELY. Every schema-1 status
+    word and copy count stays, in order, and only `kept` is added (schema_version 1)."""
+    schema = json.loads((_FIXTURES.parent / "list.schema.json").read_text(encoding="utf-8"))
+    status = schema["$defs"]["location"]["properties"]["status"]["enum"]
+    before = ["locked", "personal", "modified", "missing", "orphaned"]
+    before += ["edits not tracked", "untracked", "not checked"]
+    assert [word for word in status if word != "kept"] == before
+    assert status.count("kept") == 1
+    counts = schema["$defs"]["copy_counts"]
+    old_keys = ["total", "locked", "personal", "modified", "missing", "orphaned"]
+    old_keys += ["edits_not_tracked", "untracked", "not_checked", "project_scope", "user_scope"]
+    assert [key for key in counts["required"] if key != "kept"] == old_keys
+    assert set(counts["properties"]) == {*old_keys, "kept"}
+    assert all(counts["properties"][key] == {"type": "integer", "minimum": 0} for key in old_keys)

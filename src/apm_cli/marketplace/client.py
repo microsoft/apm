@@ -600,6 +600,7 @@ def _fetch_via_api(
             source.host,
             _do_fetch,
             org=source.owner,
+            port=source.port,
             path=f"{source.owner}/{source.repo}",
             unauth_first=False,
         )
@@ -1089,6 +1090,26 @@ def _fetch_local_via_git_show(
         raise MarketplaceFetchError(source.name, f"invalid JSON in {file_path}: {exc}") from exc
 
 
+def local_catalog_present(source: MarketplaceSource) -> bool:
+    """Whether a local marketplace's catalog file exists now (#6448).
+
+    The topology is the one ``_fetch_local`` selects: a direct ``marketplace.json``
+    file is present; a bare repository or a checkout with ``.git`` is read through
+    git at the source ref, never from the working tree, so it counts as present;
+    a plain directory needs one of the catalog locations on disk.
+    """
+    root = Path(source.local_path or source.url).expanduser()
+    if root.is_file():
+        return True  # a direct catalog file, as _fetch_local reads it
+    if not root.is_dir():
+        return False
+    bare = (root / "HEAD").is_file() and (root / "objects").is_dir()
+    if bare or (root / ".git").exists():
+        return True  # read through git at the source ref, as _fetch_local does
+    paths = (source.path,) if source.path else _MARKETPLACE_PATHS
+    return any((root / path).is_file() for path in paths)
+
+
 def _fetch_local_direct_read(
     source: MarketplaceSource, file_path: str, repo_root: Path
 ) -> dict | None:
@@ -1146,6 +1167,7 @@ def fetch_raw(
     ref: str,
     *,
     auth_resolver: object | None = None,
+    port: int | None = None,
 ) -> bytes | None:
     """Fetch a file as raw bytes from a GitHub-compatible host.
 
@@ -1174,7 +1196,7 @@ def fetch_raw(
 
     from ..core.auth import AuthResolver
 
-    host_info = AuthResolver.classify_host(host)
+    host_info = AuthResolver.classify_host(host, port=port)
     if host_info.kind not in ("github", "ghe_cloud", "ghes"):
         raise MarketplaceError(
             f"cannot verify {owner}/{repo}/{file_path}@{ref}: "
@@ -1202,6 +1224,7 @@ def fetch_raw(
             host,
             _do_fetch,
             org=owner,
+            port=port,
             unauth_first=False,
         )
     except Exception as exc:
@@ -1281,7 +1304,7 @@ def _fetch_file(
 
     host_info = None
     if kind in ("github", "gitlab"):
-        host_info = AuthResolver.classify_host(source.host)
+        host_info = AuthResolver.classify_host(source.host, port=source.port)
     elif kind in ("git", "ado"):
         # For ADO and generic git, classify the host extracted from the URL so
         # each gets a correctly-typed auth context (ADO PAT/bearer routing).
@@ -1377,6 +1400,9 @@ def fetch_marketplace(
         MarketplaceFreshnessError: If *require_fresh* and the catalog could
             not be revalidated.
     """
+    from .catalog_policy import refuse_denied_catalog
+
+    refuse_denied_catalog(source)  # before any request or cache read
     if is_local_authoring_source(source):
         from .authoring_source import load_authoring_catalog
 
@@ -1616,6 +1642,9 @@ def _cached_catalog(source: MarketplaceSource) -> MarketplaceManifest:
     sidecar cache) and for sources never cached: during an explicit refresh an
     advisory reader then checks fewer catalogs rather than spending requests.
     """
+    from .catalog_policy import refuse_denied_catalog
+
+    refuse_denied_catalog(source)  # a cache written before the rule is not served
     if source.kind == "local":
         return fetch_marketplace(source)
     cached = (

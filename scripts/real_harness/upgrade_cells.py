@@ -28,11 +28,36 @@ keeps the previous global state):
 * ``rollback``: the user follows the printed hint and moves the edited file
   aside, then ``apm install --no-frozen`` -> the session loads v1 and not v2,
   the moved-aside edit and unrelated files keep their bytes.
+
+Shared-home rows (#6431, Claude only: Claude Code keeps one per-home
+``known_marketplaces.json`` entry per name and rewrites it to the checkout that
+last started a session). Every checkout below shares one HOME, ``home-shared``,
+never the J29 HOME:
+
+* ``shared-different``: a second checkout of the v1 commit; ``apm install``
+  prints one ``[!]`` naming the first checkout; a session inside it loads its
+  own v1 plugin files and skills but runs the first checkout's v2 hook (hooks
+  resolve through the per-HOME entry, the last session wins; record 7763696654).
+* ``shared-first``: a session back in the first checkout loads its own v2 files
+  and runs the second checkout's v1 hook.
+* ``shared-by-name-outside`` and ``shared-by-name-subdir``: a user-scope enable
+  used from a folder outside every checkout, and from a subdirectory of the
+  second checkout, loads the copy of the checkout that last ran a session
+  (the first checkout's v2).
+* ``shared-identical``: a third checkout of the v2 commit; ``apm install``
+  prints one ``[i]`` (same plugin bytes) and no ``[!]``; its session loads v2.
+* ``shared-remedy``: the printed remedy (``claude plugin marketplace remove``),
+  ``apm install`` and a session in the second checkout; a user-scope enable from
+  outside then loads the second checkout's v1.
+
+The ``v1`` row is the single-checkout control: its install names no other
+checkout (``apm_reports``).
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -65,6 +90,23 @@ EDIT_PROMPT = (
 )
 # The one row with no harness session, so no model reply to prove.
 NO_SESSION_STEPS = ("rollback-frozen",)
+# #6431: Claude-only rows, two or three checkouts of one project under one HOME.
+SHARED_STEPS = (
+    "shared-different",
+    "shared-first",
+    "shared-by-name-outside",
+    "shared-by-name-subdir",
+    "shared-identical",
+    "shared-remedy",
+)
+STEPS = (*STEPS, *SHARED_STEPS)
+# The two ways apm names another checkout's entry (native_plugins/claude_marketplaces
+# shared_marketplace_report): different plugin bytes ([!]) or the same ([i]).
+SHARED_WARN = "another checkout of this project with different plugins"
+SHARED_INFO = "another checkout of this project with the same plugins"
+# The [!] says where hooks run (#6755, record 7763696654): files and skills load
+# from this checkout, hooks from the last-session checkout.
+SHARED_HOOKS = "but run plugin hooks from "
 
 
 def _digest(root: Path, skip: tuple[str, ...] = (".git",)) -> dict[str, str]:
@@ -98,6 +140,69 @@ def paths_outside(seen: dict) -> list[str] | None:
     paths = [str(p) for p in seen.get("paths") or []]
     other = [p for p in paths if os.path.realpath(p) != own]
     return other if other or not paths else None
+
+
+def shared_reports(output: str) -> dict[str, int]:
+    """How often an install named another checkout's entry, by kind (#6431).
+
+    Whitespace is collapsed first: the console wraps a long line at COLUMNS.
+    """
+    text = " ".join(output.split())
+    return {
+        "warn": text.count(SHARED_WARN),
+        "info": text.count(SHARED_INFO),
+        "hooks": text.count(SHARED_HOOKS),
+    }
+
+
+def split_verdict(own: str, hooks_from: str, seen: dict) -> tuple[str, str]:
+    """LOADS when a session in a checkout loads its *own* release's plugin files and
+    skills, yet runs the hooks of *hooks_from*, the last-session checkout (#6431).
+
+    Claude Code resolves plugin hooks through the per-HOME marketplace entry (the
+    last session wins) and plugin files per checkout (record 7763696654).
+    """
+    if seen.get("blocked"):
+        return "BLOCKED", seen["blocked"]
+    if not seen.get("started"):
+        return "ERROR", "the session never started, so it proves nothing"
+    detail = f"hook={seen.get('hook')}; plugin_versions={seen.get('versions')}"
+    if seen.get("versions") != [VERSIONS[own]] or paths_outside(seen) is not None:
+        return "PARTIAL", f"plugin files not this checkout's {own}; {detail}"
+    if not any(UP_SKILL in skill for skill in seen.get("skills") or ()):
+        # VL: files and skills load per checkout; no skill observed proves no load.
+        return "PARTIAL", f"no {UP_SKILL} skill observed from this checkout; {detail}"
+    if loaded_version(seen.get("hook", [])) != hooks_from:
+        return "DOES NOT LOAD", f"hooks not from the last-session checkout ({hooks_from}); {detail}"
+    return "LOADS", f"files {own} from this checkout, hooks {hooks_from} from the last session's"
+
+
+def remedy_session_problem(seen: dict) -> tuple[str, str] | None:
+    """The verdict of the post-remedy session in the second checkout, unless it LOADS.
+
+    After the remedy, that checkout's session must load its own v1 files AND run
+    its own v1 hook; anything else is the row's verdict, never a later pass.
+    """
+    verdict, reason = version_verdict("v1", seen)
+    if verdict == "LOADS":
+        return None
+    return verdict, f"the in-checkout session after the remedy: {reason}"
+
+
+def by_name_verdict(want: str, seen: dict, checkout: Path) -> tuple[str, str]:
+    """LOADS only when a name-resolved session loads *want* from *checkout*'s own copy.
+
+    A session outside a checkout (or in a subdirectory) resolves the marketplace
+    by name, so its plugin root must be the named checkout's, never its own cwd.
+    """
+    loaded, why = version_verdict(want, {k: v for k, v in seen.items() if k != "paths"})
+    if loaded != "LOADS":
+        return loaded, why
+    own = os.path.realpath(checkout / ".agents" / "plugins" / UP_PLUGIN)
+    paths = [os.path.realpath(str(p)) for p in seen.get("paths") or []]
+    if not paths or any(p != own for p in paths):
+        return "PARTIAL", f"{MARKERS[want]} loaded from {paths}, expected {own}"
+    return "LOADS", f"{MARKERS[want]} from {own}"
 
 
 def version_verdict(want: str, seen: dict) -> tuple[str, str]:
@@ -172,6 +277,15 @@ class UpgradeCell(probe.Cell):
         for home in self.clone_homes.values():
             home.mkdir()
         self.rows: list[dict] = []
+        self.reports: dict[str, dict[str, int]] = {}
+        self.shared = {
+            name: self.root / "shared" / name / "consumer"
+            for name in ("first", "different", "identical")
+        }
+        # The shared-home family runs under its own HOME, so the J29 HOME's marketplace
+        # entry, plugin state and later rows never see its checkouts (VL, #6744).
+        self.shared_home = self.root / "home-shared"
+        self.shared_home.mkdir()
 
     # -- fixture --------------------------------------------------------------
 
@@ -214,7 +328,7 @@ class UpgradeCell(probe.Cell):
                 sha = self.run("up-sha", ["git", "-C", str(src), "rev-parse", "HEAD"], self.root)
                 sha = sha.stdout.strip()
         self.run("up-bare", ["git", "clone", "-q", "--bare", str(src), str(bare)], self.root)
-        for home in (self.home, *self.clone_homes.values()):
+        for home in (self.home, self.shared_home, *self.clone_homes.values()):
             self.run(
                 "up-insteadof",
                 [
@@ -307,6 +421,7 @@ class UpgradeCell(probe.Cell):
             "reason": reason,
             "loaded": seen or {},
             "signals": self.row_signals(step, seen),
+            "apm_reports": self.reports.get(step),
             "evidence": {
                 k: v for k, v in self.evidence.items() if k.startswith(step.split("-")[0])
             },
@@ -318,6 +433,7 @@ class UpgradeCell(probe.Cell):
         return {
             "project": self.project,
             "home": self.home,
+            "home-shared": self.shared_home,
             **{f"home-{name}": home for name, home in self.clone_homes.items()},
         }
 
@@ -350,6 +466,7 @@ class UpgradeCell(probe.Cell):
             self.add_row("v1", "ERROR", "apm install exit nonzero")
             return self.finish_rows()
         self.commit("apm install v1")
+        self.reports["v1"] = shared_reports(self.evidence.get("v1-install_tail", ""))
         self.session_row("v1", "v1", self.project, self.home)
         if self.apm("v2-update", ["update", "--yes"], self.project).returncode:
             self.add_row("v2", "ERROR", "apm update exit nonzero")
@@ -359,6 +476,8 @@ class UpgradeCell(probe.Cell):
         v2 = self.session_row("v2", "v2", self.project, self.home)
         for name in CLONES:
             self.clone_step(name)
+        if self.harness == "claude":
+            self.shared_steps()
         self.edit_step(v2)
         self.rollback_steps()
         return self.finish_rows()
@@ -380,6 +499,129 @@ class UpgradeCell(probe.Cell):
         self.session_row(name, "v2", clone, home)
         if name == "fork":
             self.session_row("fork-warm", "v2", clone, home)
+
+    def trust(self, *paths: Path) -> None:
+        """Add checkouts to the shared HOME's trusted Claude projects, keeping the others."""
+        config = self.home / ".claude.json"
+        data = json.loads(probe._read(config) or "{}")
+        projects = data.setdefault("projects", {})
+        for path in paths:
+            projects.setdefault(
+                str(path),
+                {
+                    "hasTrustDialogAccepted": True,
+                    "hasCompletedProjectOnboarding": True,
+                    "allowedTools": [],
+                },
+            )
+        probe._json(config, data)
+
+    def shared_checkout(self, name: str, ref: str) -> Path | None:
+        """Clone the project at *ref* into another folder under the same HOME; apm install."""
+        checkout = self.shared[name]
+        self.run(
+            f"shared-{name}-git",
+            ["git", "clone", "-q", str(self.project), str(checkout)],
+            self.root,
+        )
+        self.run(f"shared-{name}-checkout", ["git", "checkout", "-q", ref], checkout)
+        (checkout / "src").mkdir(exist_ok=True)
+        self.trust(checkout, checkout / "src")
+        proc = self.apm(f"shared-{name}-install", ["install", "--no-policy"], checkout)
+        self.reports[f"shared-{name}"] = shared_reports(proc.stdout + proc.stderr)
+        return None if proc.returncode else checkout
+
+    def enable_by_name(self) -> None:
+        """A user-scope enable of the project's plugin, resolved by marketplace name."""
+        settings = self.home / ".claude" / "settings.json"
+        data = json.loads(probe._read(settings) or "{}")
+        market = self.marketplace()
+        data.setdefault("enabledPlugins", {})[f"{UP_PLUGIN}@{market}"] = True
+        probe._json(settings, data)
+
+    def split_row(self, step: str, own: str, hooks_from: str, checkout: Path) -> None:
+        seen = self.observe(step, checkout, self.home)
+        self.add_row(step, *split_verdict(own, hooks_from, seen), seen)
+
+    def by_name_row(self, step: str, want: str, cwd: Path, checkout: Path) -> None:
+        seen = self.observe(step, cwd, self.home)
+        self.add_row(step, *by_name_verdict(want, seen, checkout), seen)
+
+    def apply_remedy(self, checkout: Path) -> str | None:
+        """Run the remedy APM prints, rebuilt from this home's marketplace name.
+
+        The unit owner pins the printed text; this cell proves the command
+        converges against a real Claude Code. Returns the reason it failed
+        (exit or timeout), else None.
+        """
+        proc = self.run(
+            "shared-remedy-remove",
+            ["claude", "plugin", "marketplace", "remove", self.marketplace()],
+            checkout,
+            extra_env={"HOME": str(self.home)},
+            timeout=90,
+        )
+        if proc.returncode == 0:
+            return None
+        tail = probe._tail(proc.stdout + proc.stderr, 400)
+        return f"the printed remedy failed (exit {proc.returncode}): {tail}"
+
+    def shared_steps(self) -> None:
+        """#6431: checkouts of one project under one HOME (see the module docstring).
+
+        Runs under ``home-shared`` with its own first checkout, never the J29 HOME.
+        """
+        saved = self.home
+        self.home = self.shared_home
+        try:
+            self.seed_harness()
+            self._shared_steps()
+        finally:
+            self.home = saved
+
+    def _shared_steps(self) -> None:
+        first = self.shared_checkout("first", "HEAD")
+        if first is None:
+            self.add_row("shared-first", "ERROR", "apm install in the first checkout failed")
+            return
+        self.observe("shared-first-start", first, self.home)
+        different = self.shared_checkout("different", "HEAD~1")
+        if different is None:
+            self.add_row("shared-different", "ERROR", "apm install in the second checkout failed")
+            return
+        self.split_row("shared-different", "v1", "v2", different)
+        self.split_row("shared-first", "v2", "v1", first)
+        self.enable_by_name()
+        outside = self.root / "outside"
+        outside.mkdir(exist_ok=True)
+        self.trust(outside)
+        self.by_name_row("shared-by-name-outside", "v2", outside, first)
+        self.by_name_row("shared-by-name-subdir", "v2", different / "src", first)
+        # The entry follows the last session; the first checkout's makes it name v2 again.
+        self.observe("shared-first-again", first, self.home)
+        identical = self.shared_checkout("identical", "HEAD")
+        if identical is None:
+            self.add_row("shared-identical", "ERROR", "apm install in the third checkout failed")
+        else:
+            self.session_row("shared-identical", "v2", identical, self.home)
+        failed = self.apply_remedy(different)
+        if failed:
+            self.add_row("shared-remedy", "ERROR", failed)
+            return
+        # Removing the marketplace may also drop the user-scope enable: record, re-enable.
+        settings = json.loads(probe._read(self.home / ".claude" / "settings.json") or "{}")
+        self.evidence["shared-remedy-enable_kept"] = bool(settings.get("enabledPlugins"))
+        if self.apm("shared-remedy-install", ["install", "--no-policy"], different).returncode:
+            self.add_row("shared-remedy", "ERROR", "apm install after the remedy failed")
+            return
+        seen = self.observe("shared-remedy-session", different, self.home)
+        failed_session = remedy_session_problem(seen)
+        if failed_session:
+            # VL: the remedy must fix this checkout's own hooks first (record 7763696654).
+            self.add_row("shared-remedy", *failed_session, seen)
+            return
+        self.enable_by_name()
+        self.by_name_row("shared-remedy", "v1", outside, different)
 
     def edit_step(self, v2: dict) -> None:
         skill = self.skill_file(self.project)
@@ -440,7 +682,7 @@ class UpgradeCell(probe.Cell):
 
     def finish_rows(self) -> list[dict]:
         version = self.harness_version()
-        self.drop_harness_cache(self.home, *self.clone_homes.values())
+        self.drop_harness_cache(self.home, self.shared_home, *self.clone_homes.values())
         for row in self.rows:
             row["harness_version"] = version
             row["steps"] = self.steps

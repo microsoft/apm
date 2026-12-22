@@ -1,0 +1,14 @@
+# Mutations of the outcome-tier lifecycle laws a fault credit may retire (#7127).
+#
+# Same row shape as list.yaml: the product behaviour the mutation removes, the
+# owner symbol it patches (src path::symbol) and the red it must cause. The
+# executable fault of each live row is in outcome_faults.yaml.
+schema_version: 1
+mutations:
+  - id: law-json-update-writes-nothing
+    promise: P-LAW-outcome.format_is_presentation_only
+    owner: src/apm_cli/commands/_update_json.py::run_update_json
+    breaks: apm update --format json runs the update as a dry run, so it writes and deploys differently from the text run
+    red: the JSON twin's durable state (deployed files, lockfile, receipts) differs from the text twin's
+    red_cells: canary-pair
+    status: live

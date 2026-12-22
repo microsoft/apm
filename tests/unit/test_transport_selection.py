@@ -26,7 +26,7 @@ from apm_cli.deps.transport_selection import (
     ENV_PROTOCOL,
     FALLBACK_HINT,
     InsteadOfResolver,  # noqa: F401
-    NoOpInsteadOfResolver,  # noqa: F401
+    NoOpInsteadOfResolver,
     ProtocolPreference,
     TransportAttempt,  # noqa: F401
     TransportPlan,
@@ -451,3 +451,37 @@ class TestIsFallbackAllowed:
 # ---------------------------------------------------------------------------
 # Resolver caching
 # ---------------------------------------------------------------------------
+
+
+def test_a_strict_ssh_plan_rewritten_to_https_is_not_ssh_only() -> None:
+    """``ssh_only_plan`` reads the plan made with the ``insteadOf`` candidate: an SSH
+    URL a rule rewrites to HTTPS makes an HTTPS attempt, which keeps its credential."""
+    from apm_cli.deps.transport_selection import (
+        ProtocolPreference,
+        TransportSelector,
+        ssh_only_plan,
+    )
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    class _Rewrite:
+        def resolve(self, candidate_url: str) -> str | None:
+            prefix = "git@github.com:"
+            if candidate_url.startswith(prefix):
+                return "https://github.com/" + candidate_url[len(prefix) :]
+            return None
+
+        def has_exact_rule(self, candidate_url: str) -> bool:
+            return False
+
+    dep = DependencyReference.parse("acme/tools")
+    candidate = "git@github.com:acme/tools.git"
+    rewritten = TransportSelector(_Rewrite()).select(
+        dep, ProtocolPreference.SSH, False, False, candidate
+    )
+    plain = TransportSelector(NoOpInsteadOfResolver()).select(
+        dep, ProtocolPreference.SSH, False, False, candidate
+    )
+
+    assert [a.scheme for a in rewritten.attempts] == ["https"]
+    assert ssh_only_plan(dep, rewritten) is False
+    assert ssh_only_plan(dep, plain) is True

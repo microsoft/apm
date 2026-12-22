@@ -5,12 +5,14 @@ At project scope it targets .github/mcp.json (read by Copilot CLI); at user scop
 it targets the global ~/.copilot/mcp-config.json file.
 """
 
+import itertools
 import os
 from pathlib import Path
 from typing import ClassVar
 
+from apm_cli.utils import interactive
+
 from ...core.command_logger import library_logger
-from ...core.deprecations import deprecation_message
 from ...core.token_manager import GitHubTokenManager
 from ...mcp_required_marker import registry_field_is_required
 from ...mcp_transport import canonical_remote_transport
@@ -24,7 +26,6 @@ from .base import (
     _ENV_PLACEHOLDER_RE,
     _ENV_VAR_RE,
     MCPClientAdapter,
-    _extract_legacy_angle_vars,
     _has_env_placeholder,
     _stringify_env_literal,
 )
@@ -53,12 +54,6 @@ class CopilotClientAdapter(MCPClientAdapter):
     _runtime_launch_command: ClassVar[str] = "gh copilot"
     _runtime_upgrade_guidance: ClassVar[str] = ""
 
-    # Process-wide aggregation of legacy ``<VAR>`` offenders, keyed by
-    # adapter class so subclasses (Cursor, etc.) maintain their own
-    # buckets. Populated by ``configure_mcp_server`` and drained by the
-    # post-install summary helper. Class-level so cross-server warnings
-    # work even when a fresh adapter instance is created per dep.
-    _legacy_angle_offenders_by_server: ClassVar[dict] = {}
     # Process-wide aggregation of env-var keys whose values were previously
     # baked as plaintext literals on disk and have just been rewritten to
     # ``${KEY}`` placeholders. Drives the security-improvement notice.
@@ -68,6 +63,9 @@ class CopilotClientAdapter(MCPClientAdapter):
     # actionable warning that lists vars the user must export before
     # launching ``gh copilot``.
     _unset_env_keys_by_server: ClassVar[dict] = {}
+    # apm.yml ``env:`` values of a registry server that this target wrote as a
+    # runtime reference instead (#7203): the unset-variable warning names them.
+    _unwritten_overlay_keys: ClassVar[set] = set()
     # Guard so the post-install summary is emitted at most once per CLI
     # invocation, regardless of how many ``configure_mcp_server`` calls
     # contributed to the aggregation buckets.
@@ -208,7 +206,7 @@ class CopilotClientAdapter(MCPClientAdapter):
         # Reset per-server tracking before formatting (so the per-server
         # summary line and aggregated diagnostics reflect this server only).
         self._last_env_placeholder_keys = set()
-        self._last_legacy_angle_vars = set()
+        self._authored_env = dict((server_info or {}).get("_apm_env_overlay") or {})
 
         # Detect security upgrade: was the previous on-disk config for
         # this server holding literal (resolved) values for env keys
@@ -226,10 +224,6 @@ class CopilotClientAdapter(MCPClientAdapter):
         """
         previously_baked_keys, previously_baked_headers = previously_baked
         if self._supports_runtime_env_substitution:
-            if self._last_legacy_angle_vars:
-                self._legacy_angle_offenders_by_server[config_key] = set(
-                    self._last_legacy_angle_vars
-                )
             # Only flag a security upgrade when the previously baked keys
             # actually overlap with what we are now placeholderizing -- OR
             # when the previous on-disk state had baked HTTP header
@@ -294,6 +288,7 @@ class CopilotClientAdapter(MCPClientAdapter):
         """
         if not self._supports_runtime_env_substitution:
             return
+        self._note_unwritten_overlay(server_config)
         keys = set(self._last_env_placeholder_keys)
         if isinstance(server_config, dict):
             for block_key in ("env", "headers"):
@@ -311,6 +306,24 @@ class CopilotClientAdapter(MCPClientAdapter):
                 for u in unset
                 if u not in self.__class__._unset_env_keys_by_server.get(config_key, [])
             )
+
+    def _note_unwritten_overlay(self, server_config) -> None:
+        """Note the apm.yml ``env:`` values written as a runtime reference (#7203)."""
+        if not isinstance(server_config, dict):
+            return
+        env = server_config.get("env")
+        written = dict(env) if isinstance(env, dict) else {}
+        # A Docker package carries the value as a ``-e NAME=value`` argument.
+        args = server_config.get("args")
+        if isinstance(args, list):
+            for flag, item in itertools.pairwise(args):
+                if flag in ("-e", "--env") and isinstance(item, str) and "=" in item:
+                    name, _, value = item.partition("=")
+                    written.setdefault(name, value)
+        for name, value in getattr(self, "_authored_env", {}).items():
+            if name in written and written[name] != str(value):
+                if not _ENV_VAR_RE.search(str(value)):
+                    type(self)._unwritten_overlay_keys.add(name)
 
     @classmethod
     def emit_install_run_summary(cls):
@@ -378,26 +391,21 @@ class CopilotClientAdapter(MCPClientAdapter):
                 f"that {'is' if count == 1 else 'are'} not currently set: "
                 f"{', '.join(sorted_unset)}.\n"
                 f"    {cls._summary_unset_guidance(count)}, e.g.:\n"
-                f"      export {export_hint}",
-                symbol="warning",
-            )
-        # Deprecation notice is informational housekeeping (not a runtime
-        # blocker), but it ships unguarded for now so legacy <VAR> usage
-        # remains visible until the v1.0 removal. If --quiet gating is
-        # added in future, the unset-env and security warnings above must
-        # remain unsuppressible because they describe action-required state.
-        if cls._legacy_angle_offenders_by_server:
-            servers = sorted(cls._legacy_angle_offenders_by_server.keys())
-            count = len(servers)
-            noun = "server" if count == 1 else "servers"
-            _emit_separator_once()
-            library_logger().warning(
-                deprecation_message(
-                    "mcp-angle-var", count=count, noun=noun, servers=", ".join(servers)
-                ),
+                f"      export {export_hint}" + cls._unwritten_overlay_note(sorted_unset),
                 symbol="warning",
             )
         cls._install_run_summary_emitted = True
+
+    @classmethod
+    def _unwritten_overlay_note(cls, unset: list[str]) -> str:
+        """The warning line for unset variables whose apm.yml value was not written."""
+        names = [name for name in unset if name in cls._unwritten_overlay_keys]
+        if not names:
+            return ""
+        return (
+            f"\n    The value set in apm.yml for {', '.join(names)} is not written for "
+            f"{cls._client_label}; export it before starting {cls._client_label}."
+        )
 
     @classmethod
     def _summary_config_label(cls) -> str:
@@ -425,9 +433,9 @@ class CopilotClientAdapter(MCPClientAdapter):
         """Reset the process-wide aggregation buckets. Intended for tests
         and for explicitly starting a new install run within the same
         process."""
-        cls._legacy_angle_offenders_by_server = {}
         cls._security_upgraded_keys = set()
         cls._unset_env_keys_by_server = {}
+        cls._unwritten_overlay_keys = set()
         cls._install_run_summary_emitted = False
 
     def _format_server_config(self, server_info, env_overrides=None, runtime_vars=None):
@@ -751,7 +759,6 @@ class CopilotClientAdapter(MCPClientAdapter):
                 if isinstance(raw_value, TrustedEnvLiteral):
                     translated[name] = raw_value
                 elif _has_env_placeholder(raw_value):
-                    self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(raw_value))
                     translated[name] = self._translate_env_placeholder_for_runtime(raw_value)
                     for match in _ENV_VAR_RE.finditer(translated[name]):
                         placeholder_keys.append(match.group(1))
@@ -837,17 +844,12 @@ class CopilotClientAdapter(MCPClientAdapter):
             literal value (legacy mode).
         """
         if self._supports_runtime_env_substitution:
-            # Track legacy <VAR> offenders for the aggregated deprecation
-            # warning. Translation itself is a pure-textual rewrite.
-            self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(value))
             # Track env-var names referenced via this header/value so the
             # security-upgrade detector and per-server summary can see
             # them (the env-block path tracks via _resolve_environment_variables).
             for match in _ENV_VAR_RE.finditer(value):
                 self._last_env_placeholder_keys.add(match.group(1))
             return self._translate_env_placeholder_for_runtime(value)
-
-        from rich.prompt import Prompt
 
         env_overrides = env_overrides or {}
         # Managed collection (env_overrides) or a refused prompt (CI, E2E, no TTY).
@@ -864,7 +866,7 @@ class CopilotClientAdapter(MCPClientAdapter):
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
                 prompt_text = f"Enter value for {env_name}"
-                env_value = Prompt.ask(prompt_text, password=True)
+                env_value = interactive.rich_prompt(prompt_text, password=True)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)

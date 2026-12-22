@@ -1,0 +1,18 @@
+{
+  "issue": 7082,
+  "pr": 7176,
+  "fixed_in": "Unreleased",
+  "summary": "APM 1.0.0 removed the <VAR> MCP placeholder syntax: apm install refused an apm.yml MCP server still using it (install/removed_placeholders.py), but apm audit --ci had no such check and passed the same manifest, so CI stayed green on a project that could not install. removed_placeholder_refusals() in install/removed_placeholders.py is now the one rule; install's refusal and a new baseline check, removed-mcp-placeholders, both use it. The check runs before the lockfile gate, as install refuses before it reads the lock, and fails with install's exact refusal line and fix.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_removed_angle_placeholder_lifecycle.py::test_ci_audit_refuses_a_project_angle_placeholder_as_install_does"
+  ],
+  "why_missed": "The #6297 cells proved install's refusal (env, args, headers, url; fresh and 0.41 state; fast path; --mcp; local bundle) and that audit --ci accepts a dependency's held-back server, but no cell ran audit --ci on a root manifest install refuses (I3: install --frozen and audit --ci agree, with the same remediation).",
+  "negative_control": "On 46038ad6 the cell is red: apm audit --ci exits 0 on a 0.41 project with <TOKEN> in a server's env and args. Mutation: removed-mcp-placeholders is not appended in run_baseline_checks -> the cell is red at the audit exit code. Control in the same cell: after the printed fix (${TOKEN}, then apm install), apm audit --ci passes."
+}

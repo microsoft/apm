@@ -139,7 +139,7 @@ Download failures or non-zero installer exits also return `1` with mirror or man
 APM checks for new releases at most once per day during normal command execution. When a newer version is available, you see:
 
 ```
-A new version of APM is available: 0.7.0 (current: 0.6.3)
+[!] A new version of APM is available: 1.0.1 (current: 1.0.0)
 Run 'apm self-update' to update the APM CLI binary.
 ```
 

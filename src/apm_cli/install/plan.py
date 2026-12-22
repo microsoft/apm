@@ -230,6 +230,9 @@ class UpdatePlan:
     # The lock keys this run installs: install's effective selection (a named
     # update's resolved subtree), so a report claims only what was restored.
     selected_keys: frozenset[str] = field(default_factory=frozenset, compare=False)
+    # Each resolved dependency whose skills/targets selection the lock does not record,
+    # the comparison ``--frozen`` refuses on: an update records it as install does (#7507).
+    selection_changes: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def has_changes(self) -> bool:
@@ -689,6 +692,13 @@ def lockfile_satisfies_manifest(
             reasons.append(f"  - {display} is declared in apm.yml but missing from apm.lock.yaml")
             continue
         if getattr(dep, "is_local", False):
+            from apm_cli.deps.lockfile_pins import is_init_pin
+
+            if is_init_pin(locked_dep, lockfile):  # its hash is init's fingerprint, not an install
+                reasons.append(
+                    f"  - local dependency {key!r} is a pin init --discover --apply wrote, not installed"
+                )
+                continue
             if (
                 not locked_dep.is_local_source
                 or not locked_dep.matches_replacement(dep)

@@ -313,11 +313,13 @@ def test_json_envelope_summary_and_nondisclosure():
         "copies": {
             "total": 12,
             "locked": 8,
+            "personal": 0,
             "modified": 0,
             "missing": 0,
             "orphaned": 0,
             "edits_not_tracked": 0,
             "untracked": 4,
+            "kept": 0,
             "not_checked": 0,
             "project_scope": 9,
             "user_scope": 3,

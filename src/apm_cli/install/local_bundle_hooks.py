@@ -16,11 +16,18 @@ import stat
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from ..utils.path_security import ensure_path_within, validate_path_segments
 from .local_bundle_paths import is_plugin_hook_path
+from .local_bundle_relocated_preview import (
+    relocated_record,
+    relocated_stand_ins,
+    seed_hook_file,
+    seed_stand_ins,
+    stand_in_claims,
+)
 
 
 @dataclass
@@ -172,7 +179,8 @@ def integrate_local_bundle_hooks(
             approval_key,
             scope,
             force=force,
-            materialized=created_roots(run.deployed, project_root),
+            materialized=created_roots(run.deployed, project_root)
+            | _selected_roots(targets, project_root),
         )
         return result
 
@@ -186,6 +194,12 @@ def integrate_local_bundle_hooks(
         package_info = _bundle_hook_package(bundle_info, verified_files, Path(tmp) / slug, slug)
         package_info.local_bundle_approval = approval_key
         integrator = HookIntegrator()
+        # Only here may a hook file a refused earlier install left be adopted (#7229).
+        integrator.relocated_hook_roots = tuple(
+            Path(target.root_dir)
+            for target in hook_targets
+            if user_scope and target.name == "copilot" and Path(target.root_dir).is_absolute()
+        )
         # Refuse hooks no target can render before retiring the installed ones (#5551).
         integrator.select_deployable_hook_sources(
             package_info.install_path, tuple(target.name for target in hook_targets)
@@ -245,6 +259,23 @@ def integrate_local_bundle_hooks(
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
     return result
+
+
+def decide_hook_folders(
+    pack_files: Any, targets: Any, project_root: Path, slug: str, approved: bool
+) -> None:
+    """Decide where approved bundle hooks land before the bundle writes anything (#7229).
+
+    A hook root an absolute variable relocated is judged up front
+    (``decide_relocated_hook_folders``), so a refused root leaves every path as it was.
+    """
+    if not approved or not any(is_plugin_hook_path(rel) for rel in pack_files):
+        return
+    from ..integration.hook_bundle import decide_relocated_hook_folders
+
+    for target in targets:
+        if target.supports("hooks"):
+            decide_relocated_hook_folders(target, project_root, slug)
 
 
 def _warn_antigravity_refusals(integrator: Any, package_info: Any, project_root: Path) -> None:
@@ -343,7 +374,8 @@ def _preview_hook_claims(
     sidecar. A target root the bundle's own files create (*materialized*)
     exists in the scratch project too (#5488). The project and its lockfile
     are untouched. A user-scope install writes under HOME, which a scratch
-    project cannot stand in for, so its hook configs are planned read-only.
+    project cannot stand in for, so its hook configs are planned read-only and
+    only its scripts come from the scratch run, under the roots that plan reaches.
     """
     from ..core.scope import InstallScope
     from ..integration.config_file_provenance import replay_render
@@ -351,14 +383,37 @@ def _preview_hook_claims(
     from ..utils.content_hash import compute_file_hash
     from ..utils.paths import portable_relpath
 
-    if scope == InstallScope.USER:
-        result.configs = _planned_user_hook_configs(project_root, hook_targets, materialized)
-        return
-    managed_files = _prior_bundle_claims(project_root)
+    # A user-scope install writes under HOME, which the scratch project only stands in
+    # for when planning scripts (#6826 FfeD9); its configs are planned read-only.
+    user = scope == InstallScope.USER
+    planned = _planned_user_hook_configs(project_root, hook_targets, materialized) if user else None
+    reached = None if planned is None else _scratch_roots(planned)
+    # A relocated root outside HOME is planned through a stand-in (#7267).
+    # Only a root the writer reaches (planned above) gets a stand-in.
+    stand_ins = relocated_stand_ins(project_root, hook_targets, planned) if user else {}
+    if reached is not None:
+        hook_targets = [t for t in hook_targets if _target_root(t) in reached]
+        hook_targets += [target for _root, target in stand_ins.values()]
+        reached |= set(stand_ins)
+        if not hook_targets:
+            result.configs = planned
+            return
+    managed_files = _prior_bundle_claims(project_root, user_scope=user)
+    # The scratch run judges stand-in paths; the live check below keeps the real claims.
+    scratch_claims = stand_in_claims(managed_files, stand_ins)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hook-preview-") as tmp:
         scratch = Path(tmp) / "project"
         scratch.mkdir()
-        spec_files = _seed_preview_destinations(project_root, scratch, hook_targets, materialized)
+        # The destinations the writers read are seeded (regular files only), so the
+        # writers' own adopt, collision and descriptor decisions run here as they will
+        # in the install (#6927); a user-scope run seeds only roots inside HOME.
+        for root in reached or ():  # reached roots (nested or linked) exist before seeding
+            (scratch / root).mkdir(parents=True, exist_ok=True)
+        in_home = [t for t in hook_targets if _target_root(t) not in stand_ins]
+        spec_files = _seed_preview_destinations(
+            project_root, scratch, in_home, materialized, through_links=user
+        )
+        seed_stand_ins(scratch, stand_ins, _is_seedable)
         seeded = _file_hashes(scratch)
         try:
             package_info = _bundle_hook_package(
@@ -385,7 +440,7 @@ def _preview_hook_claims(
                     approval_key,
                     False,
                     force=force,
-                    managed_files=managed_files,
+                    managed_files=scratch_claims,
                     scope=scope,
                 )
             )
@@ -393,10 +448,41 @@ def _preview_hook_claims(
             for target_path in preview.target_paths:
                 record = portable_relpath(Path(target_path), scratch)
                 scripts.add(record)
+                real = relocated_record(record, stand_ins)
+                if reached is not None and not _under_roots(record, reached):
+                    continue  # unreached under HOME
+                live = project_root / real
+                # The scratch decides at project scope, but an unreadable file was seeded
+                # empty there, so the install's own verdict decides it, as under HOME.
+                verdict = (
+                    HookIntegrator.collision_verdict(live, real, managed_files, force)
+                    if reached is not None or (live.is_file() and not os.access(live, os.R_OK))
+                    else "write"
+                )
+                if verdict == "refuse":
+                    # A link is never seeded: the collision owner refuses it here, as in
+                    # the install, with the same error and remedy.
+                    HookIntegrator.check_collision(live, real, managed_files, force)
+                if force and live.is_file():
+                    # --force replaces the file and backs it up first: one APM may not
+                    # read fails the install there, so the preview reads it alike.
+                    live.resolve().read_bytes()  # sealed-source-exempt: the user's file
+                if verdict == "skip" and live.is_file():
+                    try:
+                        kept = live.read_bytes()  # sealed-source-exempt: the user's deployed file
+                    except OSError:
+                        continue  # unreadable: the install keeps it as a differing user file
+                    rendered = Path(target_path).read_bytes()  # sealed-source-exempt: scratch copy
+                    if kept != rendered:
+                        continue  # a differing unseeded user file: the install keeps it
+                record = real
                 if record not in result.script_hashes:
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))
         integrator.take_rendered_writes()
+        if planned is not None:
+            result.configs = planned
+            return
         after = _file_hashes(scratch)
         result.configs = [
             rel
@@ -427,6 +513,19 @@ def root_key(path: str) -> str:
     return os.path.normcase(key).replace("\\", "/") if os.name == "nt" else key
 
 
+def _selected_roots(targets: Any, project_root: Path) -> frozenset[str]:
+    """The missing target roots the install creates before deploying (#7295).
+
+    Auto-detection selects only targets whose root exists, so a selected target
+    missing its root was selected explicitly, and the install creates it through
+    the registry route's owner (``target_roots_to_create``).
+    """
+    from .phases.targets import target_roots_to_create
+
+    missing = target_roots_to_create(targets, project_root, explicit=True)
+    return frozenset(Path(str(target.root_dir)).as_posix() for target, _root in missing)
+
+
 def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozenset[str]:
     """The directories under *root* that writing the *deployed* files creates.
 
@@ -448,6 +547,34 @@ def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozense
     return frozenset(rels)
 
 
+def _target_root(target: Any) -> str:
+    return Path(str(target.root_dir)).as_posix().rstrip("/")
+
+
+def _scratch_roots(planned: list[str]) -> set[str]:
+    """The planned roots a scratch project can stand in for: plain paths inside HOME.
+
+    Any anchor (POSIX '/', a Windows drive or UNC share), a '..' part, or an empty
+    root (CLAUDE_CONFIG_DIR=/ normalizes to '') leaves HOME, where joining it to the
+    scratch dir would reach the real disk (#6927 Fkvv2, Fnd36).
+    """
+    roots = {config.rsplit("/", 1)[0] for config in planned}
+    return {
+        root
+        for root in roots
+        if root not in ("", "/")
+        and not PurePosixPath(root).is_absolute()
+        and not PureWindowsPath(root).anchor
+        and ".." not in PurePosixPath(root).parts
+    }
+
+
+def _under_roots(record: str, roots: set[str]) -> bool:
+    """Whether *record* sits under one of *roots* by ancestry ('.' is HOME itself)."""
+    path = PurePosixPath(record)
+    return any(path.is_relative_to(PurePosixPath(root)) for root in roots)
+
+
 def _planned_user_hook_configs(
     home: Path, hook_targets: Any, materialized: frozenset[str]
 ) -> list[str]:
@@ -466,7 +593,7 @@ def _planned_user_hook_configs(
     created = {root_key(root) for root in materialized}
     planned: list[str] = []
     for target in hook_targets:
-        root = Path(str(target.root_dir)).as_posix().rstrip("/")
+        root = _target_root(target)
         merge = _MERGE_HOOK_TARGETS.get(target.name)
         auto_create = bool(getattr(target, "auto_create", False))
         # The writers' own rule, asked of the root as it will stand at write time.
@@ -482,13 +609,22 @@ def _planned_user_hook_configs(
 
 
 def _seed_preview_destinations(
-    project_root: Path, scratch: Path, hook_targets: Any, materialized: frozenset[str]
+    project_root: Path,
+    scratch: Path,
+    hook_targets: Any,
+    materialized: frozenset[str],
+    *,
+    through_links: bool = False,
 ) -> set[str]:
     """Copy the destinations a hook install reads into *scratch*; return its config files.
 
     Opt-in targets (Kiro) write only into a directory that already exists, or
-    that the bundle's own files create first (*materialized*, #5488).
+    that the bundle's own files create first (*materialized*, #5488). With
+    *through_links* (user scope), a root or hooks directory that is a link to a
+    directory is read through, as the writers write through it (#6927 FpmUw);
+    a linked file is still never seeded.
     """
+    is_dir = (lambda path: path.is_dir()) if through_links else _is_regular_dir
     from ..core.scope import manifest_file
     from .manifest_reconcile import merge_hook_config_projection_specs
 
@@ -497,19 +633,20 @@ def _seed_preview_destinations(
     created = {root_key(root) for root in materialized}
     for target in hook_targets:
         root = project_root / target.root_dir
-        if not _is_regular_dir(root):
+        if not is_dir(root):
             if root_key(str(target.root_dir)) in created and not os.path.lexists(root):
                 (scratch / target.root_dir).mkdir(parents=True, exist_ok=True)
             continue
-        (scratch / target.root_dir).mkdir(exist_ok=True)
+        (scratch / target.root_dir).mkdir(parents=True, exist_ok=True)
         hooks = root / "hooks"
-        if _is_regular_dir(hooks):
+        if is_dir(hooks):
             shutil.copytree(
                 hooks,
                 scratch / target.root_dir / "hooks",
                 ignore=lambda directory, names: [
                     name for name in names if not _is_seedable(Path(directory) / name)
                 ],
+                copy_function=seed_hook_file,
             )
     for rel in config_files:
         src = project_root / rel

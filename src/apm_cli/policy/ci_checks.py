@@ -13,8 +13,10 @@ Exit-code contract (consumed by the ``apm audit --ci`` command):
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from stat import S_ISREG
 from typing import TYPE_CHECKING, Sequence, cast  # noqa: UP035
 
 from apm_cli.core.scope import manifest_file
@@ -23,9 +25,11 @@ from apm_cli.utils.credential_rendering import display_ref
 from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
-from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
-from .kept_mcp_audit import audit_claims
+from ..deps.lockfile import _SELF_KEY
+from ..security.trust_fingerprint import read_only_plugin_pass
+from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
+from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
@@ -44,6 +48,8 @@ if TYPE_CHECKING:
 from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
+    _check_removed_mcp_placeholders,
+    _filter_gitignored,
     _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
     _without_pre037_renders,
@@ -213,62 +219,15 @@ def _check_ref_consistency(
     # rewritten, so re-resolve everything from the manifest instead.
     if unlocked and not requires_update:
         requires_update = not _check_no_orphans(manifest, lock).passed
-    repair_command = "apm update" if requires_update else "apm install"
+    fix = remediation.REF_MISMATCH_UPDATE if requires_update else remediation.REF_MISMATCH_INSTALL
     n = len(mismatches)
     noun = "mismatch" if n == 1 else "mismatches"
     return CheckResult(
         name="ref-consistency",
         passed=False,
-        message=(f"{n} ref {noun} -- run '{repair_command}' to update lockfile"),
+        message=f"{n} ref {noun} -- {fix.clause()}",
         details=mismatches,
     )
-
-
-def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
-    """Return only paths from rel_paths that are NOT gitignored.
-
-    A gitignored path is absent by design on a fresh clone and must not be
-    reported as a missing deployment.  Uses ``git check-ignore --stdin -z``
-    for reliable, gitignore-spec-compliant evaluation.
-
-    Falls back to returning the original list unchanged when git is not
-    available or when ``project_root`` is not inside a git repository, so
-    the behaviour reverts to the pre-fix state rather than silently passing.
-
-    Args:
-        project_root: Absolute path to the root of the git repository.
-        rel_paths: Paths relative to ``project_root`` to evaluate.
-
-    Returns:
-        The subset of ``rel_paths`` whose entries are NOT gitignored.
-    """
-    if not rel_paths:
-        return rel_paths
-    try:
-        import subprocess
-
-        from ..utils.git_env import get_git_executable, git_subprocess_env
-
-        git_exe = get_git_executable()
-        result = subprocess.run(
-            [git_exe, "check-ignore", "--stdin", "-z"],
-            input="\x00".join(rel_paths),
-            cwd=str(project_root),
-            env=git_subprocess_env(),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        # git check-ignore exits 0 if at least one path is ignored, 1 if none
-        # are ignored, and 128 on fatal errors.  We only care about stdout.
-        ignored = {p for p in result.stdout.split("\x00") if p}
-        return [p for p in rel_paths if p not in ignored]
-    except (OSError, subprocess.SubprocessError, ImportError):
-        _logger.warning(
-            "Could not query gitignore status for %d path(s); reporting all absent paths as missing",
-            len(rel_paths),
-        )
-        return rel_paths
 
 
 def _resolve_deployed_file_path(
@@ -666,7 +625,8 @@ def _check_skill_subset_consistency(
         name="skill-subset-consistency",
         passed=False,
         message=(
-            f"{len(mismatches)} skill subset mismatch(es) -- regenerate lockfile (apm install)"
+            f"{len(mismatches)} skill subset mismatch(es) -- regenerate lockfile "
+            f"({remediation.scoped_command('apm install')})"
         ),
         details=mismatches,
     )
@@ -740,6 +700,7 @@ def audit_mcp_view(
     return view, admission
 
 
+@pending_mcp_retirements
 def _check_config_consistency(
     manifest: APMPackage,
     lock: LockFile,
@@ -793,8 +754,10 @@ def _check_config_consistency(
         else None
     )
 
-    # No MCP deps at all -- nothing to check
-    if not view.configs and not stored_configs and not view.problems:
+    # No MCP deps at all -- nothing to check, unless a claim or a pending row's config
+    # is stale or unreadable (#4864: never read as absence).
+    claim_notes = claims.notes() if claims is not None else []
+    if not view.configs and not stored_configs and not view.problems and not claim_notes:
         if changed_notice is not None:
             return changed_notice
         return CheckResult(
@@ -820,7 +783,7 @@ def _check_config_consistency(
 
     for name in sorted(diff.source_only):
         details.append(f"{name}: in manifest but not in lockfile")
-    details.extend(claims.notes() if claims is not None else ())
+    details.extend(claim_notes)
 
     if not details:
         if changed_notice is not None:
@@ -835,7 +798,7 @@ def _check_config_consistency(
         passed=False,
         message=(
             f"{len(details)} MCP config inconsistenc(ies) -- "
-            "repeat 'apm install' with the intended selection "
+            f"repeat '{remediation.scoped_command('apm install')}' with the intended selection "
             f"('--only apm' for skills-only) to reconcile{policy_note}"
         ),
         details=details,
@@ -996,6 +959,26 @@ def resolve_claim_scope(
     return deploy_root, user_scope, claim_targets
 
 
+def _claim_place(value: str, root: Path, roots: dict[Path, object]) -> object:
+    """Where a claim lands: (physical identity of its locator root, root-relative path).
+
+    *root* is the configured root the lock locator names: the deployment root
+    for a project-relative claim, the target's managed root for a
+    target-relative one; never a root inferred from the resolved file. Each
+    root is stat'ed once per verification (*roots* caches it).
+    """
+    # Native separators: a backslash is a separator only on Windows; on POSIX it is
+    # part of a file name, so `a\\b.md` and `a/b.md` stay two places.
+    parts = PureWindowsPath(value).parts if os.name == "nt" else PurePosixPath(value).parts
+    if root not in roots:
+        try:
+            found = root.stat()
+            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
+        except OSError:
+            roots[root] = root.as_posix()
+    return (roots[root], "/".join(parts))
+
+
 def verify_deployed_file_hashes(
     deploy_root: Path,
     lock: LockFile,
@@ -1012,25 +995,15 @@ def verify_deployed_file_hashes(
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
     from ..integration.targets import KNOWN_TARGETS
-    from ..utils.content_hash import compute_file_hash
+    from ..utils.content_hash import hash_of_identity, names_identity
 
     ledger = DeploymentLedgerCodec.from_lockfile(lock)
-
-    def _has_symlink_component(path: Path) -> bool:
-        try:
-            relative = path.relative_to(deploy_root)
-        except ValueError:
-            return path.is_symlink()
-        current = deploy_root
-        for part in relative.parts:
-            current = current / part
-            if current.is_symlink():
-                return True
-        return False
 
     # Per-file hash verification across canonical deployment records.
     hash_mismatches: list[DeployedHashDrift] = []
     unresolved_hash_paths: list[str] = []
+    claimed: list[tuple[str, str, str, Path, object, object]] = []
+    roots: dict[Path, object] = {}
     for record in ledger.records.values():
         expected_hash = record.content_hash
         if expected_hash is None:
@@ -1050,6 +1023,7 @@ def verify_deployed_file_hashes(
             )
             if target is None:
                 continue
+            locator_root = target.managed_deploy_root
             try:
                 resolved = DeploymentLedgerCodec.resolve_locator(
                     locator,
@@ -1059,30 +1033,52 @@ def verify_deployed_file_hashes(
             except (OSError, RuntimeError, ValueError):
                 unresolved_hash_paths.append(locator.value)
                 continue
-            if isinstance(resolved, str):
+            if isinstance(resolved, str) or locator_root is None:
                 unresolved_hash_paths.append(locator.value)
                 continue
             file_path = resolved
-        if not file_path.exists():
+        root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else locator_root
+        try:
+            stat_result = file_path.stat()
+            # The locked file itself, as the locator spells it, before any resolve.
+            leaf_link = (root / locator.value).is_symlink()
+        except (FileNotFoundError, NotADirectoryError):
             continue  # _check_deployed_files_present owns this signal
-        # A locked file replaced by a symlink is never followed: it fails the
-        # check (#3994). Only a symlinked parent directory (a shared root) skips.
-        if (
-            locator.kind == LocatorKind.PROJECT_RELATIVE
-            and not file_path.is_symlink()
-            and _has_symlink_component(file_path)
-        ):
+        except OSError:
+            unresolved_hash_paths.append(locator.value)  # unreadable: never a silent pass
             continue
-        if file_path.is_symlink() or not file_path.is_file():
+        # A locked file replaced by a symlink is never followed: it fails the
+        # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
+        # shared skills root) is followed: the physical bytes are judged (#7480).
+        if leaf_link or file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
-        actual_hash = compute_file_hash(file_path)
-        if actual_hash != expected_hash:
-            hash_mismatches.append(
-                DeployedHashDrift(
-                    record.active_owner or "", locator.value, expected_hash, actual_hash
-                )
-            )
+        place = _claim_place(locator.value, root, roots)
+        inode = (stat_result.st_dev, stat_result.st_ino) if stat_result.st_ino else file_path
+        claimed.append(
+            (record.active_owner or "", locator.value, expected_hash, file_path, inode, place)
+        )
+
+    # Each claim is judged against its own locked hash. Claims naming one place
+    # (one root-relative path under one physical locator root: two targets
+    # configured on the same folder) share their locked hashes. Each file is
+    # hashed once.
+    locked_by_place: dict[object, set[str]] = {}
+    for _owner, _value, expected_hash, _path, _inode, place in claimed:
+        locked_by_place.setdefault(place, set()).add(expected_hash)
+    observed: dict[object, str | None] = {}
+    for owner, value, expected_hash, file_path, inode, place in claimed:
+        if inode not in observed:
+            observed[inode] = hash_of_identity(file_path, inode)
+        elif not names_identity(file_path, inode):
+            unresolved_hash_paths.append(value)  # an alias replaced after its file was read
+            continue
+        actual_hash = observed[inode]
+        if actual_hash is None:  # replaced since it was judged: never another file's hash
+            unresolved_hash_paths.append(value)
+            continue
+        if actual_hash not in locked_by_place[place]:
+            hash_mismatches.append(DeployedHashDrift(owner, value, expected_hash, actual_hash))
 
     return hash_mismatches, unresolved_hash_paths
 
@@ -1249,17 +1245,21 @@ def _check_content_integrity(
         parts.extend(local_drift)
         remedies.append(
             "restore the locked local content, or "
-            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.clause()
+            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.for_scope(user_scope=user_scope).clause()
         )
     if staged_drift:
         parts.append(f"{len(staged_drift)} staged file(s) with hash drift")
-        remedies.append(remediation.STAGED_BUNDLE_DRIFT.clause())
+        remedies.append(remediation.STAGED_BUNDLE_DRIFT.for_scope(user_scope=user_scope).clause())
     if missing_ownership:
         parts.append(f"{len(missing_ownership)} file(s) without deployment ownership")
-        remedies.append(remediation.DEPLOYMENT_OWNERSHIP_MISSING.clause())
+        remedies.append(
+            remediation.DEPLOYMENT_OWNERSHIP_MISSING.for_scope(user_scope=user_scope).clause()
+        )
     if unresolved_hash_paths:
         parts.append(f"{len(unresolved_hash_paths)} unsafe or unresolved deployed path(s)")
-        remedies.append(remediation.MANAGED_PATHS_UNRESOLVED.clause())
+        remedies.append(
+            remediation.MANAGED_PATHS_UNRESOLVED.for_scope(user_scope=user_scope).clause()
+        )
     summary = "; ".join(parts)
     remedy = "; ".join(remedies)
     return CheckResult(
@@ -1416,6 +1416,7 @@ def _check_drift(
         diff_scratch_against_project,
         run_replay,
     )
+    from ..install.drift_records import ServedDestinationChangedError as ServedChanged
     from ..install.errors import PolicyViolationError
     from ..install.phases.local_content import LocalPackageError
     from ..integration.targets import resolve_audit_targets
@@ -1447,8 +1448,8 @@ def _check_drift(
                 ),
                 [],
             )
-        except PolicyViolationError as exc:
-            # Org policy asked to block when it cannot be resolved.
+        except (PolicyViolationError, ServedChanged) as exc:
+            # Org policy asked to block, or a served destination changed (#6693).
             return (
                 CheckResult(
                     name="drift",
@@ -1563,6 +1564,7 @@ def _check_drift(
             scratch,
             deployment_root,
             lockfile,
+            resolved_targets,
         )
     )
     # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
@@ -1790,6 +1792,7 @@ def _check_hook_approval_pins(
     )
 
 
+@read_only_plugin_pass()
 def run_baseline_checks(
     project_root: Path,
     *,
@@ -1842,10 +1845,25 @@ def run_baseline_checks(
             return result
 
     # Check 1: Lockfile exists and is readable (manifest already parsed, pass it in)
-    result.checks.append(unreadable or _check_lockfile_exists(project_root, manifest))
+    # 1a: install refuses a <VAR> MCP placeholder before reading the lock, so CI does too.
+    removed_placeholders = (
+        _check_removed_mcp_placeholders(apm_yml_path, user_scope=user_scope)
+        if manifest is not None
+        else None
+    )
+    if removed_placeholders is not None:
+        result.checks.append(removed_placeholders)
+    stop = removed_placeholders is not None and fail_fast
+    # A lockfile already found unreadable is always reported: later steps (drift) skip
+    # an unreadable lock only when this check says so.
+    lockfile_check = unreadable or (
+        None if stop else _check_lockfile_exists(project_root, manifest)
+    )
+    if lockfile_check is not None:
+        result.checks.append(lockfile_check)
 
     # If lockfile doesn't exist or isn't needed, remaining checks can't run
-    if not result.checks[0].passed:
+    if lockfile_check is None or not lockfile_check.passed:
         return result
 
     # If there's no apm.yml or no lockfile, the first check already passed
@@ -1853,37 +1871,10 @@ def run_baseline_checks(
     # exist without a manifest (evidence of a deleted apm.yml).
     if not apm_yml_path.exists() or not lockfile_path.exists():
         if not apm_yml_path.exists():
-            apm_dir = project_root / ".apm"
-            lock_file = project_root / LOCKFILE_NAME
-            legacy_lock_file = project_root / LEGACY_LOCKFILE_NAME
-            if apm_dir.is_dir() or lock_file.exists() or legacy_lock_file.exists():
-                result.checks.append(
-                    CheckResult(
-                        name="manifest-missing",
-                        passed=not ci_mode,
-                        message=(
-                            "apm.yml is missing but APM artifacts"
-                            " (.apm/ or apm.lock.yaml or apm.lock) were found"
-                            " -- this may indicate a deleted manifest. "
-                            f"{remediation.PROJECT_MANIFEST_MISSING.sentence()}"
-                        ),
-                        remediations=(remediation.PROJECT_MANIFEST_MISSING,),
-                    )
-                )
-            elif ci_mode:
-                # A CI gate that checks nothing must not pass: the usual cause
-                # is running from a subdirectory or the wrong checkout path.
-                result.checks.append(
-                    CheckResult(
-                        name="manifest-missing",
-                        passed=False,
-                        message=(
-                            "No apm.yml in the current directory -- nothing was audited."
-                            " Run 'apm audit --ci' from the project root that"
-                            " contains apm.yml (APM does not search parent directories)."
-                        ),
-                    )
-                )
+            from .manifest_missing_check import manifest_missing_check
+
+            if (missing := manifest_missing_check(project_root, ci_mode=ci_mode)) is not None:
+                result.checks.append(missing)
         result.checks.append(
             _check_content_integrity(
                 deployment_root, LockFile(), resolved_targets, user_scope=user_scope
@@ -1927,6 +1918,10 @@ def run_baseline_checks(
     # Check 3: Canonical deployment owner references
     if _run(_check_deployment_ledger_owners(lock)):
         return result
+    # 3b: the legacy hash mirror agrees (#6609). Reported, never a gate: a mirror that
+    # disagrees must not hide what the checks after it find (content-integrity), so
+    # both findings reach the report.
+    result.checks.append(check_lock_mirror(lock, user_scope=user_scope))
 
     claim_targets = resolve_claim_targets(
         project_root, lock, user_scope=user_scope, targets=resolved_targets
@@ -1982,6 +1977,7 @@ def run_baseline_checks(
                     replay_error_owner=replay_error_owner,
                     no_policy=no_policy,
                     claims=claims,
+                    user_scope=user_scope,
                 )
             )
         )

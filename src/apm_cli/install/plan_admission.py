@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from apm_cli.install.context import InstallContext
 
 
@@ -127,23 +129,73 @@ def bin_deploy_denial(package_info: Any, policy: Any) -> str | None:
 
 
 def _declared_exec_types(
-    package_info: Any, package_name: str
+    package_info: Any,
+    package_name: str,
+    *,
+    whole: bool = False,
+    skill_hooks: Callable[[], Any] | None = None,
+    lock: Any = None,
 ) -> tuple[str, Path, bool, tuple[str, ...]]:
-    """Scan one materialized package as the install gate does (native union included)."""
+    """Scan one materialized package as the install gate does (native union included).
+
+    *whole* is the routing owner's answer (``loads_whole``); never re-derived here.
+    *skill_hooks* provides the trust context: a package declaring no hooks is
+    scanned again for skills whose frontmatter declares them when the gate is on
+    now, whatever the lock recorded (a row locked with the gate off records none).
+    With *lock*, its row, only a row that can hold a hooked skill asks.
+    """
     from apm_cli.install.exec_gate import native_install, resolve_package_key
     from apm_cli.security.executables import scan_package_executables
     from apm_cli.security.trust import native_plugin_exec_types
 
     pkg_key = resolve_package_key(package_info, package_name)
     install = Path(package_info.install_path)
-    native = native_install(package_info)
+    native = whole or native_install(package_info)
     if native:
         exec_types = native_plugin_exec_types(install)
     else:
         exec_types = scan_package_executables(
             install, package_name, "", approval_identity=pkg_key
         ).exec_types
+        if (
+            skill_hooks is not None
+            and (lock is None or lock_row_may_hold_hooked_skill(lock))
+            and "hooks" not in exec_types
+            and _gate_on_now(skill_hooks)
+        ):
+            exec_types = scan_package_executables(
+                install, package_name, "", approval_identity=pkg_key, skill_hooks=True
+            ).exec_types
     return pkg_key, install, native, tuple(exec_types)
+
+
+def _gate_on_now(trust_ctx_provider: Callable[[], Any]) -> bool:
+    """Whether the executables gate is on, answered once per command.
+
+    Every replay check asks the same question; the first builds the trust
+    context and the rest reuse its answer, never across commands.
+    """
+    from apm_cli.core.invocation_memo import fill_per_invocation
+
+    return fill_per_invocation(
+        "skill-hooks-gate-on",
+        None,
+        lambda: bool(getattr(trust_ctx_provider(), "gate_enabled", False)),
+    )
+
+
+def lock_row_may_hold_hooked_skill(row: Any) -> bool:
+    """Whether a lock row can hold a skill whose frontmatter declares hooks.
+
+    It deployed a ``SKILL.md``, or it was locked with the gate on (it records an
+    exec status). Only such a row asks the trust context whether the gate is on
+    now, so a row locked with the gate off is judged again when it turns on, and
+    every other row reads nothing.
+    """
+    deployed = getattr(row, "deployed_files", None) or ()
+    return getattr(row, "exec_status", None) is not None or any(
+        path.endswith("/SKILL.md") for path in deployed
+    )
 
 
 def _recorded_deployed_types(dep: Any, exec_types: tuple[str, ...]) -> tuple[str, ...]:
@@ -155,8 +207,70 @@ def _recorded_deployed_types(dep: Any, exec_types: tuple[str, ...]) -> tuple[str
     return tuple(exec_type for exec_type in exec_types if exec_type in dep.exec_allowed_types)
 
 
+def locked_exec_decision(
+    trust_ctx: Any, package_info: Any, dep: Any, targets: Any
+) -> tuple[str | None, tuple[str, ...]]:
+    """The gate's decision now for one locked row, routed whole or split by the one
+    routing owner (``replays_whole`` -> ``loads_whole``, #6825 review): every
+    re-judgement of a recorded exec status (replay, drift, retirement) asks this.
+
+    A whole plugin parked only for its ``bin/`` keeps its recorded gated status
+    (#6825 review): its pin admits it, but a replay writes no ``bin/`` without
+    ``--trust-bin`` (OpenAPM req-sc-014), so install would park it again.
+    """
+    from apm_cli.install.exec_gate import current_exec_decision
+    from apm_cli.native_plugins.scopes import replays_whole
+    from apm_cli.security.executables import TRUST_DEPLOYED, TRUST_GATED
+
+    key = dep.get_unique_key()
+    whole = replays_whole(dep, package_info, targets, key)
+    decision = current_exec_decision(
+        trust_ctx, package_info, key, whole=whole, transitive=dep.depth > 1, lock=dep
+    )
+    if (
+        whole
+        and decision[0] == TRUST_DEPLOYED
+        and dep.exec_status == TRUST_GATED
+        and getattr(dep, "native_plugin", None) is None
+        and (Path(package_info.install_path) / "bin").is_dir()
+    ):
+        return TRUST_GATED, tuple(dep.exec_allowed_types or ())
+    return decision
+
+
+def manifest_targets(apm_package: Any, project_root: Path, *, user_scope: bool) -> list | None:
+    """The targets install deploys this manifest to, for a path without install's
+    target phase (update, uninstall); ``None`` when they cannot be resolved."""
+    from apm_cli.integration.targets import resolve_targets
+    from apm_cli.models.apm_package import package_target_declaration
+
+    try:
+        declared = package_target_declaration(apm_package).restriction()
+    except ValueError as exc:  # one target vocabulary: install's refusal (#6825 review)
+        from apm_cli.core.errors import TargetResolutionError, UnknownTargetError
+        from apm_cli.core.errors import render_unknown_target_error as render
+        from apm_cli.core.target_catalog import target_error_values
+        from apm_cli.core.target_detection import UnknownTargetValueError
+
+        if isinstance(exc, UnknownTargetValueError):
+            valid = list(target_error_values("install"))
+            raise UnknownTargetError(render(exc.token, valid)) from None
+        raise TargetResolutionError(str(exc)) from None
+    explicit = sorted(declared) if declared else None
+    try:
+        return resolve_targets(
+            project_root, user_scope=user_scope, explicit_target=explicit, create_config=False
+        )
+    except Exception:
+        return None
+
+
 def _retired_kinds(
-    dep: Any, package_info: Any, allowed: tuple[str, ...], withheld: tuple[str, ...]
+    dep: Any,
+    package_info: Any,
+    allowed: tuple[str, ...],
+    withheld: tuple[str, ...],
+    targets: Any = None,
 ) -> tuple[str, ...]:
     """Kinds a gate retirement's rebuild removes (#4567).
 
@@ -165,9 +279,12 @@ def _retired_kinds(
     :func:`~apm_cli.security.exec_kinds.rebuild_retired_kinds`; empty when
     none is a kind the rebuild removes.
     """
+    from apm_cli.native_plugins.scopes import replays_whole
     from apm_cli.security.exec_kinds import rebuild_retired_kinds
 
-    declared = _declared_exec_types(package_info, dep.get_unique_key())[3]
+    key = dep.get_unique_key()
+    whole = replays_whole(dep, package_info, targets, key)
+    declared = _declared_exec_types(package_info, key, whole=whole)[3]
     deployed = _recorded_deployed_types(dep, declared)
     retired = set(withheld) | {kind for kind in deployed if kind not in allowed}
     return rebuild_retired_kinds(deployed, retired, dep.deployed_files)

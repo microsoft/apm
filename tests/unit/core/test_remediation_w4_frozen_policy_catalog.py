@@ -98,6 +98,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "pins the unusable row",
     "kept-mcp-claim-stale": "executed by test_native_mcp_collision_lifecycle::"
     "test_a_stale_kept_claim_is_config_consistency_and_install_converges",
+    "mcp-row-unclaimed": "executed by test_native_mcp_collision_lifecycle::"
+    "test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers",
     "mcp-user-scope-install": "executed as printed by test_mcp_registry_argument_reference_"
     "lifecycle::test_the_printed_user_scope_remedy_installs_the_skipped_server and "
     "test_mcp_ci_env_fallback_lifecycle::test_the_printed_user_scope_remedy_installs_the_"
@@ -124,6 +126,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "required-package-unlocked": "executed end to end by "
     "tests/integration/test_policy_refusal_stderr_lifecycle.py (RA-015)",
     "unmanaged-file-track": _POLICY,
+    "user-policy-source-unset": "proved end to end by "
+    "tests/lifecycle/security/test_user_scope_policy_source.py, which sets the key and "
+    "asserts -g enforces it",
 }
 
 

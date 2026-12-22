@@ -1,0 +1,18 @@
+{
+  "issue": 7021,
+  "pr": 7021,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci --policy judged compilation-target policy against apm.yml targets only, so a project without targets: whose team is inferred from git (the committed lock and tracked root markers) passed the CI audit while apm install refused that same team under the same rule; audit now judges the team install judges through the team owner manifest_split",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "why_missed": "audit judged only manifest targets; no oracle crossed an inferred team with compilation-target policy, and the gate-parity table's git-tracked CI row pinned the manifest-only audit verdict as the released divergence",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_audit_judges_the_inferred_team.py::test_audit_ci_judges_the_team_install_judges[inferred]",
+    "tests/integration/test_target_policy_gate_parity_lifecycle.py::test_audit_and_install_agree_on_target_policy[inferred-team-is-judged-by-audit-and-install[ci-tracked]]"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_audit_judges_the_inferred_team.py::test_audit_ci_judges_the_team_install_judges[declared]: with apm.yml targets: the audit verdict is the manifest's, unchanged, and both CLI verdicts agree"
+}

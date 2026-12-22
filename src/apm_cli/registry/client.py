@@ -147,15 +147,12 @@ def normalize_mcp_registry_url(url: str) -> str:
         parsed = urlparse(normalized)
         if not parsed.scheme or not parsed.hostname:
             return normalized.rstrip("/")
-        host = parsed.hostname.lower()
-        if ":" in host:
-            host = f"[{host}]"
+        from ..core.host_providers import url_authority
+
         port = parsed.port
-        if port is not None and (parsed.scheme.lower(), port) not in {
-            ("http", 80),
-            ("https", 443),
-        }:
-            host = f"{host}:{port}"
+        if (parsed.scheme.lower(), port) in {("http", 80), ("https", 443)}:
+            port = None
+        host = url_authority(parsed.hostname, port)
         userinfo, separator, _authority = parsed.netloc.rpartition("@")
         if separator:
             host = f"{userinfo}@{host}"
@@ -428,10 +425,13 @@ class SimpleRegistryClient:
 
         if not is_refused(EgressSurface.MCP_REGISTRY, operator_mirror=self._is_operator_mirror()):
             return
+        from apm_cli.core.remediation import MCP_REGISTRY_URL_SET
+
+        # A runnable remedy with its value slot, never a bare key (#6745).
         raise RegistryEgressRefusedError(
             f"PROXY_REGISTRY_ONLY is set: refusing direct MCP registry lookup at "
-            f"{self.registry_url}. Point MCP_REGISTRY_URL (or 'apm config set "
-            "mcp-registry-url') at your proxied registry."
+            f"{self.registry_url}. Point MCP_REGISTRY_URL at your proxied registry, or "
+            f"{MCP_REGISTRY_URL_SET.clause()}."
         )
 
     def _is_operator_mirror(self) -> bool:

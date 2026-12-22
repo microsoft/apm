@@ -18,14 +18,12 @@ from apm_cli.core.scope import manifest_file
 from ..bundle.local_bundle import route_agent_plugin_package
 from ..core.errors import TargetResolutionError
 from ..models.apm_package import APMPackage, DependencyReference
-from ..models.dependency.materialization import (
-    MaterializationSlots,
-    nested_materialization_pairs,
-)
+from ..models.dependency.materialization import MaterializationSlots
 from ..models.dependency.replacement import build_replacement_index
 from ..models.dependency.subsets import EdgeSelection, merge_edge_selections
 from ..models.validation import PackageType, detect_package_type, validate_apm_package
 from ..utils.path_security import PathTraversalError, ensure_path_within, validate_path_segments
+from . import same_repo_pin as pin_policy
 from ._shared import MarketplaceManifestMaterializationError, materialize_marketplace_manifest
 from .dependency_graph import (
     CircularRef,
@@ -247,6 +245,8 @@ class APMDependencyResolver:
         self._update_refs = update_refs
         self._update_intent = update_refs if update_intent is None else update_intent
         self._update_keys = update_keys
+        # The keys the update named; each pass expands its own scope from them.
+        self._requested_update_keys = None if update_keys is None else frozenset(update_keys)
         self._scoped_rechecked: set[str] = set()
         # Marketplace resolution warnings, shown through the install logger (#5635).
         self._marketplace_warnings: list[str] = []
@@ -274,6 +274,7 @@ class APMDependencyResolver:
         # copied later via ``_copy_local_package``, defeating the
         # fail-closed posture this guard is meant to enforce.
         self._rejected_remote_local_keys: set[str] = set()
+        self._remote_local_refusals: list[str] = []  # printed for the settling pass only
         # Protects mutations of ``_downloaded_packages`` and
         # ``_rejected_remote_local_keys`` when the parallel BFS
         # dispatches ``_try_load_dependency_package`` calls onto a
@@ -532,14 +533,17 @@ class APMDependencyResolver:
         consumer-filesystem local dependency.
         """
         if not child_dep.local_path:
-            raise PathTraversalError("remote local dependency has no path")
-        if child_dep.source == "registry" or parent_dep.source == "registry":
-            raise PathTraversalError("registry packages cannot declare same-repo local paths")
+            raise pin_policy.RemotePathRefusal(*pin_policy.NO_PATH)
+        kind = pin_policy.declarer_kind(parent_dep, declared_by_package=True)
+        if child_dep.source == "registry" or kind is pin_policy.DeclarerKind.REGISTRY:
+            raise pin_policy.RemotePathRefusal(*pin_policy.REGISTRY_DECLARER)
+        if kind is not pin_policy.DeclarerKind.GIT:
+            raise pin_policy.RemotePathRefusal(*pin_policy.UNKNOWN_DECLARER)
         if not self._remote_parent_eligible(parent_dep):
-            raise PathTraversalError("remote local dependency has no eligible git parent")
+            raise pin_policy.RemotePathRefusal(*pin_policy.NO_GIT_PARENT)
         local_str = str(child_dep.local_path)
         if self._is_absolute_local_path(local_str):
-            raise PathTraversalError("absolute paths inside remote packages are not allowed")
+            raise pin_policy.RemotePathRefusal(*pin_policy.ABSOLUTE_PATH)
 
         repo_root, parent_source = self._remote_source_paths_for_parent(parent_dep, parent_pkg)
         parent_source = ensure_path_within(parent_source, repo_root)
@@ -569,19 +573,30 @@ class APMDependencyResolver:
         """Record and report a rejected ``path:`` dep declared by a remote package."""
         local_str = str(dep_ref.local_path or "")
         package_name = parent_pkg.name if parent_pkg else "?"
-        try:
-            from apm_cli.utils.console import _rich_error
-
-            _rich_error(
-                f"Refusing to install local_path dependency '{local_str}' "
-                f"declared by remote package '{package_name}': {detail} "
-                "Use a relative path that stays inside the same remote repo, "
-                "or publish/reference the dependency as a standalone package."
-            )
-        except Exception:
-            _logger.debug("Could not emit remote-parent rejection notice", exc_info=True)
+        notice = (
+            f"Refusing to install local_path dependency '{local_str}' "
+            f"declared by remote package '{package_name}': {detail} "
+            "Use a relative path that stays inside the same remote repo, "
+            "or publish/reference the dependency as a standalone package."
+        )
         with self._download_lock:
             self._rejected_remote_local_keys.add(dep_ref.get_unique_key())
+            self._remote_local_refusals.append(notice)
+        if not getattr(self, "_buffering_refusals", False):
+            self._report_remote_local_refusals()  # outside a resolution pass: print now
+
+    def _report_remote_local_refusals(self) -> None:
+        """Print the settled pass's remote-parent refusals; a restart discarded the rest."""
+        self._buffering_refusals = False
+        with self._download_lock:
+            notices, self._remote_local_refusals = self._remote_local_refusals, []
+        for notice in notices:
+            try:
+                from apm_cli.utils.console import _rich_error
+
+                _rich_error(notice)
+            except Exception:
+                _logger.debug("Could not emit remote-parent rejection notice", exc_info=True)
 
     def expand_transitive_declaration(
         self,
@@ -600,7 +615,11 @@ class APMDependencyResolver:
                 child_dep = self.expand_parent_repo_decl(parent_dep, child_dep)
             except ValueError:
                 return None
-        if child_dep.is_local and child_dep.local_path and self._is_remote_parent(parent_pkg):
+        if (
+            child_dep.is_local
+            and child_dep.local_path
+            and self._is_remote_parent(parent_dep, parent_pkg)
+        ):
             try:
                 return self._expand_remote_parent_local_path(parent_dep, parent_pkg, child_dep)
             except PathTraversalError:
@@ -613,13 +632,19 @@ class APMDependencyResolver:
         parent_pkg: APMPackage,
         child_dep: DependencyReference,
     ) -> DependencyReference | None:
-        """Expand eligible remote ``path:`` deps, otherwise fail closed."""
-        if not (child_dep.is_local and child_dep.local_path and self._is_remote_parent(parent_pkg)):
+        """Expand eligible remote ``path:`` deps at a full commit, otherwise fail closed."""
+        if not (
+            child_dep.is_local
+            and child_dep.local_path
+            and self._is_remote_parent(parent_dep, parent_pkg)
+        ):
             return child_dep
         try:
-            return self._expand_remote_parent_local_path(parent_dep, parent_pkg, child_dep)
+            expanded = self._expand_remote_parent_local_path(parent_dep, parent_pkg, child_dep)
+            return pin_policy.pin_same_repo_child(expanded)
         except PathTraversalError as exc:
-            self._reject_remote_parent_local_path(child_dep, parent_pkg, str(exc))
+            detail = pin_policy.refusal_detail(exc)
+            self._reject_remote_parent_local_path(child_dep, parent_pkg, detail)
             return None
 
     def _resolve_marketplace_dep(
@@ -659,7 +684,6 @@ class APMDependencyResolver:
             MARKETPLACE_LOCAL_CATALOG,
             catalog_metadata_refusal,
             frozen_marketplace_refusal,
-            in_update_scope,
             local_catalog_refusal,
             locked_marketplace_replay,
         )
@@ -676,7 +700,7 @@ class APMDependencyResolver:
             dep_ref,
             self._existing_lockfile,
             # A targeted update replays an unselected sibling's lock row (#6271).
-            update_refs=self._update_refs and in_update_scope(dep_ref, self._update_keys),
+            update_refs=self._updates(dep_ref),
             modules_dir=self._apm_modules_dir,
         )
         if decision.reference is not None:
@@ -824,6 +848,7 @@ class APMDependencyResolver:
         root_apm_yml: Path,
         *,
         root_package: APMPackage | None = None,
+        _reselect: tuple[dict, dict] | None = None,
     ) -> DependencyTree:
         """Build complete tree of all dependencies and sub-dependencies.
 
@@ -857,18 +882,23 @@ class APMDependencyResolver:
 
         # Initialize the tree
         tree = DependencyTree(root_package=root_package)
+        self._buffering_refusals = True  # notices wait for the pass to settle (range_selection:99)
         self._edge_selections = {}
         self._edge_parents = {}
         self._edge_refs = {}
         self.replacement_index = build_replacement_index(root_package.replace_rules or [])
         consumer_root = root_package.source_path or root_apm_yml.parent
         modules_dir = self._apm_modules_dir or root_apm_yml.parent / "apm_modules"
+        from .range_selection import apply_range_picks, ranges_hold, reselection_state  # lazy
+
         requirements = ImmutableRequirements(
             root_package.name,
             self._reference_resolver,
             self._existing_lockfile,
             frozen=self._frozen,
             update_refs=self._update_refs,
+            update_scope=self._updates,
+            **reselection_state(self, root_package, _reselect),
         )
 
         # Queue for breadth-first traversal: (dependency_ref, depth, parent_node, is_dev)
@@ -910,6 +940,8 @@ class APMDependencyResolver:
             queued_keys.add(dep_ref.get_resolution_key())
 
         # Add root devDependencies to queue (marked is_dev=True)
+        from .root_declarations import dev_root_kept
+
         root_dev_deps = root_package.get_dev_apm_dependencies()
         for dep_ref in root_dev_deps:
             if dep_ref.is_parent_repo_inheritance:
@@ -933,18 +965,15 @@ class APMDependencyResolver:
             )
             # Record before the prod-wins skip: a dev edge still selects skills.
             self._record_edge_selection(dep_ref, None)
-            key = dep_ref.get_resolution_key()
-            if key not in queued_keys:
+            if dev_root_kept(dep_ref, queued_keys):  # already queued as prod: prod wins
                 processing_queue.append((dep_ref, 1, None, True))
-                queued_keys.add(key)
-            # If already queued as prod, prod wins — skip
 
         root_local_dirs = collect_root_local_dirs(
             [item[0] for item in processing_queue], consumer_root
         )
-        if self._reject_nested_root_declarations(
-            tree, [item[0] for item in processing_queue], modules_dir
-        ):
+        from .root_declarations import root_declarations_refused
+
+        if root_declarations_refused(tree, [item[0] for item in processing_queue], modules_dir):
             # Structural manifest error: report it before fetching anything, even
             # if other root declarations would also fail during the walk.
             return tree
@@ -1066,6 +1095,7 @@ class APMDependencyResolver:
                 for item in work_items
                 if winner_ids[item[1].get_unique_key()] == item[0].get_id()
             ]
+            apply_range_picks(tree, requirements, work_items)
             if self._reject_shared_slots(tree, slots, ((item[1], item[2]) for item in work_items)):
                 return tree
 
@@ -1218,26 +1248,16 @@ class APMDependencyResolver:
                             processing_queue.append((sub_dep, node.depth + 1, node, is_dev))
                             queued_keys.add(queue_key)
 
-        if not self._ranges_hold(tree, requirements, winner_ids):
-            return tree
+        settled = ranges_hold(
+            self, tree, requirements, winner_ids, (root_apm_yml, root_package, _reselect)
+        )
+        self._report_remote_local_refusals()  # a restart cleared its own pass's notices
+        if settled is not None:
+            return settled
         self._propagate_production(tree)
         self._apply_edge_selections(tree)
         tree.resolution_warnings.extend(dict.fromkeys(self._marketplace_warnings))
         return tree
-
-    @staticmethod
-    def _ranges_hold(
-        tree: DependencyTree,
-        requirements: ImmutableRequirements,
-        winner_ids: dict[str, str],
-    ) -> bool:
-        """Record a version-range conflict among the selected nodes (req-rs-001)."""
-        try:
-            requirements.require_ranges(winner_ids)
-        except ImmutableRequirementError as exc:
-            tree.resolution_errors.append(str(exc))
-            return False
-        return True
 
     def _propagate_production(self, tree: DependencyTree) -> None:
         """Mark every node a production node declares production (prod wins over dev).
@@ -1264,22 +1284,6 @@ class APMDependencyResolver:
                 if child.is_dev:
                     child.is_dev = False
                     pending.append(child)
-
-    @staticmethod
-    def _reject_nested_root_declarations(
-        tree: DependencyTree,
-        root_refs: list[DependencyReference],
-        modules_dir: Path,
-    ) -> bool:
-        """Record nesting root declarations (#3699); also stop on a shared source (#6406)."""
-        nested = nested_materialization_pairs(root_refs, modules_dir)
-        for outer, inner in nested:
-            tree.add_declaration_error(
-                f"{outer.get_identity()} and its subdirectory package {inner.get_identity()} "
-                "cannot both be declared in apm.yml: the subdirectory package would be "
-                "installed inside the repository package. Keep only one of them."
-            )
-        return bool(nested) or tree.shared_marketplace_source
 
     @staticmethod
     def _reject_shared_slots(
@@ -1503,12 +1507,14 @@ class APMDependencyResolver:
                         dep_ref,
                         parent_chain=parent_chain,
                         parent_pkg=parent_node.package if parent_node else None,
+                        parent_dep=parent_node.dependency_ref if parent_node else None,
                     )
             else:
                 loaded = self._try_load_dependency_package(
                     dep_ref,
                     parent_chain=parent_chain,
                     parent_pkg=parent_node.package if parent_node else None,
+                    parent_dep=parent_node.dependency_ref if parent_node else None,
                 )
             return (item, loaded, None)
         except (ValueError, FileNotFoundError) as exc:
@@ -1518,9 +1524,18 @@ class APMDependencyResolver:
                 return (item, None, exc)
             raise
 
+    def _updates(self, dep_ref: DependencyReference) -> bool:
+        """The one update-scope decision: this run's update reaches *dep_ref*."""
+        from apm_cli.drift import in_update_scope
+
+        return self._update_refs and in_update_scope(dep_ref, self._update_keys)
+
     def _should_force_recheck(self, dep_ref: DependencyReference) -> bool:
         """Delegate existing-path recheck policy to the canonical drift owner."""
         from apm_cli.drift import should_force_ref_recheck
+
+        if dep_ref.get_unique_key() in getattr(self, "_repick_keys", ()):
+            return True  # a re-selection pass fetches the lower release (#6797)
 
         locked_dep = (
             self._existing_lockfile.get_dependency(dep_ref.get_unique_key())
@@ -1544,6 +1559,7 @@ class APMDependencyResolver:
         dep_ref: DependencyReference,
         parent_chain: str = "",
         parent_pkg: APMPackage | None = None,
+        parent_dep: DependencyReference | None = None,
     ) -> APMPackage | None:
         """
         Try to load a dependency package from apm_modules/.
@@ -1584,7 +1600,7 @@ class APMDependencyResolver:
             dep_ref.replacement is None
             and dep_ref.is_local
             and dep_ref.local_path
-            and self._is_remote_parent(parent_pkg)
+            and self._is_remote_parent(parent_dep, parent_pkg)
         ):
             self._reject_remote_parent_local_path(
                 dep_ref,
@@ -1748,12 +1764,15 @@ class APMDependencyResolver:
             PackageType.SKILL_BUNDLE,
             PackageType.HOOK_PACKAGE,
         ):
-            validation = validate_apm_package(
+            from apm_cli.deps.resolved_package_validation import validate_resolved_package
+
+            validation = validate_resolved_package(
                 install_path,
+                dep_ref,
                 source_path=dep_source_path,
                 read_only=self._read_only,
                 create_config=self._create_config,
-                detected=detected,  # nothing is written to install_path in between (#5838)
+                detected=detected,
             )
             if not validation.is_valid:
                 self._raise_downloaded_package_error(
@@ -1980,35 +1999,14 @@ class APMDependencyResolver:
         return live_path / relative
 
     @staticmethod
-    def _is_remote_parent(parent_pkg: APMPackage | None) -> bool:
-        """Return True if *parent_pkg* is a REMOTE package (i.e. fetched via
-        git URL or pinned by ref/path).
-
-        Used to gate ``local_path`` deps: only the root project and other
-        local packages may legitimately declare them. Remote packages
-        declaring a local_path is a path-confusion vector.
-
-        SECURITY NOTE: this is a heuristic on the ``source`` field. A
-        sufficiently adversarial remote could spoof a local-looking source.
-        The downstream containment check via ``ensure_path_within`` is the
-        actual security boundary; this gate just produces the user-facing
-        error early.
+    def _is_remote_parent(
+        parent_dep: DependencyReference | None, parent_pkg: APMPackage | None
+    ) -> bool:
+        """True unless the declarer may name consumer paths: the root project or a
+        local package, by the reference it was fetched through (req-mf-016 (e), #2818).
         """
-        if parent_pkg is None or not parent_pkg.source:
-            return False
-        src = str(parent_pkg.source)
-        # Local deps get ``source = "_local/<name>"`` (see DependencyReference
-        # construction for is_local=True). Treat that prefix as definitively
-        # local even though it contains a slash.
-        if src.startswith("_local/"):
-            return False
-        # Remote sources look like URLs or owner/repo refs. Local sources
-        # are filesystem paths the user typed in their apm.yml.
-        return (
-            src.startswith(("http://", "https://", "git@", "ssh://", "git+"))
-            or "://" in src
-            or (src.count("/") >= 1 and not src.startswith((".", "/", "~")))
-        )
+        kind = pin_policy.declarer_kind(parent_dep, declared_by_package=parent_pkg is not None)
+        return not pin_policy.names_consumer_paths(kind)
 
     @staticmethod
     def _compute_dep_source_path(

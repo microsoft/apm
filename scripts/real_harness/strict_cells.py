@@ -55,6 +55,9 @@ VENDOR_URL = "https://git.rh-probe.invalid/vendor.git"
 VENDOR_MARKET = "rh-vendor"
 # Harness output lines that name the managed policy.
 _POLICY_WORDS = ("strictKnownMarketplaces", "managed", "not allowed", "blocked by")
+# The named report apm install and apm audit print when the policy blocks APM's
+# marketplace (#6411, native_plugins/claude_managed_policy.marketplace_policy_warnings).
+APM_REPORT = "Claude Code will not load"
 
 
 def _tree(root: Path, skip: tuple[Path, ...] = ()) -> dict[str, str]:
@@ -256,6 +259,22 @@ class StrictCell(probe.Cell):
         self.evidence["vendor_output"] = probe._tail("\n".join(outputs), 2000)
         return True
 
+    def apm_reports(self) -> dict:
+        """How often apm install and apm audit name the blocking policy, and audit's exit.
+
+        The report is advisory: it never changes either exit code (#6411 record).
+        """
+        apm = os.environ.get("APM_BIN", "apm")
+        workspace = self.home / ".apm" if self.scope == "user" else self.install_root
+        audit = self.run("apm-audit", [apm, "audit"], workspace)
+        said = audit.stdout + audit.stderr
+        self.evidence["apm_audit_tail"] = probe._tail(said, 2000)
+        return {
+            "install": self.evidence.get("apm_install_tail", "").count(APM_REPORT),
+            "audit": said.count(APM_REPORT),
+            "audit_rc": audit.returncode,
+        }
+
     def install(self, plugin: Path) -> bool:
         before = self.snapshot()
         ok = self.apm_install(plugin) if self.route == "apm" else self.vendor_install(plugin)
@@ -279,6 +298,8 @@ class StrictCell(probe.Cell):
             "settings": settings,
             "policy_lines": self.policy_mentions(output),
         }
+        if ok and self.route == "apm":
+            self.evidence["apm_reports"] = self.apm_reports()
         return ok
 
     # -- driver -------------------------------------------------------------
@@ -317,6 +338,7 @@ class StrictCell(probe.Cell):
             "verdict": verdict,
             "reason": reason,
             "apm_wrote": self.evidence.get("apm_wrote"),
+            "apm_reports": self.evidence.get("apm_reports"),
             "policy": self.evidence.get("policy"),
             "loaded": sig,
             "signals": sig,
@@ -359,4 +381,16 @@ class StrictCell(probe.Cell):
             verdict = strict_verdict(self.harness, {}, self.evidence, hook=False)
             return [self.row(c, *verdict, {}) for c in CACHES]
         base = json.loads(json.dumps(self.evidence))
-        return [self.session(cache, base) for cache in CACHES]
+        rows = []
+        for cache in CACHES:
+            if cache != CACHES[0] and self.route == "apm":
+                # A later install and audit report again on their own (a repeat-install
+                # fast path must not drop the warning), never reusing the first run's;
+                # the session evidence starts from the install, never the earlier session.
+                self.evidence = json.loads(json.dumps(base))
+                self.evidence["apm_reports"] = None
+                if self.apm_install(plugin):
+                    self.evidence["apm_reports"] = self.apm_reports()
+                base = json.loads(json.dumps(self.evidence))
+            rows.append(self.session(cache, base))
+        return rows

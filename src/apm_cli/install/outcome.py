@@ -6,7 +6,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import PurePath
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from apm_cli.models.results import InstallDisposition, InstallResult
 
@@ -237,9 +237,57 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
+            deploy_eligible_count=deploying_package_count(ctx),
+            disposition=(
+                InstallDisposition.FAILED
+                if remote_local_path_refused(ctx)
+                else InstallDisposition.SUCCESS
+            ),
         ),
         force=bool(getattr(ctx, "force", False)),
     )
+
+
+def remote_local_path_refused(ctx: InstallContext) -> bool:
+    """Whether resolution refused a local path for its declarer (req-mf-016 (e), #2818).
+
+    The refusal was already reported; it fails the install before the lockfile is
+    written, so a refused entry never leaves a run that exits 0.
+    """
+    refused = getattr(ctx, "refused_remote_local_keys", None)
+    if refused is None:
+        return False
+    if isinstance(refused, (set, frozenset)):
+        return bool(refused)
+    # Any other value is an unexpected record of refusals: fail closed.
+    return True
+
+
+def deploying_package_count(ctx: Any) -> int:
+    """Packages this run leaves deployed to a selected target (#2796, #7512).
+
+    A package counts when it owns a deployed file, written now or already current
+    (a frozen install, a replay), or when its native deployment was admitted. A
+    target-excluded or parked plugin, a package its own ``targets:`` skips and a
+    package with no deployable content own none, so they do not count.
+    """
+    files = getattr(ctx, "package_deployed_files", None) or {}
+    native = len(getattr(ctx, "claude_native_plugins", None) or {})
+    native += len(getattr(ctx, "codex_native_plugins", None) or {})
+    return sum(1 for paths in files.values() if paths) + native
+
+
+def _only_target_excluded_plugins(result: InstallResult) -> bool:
+    """Whether target exclusion left no package a selected target receives (#2796, #7512).
+
+    A package whose files are already current (a replay, a frozen install) installs
+    none yet a selected target receives it, so it counts: ``install --frozen`` then
+    agrees with the install that skipped the plugin. A package its own ``targets:``
+    skips does not count.
+    """
+    if not agent_plugin_target_excluded_count(result.diagnostics):
+        return False
+    return not (result.installed_count or result.deploy_eligible_count)
 
 
 def finalize_install_result(
@@ -262,7 +310,7 @@ def finalize_install_result(
     if (
         result.disposition is InstallDisposition.FAILED
         or diagnostic_error_count(diagnostics) > 0
-        or (result.installed_count == 0 and agent_plugin_target_excluded_count(diagnostics) > 0)
+        or _only_target_excluded_plugins(result)
         or (has_critical and not force)
     ):
         result.disposition = InstallDisposition.FAILED
@@ -277,9 +325,17 @@ def direct_dependency_failed(ctx: InstallContext) -> bool:
 
 
 def selected_dependency_failed(ctx: InstallContext) -> bool:
-    """Whether a direct dependency, or one the selected graph reaches, failed (#5463)."""
+    """Whether a direct dependency, or one the selected graph reaches, failed (#5463).
+
+    A refused remote-declared path counts too (#2818 G5): it is no node of the
+    graph, so an unchanged update would otherwise report it as current.
+    """
     selected = {dep.get_unique_key() for dep in ctx.deps_to_install}
-    return direct_dependency_failed(ctx) or bool(set(ctx.callback_failures) & selected)
+    return (
+        direct_dependency_failed(ctx)
+        or bool(set(ctx.callback_failures) & selected)
+        or remote_local_path_refused(ctx)
+    )
 
 
 def _direct_virtual_subdirectory_failed(ctx: InstallContext) -> bool:

@@ -539,7 +539,6 @@ def _find_or_synthesize_plugin_json(
     *,
     suppress_missing_warning: bool = False,
     written=None,
-    ignored_manifests: set[Path] | None = None,
     logger=None,
 ) -> dict:
     """Locate an existing ``plugin.json`` or synthesise one from ``apm.yml``."""
@@ -550,7 +549,6 @@ def _find_or_synthesize_plugin_json(
         apm_yml_path,
         suppress_missing_warning=suppress_missing_warning,
         written=written,
-        ignored_manifests=ignored_manifests,
         logger=logger,
     )
 
@@ -1196,8 +1194,6 @@ def export_plugin_bundle(
     dry_run: bool = False,
     force: bool = False,
     logger=None,
-    source_read_only: bool = False,
-    generated_manifests: set[Path] | None = None,
 ) -> PackResult:
     """Export the project as a plugin-native directory.
 
@@ -1212,17 +1208,13 @@ def export_plugin_bundle(
         archive_format: Archive format when *archive* is True -- ``"zip"`` (default) or ``"tar.gz"``.
         dry_run: If True, resolve the file list without writing to disk.
         force: On collision, last writer wins instead of first.
-        source_read_only: Read legacy locks without migrating the source project.
-        generated_manifests: Previously generated output excluded from authored inputs.
 
     Returns:
         :class:`PackResult` describing what was produced.
     """
     project_root = project_root.resolve()
     # 1. Read lockfile
-    lockfile_path = resolve_lockfile_path_for_read(
-        project_root, read_only=dry_run or source_read_only
-    )
+    lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=dry_run)
     lockfile = LockFile.read(lockfile_path)
 
     # 2. Read apm.yml
@@ -1251,10 +1243,9 @@ def export_plugin_bundle(
         apm_yml_path,
         suppress_missing_warning=_has_marketplace_block(apm_yml_path),
         written=written,
-        ignored_manifests=generated_manifests,
         logger=logger,
     )
-    authored_manifest = bundle_manifest_source(project_root, written, ignored=generated_manifests)
+    authored_manifest = bundle_manifest_source(project_root, written)
     plugin_json = _reconcile_plugin_json_version(
         plugin_json,
         pkg_version,
@@ -1503,6 +1494,7 @@ def export_plugin_bundle(
     # lockfile so ``pack.bundle_files`` is always recorded (issue #3846).
     if lockfile is None:
         lockfile = LockFile(apm_version=installed_apm_version())
+    from ..core.plugin_manifest import packed_mcp_target_limits
     from .lockfile_enrichment import enrich_lockfile_for_pack
 
     bundle_files: dict[str, str] = {}
@@ -1526,14 +1518,15 @@ def export_plugin_bundle(
         target or "all",
         bundle_files=bundle_files,
         renderings=_packed_renderings(file_map, project_root, rendered_rules),
+        mcp_targets={
+            name: limit
+            for name, limit in packed_mcp_target_limits(project_root).items()
+            if name in merged_mcp
+        },
     )
     write_text_lf(bundle_dir / "apm.lock.yaml", enriched_yaml)
 
-    result = PackResult(
-        bundle_path=bundle_dir,
-        files=output_files,
-        source_paths={relative: source for relative, (source, _owner) in file_map.items()},
-    )
+    result = PackResult(bundle_path=bundle_dir, files=output_files)
 
     # 15. Archive if requested
     if archive:

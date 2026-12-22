@@ -23,6 +23,7 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "lockfile-exists": "apm.lock.yaml",
     "ref-consistency": "apm.lock.yaml",
     "deployment-ledger-owners": "apm.lock.yaml",
+    "lockfile-mirror-consistent": "apm.lock.yaml",
     "deployed-files-present": "apm.lock.yaml",
     "no-orphaned-packages": "apm.lock.yaml",
     "lockfile-targets-current": "apm.lock.yaml",
@@ -50,6 +51,7 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "unmanaged-files": "apm.yml",
     "manifest-parse": "apm.yml",
     "manifest-missing": "apm.yml",
+    "removed-mcp-placeholders": "apm.yml",
 }
 
 
@@ -68,6 +70,8 @@ class PolicyRemedy(StrEnum):
     REMOVE = "remove"
     ADD = "add"
     PIN = "pin"
+    # The reason already names its own next step (a check's ``next_step``, #6968).
+    DECLARE = "declare"
 
 
 @dataclass(frozen=True)
@@ -161,6 +165,9 @@ class CheckResult:
     # The rule behind each violation, for ``apm audit --ci`` JSON
     # ``policy_attribution`` (#6000). Not serialized by ``to_json`` itself.
     rule_hits: tuple[RuleHit, ...] = ()
+    # The policy a refusal names when it is not the selected source: the parent
+    # floor that denies (#7091). Not serialized.
+    rule_source: str | None = None
 
     def violation_subjects(self) -> tuple[PolicySubject, ...]:
         """Return one :class:`PolicySubject` per violation to report.
@@ -172,6 +179,13 @@ class CheckResult:
         apm.yml edit suggested.
         """
         field_fix = POLICY_FIELD_FIXES.get(self.name)
+        if (
+            self.name == "unmanaged-files"
+            and self.passed
+            and field_fix is not None
+            and any(h.entry == "warn" for h in self.rule_hits)
+        ):
+            field_fix = ("unmanaged_files.action: warn", field_fix[1])
         if self.subjects:
             if field_fix is None:
                 return self.subjects
@@ -182,9 +196,19 @@ class CheckResult:
         reason = self.message
         if self.details:
             reason = f"{self.message}: {', '.join(self.details[:5])}"
+        remedy = None
+        if self.next_step:  # the install gate names the remedy audit prints (#6968)
+            reason, remedy = _sentences(reason, self.next_step), PolicyRemedy.DECLARE
         if field_fix is None:
-            return (PolicySubject(ref=self.name, reason=reason, remedy=None),)
-        return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=None),)
+            return (PolicySubject(ref=self.name, reason=reason, remedy=remedy),)
+        return (
+            PolicySubject(ref=field_fix[0], reason=_sentences(reason, field_fix[1]), remedy=remedy),
+        )
+
+
+def _sentences(text: str, tail: str) -> str:
+    """*text* then *tail* as the next sentence: a period only when *text* has no end mark."""
+    return f"{text} {tail}" if text.endswith((".", "?", "!")) else f"{text}. {tail}"
 
 
 def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:

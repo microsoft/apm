@@ -106,10 +106,12 @@ EXPECTED_CALLERS = {
     "install/deployable_source_plan.py",
     "install/diff_apply.py",
     "install/helpers/gitattributes.py",
+    "install/helpers/gitattributes_claims.py",
     "install/local_bundle_paths.py",
     "install/phases/local_content.py",
     "personal/plan.py",
     "security/gate.py",
+    "security/trust_fingerprint.py",
     "utils/archive.py",
     "utils/content_hash.py",
 }

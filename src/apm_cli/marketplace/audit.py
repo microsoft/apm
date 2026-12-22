@@ -278,6 +278,8 @@ def fetch_plugin_apm_yml(
         )
 
     host, owner, name, ref, apm_yml_path = coords
+    # A plugin on the marketplace's own host is read on the marketplace's port (#7236).
+    port = marketplace_source.https_port if host == marketplace_source.host else None
     try:
         raw = fetch_raw(
             host,
@@ -286,6 +288,7 @@ def fetch_plugin_apm_yml(
             apm_yml_path,
             ref,
             auth_resolver=auth_resolver,
+            port=port,
         )
     except MarketplaceError as exc:
         return FetchStatus.NETWORK_ERROR, None, str(exc)

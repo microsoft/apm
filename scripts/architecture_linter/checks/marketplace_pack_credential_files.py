@@ -39,12 +39,10 @@ _REFUSAL_SITES: tuple[tuple[str, str], ...] = (
     ),
 )
 # claude_plugin_exporter delegates to plugin_exporter.export_plugin_bundle.
-# directory_exporter stages through claude_plugin_exporter before publishing.
 _ENTRY_POINT_FILES = frozenset(
     {
         "src/apm_cli/bundle/agent_plugin_exporter.py",
         "src/apm_cli/bundle/claude_plugin_exporter.py",
-        "src/apm_cli/bundle/directory_exporter.py",
         "src/apm_cli/bundle/packer.py",
         "src/apm_cli/bundle/plugin_exporter.py",
     }

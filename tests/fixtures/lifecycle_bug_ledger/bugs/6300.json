@@ -1,0 +1,37 @@
+{
+  "issue": 6300,
+  "pr": 6662,
+  "fixed_in": "Unreleased",
+  "summary": "Two packages at the same depth shipping a same-name skill deployed the last-installed package's copy (documented last-writer), contrary to OpenAPM req-pr-003's first-declared rule. The first declared package now wins in every folder and the lockfile, and the first install that changes a project's winner announces it once.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.winner_change_announced_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_a_transitive_tie_goes_to_the_first_in_lockfile_order_and_never_flips",
+    "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_reordering_the_manifest_moves_the_winner_and_announces_it_once",
+    "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_the_first_declared_package_wins_an_equal_depth_collision",
+    "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_two_skills_changing_winner_are_announced_once_each",
+    "tests/integration/test_shared_skill_preservation_lifecycle.py::test_shared_skill_same_run_and_replays",
+    "tests/unit/install/test_skill_winners.py::test_a_frozen_or_replayed_run_keeps_the_owner_the_lock_records",
+    "tests/unit/install/test_skill_winners.py::test_a_marketplace_declaration_keeps_its_rank_through_its_locked_coordinate",
+    "tests/unit/install/test_skill_winners.py::test_an_upgraded_install_ranks_ties_like_a_fresh_one",
+    "tests/unit/install/test_skill_winners.py::test_only_the_skill_folder_or_its_skill_md_makes_a_prior_owner",
+    "tests/unit/install/test_skill_winners.py::test_the_first_declared_claim_wins_an_equal_depth_tie",
+    "tests/unit/install/test_skill_winners.py::test_transitive_ties_follow_the_lockfile_order",
+    "tests/unit/install/test_skill_winners.py::test_same_repo_subdirectory_ties_keep_the_lockfile_order",
+    "tests/unit/install/test_skill_winners.py::test_withheld_members_grow_one_set_in_place",
+    "tests/unit/install/test_skill_winners.py::test_a_reanchor_predicts_the_first_claimant_of_a_same_name_agent",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_an_older_lock_keeps_its_recorded_owner_through_a_cold_audit",
+    "tests/integration/test_audit_drift_records_parity_lifecycle.py::test_a_served_file_keeps_its_recorded_owner_served",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_an_older_lock_keeps_its_recorded_owner_through_a_frozen_install",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_retained_shared_owner_outranks_a_named_install_whatever_the_lock_order",
+    "tests/integration/test_same_name_primitive_winner_lifecycle.py::test_a_named_user_install_keeps_the_winner_under_a_symlinked_claude_folder",
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_a_reanchor_refuses_a_shared_file_whose_owner_declares_no_rule",
+    "tests/unit/install/test_skill_winners.py::test_keeping_a_skipped_member_never_scans_the_withheld_set"
+  ],
+  "why_missed": "the equal-depth cells pinned the documented last-writer behavior as the oracle, so no cell compared the deployed winner with req-pr-003's first-declared rule or with the prior lock's owner; and no oracle pinned the tie rank across install, replay and uninstall (marketplace declarations and transitive packages); no oracle compared fresh-install and upgraded-install winners; the tie rank change was never run against #3288's member-ownership lifecycle cells; precedence was ported to the skill path only; replay and uninstall kept the old ranker",
+  "negative_control": "tests/integration/test_equal_depth_skill_first_declared_lifecycle.py::test_an_unrelated_change_announces_no_winner and the first-install half of test_the_first_declared_package_wins_an_equal_depth_collision: an install that changes no winner prints no notice line"
+}

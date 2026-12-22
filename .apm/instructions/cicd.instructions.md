@@ -15,6 +15,21 @@ integration suite runs only at merge time via GitHub Merge Queue
    - Uploads Linux x86_64 binary artifact for downstream integration testing.
    - Runs in both PR context (fast feedback for contributors) and merge_group
      context (against the tentative merge commit before queue auto-merges).
+   - `Known Cells Closing (Linux)` (required) judges rule H4 on the tree that lands:
+     the checked-out merge commit for the PR (`pull_request`), the queue's PR
+     (`merge_group`) or every PR a train or main push carries (`Apm-Train:`
+     trailers and `Merge #N:` subjects in base..HEAD). It reads each PR's
+     `closingIssuesReferences`, body and commit keywords in one GraphQL query.
+     Admin landings call the same owner first:
+     `python -m tests.quality.known_cell_closing --pr N --merge <main> <pr-head>`
+     (it runs `git merge-tree` and fails closed when the merge conflicts). Run it
+     from a main checkout: it reads the merge tree's known cells as data (JSON,
+     YAML, AST), runs none of the PR's code and gives git no tokens.
+     Then `python scripts/lander_compose_check.py N` runs the registry gates, the PR's
+     touched `tests/quality` modules, ruff and the arch linter on the composed tree
+     with no lander credentials (exit 4: fresh CI needed).
+     It prints `COMPOSED_MAIN=<sha> COMPOSED_HEAD=<sha>`: the lander passes the signed
+     head and the fetched main, and re-composes if main moves before the merge.
 2. **`ci-integration.yml`** - Tier 2, `merge_group`; also write-access `workflow_dispatch` (rehearse on a branch) and PRs labeled `full-integration` (merge-gate.yml then requires its checks at PR time)
    - **Linux-only**. Builds binary inline, then runs smoke + integration +
      release-validation against the tentative merge commit. Hermetic
@@ -64,7 +79,7 @@ integration suite runs only at merge time via GitHub Merge Queue
    - `cleanup` (`if: always()`, after `train-gate`, the only job with `contents: write`) deletes every train branch; it is not part of the verdict. Every job skips the `push` a branch deletion fires (`github.event.deleted`). Each run has its own concurrency group and is never cancelled.
    - Never add `pull_request_target` or another push branch. `tests/quality/test_ci_topology.py` pins the triggers, the merge_group coverage of a full train, the gate and the lint-chain owner.
 8. **`owner-surface.yml`** - `pull_request`, `merge_group` and `workflow_call` (the merge train's `owner` tier)
-   - `Owner Surface Check` runs the integration slice an owner or install-path change can reach (`scripts/owner_surface.py`: owner-rule mutation cases and `test_architecture_*.py` files naming a changed file or affected owner, guard or rule, plus `test_install_*.py` for install changes), in 4 shards with a 20-minute timeout. No `paths:` filter, and every job runs on every event: only the slice's steps are gated on `run`, so off a pull request the slice is a fast no-op and the check passes.
+   - `Owner Surface Check` runs the integration slice an owner or install-path change can reach (`scripts/owner_surface.py`: owner-rule mutation cases and `test_architecture_*.py` files naming a changed file or affected owner, guard or rule, plus `test_install_*.py` for install changes), in 8 shards with a 60-minute timeout. No `paths:` filter, and every job runs on every event: only the slice's steps are gated on `run`, so off a pull request the slice is a fast no-op and the check passes.
    - Required: `merge-gate.yml` lists `Owner Surface Check` in every `EXPECTED_CHECKS` context, and a full merge train runs it as its `owner` tier.
 9. **`main-push-gate.yml`** - `push` to main plus `workflow_dispatch` (S28)
    - Calls ci.yml (`tier1`: all Tier 1 jobs, every Lifecycle Smoke shard, the canonical architecture ratchet contracts) and ci-integration.yml (`tier2`: every Integration Tests shard, `secrets: inherit`) through `workflow_call` on main's head, with the push's `before` SHA (else `HEAD^1`) as the lint base. Its `main-push-gate` aggregate (`if: always()`) fails the run when any tier job fails, so main is visibly red. The ratchet contracts run once through Tier 1, never a second standalone push workflow, and provisional baselines remain disabled on push. Not a required check; runs are never cancelled.

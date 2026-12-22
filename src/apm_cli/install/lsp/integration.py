@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from apm_cli.core.command_logger import InstallLogger
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
@@ -178,13 +180,14 @@ def preflight_lsp_targets(ctx: "InstallContext") -> None:
     if not _graph_declares_trusted_lsp(ctx):
         return
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
 
-    decision = ctx.target_decision
+    decision = service_preflight_decision(ctx)  # the projection the LSP write uses (FPpKp)
     require_lsp_capable_target(
         _resolve_lsp_target_runtimes(
             project_root=ctx.project_root,
             user_scope=ctx.scope is InstallScope.USER,
-            runtime=preflight.runtime,
+            runtime=team_service_runtime(preflight.runtime, ctx.target_decision, decision),
             exclude=preflight.exclude,
             apm_config=lsp_target_config(ctx.apm_package),
             explicit_target=decision.value if decision is not None else ctx.target_override,
@@ -370,6 +373,43 @@ def _clean_target_differences(
     )
 
 
+def refuse_bundle_lsp_owner_conflicts(
+    lockfile: "LockFile", dependencies: "Sequence[LSPDependency]", owner: str
+) -> None:
+    """Refuse a bundle's LSP servers whose names another owner holds (#7232).
+
+    The one decision for every bundle route: install calls it before it writes
+    anything, and :func:`run_owned_lsp_integration` keeps it as its backstop.
+    """
+    from apm_cli.integration.lsp_integrator import LSPIntegrator
+
+    owner_aliases = _bundle_owner_aliases(owner)
+    old_owned = {
+        name
+        for name, recorded_owner in lockfile.lsp_config_provenance.items()
+        if recorded_owner in owner_aliases
+    }
+    dependencies = list(dependencies)
+    new_names = LSPIntegrator.get_server_names(dependencies)
+    conflicts = {
+        name
+        for name in new_names
+        if name in lockfile.lsp_servers
+        and name not in old_owned
+        and lockfile.lsp_config_provenance.get(name) not in owner_aliases
+    }
+    if conflicts:
+        conflict_details = ", ".join(
+            f"{name} (owned by {lockfile.lsp_config_provenance.get(name, 'legacy lock state')})"
+            for name in sorted(conflicts)
+        )
+        raise ValueError(
+            "Bundle LSP server name conflicts with another owner: "
+            f"{conflict_details}. Rename the declaration or remove and reinstall "
+            "the owning bundle; --force does not transfer ownership."
+        )
+
+
 def run_owned_lsp_integration(
     *,
     dependencies: list["LSPDependency"],
@@ -394,24 +434,8 @@ def run_owned_lsp_integration(
         for name, recorded_owner in lockfile.lsp_config_provenance.items()
         if recorded_owner in owner_aliases
     }
+    refuse_bundle_lsp_owner_conflicts(lockfile, dependencies, owner)
     new_names = LSPIntegrator.get_server_names(dependencies)
-    conflicts = {
-        name
-        for name in new_names
-        if name in lockfile.lsp_servers
-        and name not in old_owned
-        and lockfile.lsp_config_provenance.get(name) not in owner_aliases
-    }
-    if conflicts:
-        conflict_details = ", ".join(
-            f"{name} (owned by {lockfile.lsp_config_provenance.get(name, 'legacy lock state')})"
-            for name in sorted(conflicts)
-        )
-        raise ValueError(
-            "Bundle LSP server name conflicts with another owner: "
-            f"{conflict_details}. Rename the declaration or remove and reinstall "
-            "the owning bundle; --force does not transfer ownership."
-        )
 
     if not dependencies and not old_owned:
         return 0

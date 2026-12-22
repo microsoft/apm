@@ -7,6 +7,173 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-18
+
+### Highlights
+
+- **1.0.0:** OpenAPM 1.0.0 is published with a compatibility guarantee (#7061); `--target agents` and `<VAR>` MCP placeholders are removed (see Breaking changes).
+- **Team and personal harnesses:** `targets:` declares the team; `apm targets add|remove` and `--target` give each developer personal harnesses that never enter the lock (#6608, #6616).
+- **Safer installs:** interrupted installs finish with one named command, and repeat installs replay verified records (#6649, #6578).
+- **Policy everywhere:** machine admin policy, `apm policy status` layers, and `apm audit --ci` judging the same team as install (#6724, #6734, #7021).
+
+### Breaking changes
+
+- **BREAKING:** `--target agents` and `apm config set target agents` are removed; use `copilot` (`.github/`) or `agent-skills` (`.agents/skills/`). (#6633)
+- **BREAKING:** `<VAR>` placeholders in `apm.yml` MCP config are removed: `apm install` refuses them before any write and names the `${VAR}` fix. A dependency's `<VAR>` server is held back with one warning. (closes #6297, #6660)
+- **BREAKING:** APM no longer writes Windsurf hooks, which Windsurf never read; the next `apm install` removes APM's entries from `.windsurf/hooks.json` and keeps yours. (#6698)
+- **BREAKING:** `apm audit --policy <source> --no-policy` now fails as a usage error (exit 2), as `apm install` does; pass only one of the two flags. (#6724)
+
+### Upgrade notes
+
+- `apm init --yes`, or without a terminal, records no `targets:` from the harness folders it finds; declare them under `targets:` in `apm.yml`. (#6663)
+- A `*.visualstudio.com` package path naming another organization, or not exactly one project before `_git`, is now refused; write `<host>/<project>/_git/<repo>` (#7005)
+- `apm audit --ci --policy` can now fail where it passed before: without `targets:`, it judges the team inferred from git, as `apm install` does; declare `targets:` or adjust the policy's `compilation.target` rule. (#7021)
+- `apm compile --watch` only watches the team's targets; use `apm compile --target <harness>` for a personal harness. (#7042)
+- A repository or `--policy` source's `unmanaged_files.exclude` no longer suppresses a parent policy's unmanaged-files check: move any exclusion a child policy needs into the parent policy. (#7088)
+
+### Added
+
+- `apm list NAME` and `apm list FOLDER` compare in-place Claude Code and Copilot CLI plugin roots with the lock: `matches`, `modified` or `unverifiable`. (#6342)
+- `apm audit --ci` also warns, without failing, when a shared user-wide MCP entry your project found already installed and relied on is removed. (#6408, #6433)
+- Each stable release gets a performance budget check: fresh and no-op `apm install` benched against the previous release, numbers attached to the release. (#6468)
+- `apm targets add` and `apm targets remove` edit the team's harnesses in apm.yml; in a git checkout a `--target` outside them deploys a personal harness that never enters apm.lock.yaml, also under CI and `--frozen` (#6608, #6602)
+- `targets: []` in `apm.yml` declares a team that commits no harness files: `apm install` locks dependencies and deploys nothing for the team. (#6613)
+- In a git checkout without `targets:`, `apm install` infers the team from `apm.lock.yaml` and git-tracked harness folders; other harnesses stay personal (#6616)
+- Org policy `mcp.require_pinned_version` can require an exact version on every registry MCP server in the root `apm.yml`. (#6627)
+- `apm-policy.yml` can pin its OpenAPM policy contract in `$schema` and require that minor with `schema_required`; unknown nested keys now warn. (closes #6626, #6636)
+- `apm update` and `--dry-run` now list the skills, agents, instructions, prompts, hooks and MCP servers each updated dependency adds, removes or changes. (closes #6331, #6653)
+- `apm install` reads an `apm.yml` whose `$schema` names a newer OpenAPM 1.x version, noting it once; an unknown major fails before any write. (#6656)
+- `apm init --discover --apply` also pins each accepted skill in place in `apm.lock.yaml`, and `apm install <package>` integrates a pinned local the lock has not claimed. (#6658)
+- `apm config set policy-source <file|https-url>` selects the org policy that `apm install`, `update` and `uninstall` with `-g` enforce. (#3703, #6659)
+- `apm install -g`, `update -g` and `uninstall -g` keep the previous user-scope `apm.yml` and lockfile in `~/.apm/previous/` for a rollback. (#6717)
+- An administrator can place a machine policy file (for example `/etc/apm/policy.yml`) that applies at user and project scope; `required: true` refuses every bypass. (#6724)
+- The admin policy file sits beneath every policy, which only tightens it; `apm policy status` lists each layer (#6734)
+- The published policy schema revision `policy-v0.1.92` documents `$schema` and `schema_required` for `apm-policy.yml`. (#6741)
+- `apm-policy.yml` `$schema` is read through the shared OpenAPM schema-id grammar; every `policy-v0.1.x` revision, such as `policy-v0.1.92`, reads as 0.1. (#6742)
+- `apm compile` writes the team's instructions for a personal Claude Code into an APM section of `CLAUDE.local.md`, kept out of git; `apm targets remove claude --local` removes only that section. (closes #6672, #6761)
+- `apm audit --ci` JSON reports now have a published JSON Schema, `audit-ci-output-v1.schema.json`, that CI consumers can validate against. (#6767)
+- Policies can pin `$schema` to the OpenAPM `policy-1.0.0-rc.2` release-candidate schema; APM enforces it exactly as an unpinned policy. (#6769)
+- `apm install` prints one `[i]` line for each local package the lockfile records by an absolute path, with a label in CI. (refs #2818, #6781)
+- `apm install` warns before a pull can overwrite an edited personal harness file, and names once a personal copy a pull replaced (#6840)
+- `apm audit --ci` fails when the APM-owned `AGENTS.md` content is out of date with its sources, and `apm compile --check` reports the same verdict without writing; a hand-written `AGENTS.md` is never judged (#7001)
+- OpenAPM 1.0.0 is published at `/spec/v1.0.0` with a compatibility guarantee; the CONFORMANCE statement still attests v0.1, and its 1.0.0 retarget follows in 1.0.1. (#7061)
+
+### Changed
+
+- The OpenAPM editor's draft 0.1.93 restates `req-mf-016` for sibling local paths anchored on the declaring package; v0.1 is unchanged. (refs #2818, #4660)
+- `apm install` now runs `pre-install` after the manifest and root catalog checks, still before any package fetch, so an install those checks refuse runs no script. (#6541)
+- Docs: the manifest schema lists `pi`, the targets matrix allows enabled experimental targets in `apm.yml`, and What to commit names `.gitattributes`. (#6548)
+- A refused deploy through a symlinked directory now names where the link points, as `<link> -> <target>`. (#6561)
+- `apm install` deploys to every harness found at the project root and names their markers, instead of stopping with `Multiple harnesses detected`. (#6607)
+- `apm list` shows a personal harness's copy as STATUS `personal`, never `locked`; `-f json` adds a `personal` field and count (`schema_version` stays 1). (#6608)
+- Context files (`*.context.md`, `*.memory.md`) are supported reference files linked from instructions; `apm install` and `apm compile` no longer warn about them. (#6652)
+- The OpenAPM editor's draft records errata 0.1.91: a shared skill file goes to the first-declared direct dependency, then lockfile order, per req-pr-003. (#6667)
+- Gemini `Stop` hooks (and the `AgentStop` and `agentStop` aliases) now fire after every agent turn (`AfterAgent`), not once at session end; the next `apm install` applies this, nothing to run (#6688)
+- Copilot, Codex, Kiro and Antigravity hooks under an event the harness does not document are skipped with one warning instead of written; this applies on the next install (#6698)
+- `apm update --format json` outside a project now names a runnable preview: `apm update --dry-run --format json` inside a project, or `--global` (#6727)
+- Credential values APM resolves are now masked in diagnostics whatever their format, including the encoded forms APM sends (#6770)
+- An `apm install` that refuses an unsafe `path:` declared by a remote package now fails without committing anything. (refs #2818, #6781)
+- A refused policy `$schema` now names published schema URLs to pin, upgrade first for an unknown major, and the newer-version notice names one. (#6782)
+- A detected personal harness your org target policy refuses is skipped with one warning; the team install proceeds instead of failing. (#6862)
+- A Copilot-only team's `AGENTS.md` now carries its `.apm/` instructions even after install copies them, so every teammate compiles the same file; `--force-instructions` is unchanged. (closes #6975, #7001)
+
+### Deprecated
+
+- `apm config set target` is deprecated: it still works and warns once; use `apm targets add <harness> --local` (just you) or `apm targets add <harness>` (the team). (#6612)
+- The singular `target:` key in `apm.yml` is now removed in v2.0.0 or later (not before 2027-02-17), not v0.43.0 (#6921)
+
+### Fixed
+
+#### Install, update and uninstall
+
+- Interrupted installs keep `apm.yml`, name the finishing command, and leave no stale backups or empty folders. (#6467, #6649, #7004, #7012)
+- Install no longer deletes adopted or linked source folders, writes through unchecked links, or reads a reused package's hook files unverified. (#6529, #6571, #6817, #7030)
+- Same-name skills, agents, prompts and instructions resolve identically: shallower, then first declared. (#6523, #6662, #6693)
+- A no-op install keeps local packages, and `APM_INSTALL_FAST_PATH=decide` sees a stale `.gitattributes` block. (#6704, #6748)
+- SHA-256 repositories, same-name local dependencies (set `alias:` on one) and usage errors fail early and clearly. (closes #6447, #6525, #6531, #6564, #6736)
+- Interactive installs no longer exit 1 with a traceback after a prompt (since v0.40.3). (#6811)
+- `--frozen` keeps compiled `.claude/rules/` and committed files, and quotes `--root` correctly. (#6713, #7008, #7023)
+- Install names hook sidecars, MCP configs and edited leftovers it writes or keeps, and the right `compile -g` target. (#6588, #6760, #6923, #6973)
+- Receipt-less installs update committed registry skills, `apm.yml` keeps its BOM, and update reports match the lock. (#6639, #6774, #7037)
+- `apm uninstall` no longer claims success on a failed lock write (run `apm install` to restore the removed files) or calls survivors' files unmanaged. (#6970, #6997)
+
+#### Versions and resolution
+
+- Partial ranges such as `^2.0` resolve; the highest release all ranges admit wins; a pin beside a range holds. (#6709, #6803, #6908)
+- `apm outdated` reports newer tags when the highest is a pre-release. (closes #6646, #6684)
+- A same-repository `path:` installs at its package's commit; `--frozen` refuses a mismatch. (refs #2818, #6781, #6818)
+
+#### Performance
+
+- Repeat installs replay faster without project writes; local `install -g` copies skills once; cache keys compute once. (#6578, #6824, #6828, #6849, #7002)
+- Global MCP installs stay fast with many Codex projects; the Claude registry is read once. (closes #6595, #6689, #6779)
+
+#### Trust and hooks
+
+- The trust question stays visible, deploys approvals in the same run, and never asks into pipes or CI; reported by @azevedo-luis. (#6807, #6825, #6940, #7015)
+- Bundle installs warn once, `apm lifecycle untrust` fails fast in scripts, and `-g --dry-run` names hook scripts. (closes #6469, #6460, #6629, #6927)
+- `apm run --list` and `apm preview` show plain words and Windows paths instead of `[REDACTED]`. (#6444, #6955)
+
+#### Policy and audit
+
+- `apm audit --ci` judges marketplace dependencies as install does, catches hash-mirror drift, honours `COPILOT_HOME`, and names CI-safe remedies. (closes #6449, #6546, #6635, #6640, #6686, #6930)
+- Policy is re-checked when a policy file changes; `compilation.target.allow` applies alongside `enforce`. (closes #6475, #6657, #6994)
+- `dependencies.deny` covers subpaths, `marketplace.allow` applies before fetching, and MCP-only installs show warnings. (#6942, #7005, #7010)
+
+#### Compile
+
+- `apm compile` resolves each context link from its own instruction and places scoped instructions at a subfolder-only common ancestor. (#6652, closes #7039, #7041)
+
+#### Harnesses and MCP
+
+- Gemini runs `UserPromptSubmit` and `PreCompact` hooks; OpenCode commands get positional inputs. Thanks @lisarium (#6688, #6937)
+- Codex agents and Cursor rules get a derived description -- by @Shizoqua (#6783, #6794)
+- Claude Code fork clones load team plugins; marketplace warnings and `apm list` name the right owner. (#6642, #6755, #6766)
+- Optional MCP variables (`"isRequired": false`) stay optional; skip and proxy refusals print runnable remedies. (#6673, #6685, #6750)
+
+#### Init, list and profile
+
+- `apm init --discover` finds skills where each harness keeps them (`--global` where `install -g` puts them, `HERMES_HOME`) and hides home paths. (#6785, #6795, #6838, #6941)
+- `apm profile apply` honours child `skills:` and `targets:`; `profile reset` names removed files safely. (closes #6490, #6666, #6719, #6731)
+
+#### Pack and marketplace
+
+- In-repository links install through `PROXY_REGISTRY_URL` as copies -- reported by @gocarlos (closes #3110, #6944)
+- `apm pack --archive` drops a stale bundle, `marketplace package remove` keeps comments, and alias catalog moves update. (closes #6478, #6556, #6632, #6993)
+
+#### Authentication
+
+- `apm auth --export` works on Windows consoles; `--check` accepts GitLab tokens that cannot read `/user`. (closes #6757, #6762, #6776)
+- GitLab tokens are fully masked, timed-out credential helpers stop, and a case-variant home is never a project. (#6765, #6947, #6949)
+
+#### Runtime setup and Windows
+
+- `apm runtime setup` installs the requested `--version`, retries Windows downloads, and names a fix when the runtime cannot run. (#6540, #6580, #6585, #6729, #6888)
+- On Intel Macs, upstream Copilot CLI 1.0.128 crashes; run `apm runtime setup copilot --version 1.0.122`. (#6883)
+- On Windows with long paths disabled, installs copy cache paths past 260 characters or name the fix. (#7060)
+- Interrupted-install replay keeps a rewritten lock. (#6739)
+
+### Security
+
+- A policy path that could be a repository reference is read as a file only with a `./` prefix, and ambiguous `--policy` values are refused. (#6657)
+- Prompts, instructions, agents, hooks, commands and canvas files from a cached local package are read through its verified seal, so a copy edited during install is refused (#6704)
+- A child policy's `unmanaged_files.exclude` no longer hides files its parent policy's unmanaged-files check flags; each file gets the strictest action among the policies that flag it. (#7088)
+
+### Known issues
+
+- If `apm uninstall`, `apm prune` or the empty-team cleanup cannot write your personal record (for example a read-only or full disk), the team cleanup stops with a non-zero exit and a remedy; nothing is deleted. A fix follows in 1.0.1. (#7029)
+- `apm audit --ci` does not yet flag the removed `<VAR>` MCP placeholders; `apm install` refuses them with the fix to use `${VAR}`. (#7082)
+- A `dependencies.apm:` or `mcp:` value written as a single string instead of a list is ignored without an error; write it as a list. (#7081)
+- When you first record team targets with `apm targets add`, list every harness the team uses; harnesses left out are cleaned on the next install. (#7080)
+- Two packages that ship skills whose names differ only by letter case deploy only the first; rename one until 1.0.1 warns about the collision. (#7083)
+- When a registry dependency selects a subdirectory (`path:`), an archive entry outside that subdirectory that duplicates another entry's path is not yet refused as OpenAPM 1.0.0 req-sc-004 requires; nothing outside the package is written. A fix follows in 1.0.1. (#7078)
+- A relative `extends:` path in a policy selected with `APM_POLICY_SOURCE` is not resolved next to the policy file; use an absolute path. (#7087)
+- Packed Claude plugin bundles with MCP servers or hooks are not yet installed through the native plugin route; a fix follows in 1.0.1. (#6823)
+- An MCP server APM wrote can stay in a harness config on another machine after its runtime is deselected; a fix follows in 1.0.1. (#4864)
+- In a 3-layer policy chain, a refusal repeated across layers keeps the first layer's action, so an enterprise `warn` can mask an org `deny` for the same path (never weaker than 0.42). Fix in 1.0.1 (#7099).
+- If apm.yml still uses the deprecated `target: agents`, `apm uninstall` of a package that declares MCP servers can leave its server configured and still exit 0. Switch to `targets: [copilot]` and run `apm install` before uninstalling. Fix in 1.0.1 (#7111).
+- Release performance budget (#6279): the 1.0.0 run collected linux and macOS measurements, but budget thresholds are not calibrated yet, so no pass/fail verdict was issued; the pypi lane's replay measurement is invalid (#7114).
+
 ## [0.42.0] - 2026-12-15
 
 ### Highlights

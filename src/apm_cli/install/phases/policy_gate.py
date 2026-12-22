@@ -15,7 +15,7 @@ AFTER the targets phase when the effective target is known
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from apm_cli.install.errors import PolicyViolationError
 
@@ -157,8 +157,10 @@ def run(ctx: InstallContext) -> None:
 
     require_deps = pipeline_require_deps(ctx) if judges_require(policy) else None
 
+    gated_deps = _with_prefetch_denials(ctx)
+    bundle_scan = scan_declared_bundles(ctx, gated_deps)
     audit_result = run_dependency_policy_checks(
-        _with_prefetch_denials(ctx),
+        gated_deps,
         lockfile=ctx.existing_lockfile,
         policy=policy,
         mcp_deps=mcp_deps,
@@ -189,6 +191,8 @@ def run(ctx: InstallContext) -> None:
                 provenance=getattr(ctx, "marketplace_provenance", None),
             ),
         ),
+        # A declared local bundle also meets deny by its package name (#7341).
+        bundled_deps=bundle_scan.names,
         **extra_kwargs,
     )
 
@@ -203,6 +207,7 @@ def run(ctx: InstallContext) -> None:
         render_dry_run_verdicts,
     )
 
+    unreadable_blocks = _judge_unreadable_bundles(ctx, bundle_scan, policy)
     if getattr(ctx, "dry_run", False) is True:
         # --dry-run previews the same verdicts and never stops the preview.
         if not audit_result.passed and logger:
@@ -211,7 +216,7 @@ def run(ctx: InstallContext) -> None:
 
     if logger:
         emit_passed_check_warnings(logger, audit_result.checks, source=source)
-    has_blocking = False
+    has_blocking = unreadable_blocks
     for check in audit_result.checks:
         if not check.passed:
             severity = "block" if enforcement == "block" else "warn"
@@ -260,6 +265,11 @@ def _with_prefetch_denials(ctx: InstallContext) -> list:
     """
     denied = getattr(ctx, "prefetch_policy_denials", None) or ()
     graph = getattr(ctx, "dependency_graph", None)
+    if denied and graph is not None:
+        # Only denials the surviving traversal still reaches: an edge a re-selection
+        # discarded unseen (#6797 F1', Copilot range_selection:82) refuses nothing.
+        tree = graph.dependency_tree
+        denied = [d for d in denied if tree.get_node(d.get_unique_key()) is not None]
     if denied and getattr(ctx, "only_packages", None) and graph is not None:
         from apm_cli.install.package_selection import selected_subtree_dependencies
 
@@ -278,15 +288,24 @@ def _with_prefetch_denials(ctx: InstallContext) -> list:
 
 
 def _is_policy_disabled(ctx: InstallContext) -> bool:
-    """Check escape hatches: ctx.no_policy flag and APM_POLICY_DISABLE env."""
-    logger = ctx.logger
+    """Check escape hatches: ctx.no_policy flag and APM_POLICY_DISABLE env.
 
-    if getattr(ctx, "no_policy", False):
+    A required admin policy file refuses both, on every route into this gate
+    (``deps update`` included), with the one line that names the file.
+    """
+    from apm_cli.policy.admin_source import refuse_disabled_under_required_admin
+    from apm_cli.policy.discovery import policy_disabled_by_env
+
+    logger = ctx.logger
+    no_policy = bool(getattr(ctx, "no_policy", False))
+    refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
+    if refusal is not None:
+        raise PolicyViolationError(refusal)
+
+    if no_policy:
         if logger:
             logger.policy_disabled("--no-policy")
         return True
-
-    from apm_cli.policy.discovery import policy_disabled_by_env
 
     if policy_disabled_by_env():
         if logger:
@@ -332,6 +351,71 @@ def _discover_with_chain(ctx: InstallContext):
     return discover_policy_with_chain(_policy_root(ctx))
 
 
+class DeclaredBundleScan(NamedTuple):
+    """The ``_local/<name>`` subjects of the local bundles a manifest declares, and
+    the bundles whose name cannot be read (#7341)."""
+
+    names: list
+    unreadable: list[str]
+
+
+def scan_declared_bundles(ctx: InstallContext, deps) -> DeclaredBundleScan:
+    """Read the package name of each local bundle *deps* declare, from the manifest's
+    own directory (``ctx.source_root``; ``--root`` moves only where files land)."""
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.bundle_admission import (
+        BundleNameUnreadable,
+        declared_bundle_name_subjects,
+    )
+
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    root = getattr(ctx, "source_root", None) or getattr(ctx, "project_root", None)
+    scan = DeclaredBundleScan([], [])
+    for dep in deps:
+        try:
+            scan.names.extend(
+                declared_bundle_name_subjects(dep, source_root=root, user_scope=user_scope)
+            )
+        except BundleNameUnreadable as exc:
+            scan.unreadable.append(str(exc))
+    return scan
+
+
+def _name_deny_in_force(policy) -> bool:
+    return policy is not None and bool(policy.dependencies.effective_deny)
+
+
+def _judge_unreadable_bundles(ctx: InstallContext, scan: DeclaredBundleScan, policy) -> bool:
+    """A bundle whose name cannot be read while ``deny`` is in force: one line each, and
+    True when a blocking policy refuses the install (it fails closed)."""
+    if not scan.unreadable or not _name_deny_in_force(policy):
+        return False
+    blocking = policy.enforcement == "block" and getattr(ctx, "dry_run", False) is not True
+    for reason in scan.unreadable:
+        line = f"Policy: cannot determine the bundle's name for dependencies.deny: {reason}"
+        if ctx.logger:
+            if blocking:
+                ctx.logger.error(line)
+            else:
+                ctx.logger.warning(f"{line}; its name was not checked")
+    return blocking
+
+
+def _bundle_name_denied(ctx: InstallContext, dep_ref, policy) -> bool:
+    """A blocking policy's ``deny`` names the local bundle *dep_ref* declares, or cannot
+    tell because the bundle's name cannot be read (#7341)."""
+    if policy is None:
+        return False
+    from apm_cli.policy.matcher import dependency_policy_verdict
+
+    scan = scan_declared_bundles(ctx, [dep_ref])
+    if scan.unreadable and _name_deny_in_force(policy):
+        return policy.enforcement == "block"
+    return any(
+        dependency_policy_verdict(name, policy.dependencies)[2] is not None for name in scan.names
+    )
+
+
 def _prefetch_policy_refusal(ctx: InstallContext):
     """Return ``refuse(dep_ref) -> bool``: a blocking org policy refuses by identity.
 
@@ -343,15 +427,56 @@ def _prefetch_policy_refusal(ctx: InstallContext):
 
     state: dict = {}
 
-    def refuse(dep_ref) -> bool:
+    from apm_cli.marketplace.catalog_policy import locked_catalog_denied
+
+    def denied(dep_ref) -> bool:
         if "policy" not in state:
             state["policy"] = prefetch_identity_policy(_policy_root(ctx), no_policy=ctx.no_policy)
-        if identity_policy_denial(dep_ref, state["policy"]) is None:
+        if identity_policy_denial(dep_ref, state["policy"]) is not None:
+            return True
+        if _bundle_name_denied(ctx, dep_ref, state["policy"]):
+            return True
+        # A locked marketplace dependency whose catalog marketplace.allow refuses is
+        # never cloned either (the gate names the rule).
+        return locked_catalog_denied(ctx.existing_lockfile, dep_ref, state["policy"])
+
+    def refuse(dep_ref) -> bool:
+        if not denied(dep_ref):
             return False
         ctx.prefetch_policy_denials.append(dep_ref)
         return True
 
+    def refused_keys(deps) -> set[str]:
+        """Keys refused by identity: the recorded denials and any planned dependency
+        the policy refuses, since a current one never reaches the fetch (#6321)."""
+        return {d.get_unique_key() for d in (*ctx.prefetch_policy_denials, *deps) if denied(d)}
+
+    refuse.denied = denied
+    refuse.refused_keys = refused_keys
     return refuse
+
+
+class PolicyGuardedResolver:
+    """The resolver's reference lookups, never for an identity org policy refuses: a
+    version-range pick or a literal-pin check lists no tags and runs no ls-remote on a
+    denied origin; its download refuses it with the policy message (#6803)."""
+
+    def __init__(self, resolver, refuse) -> None:
+        self._resolver = resolver
+        self._denied = refuse.denied
+
+    def list_remote_refs(self, dep_ref, *args, **kwargs):
+        if self._denied(dep_ref):
+            return []
+        return self._resolver.list_remote_refs(dep_ref, *args, **kwargs)
+
+    def resolve_git_reference(self, dep_ref, *args, **kwargs):
+        if self._denied(dep_ref):
+            raise ValueError("org policy refuses this dependency before any contact")
+        return self._resolver.resolve_git_reference(dep_ref, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._resolver, name)
 
 
 def _drop_policy_refused_replacement_errors(ctx: InstallContext, dependency_graph) -> None:

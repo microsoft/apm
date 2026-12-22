@@ -11,7 +11,7 @@ Following KISS principle - simple, pragmatic implementation.
 import builtins
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -24,6 +24,12 @@ from apm_cli.utils.paths import portable_link_relpath, portable_relpath
 set = builtins.set
 list = builtins.list
 dict = builtins.dict
+
+
+# A compile-lookup probe that refuses the link: it stays as written (#7162).
+_REFUSED = object()
+# The longest file or folder name, in bytes, that filesystems accept (NAME_MAX).
+_NAME_MAX = 255
 
 
 @dataclass
@@ -64,6 +70,19 @@ class LinkResolutionContext:
     # skill under .agents/skills/). Wins over the apm_modules projection so
     # committed deployed files link to committed files (#5523).
     deployed_link_targets: Mapping[Path, Path] | None = None
+    # A missing target under a normalized plugin's ``.apm/skills/<name>/`` -> the
+    # skill source the one-copy layout keeps (#5838); asked only on a miss.
+    skill_mirror_source: Callable[[Path], Path | None] | None = None
+
+
+def _resolved_or_none(path: Path) -> Path | None:
+    """*path* resolved, or None when the filesystem cannot answer for it: a symlink
+    loop (RuntimeError before Python 3.13, OSError after), a name too long, a NUL.
+    Install's lookups then leave the link as written, as compile does (#7228, #7249)."""
+    try:
+        return path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def is_external_url(path: str) -> bool:
@@ -116,6 +135,7 @@ class UnifiedLinkResolver:
         self.deployment_package_root: Path | None = None
         self.deployment_frame: tuple[Path, Path] | None = None
         self.deployed_link_targets: Mapping[Path, Path] | None = None
+        self.skill_mirror_source: Callable[[Path], Path | None] | None = None
 
     def register_contexts(self, primitives) -> None:
         """Build registry of all available context files.
@@ -193,6 +213,7 @@ class UnifiedLinkResolver:
             deployment_package_root=self.deployment_package_root,
             deployment_frame=self.deployment_frame,
             deployed_link_targets=self.deployed_link_targets,
+            skill_mirror_source=self.skill_mirror_source,
         )
 
         return self._rewrite_markdown_links(content, ctx)
@@ -224,7 +245,14 @@ class UnifiedLinkResolver:
         else:
             target_location = compiled_output
 
-        ctx = LinkResolutionContext(
+        return self._rewrite_markdown_links(
+            content, self._compile_context(source_file, target_location)
+        )
+
+    def _compile_context(self, source_file: Path, target_location: Path) -> LinkResolutionContext:
+        """The compile lookup's context: links resolve from *source_file* and are
+        written relative to the output directory *target_location*."""
+        return LinkResolutionContext(
             source_file=source_file,
             source_location=source_file if source_file.is_dir() else source_file.parent,
             target_location=target_location,
@@ -239,8 +267,6 @@ class UnifiedLinkResolver:
             compile_lookup=True,
         )
 
-        return self._rewrite_markdown_links(content, ctx)
-
     def resolve_instruction_links(self, content: str, instruction_file: Path, output: Path) -> str:
         """Resolve one instruction's context links for the generated *output* file (#6035).
 
@@ -251,7 +277,11 @@ class UnifiedLinkResolver:
         return self.resolve_links_for_compilation(content, instruction_file, output)
 
     def inline_instruction_links(
-        self, content: str, instruction_file: Path, legacy_base: Path | None = None
+        self,
+        content: str,
+        instruction_file: Path,
+        legacy_base: Path | None = None,
+        output_dir: Path | None = None,
     ) -> str:
         """Single-file compile: inline one instruction's links in one pass (#6035).
 
@@ -259,16 +289,35 @@ class UnifiedLinkResolver:
         compile; any other link keeps the legacy lookup from *legacy_base* (the
         output root, defaulting to the project root). Resolved
         ``.md``/``.txt`` targets are inlined like :func:`resolve_markdown_links`.
+        A context link with a #fragment or ?query is never inlined: one with an
+        explicit path is rewritten relative to *output_dir*, the directory of the
+        file being written (default: *legacy_base*), keeping its suffix (#7219).
         """
 
         def replace_link(match: re.Match) -> str:
             text, path = match.group(1), match.group(2)
             if path.startswith(("http://", "https://", "ftp://", "mailto:", "#")):
                 return match.group(0)
-            if "\x00" not in path and path.endswith(tuple(self.CONTEXT_EXTENSIONS)):
-                full_path = self._resolve_compile_link(path, instruction_file)
+            path_part, suffix = self._split_link_target(path)
+            if not path_part:
+                return match.group(0)
+            if suffix:
+                # Inlining copies the whole file, so a #fragment or ?query link is
+                # never inlined (#7162). An explicit path to a context file is
+                # rewritten for the output file like distributed compile does
+                # (#7219); a bare name, or a path that resolves to nothing, stays
+                # as written.
+                if _is_explicit_path(path_part) and self._is_context_file(path_part):
+                    target = output_dir or legacy_base or self.base_dir
+                    ctx = self._compile_context(instruction_file, target)
+                    resolved = self._resolve_context_link(path, ctx)
+                    if resolved:
+                        return f"[{text}]({resolved})"
+                return match.group(0)
+            if "\x00" not in path_part and self._is_context_file(path_part):
+                full_path = self._resolve_compile_link(path_part, instruction_file)
             else:
-                full_path = _resolve_path(path, legacy_base or self.base_dir)
+                full_path = _resolve_path(path_part, legacy_base or self.base_dir)
             return _inline_link(match.group(0), text, full_path)
 
         return self.LINK_PATTERN.sub(replace_link, content)
@@ -344,8 +393,8 @@ class UnifiedLinkResolver:
             if self._is_external_url(link_path):
                 return match.group(0)  # Return unchanged
 
-            # Context / memory files: existing behaviour
-            if self._is_context_file(link_path):
+            # Context / memory files, classified by the path part only (#7162, #7220).
+            if self._is_context_link(link_path, compile_lookup=ctx.compile_lookup):
                 resolved_path = self._resolve_context_link(link_path, ctx)
                 if resolved_path:
                     return f"[{link_text}]({resolved_path})"
@@ -407,11 +456,17 @@ class UnifiedLinkResolver:
         Returns:
             Resolved relative path to actual source file, or None if can't resolve
         """
+        path_part, suffix = (
+            self._split_link_target(link_path) if ctx.compile_lookup else (link_path, "")
+        )
+        if not path_part:
+            return None
+
         # Find the actual source file
         actual_file = (
-            self._resolve_compile_link(link_path, ctx.source_file)
+            self._resolve_compile_link(path_part, ctx.source_file)
             if ctx.compile_lookup
-            else self._resolve_to_actual_file(link_path, ctx.source_file)
+            else self._resolve_to_actual_file(path_part, ctx.source_file)
         )
 
         if not actual_file or not actual_file.exists():
@@ -428,7 +483,9 @@ class UnifiedLinkResolver:
             if deployed is not None
             else self._live_context_source(actual_file, ctx)
         )
-        return portable_link_relpath(source, self._live_target_location(ctx))
+        relative = portable_link_relpath(source, self._live_target_location(ctx))
+        # None across incompatible drives: the link stays as written.
+        return None if relative is None else f"{relative}{suffix}"
 
     @staticmethod
     def _live_context_source(actual_file: Path, ctx: LinkResolutionContext) -> Path:
@@ -488,34 +545,31 @@ class UnifiedLinkResolver:
         ambiguous and the link stays as written. An explicit path that names no
         file falls back only to its own package's copy, never another package's.
         """
+        path_part, _suffix = self._split_link_target(link_path)
+        if not path_part or "\x00" in path_part:
+            return None
+
         source_dir = source_file if source_file.is_dir() else source_file.parent
-        filename = Path(link_path).name
+        filename = Path(path_part).name
         candidates = self.context_candidates.get(filename, [])
         package_root = self._package_root_of(source_dir)
         # A bare name never takes the project-root shortcut: only the file beside the
         # instruction, else the registry (unique, or named as ambiguous).
         roots = (
             (source_dir,)
-            if package_root != self.base_dir.resolve() or link_path == filename
+            if package_root != self.base_dir.resolve() or path_part == filename
             else (source_dir, self.base_dir)
         )
         for root in roots:
-            lexical = Path(os.path.normpath(root / link_path))
-            potential_path = (root / link_path).resolve()
-            if not potential_path.is_relative_to(package_root):
-                if root != source_dir and not lexical.is_relative_to(self.base_dir):
-                    # The project-root reading of a ../ link: not there, not an escape.
-                    continue
-                # A ../ escape or a symlink out of the package: never read outside it.
-                self.escaped_links.add((portable_relpath(source_file, self.base_dir), link_path))
+            found = self._probe_compile_root(
+                root, path_part, package_root, source_file, primary=root == source_dir
+            )
+            if found is _REFUSED:
                 return None
-            if potential_path.is_file():
+            if found is not None:
                 # Keep the discovered spelling of a registered file (stable output bytes).
-                return next(
-                    (path for path in candidates if path.resolve() == potential_path),
-                    potential_path,
-                )
-        if link_path != filename:
+                return next((path for path in candidates if path.resolve() == found), found)
+        if path_part != filename:
             own = [c for c in candidates if self._package_root_of(c.parent) == package_root]
             return own[0] if len(own) == 1 else None
         if len(candidates) == 1:
@@ -523,6 +577,34 @@ class UnifiedLinkResolver:
         if len(candidates) > 1:
             self.ambiguous_links[filename] = tuple(candidates)
         return None
+
+    def _probe_compile_root(
+        self, root: Path, path_part: str, package_root: Path, source_file: Path, *, primary: bool
+    ) -> object:
+        """*path_part* read from *root*: the file, ``None`` when it is not there, or
+        ``_REFUSED`` when the link must stay as written (it leaves the package, or the
+        filesystem cannot answer for it), with no fallback by name (#7162)."""
+        # A name no filesystem can hold (NAME_MAX, 255 bytes) is refused before any
+        # filesystem call: POSIX raises for it, Windows quietly reports it absent.
+        if any(len(part.encode("utf-8")) > _NAME_MAX for part in re.split(r"[\\/]", path_part)):
+            return _REFUSED
+        try:
+            # Containment is decided on the lexical path first, so a ../ link out of
+            # the package never touches the filesystem outside it.
+            lexical = Path(os.path.normpath(root.resolve() / path_part))
+            if not lexical.is_relative_to(package_root):
+                if not primary:
+                    return None  # the project-root reading of a ../ link: not there
+                self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
+                return _REFUSED
+            potential_path = (root / path_part).resolve()
+            if not potential_path.is_relative_to(package_root):
+                # A symlink out of the package: never read outside it.
+                self.escaped_links.add((portable_relpath(source_file, self.base_dir), path_part))
+                return _REFUSED
+            return potential_path if potential_path.is_file() else None
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop (< 3.13)
+            return _REFUSED
 
     def _package_root_of(self, source_dir: Path) -> Path:
         """The realpath of the package holding *source_dir* (#6035).
@@ -568,15 +650,10 @@ class UnifiedLinkResolver:
         else:
             source_dir = source_file
 
-        potential_path = (source_dir / link_path).resolve()
-        if potential_path.exists():
-            return potential_path
-
-        # Try resolving relative to base_dir
-        potential_path = (self.base_dir / link_path).resolve()
-        if potential_path.exists():
-            return potential_path
-
+        for root in (source_dir, self.base_dir):  # the linking file's folder, then the project
+            potential_path = _resolved_or_none(root / link_path)
+            if potential_path is not None and potential_path.exists():
+                return potential_path
         return None
 
     def _is_external_url(self, path: str) -> bool:
@@ -594,6 +671,21 @@ class UnifiedLinkResolver:
         """
         path_lower = path.lower()
         return any(path_lower.endswith(ext) for ext in self.CONTEXT_EXTENSIONS)
+
+    def _is_context_link(self, link_path: str, *, compile_lookup: bool) -> bool:
+        """Whether *link_path* takes the context-link lookup (#7162, #7220).
+
+        A ``#fragment`` or ``?query`` never names a file: the link is classified
+        by its path part alone, for compile and install alike. Compile resolves a
+        suffixed context link by its path and keeps the suffix. Install's lookup is
+        by name, so a suffixed link never takes it; the in-package asset pass then
+        resolves the path part the author wrote and keeps the suffix, or leaves the
+        link as written.
+        """
+        path_part, suffix = self._split_link_target(link_path)
+        if not path_part or not self._is_context_file(path_part):
+            return False
+        return compile_lookup or not suffix
 
     # ------------------------------------------------------------------
     # In-package asset link rewriting (#1147)
@@ -660,6 +752,20 @@ class UnifiedLinkResolver:
         idx = min(positions)
         return link_path[:idx], link_path[idx:]
 
+    @staticmethod
+    def _mirrored_skill_source(candidate: Path, ctx: LinkResolutionContext) -> Path | None:
+        """The skill source a missing ``.apm/skills`` mirror path stands for (#5838)."""
+        if ctx.skill_mirror_source is None:
+            return None
+        source = ctx.skill_mirror_source(candidate)
+        if source is None:
+            return None
+        try:
+            source = source.resolve()
+        except (OSError, ValueError):
+            return None
+        return source if source.is_file() else None
+
     def _resolve_in_package_asset_link(
         self, link_path: str, ctx: LinkResolutionContext
     ) -> str | None:
@@ -697,13 +803,14 @@ class UnifiedLinkResolver:
         except OSError:
             return None
 
-        try:
-            candidate = (source_dir / path_part).resolve()
-        except (OSError, ValueError):
+        candidate = _resolved_or_none(source_dir / path_part)
+        if candidate is None:
             return None
 
         if not candidate.exists() or not candidate.is_file():
-            return None
+            candidate = self._mirrored_skill_source(candidate, ctx)
+            if candidate is None:
+                return None
 
         if ctx.preserved_source_root is not None:
             try:
@@ -752,20 +859,28 @@ class UnifiedLinkResolver:
 
 
 def instruction_link_inliner(
-    source_dir: Path, primitives, warnings: builtins.list[str], legacy_base: Path
+    source_dir: Path,
+    primitives,
+    warnings: builtins.list[str],
+    legacy_base: Path,
+    output_dir: Path | None = None,
 ):
     """Single-file compile: inline each instruction's links from its own file (#6035).
 
     Context links resolve within the source project *source_dir* (``--root``
     only redirects the output); other links keep their lookup from
-    *legacy_base*. Returns ``inline(content, instruction_file)``; ambiguous and
-    escaping context links are appended once each to *warnings*.
+    *legacy_base*. A suffixed context link is written relative to *output_dir*,
+    the directory of the generated file (default: *legacy_base*). Returns
+    ``inline(content, instruction_file)``; ambiguous and escaping context links
+    are appended once each to *warnings*.
     """
     resolver = UnifiedLinkResolver(source_dir)
     resolver.register_contexts(primitives)
 
     def inline(content: str, instruction_file: Path) -> str:
-        resolved = resolver.inline_instruction_links(content, instruction_file, legacy_base)
+        resolved = resolver.inline_instruction_links(
+            content, instruction_file, legacy_base, output_dir
+        )
         warnings.extend(w for w in resolver.ambiguous_link_warnings() if w not in warnings)
         return resolved
 
@@ -822,12 +937,25 @@ def _inline_link(original: str, text: str, full_path: Path | None) -> str:
     return original
 
 
-def validate_link_targets(content: str, base_path: Path) -> builtins.list[str]:
+def validate_link_targets(
+    content: str,
+    base_path: Path,
+    *,
+    resolver: UnifiedLinkResolver | None = None,
+    source_file: Path | None = None,
+    single_file: bool = False,
+) -> builtins.list[str]:
     """Validate that all referenced files exist.
 
     Args:
         content (str): Content to validate links in.
         base_path (Path): Base directory for resolving relative paths.
+        resolver: The compile resolver with the run's contexts registered; a context link
+            its compile lookup resolves (a unique bare name across packages) is found (#7157).
+        source_file: The file *content* comes from, which that lookup resolves against.
+        single_file: A single-file compile, which keeps a bare-name link with a #fragment
+            or ?query as written (#7162), so such a link never takes the compile lookup
+            either; one with an explicit path is rewritten and takes it (#7219).
 
     Returns:
         List[str]: List of error messages for missing or invalid links.
@@ -848,20 +976,72 @@ def validate_link_targets(content: str, base_path: Path) -> builtins.list[str]:
         # Those address part of the target; they are not part of the filename.
         # Reuse the resolver's existing split so validation agrees with the
         # rewriting path instead of looking for ``file.md#fragment``.
-        path_part, _suffix = UnifiedLinkResolver._split_link_target(path)
+        path_part, suffix = UnifiedLinkResolver._split_link_target(path)
         if not path_part:
             continue
 
         # Resolve and check path
         full_path = _resolve_path(path_part, base_path)
-        if not full_path or not full_path.exists():
+        # Only a link the rewriter would resolve takes the compile lookup: its path
+        # component is a context file without a NUL (#7157, #7162), and single-file
+        # compile resolves no bare-name link with a #fragment or ?query (#7219).
+        context = (
+            resolver is not None
+            and "\x00" not in path_part
+            and not (single_file and suffix and not _is_explicit_path(path_part))
+            and resolver._is_context_file(path_part)
+        )
+        try:
+            exists = bool(full_path and full_path.exists())
+        except (OSError, ValueError):
+            exists = False
+        if not exists and source_file and context:
+            resolved_compile = resolver._resolve_compile_link(path_part, source_file)
+            if resolved_compile is not None:
+                full_path = resolved_compile
+                try:
+                    exists = full_path.exists()
+                except (OSError, ValueError):
+                    exists = False
+        if not exists:
             errors.append(f"Referenced file not found: {path_part} (in link '{text}')")
-        elif not full_path.is_file() and not full_path.is_dir():
-            errors.append(
-                f"Referenced path is neither a file nor directory: {path_part} (in link '{text}')"
-            )
+        else:
+            try:
+                valid_target = full_path is not None and (full_path.is_file() or full_path.is_dir())
+            except (OSError, ValueError):
+                valid_target = False
+            if not valid_target:
+                errors.append(
+                    f"Referenced path is neither a file nor directory: {path_part} (in link '{text}')"
+                )
 
     return errors
+
+
+def primitive_link_errors(
+    primitive, resolver: UnifiedLinkResolver, single_file: bool
+) -> builtins.list[str]:
+    """The missing-link findings for *primitive*'s content, from its own directory.
+
+    A global instruction (no ``applyTo``) also renders through the single-file
+    inliner into ``.github/copilot-instructions.md``, which keeps a bare suffixed
+    link as written, so it is validated as single-file compile renders it (#7219).
+    """
+    from apm_cli.primitives.models import Instruction
+
+    global_instruction = isinstance(primitive, Instruction) and not primitive.apply_to
+    return validate_link_targets(
+        primitive.content,
+        primitive.file_path.parent,
+        resolver=resolver,
+        source_file=primitive.file_path,
+        single_file=single_file or global_instruction,
+    )
+
+
+def _is_explicit_path(path_part: str) -> bool:
+    """A link path with a directory part (``../context/x.context.md``), not a bare name."""
+    return bool(re.search(r"[\\/]", path_part))
 
 
 def _resolve_path(path: str, base_path: Path) -> Path | None:

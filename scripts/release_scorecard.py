@@ -31,9 +31,18 @@ after --to supplies the next-patch rollbacks and the reports filed after --to.
 An older --to therefore gets the same K and R as it did when it was current.
 
 ``--scorecard`` prints the #6272 scorecard table for the last release. Only
-criteria 2 (patch releases only) and 6 are computed here; the others link
-their own evidence. --offline measures B and F only and prints K and R as not
-measured, never as zero. Every output carries the R caveat (``CAVEAT``).
+criteria 2 (patch releases only), 6 and 7 are computed here; the others link
+their own evidence. --offline measures B and F only and prints K, R and the
+advisory age as not measured, never as zero. Every output carries the R caveat
+(``CAVEAT``).
+
+Criterion 7 (#6278) reads the repository security advisories in ``triage``
+state through the GitHub repository security advisories API, when the script
+runs, and prints one line: "oldest untriaged repository advisory: N days". Only
+each advisory's ``created_at`` is requested, so no identifier, title or detail
+reaches the output. No advisory in triage is 0 days; a token that cannot read
+advisories prints "not measured", never 0. Reports routed to MSRC through
+SECURITY.md follow MSRC's own timeline and are not counted.
 
 Needs ``git`` and, unless --offline, an authenticated ``gh``. ASCII output only.
 """
@@ -48,7 +57,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 _RELEASE_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\]", re.M)
@@ -90,6 +99,9 @@ CAVEAT = (
     "such as one undone by a next-patch rollback, shows only as K."
 )
 OFFLINE = "not measured (offline)"
+NOT_MEASURED = "not measured"
+TRIAGE_LIMIT = timedelta(days=14)  # criterion 7: more than this is "not met"
+ADVISORY_LINE = "oldest untriaged repository advisory: {}"
 _VERSION = re.compile(r"v?(\d+\.\d+\.\d+)")
 _PLACEHOLDER = re.compile(r"\be\.g\.", re.I)
 
@@ -300,8 +312,55 @@ def regressions_confirmed(
     return out
 
 
+def oldest_untriaged_wait(created: Iterable[str], now: datetime) -> timedelta:
+    """How long the oldest advisory in triage has waited at *now*, unrounded; 0 when none is."""
+    return max([timedelta(0), *(now - datetime.fromisoformat(stamp) for stamp in created)])
+
+
+def triage_advisory_age(repo: str, now: datetime) -> timedelta | None:
+    """Criterion 7 (#6278): how long the oldest triage-state repository advisory has waited.
+
+    Requests each advisory's ``created_at`` only, so no identifier or title is
+    read. A failed or forbidden read returns None (not measured), never 0.
+    """
+    try:
+        read = subprocess.run(  # noqa: S603 - fixed gh argv, no shell
+            [  # noqa: S607 - gh from PATH
+                "gh",
+                "api",
+                "--paginate",
+                f"repos/{repo}/security-advisories?state=triage&per_page=100",
+                "--jq",
+                ".[].created_at",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if read.returncode != 0:
+            return None
+        return oldest_untriaged_wait(read.stdout.split(), now)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _criterion_7(row: dict) -> tuple[tuple[str, str], str]:
+    """Criterion 7's (status, evidence) cell and its advisory line."""
+    if not row.get("measured", True):
+        return (OFFLINE, "rerun without --offline"), ADVISORY_LINE.format(OFFLINE)
+    seconds = row.get("advisory_wait_seconds")
+    if seconds is None:
+        cell = (NOT_MEASURED, "the token cannot read repository security advisories")
+        return cell, ADVISORY_LINE.format(NOT_MEASURED)
+    # Judge the unrounded wait; whole days are for display only, so 14 days and
+    # 1 hour is "not met" even though it shows as 14 days.
+    wait = timedelta(seconds=seconds)
+    line = ADVISORY_LINE.format(f"{wait.days} days")
+    return ("met" if wait <= TRIAGE_LIMIT else "not met", line), line
+
+
 def scorecard(release: str, row: dict, repo: str) -> str:
-    """The #6272 comment table for *release*; criteria 2 and 6 computed, others linked."""
+    """The #6272 comment table for *release*; criteria 2, 6 and 7 computed, others linked."""
     measured = row.get("measured", True)
     if row.get("type") == "minor":
         criterion_2 = ("not applicable", "minor release; criterion 2 covers patch releases")
@@ -313,7 +372,8 @@ def scorecard(release: str, row: dict, repo: str) -> str:
         criterion_6 = ("met" if not row["K"] else "not met", row["evidence_6"])
     else:
         criterion_6 = ("pending", "next patch not released yet")
-    computed = {2: criterion_2, 6: criterion_6}
+    criterion_7, advisory_line = _criterion_7(row)
+    computed = {2: criterion_2, 6: criterion_6, 7: criterion_7}
     lines = [
         f"### APM {release}: 1.0 criteria scorecard",
         "",
@@ -337,6 +397,7 @@ def scorecard(release: str, row: dict, repo: str) -> str:
         )
     lines += [
         "",
+        advisory_line,
         confirmed,
         candidates,
         CAVEAT,
@@ -511,6 +572,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         r_rows = regressions_confirmed(labelled, dates, ordered)
         c_rows = regression_candidates(issues, dates, text_match=args.text_match)
+    wait = triage_advisory_age(args.repo, datetime.now(UTC)) if measured else None
+    advisory_wait_seconds = None if wait is None else wait.total_seconds()
 
     table = []
     for index, release in enumerate(releases):
@@ -530,6 +593,7 @@ def main(argv: list[str] | None = None) -> int:
                 "measured": measured,
                 "R": r if measured else None,
                 "R_candidates": c if measured else None,
+                "advisory_wait_seconds": advisory_wait_seconds,
                 "evidence_2": ", ".join(f"CHANGELOG.md:{line}" for line, _ in b + f)
                 or "CHANGELOG.md",
                 "evidence_6": ", ".join(f"{row.by} reverts {row.reverted}" for row in k) or "none",

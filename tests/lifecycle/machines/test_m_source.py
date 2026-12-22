@@ -629,6 +629,23 @@ class SourceMachine(MachineBase):
         # remote checkout): install drops its files and lock rows and keeps the checkout,
         # which ``apm prune`` then removes (docs: reference/cli/install.md, stale files).
         self.prune_pending = False
+        # A declared team's AGENTS.md carries every instruction (#5393, #6981), so a
+        # step that changed the instruction set leaves one compile to write it; every
+        # compile after that one is a byte no-op (I2). ``noop_compiles`` counts the
+        # converged compiles I2 judged: the negative control.
+        self.compile_pending = False
+        self.noop_compiles = 0
+
+    def instruction_set(self) -> frozenset[tuple[str, bytes]]:
+        """Every instruction file compile reads: project sources and installed packages."""
+        project = Path(self.bench.world.project)
+        found = set()
+        for root in (project / ".apm", project / "apm_modules"):
+            if root.is_dir():
+                for path in root.rglob("*.instructions.md"):
+                    if path.is_file():
+                        found.add((path.relative_to(project).as_posix(), path.read_bytes()))
+        return frozenset(found)
 
     # -- model -----------------------------------------------------------------
 
@@ -809,6 +826,8 @@ class SourceMachine(MachineBase):
         preview = self.preview(op, args, choices) if dry_run and op not in _NO_DRY_RUN else None
         converged = self.converged and self.network != "offline" and op != "uninstall"
         converged = converged and not (op == "prune" and self.prune_pending)
+        converged = converged and not (op == "compile" and self.compile_pending)
+        instructions = self.instruction_set()
         step = self.step(
             (op, *args),
             exits=self.exits(op),
@@ -823,6 +842,11 @@ class SourceMachine(MachineBase):
                 verify(step)
             if op == "prune":
                 self.prune_pending = False
+            if op == "compile":
+                self.compile_pending = False
+                self.noop_compiles += converged
+            elif self.instruction_set() != instructions:
+                self.compile_pending = True
             self.credit(step, op, args, choices, preview)
             self.model = requested
             self.converged = op not in _KEEPING or self.converged
@@ -1621,6 +1645,9 @@ def test_source_spine_covers_every_form_and_op(lifecycle_template, tmp_path: Pat
     """Every OP x SRC x PRIM and DRYRUN x OP x SRC cell earns an oracle receipt."""
     machine = SourceMachine(Bench(WorldPool(lifecycle_template, tmp_path).fresh(), "project"))
     replay_spine(machine)
+    # Negative control: a compile after an install that left the instruction set unchanged
+    # stays converged, so I2 still judges it a byte no-op.
+    assert machine.noop_compiles >= 1, machine.noop_compiles
     strict = {cell.label for cell in machine.known}
     assert machine.expected_seen == strict, sorted(strict - machine.expected_seen)
     earned = earned_cells(current_node(), "T") | earned_cells(current_node(), "X|")

@@ -244,6 +244,22 @@ class CommandLogger:
             paths, lambda noun: f"emptied hook config {noun} for {_dependency_label(dep_key)}"
         )
 
+    def dropped_target_hooks(self, changed: Sequence[str], root, *, user_scope: bool) -> int:
+        """Name each hook config or ownership sidecar a dropped harness's hook retirement
+        rewrote or removed, once (#6979, O6); return how many were named."""
+        from pathlib import Path
+
+        from apm_cli.utils.paths import portable_relpath
+
+        def shown_path(p) -> str:  # a -g root outside HOME stays absolute, never "~//..."
+            rel = portable_relpath(Path(p), root)
+            return f"~/{rel}" if user_scope and not Path(rel).is_absolute() else rel
+
+        shown = list(dict.fromkeys(shown_path(p) for p in changed))
+        for path in shown:
+            _rich_info(f"Disabled APM's hooks in {path}: its harness is no longer in targets")
+        return len(shown)
+
     def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
         """Name receipted files no lock entry claims any more that cleanup removed (#3188)."""
         return self._removed_paths(
@@ -317,6 +333,14 @@ class CommandLogger:
             _rich_echo(message, color="yellow")
 
     # --- Dry-run awareness ---
+
+    def dry_run_refused_summary(self, timing_suffix: str = "") -> None:
+        """The one summary of a dry run whose policy verdict refuses the real run (#7426)."""
+        _rich_warning(
+            "Dry run completed: policy would refuse this install, so nothing "
+            f"would be installed or configured{timing_suffix}.",
+            symbol="warning",
+        )
 
     def dry_run_notice(self, what_would_happen: str):
         """Log what would happen in dry-run mode."""
@@ -429,6 +453,10 @@ class InstallLogger(CommandLogger):
         self._dry_run_apm_update_count = 0
         self._dry_run_incomplete = False
         self._lockfile_written = False
+        self._lockfile_watch: tuple[object, int] | None = None  # (lock path, publishes)
+        self._personal_changed = 0  # personal (receipted) files written or retired
+        self._kept_edited: set[str] = set()  # edited files kept in place, each named once
+        self._kept_unverified: set[str] = set()  # kept because APM could not read them
         # MCP servers this run removed from native config; a change on their own.
         self._mcp_removed: set[str] = set()
         # The project's own .apm/ content changed on disk; never an APM dependency.
@@ -619,6 +647,38 @@ class InstallLogger(CommandLogger):
         """Keep metadata-only persistence out of the unchanged summary."""
         self._lockfile_written = True
 
+    def watching_lockfile(self, apm_dir):
+        """Watch the scope's apm.lock.yaml for the summary; returns *apm_dir* (#7112).
+
+        The summary asks the lockfile's one write owner whether this command
+        published, staged or removed it since, so a lock any writer rewrote (an MCP
+        config, a team-harness record) never reads as "No changes". Nothing is read.
+        """
+        from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.deps.lockfile_write_authority import lockfile_publishes
+
+        path = get_lockfile_path(apm_dir)
+        self._lockfile_watch = (path, lockfile_publishes(path))
+        return apm_dir
+
+    def _lockfile_changed(self) -> bool:
+        if self._lockfile_written:
+            return True
+        if self._lockfile_watch is None:
+            return False
+        from apm_cli.deps.lockfile_write_authority import has_staged_lockfile, lockfile_publishes
+
+        path, publishes = self._lockfile_watch
+        return lockfile_publishes(path) != publishes or has_staged_lockfile(path) is not None
+
+    def record_personal_changes(self, count: int) -> None:
+        """Personal-harness files this run wrote or retired: never an unchanged run."""
+        self._personal_changed += count
+
+    def record_kept_edited(self, paths) -> None:
+        """Edited files this run kept instead of deploying: never an unchanged run."""
+        self._kept_edited.update(paths)
+
     def record_local_content_updated(self) -> None:
         """Record that the project's own .apm/ content changed deployed files (#4184)."""
         self._local_content_updated = True
@@ -681,6 +741,11 @@ class InstallLogger(CommandLogger):
         from .json_envelope import local_path_field
 
         dep_name = local_path_field(dep_name, mode="text")
+        # Once per package per run: a re-selection pass fetches it again (#6797).
+        announced = self.__dict__.setdefault("_resolving_announced", set())
+        if dep_name in announced:
+            return
+        announced.add(dep_name)
         if self.dry_run:
             self.verbose_detail(f"Resolving {dep_name}...")
             return
@@ -869,6 +934,10 @@ class InstallLogger(CommandLogger):
         """Name receipt-bound orphan cleanup at default verbosity and count it (#3188)."""
         count = super().receipt_orphan_cleanup(cleanup)
         self._stale_cleaned_total += count
+        # An edited leftover cleanup kept and named: the summary never says unchanged.
+        unreadable = set(cleanup.unreadable)
+        self.record_kept_edited(p for p in cleanup.skipped_user_edit if p not in unreadable)
+        self._kept_unverified.update(unreadable)  # kept unread: never edited, never unchanged
         return count
 
     def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
@@ -1027,11 +1096,10 @@ class InstallLogger(CommandLogger):
             return
 
         if outcome == "empty":
+            from apm_cli.install.verdict_record import EMPTY_POLICY_BANNER
+
             src = source or "this project"
-            _rich_warning(
-                f"Org policy at {src} is present but empty; no enforcement applied",
-                symbol="warning",
-            )
+            _rich_warning(EMPTY_POLICY_BANNER.format(src=src), symbol="warning")
             return
 
         if outcome == "malformed":
@@ -1269,6 +1337,8 @@ class InstallLogger(CommandLogger):
             edit = f"Remove `{declared_by}` (it brings in `{dep_ref}`) from apm.yml, or contact"
         elif remedy == PolicyRemedy.REMOVE:
             edit = f"Remove `{dep_ref}` from apm.yml, or contact"
+        elif remedy == PolicyRemedy.DECLARE:
+            edit = "Otherwise, contact"  # the reason names the apm.yml edit (#6968)
         else:
             edit = "Contact"
         rule_part = f" ({rule})" if rule and rule != dep_ref else ""
@@ -1289,6 +1359,7 @@ class InstallLogger(CommandLogger):
         stale_cleaned: int = 0,
         elapsed_seconds: float | None = None,
         disposition: InstallDisposition = InstallDisposition.SUCCESS,
+        refused: bool = False,
     ):
         """Log final install summary.
 
@@ -1304,6 +1375,8 @@ class InstallLogger(CommandLogger):
                 When provided, appended as `` in {x:.1f}s`` before the
                 terminating period so the user can see how long the
                 whole command took (F5, microsoft/apm#1116).
+            refused: A dry run whose policy verdict refuses the real run: its
+                summary says so and counts nothing (#7426).
         """
         parts = []
         if apm_count > 0:
@@ -1326,6 +1399,9 @@ class InstallLogger(CommandLogger):
             timing_suffix = f" in {elapsed_seconds:.1f}s"
 
         if disposition is InstallDisposition.DRY_RUN:
+            if refused:
+                self.dry_run_refused_summary(timing_suffix)
+                return
             if self._dry_run_incomplete:
                 noun = "dependency" if apm_count == 1 else "dependencies"
                 _rich_warning(
@@ -1383,6 +1459,9 @@ class InstallLogger(CommandLogger):
             summary = " and ".join(parts)
             if self._local_content_updated:
                 summary = f"{summary} and updated local content"
+            if self._personal_changed:  # personal writes are named too (#6608 R5)
+                noun = "file" if self._personal_changed == 1 else "files"
+                summary = f"{summary} and updated {self._personal_changed} personal {noun}"
             if errors > 0:
                 _rich_warning(
                     f"Installed {summary}{cleanup_suffix}{timing_suffix} with {errors} error(s).",
@@ -1426,8 +1505,25 @@ class InstallLogger(CommandLogger):
                 f"Removed {count} stale MCP {noun}{timing_suffix}.",
                 symbol="sparkles",
             )
-        elif self._lockfile_written:
+        elif self._lockfile_changed():
             _rich_success(f"Updated apm.lock.yaml{timing_suffix}.", symbol="success")
+        elif self._personal_changed:
+            count = self._personal_changed
+            noun = "file" if count == 1 else "files"
+            _rich_success(f"Updated {count} personal {noun}{timing_suffix}.", symbol="success")
+        elif self._kept_edited or self._kept_unverified:
+            kept = [
+                f"{len(paths)} {kind} {'file' if len(paths) == 1 else 'files'}"
+                for kind, paths in (
+                    ("edited", self._kept_edited),
+                    ("unverified", self._kept_unverified),
+                )
+                if paths
+            ]
+            _rich_info(
+                f"{' and '.join(kept)} left in place; nothing else changed{timing_suffix}.",
+                symbol="info",
+            )
         else:
             _rich_info(
                 f"No changes -- install state already up to date{timing_suffix}.",

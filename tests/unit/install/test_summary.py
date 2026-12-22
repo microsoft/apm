@@ -19,6 +19,8 @@ pytestmark = pytest.mark.unit
 def _make_logger() -> MagicMock:
     logger = MagicMock()
     logger.stale_cleaned_total = 0
+    # The summary falls back to the logger's collector when no pipeline ran (#6587).
+    logger.diagnostics = _make_diag()
     return logger
 
 
@@ -61,6 +63,7 @@ class TestRenderPostInstallSummary:
             stale_cleaned=0,
             elapsed_seconds=None,
             disposition=InstallDisposition.SUCCESS,
+            refused=False,
         )
 
     def test_renders_diagnostics_when_present(self) -> None:

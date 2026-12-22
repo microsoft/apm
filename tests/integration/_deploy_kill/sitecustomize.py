@@ -36,6 +36,15 @@ journal durably named the lockfile bytes about to be written, before the write.
 ``APM_TEST_MARK_BEFORE_LOCK=1`` brings back the pre-#6383 order, the deploy
 journal named before the lockfile reaches disk: the seeded negative control.
 
+``APM_TEST_INTERRUPT_AFTER=<path suffix>`` (#7262) interrupts the command, as
+Ctrl+C would (SIGINT to itself), once the write to the
+``APM_TEST_INTERRUPT_NTH``-th (default first) journaled path ending in
+``/<path suffix>`` is sealed; ``@commit`` interrupts at the lockfile commit
+point instead. ``APM_TEST_REFUSE_AFTER`` raises an org-policy refusal (a
+check refusal, which commits nothing) at the same point instead.
+``APM_TEST_INTERRUPT_PHASE=<module>:<function>:<before|after>`` interrupts right
+before or right after the first call of one phase, as ``APM_TEST_KILL_PHASE`` exits.
+
 Python runs only the first ``sitecustomize`` on its path, so this one runs
 the next one (the isolated environment's network guard) before anything else.
 """
@@ -105,9 +114,23 @@ if _FAULT:
         _target = os.environ["APM_TEST_DEPLOY_KILL_PATH"]
         _replace = os.replace
 
+        def _in_folder(name, folder_fd):
+            """*name*, joined to the folder *folder_fd* holds open (a held link site)."""
+            if folder_fd is None:
+                return os.fspath(name)
+            try:
+                folder = os.readlink(f"/proc/self/fd/{folder_fd}")
+            except OSError:
+                import fcntl
+
+                raw = fcntl.fcntl(folder_fd, fcntl.F_GETPATH, bytes(1024))
+                folder = raw.split(b"\0", 1)[0].decode()
+            return os.path.join(folder, os.fspath(name))
+
         def _replace_or_kill(src, dst, *args, **kwargs):
             staged = os.path.basename(os.fspath(src)).startswith("apm-atomic-")
-            if staged and os.fspath(dst).replace(os.sep, "/").endswith(f"/{_target}"):
+            named = _in_folder(dst, kwargs.get("dst_dir_fd"))
+            if staged and named.replace(os.sep, "/").endswith(f"/{_target}"):
                 os._exit(_KILLED_EXIT)
             return _replace(src, dst, *args, **kwargs)
 
@@ -218,3 +241,60 @@ if os.environ.get("APM_TEST_MARK_BEFORE_LOCK"):
         before_lockfile_commit(mark)
 
     _transaction.InstallTransaction.release_deploy_targets = _release_and_mark_early
+
+_STOP_AT = os.environ.get("APM_TEST_INTERRUPT_AFTER") or os.environ.get("APM_TEST_REFUSE_AFTER")
+if _STOP_AT:
+    import signal
+
+    from apm_cli.deps import lockfile_write_authority as _authority
+    from apm_cli.install import deploy_snapshot as _snapshot
+
+    def _stop() -> None:
+        if os.environ.get("APM_TEST_INTERRUPT_AFTER"):
+            os.kill(os.getpid(), signal.SIGINT)  # KeyboardInterrupt, as Ctrl+C raises
+            return
+        from apm_cli.install.errors import PolicyViolationError
+
+        raise PolicyViolationError(f"injected org-policy refusal after {_STOP_AT}")
+
+    if _STOP_AT == "@commit":
+        _commit = _authority._commit
+
+        def _stop_then_commit(scope):
+            _stop()
+            return _commit(scope)
+
+        _authority._commit = _stop_then_commit
+    else:
+        _left = [int(os.environ.get("APM_TEST_INTERRUPT_NTH", "1"))]
+        _sealed_write = _snapshot.DeployJournal.after_write
+
+        def _seal_then_stop(self, path):
+            result = _sealed_write(self, path)
+            if path.as_posix().endswith(f"/{_STOP_AT}"):
+                _left[0] -= 1
+                if _left[0] == 0:
+                    _stop()
+            return result
+
+        _snapshot.DeployJournal.after_write = _seal_then_stop
+
+_INTERRUPT_PHASE = os.environ.get("APM_TEST_INTERRUPT_PHASE", "")
+if _INTERRUPT_PHASE:
+    import signal
+
+    _int_spec, _int_side = _INTERRUPT_PHASE.rsplit(":", 1)
+    _int_owner, _int_name, _int_original = _phase(_int_spec)
+    _int_calls = [0]
+
+    def _interrupting(*args, **kwargs):
+        _int_calls[0] += 1
+        first = _int_calls[0] == 1
+        if first and _int_side == "before":
+            os.kill(os.getpid(), signal.SIGINT)
+        result = _int_original(*args, **kwargs)
+        if first and _int_side == "after":
+            os.kill(os.getpid(), signal.SIGINT)
+        return result
+
+    setattr(_int_owner, _int_name, _interrupting)

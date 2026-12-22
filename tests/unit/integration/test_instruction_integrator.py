@@ -715,6 +715,26 @@ class TestConvertToCursorRules:
         result = InstructionIntegrator._convert_to_cursor_rules(content)
         assert f"description: {description}\n" in result
 
+    @pytest.mark.parametrize(
+        ("body", "description"),
+        [
+            ("<!-- markdownlint-disable MD041 -->\n# Testing conventions\n", "Testing conventions"),
+            (
+                "```sql\nSELECT * FROM t WHERE id = ?\n```\nAlways parameterize SQL queries.\n",
+                "Always parameterize SQL queries",
+            ),
+            ("# 1. Python style\n\nUse type hints.\n", "1. Python style"),
+        ],
+        ids=["html-comment", "code-fence", "numbered-heading"],
+    )
+    def test_derived_description_skips_comments_fences_and_keeps_headings_whole(
+        self, body, description
+    ):
+        """An HTML comment or code block is not the description; a heading is not cut."""
+        content = f"---\napplyTo: '**/*.py'\n---\n\n{body}"
+        result = InstructionIntegrator._convert_to_cursor_rules(content)
+        assert result.splitlines()[1] == f"description: {description}"
+
     def test_no_frontmatter(self):
         content = "# Simple rules\n\nJust some guidelines."
         result = InstructionIntegrator._convert_to_cursor_rules(content)
@@ -2150,7 +2170,7 @@ def _collisions(diagnostics) -> list[str]:
         item.message
         for items in diagnostics.by_category().values()
         for item in items
-        if "both ship an instruction named 'style'" in item.message
+        if "packages ship an instruction named 'style'" in item.message
     ]
 
 
@@ -2187,6 +2207,23 @@ def test_two_dependencies_sharing_a_display_name_still_collide(tmp_path: Path, c
 
     assert "Use tabs." in rule and "Use spaces." not in rule
     assert len(_collisions(diagnostics)) == 1
+
+
+def test_two_skipped_dependencies_sharing_a_display_name_are_counted_apart(
+    tmp_path: Path, claude_rules
+):
+    """#7075 review: the grouped line keys losers by package identity, never by display
+    name, so two skipped packages both named 'kit' count as two."""
+    integrate, diagnostics = claude_rules
+    integrate(_make_package_info(_style_package(tmp_path, "a", "**/*.py", "Use tabs."), "lead"))
+    for folder, body in (("b", "Use spaces."), ("c", "Use both.")):
+        integrate(_make_package_info(_style_package(tmp_path, folder, "**/*.ts", body), "kit"))
+
+    lines = _collisions(diagnostics)
+
+    assert len(lines) == 1, lines
+    assert "3 packages ship an instruction named 'style'" in lines[0], lines
+    assert lines[0].endswith("skipped kit, kit."), lines
 
 
 @pytest.mark.parametrize("local_first", [False, True], ids=["install-order", "replay-order"])

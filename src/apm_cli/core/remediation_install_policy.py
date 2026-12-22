@@ -139,6 +139,12 @@ POLICY_FETCH_FAILURE_BLOCKED = _entry(
     "check that the org policy source{source} is reachable",
     then="retry, or ask your org admin",
 )
+# A -g command with only APM_POLICY_SOURCE set: user scope reads the config key (#3703).
+USER_POLICY_SOURCE_UNSET = _entry(
+    "user-policy-source-unset",
+    "apm config set policy-source <file-or-https-url>",
+    "enforce an org policy on user-scope (-g) commands",
+)
 # apm compile while org policy denies an installed dependency (its content
 # would be rendered into agent context).
 COMPILE_DEPENDENCY_DENIED = _entry(
@@ -198,6 +204,7 @@ NATIVE_MCP_ENTRY_EDITED = _entry(
     before="undo your edit to each entry or remove the entry",
 )
 KEPT_MCP_CLAIM_STALE = _entry("kept-mcp-claim-stale", "apm install", "update apm.lock.yaml")
+MCP_ROW_UNCLAIMED = _entry("mcp-row-unclaimed", "apm install", "rewrite apm.lock.yaml")
 # The user-scope step an MCP skip notice prints (#6673); the call site binds the
 # command with its flags (mcp_env_reference.user_scope_remedy owns which shape).
 MCP_USER_SCOPE_INSTALL = _entry(
@@ -446,6 +453,16 @@ COWORK_TARGET_USER_SCOPE = _entry(
     "cowork-target-user-scope",
     "apm install --target copilot-cowork --global",
     "deploy to Copilot Cowork at user scope",
+)
+COWORK_PERSONAL_USER_SCOPE = _entry(
+    "cowork-personal-user-scope",
+    "apm install --target copilot-cowork --global --only=apm",
+    "deploy its skills to Copilot Cowork at user scope",
+)
+COWORK_PERSONAL_PACKAGE = _entry(
+    "cowork-personal-package",
+    "apm install <package> --target copilot-cowork --global --only=apm",
+    "deploy a package your user manifest does not hold yet",
 )
 AGENT_SOURCE_UNREADABLE = _entry(
     "agent-source-unreadable",

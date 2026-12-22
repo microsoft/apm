@@ -50,6 +50,7 @@ from .identity import (
     deny_identity_prefix_segments,
     effective_policy_host,
     is_case_insensitive_package_identity,
+    legacy_visualstudio_path,
     normalise_local_path_separators,
     normalize_package_repo_url,
 )
@@ -89,6 +90,9 @@ class DependencyReference(ProviderCoordinateMixin):
     explicit_scheme: str | None = (
         None  # User-stated transport: "ssh", "https", "http", or None for shorthand
     )
+    # A lock row on an explicit port whose declared scheme was not recovered (#7253):
+    # the port may be an SSH port, so its HTTPS requests go anonymously.
+    transport_unknown: bool = field(default=False, compare=False, repr=False)
     reference: str | None = None  # e.g., "main", "v1.0.0", "abc123"
     alias: str | None = None  # Optional alias for the dependency
     virtual_path: str | None = None  # Path for virtual packages (e.g., "prompts/file.prompt.md")
@@ -111,6 +115,14 @@ class DependencyReference(ProviderCoordinateMixin):
     pinned_by_parent: bool = field(default=False, repr=False, compare=False)
     # #5525: update fetches at this commit, the one its same-repo children got.
     fetch_commit: str | None = field(default=None, repr=False, compare=False)
+    # #6797 (req-rs-001): a version-range diamond's pick, the highest release every
+    # reachable range admits, and the forcing chain's range and parent to record.
+    range_pick: str | None = field(default=None, repr=False, compare=False)
+    range_constraint: str | None = field(default=None, repr=False, compare=False)
+    range_parent: "DependencyReference | None" = field(default=None, repr=False, compare=False)
+    # The picked release's concrete tag and commit: materialization fetches exactly these.
+    range_tag: str | None = field(default=None, repr=False, compare=False)
+    range_sha: str | None = field(default=None, repr=False, compare=False)
 
     artifactory_prefix: str | None = None  # e.g., "artifactory/github" (repo key path)
 
@@ -159,6 +171,17 @@ class DependencyReference(ProviderCoordinateMixin):
     # over-select (req-rs-018); None means the flat product is exact. Set by
     # the resolver's merge or decoded from the lockfile; never identity.
     subset_pairings: "SkillTargetSelection | None" = field(default=None, repr=False, compare=False)
+
+    @property
+    def https_port(self) -> int | None:
+        """The port of this dependency's HTTPS origin (#7253).
+
+        The declared port, except for a dependency declared over SSH: its port is
+        an SSH port and never names an HTTPS API origin, so API requests use the
+        default HTTPS port. The documented ``--allow-protocol-fallback`` clone keeps
+        the declared port and goes anonymously (``ssh_derived_https_port``).
+        """
+        return None if self.explicit_scheme == "ssh" else self.port
 
     @property
     def source_reference(self) -> "DependencyReference":
@@ -1290,11 +1313,12 @@ class DependencyReference(ProviderCoordinateMixin):
         the ``owner/repo`` (or ``org/project/repo`` for ADO) portion.
 
         Returns:
-            ``(host, repo_url)`` where *host* may be ``None``.
+            ``(host, port, repo_url)`` where *host* may be ``None`` and *port* is
+            the port the shorthand names (``host:8443/owner/repo/path``, #7264).
         """
         host_reference = cls.parse_host_qualified_reference(repo_url)
         if host_reference is not None and host_reference.subpath is not None:
-            return host_reference.host, host_reference.repo_url
+            return host_reference.host, host_reference.port, host_reference.repo_url
 
         parts = repo_url.split("/")
 
@@ -1326,7 +1350,7 @@ class DependencyReference(ProviderCoordinateMixin):
             else:
                 repo_url = "/".join(parts[:2])
 
-        return host, repo_url
+        return host, None, repo_url
 
     @classmethod
     def _resolve_shorthand_to_parsed_url(cls, repo_url, host):
@@ -1440,7 +1464,7 @@ class DependencyReference(ProviderCoordinateMixin):
             if presentation_path_parts[-1].endswith(".git"):
                 presentation_path_parts[-1] = presentation_path_parts[-1][:-4]
         path = "/".join(path_parts)
-        had_git_marker = "_git" in path_parts
+        git_index = path_parts.index("_git") if "_git" in path_parts else None
         if "_git" in path_parts:
             git_idx = path_parts.index("_git")
             path_parts = path_parts[:git_idx] + path_parts[git_idx + 1 :]
@@ -1456,7 +1480,10 @@ class DependencyReference(ProviderCoordinateMixin):
             # *.visualstudio.com encodes org in the subdomain; URL path is proj/repo (2 parts).
             # dev.azure.com encodes org as the first path segment; URL path is org/proj/repo (3 parts).
             is_vs_legacy = is_visualstudio_legacy_hostname(hostname)
-            inject_visualstudio_org = is_vs_legacy and (had_git_marker or len(path_parts) == 2)
+            path_parts, org_in_path = legacy_visualstudio_path(
+                hostname, path_parts, git_index=git_index
+            )
+            inject_visualstudio_org = is_vs_legacy and not org_in_path
             min_ado_parts = 2 if inject_visualstudio_org else 3
             if len(path_parts) < min_ado_parts:
                 raise ValueError(
@@ -1577,8 +1604,9 @@ class DependencyReference(ProviderCoordinateMixin):
         repo_url_lower = repo_url.lower()
 
         # For virtual packages without a URL scheme, narrow to just owner/repo
+        shorthand_port = None
         if is_virtual_package and not repo_url_lower.startswith(("https://", "http://")):
-            host, repo_url = cls._resolve_virtual_shorthand_repo(
+            host, shorthand_port, repo_url = cls._resolve_virtual_shorthand_repo(
                 repo_url, validated_host, virtual_path
             )
 
@@ -1594,6 +1622,7 @@ class DependencyReference(ProviderCoordinateMixin):
                 port = None
         else:
             parsed_url, host, port = cls._resolve_shorthand_to_parsed_url(repo_url, host)
+            port = port or shorthand_port
 
         repo_url, url_virtual_path = cls._validate_url_repo_path(parsed_url)
 
@@ -1772,6 +1801,9 @@ class DependencyReference(ProviderCoordinateMixin):
         if ssh_proto_result:
             host, port, repo_url, reference, alias, ssh_user = ssh_proto_result
             explicit_scheme = "ssh"
+            from ...core.ssh_origins import note_ssh_origin
+
+            note_ssh_origin(host, port)  # nothing HTTPS is sent there with access (#7253)
         else:
             scp_result = cls._parse_ssh_url(dependency_str)
             if scp_result:
@@ -1910,8 +1942,17 @@ class DependencyReference(ProviderCoordinateMixin):
             if self.target_subset:
                 entry["targets"] = sorted(self.target_subset)
             return entry
-        if self.skill_subset or self.target_subset:
+        # An ssh:// source on an explicit port keeps its URL: the scheme-free form
+        # would name that port as an HTTPS origin on the next install (#7253).
+        ssh_port = self.explicit_scheme == "ssh" and self.port is not None
+        if self.skill_subset or self.target_subset or ssh_port:
             entry = {"git": self._format_reference(self.repo_url).split("#", 1)[0]}
+            if ssh_port:
+                host = f"[{self.host}]" if ":" in (self.host or "") else self.host
+                netloc = f"{self.ssh_user or 'git'}@{host}:{self.port}"
+                entry = {"git": f"ssh://{netloc}/{self.repo_url}"}
+                if self.virtual_path:
+                    entry["path"] = self.virtual_path
             if self.reference:
                 entry["ref"] = self.reference
             if self.alias:
@@ -1929,7 +1970,9 @@ class DependencyReference(ProviderCoordinateMixin):
             return self.local_path
 
         host = self.host or default_host()
-        netloc = f"{host}:{self.port}" if self.port else host
+        from ...core.host_providers import url_authority
+
+        netloc = url_authority(host, self.port)
         scheme = "http" if self.is_insecure else "https"
         if self.is_azure_devops():
             self.validate_provider_coordinates()

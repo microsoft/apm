@@ -16,3 +16,5 @@ src/apm_cli/registry/
 src/apm_cli/runtime/
 src/apm_cli/install/
 src/apm_cli/integration/
+# The target vocabulary: canonical names and aliases (OpenAPM Section 4.2.1).
+src/apm_cli/core/target_catalog.py

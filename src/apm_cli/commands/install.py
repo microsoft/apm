@@ -141,7 +141,6 @@ from apm_cli.install.summary import render_post_install_summary as _post_install
 from apm_cli.install.transaction import (
     InstallTransaction,
     journaled_local_bundle,
-    replay_before_install_entry,
 )
 
 # Re-export validation leaf helpers so that existing test patches like
@@ -175,24 +174,24 @@ from ..core.project_name import (
     resolve_bootstrap_project_name as _resolve_bootstrap_project_name,
 )
 from ..core.target_catalog import target_all_exclusion_help, target_help_fragment
-from ..core.target_detection import TargetParamType, install_runtime_option
+from ..core.target_detection import (
+    TargetParamType,
+    install_runtime_option,
+    merge_repeated_target_option,
+)
 from ..install.mcp.args import parse_env_pairs as _parse_mcp_env_pairs
 from ..install.mcp.args import parse_header_pairs as _parse_mcp_header_pairs
 
 # MCP --mcp helpers (module-level re-exports for test patches); must stay at
 # import time per comments in the original mid-file block.
-from ..install.mcp.command import (
-    run_mcp_install as _run_mcp_install,
-)
+from ..install.mcp.command import mcp_retry_args
+from ..install.mcp.command import refuse_mcp_entry_manifest as _refuse_mcp_entry_manifest
+from ..install.mcp.command import run_mcp_install as _run_mcp_install
 from ..install.mcp.command import (
     run_mcp_policy_preflight as _run_mcp_policy_preflight,
 )
-from ..install.mcp.conflicts import (
-    validate_mcp_conflicts as _validate_mcp_conflicts,
-)
 from ..install.mcp.registry import resolve_registry_url as _resolve_registry_url
 from ..install.mcp.registry import validate_mcp_dry_run_entry as _validate_mcp_dry_run_entry
-from ..install.mcp.registry import validate_registry_url as _validate_registry_url
 from ..marketplace.reconcile import reconcile_user_marketplaces_or_exit
 from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests patch commands.install._rich_success
     _rich_echo,
@@ -202,6 +201,8 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
 )
 from ._helpers import (
     explicit_policy_option,
+    mcp_options,
+    transport_options,
     trust_transitive_mcp_option,
 )
 
@@ -484,7 +485,8 @@ def _resolve_package_references(
         else:
             reason = _local_path_failure_reason(dep_ref) or _ambiguous_subpath_hint(dep_ref)
             if not reason:
-                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, scope=scope)
+                _kw = {"scope": scope, "protocol_pref": protocol_pref}
+                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, **_kw)
             _reject(invalid_outcomes, logger, package, reason)
 
     # A package that will not install records no ref pin (#4322).
@@ -718,9 +720,8 @@ def _handle_mcp_install(  # noqa: PLR0913
         announce=logger.dry_run,
         create_config=not logger.dry_run,
     )
-    integration_registry_url = resolved_registry_url
-    mcp_manifest_path = get_manifest_path(scope)
-    mcp_apm_dir = get_apm_dir(scope)
+    mcp_manifest_path, mcp_apm_dir = get_manifest_path(scope), get_apm_dir(scope)
+    _refuse_mcp_entry_manifest(mcp_manifest_path, target or runtime, scope)
     from ..core.target_detection import resolve_manifest_target_decision
 
     target_decision = resolve_manifest_target_decision(
@@ -805,16 +806,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         initial_manifest_config = _bootstrap(mcp_manifest_path, supported_runtimes, target, runtime)
     else:
         initial_manifest_config = None
-    retry_args = []
-    if mcp_version:
-        retry_args.extend(("--mcp-version", mcp_version))
-    retry_target = target or runtime
-    if retry_target is not None:
-        retry_args.extend(
-            ("--target", retry_target if isinstance(retry_target, str) else ",".join(retry_target))
-        )
-    if is_user_scope(scope):
-        retry_args.append("--global")
+    retry_args = mcp_retry_args(mcp_version, target or runtime, scope)
     _run_mcp_install(
         mcp_name=mcp_name,
         transport=transport,
@@ -832,11 +824,11 @@ def _handle_mcp_install(  # noqa: PLR0913
         logger=logger,
         apm_dir=mcp_apm_dir,
         scope=scope,
-        registry_url=integration_registry_url,
+        registry_url=resolved_registry_url,
         registry_allow_http=registry_source == "flag",
         registry_source=registry_source,
         initial_manifest_config=initial_manifest_config,
-        retry_args=builtins.tuple(retry_args),
+        retry_args=retry_args,
         no_policy=no_policy,
     )
     # Policy warnings this entry collected render as the pipeline's do (#4957).
@@ -896,10 +888,12 @@ def _handle_mcp_install(  # noqa: PLR0913
     "--target",
     "-t",
     "target",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
-    help=f"Target harness(es) to deploy to. Use commas for multiple targets; repeating the flag "
-    f"keeps only the last value (use commas instead). {target_help_fragment('install')} "
+    help=f"Target harness(es) to deploy to. Use commas or repeat the flag for multiple "
+    f"targets. {target_help_fragment('install')} "
     "'intellij' writes JetBrains MCP config once apm.yml exists (file primitives use the "
     "Copilot profile) and is never recorded in apm.yml; record 'copilot' for JetBrains. "
     f"{target_all_exclusion_help()}. Combine explicit-only targets when needed. "
@@ -932,34 +926,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     default=False,
     help="Install to the APM user home ($APM_HOME, default ~/.apm) instead of the current project. Direct MCP installs create or update the user manifest. APM_HOME controls metadata but not target deployment. Mixed selections warn and skip workspace-only runtimes; selections with no global-capable runtime exit 2 before changing the user manifest, lockfile, or runtime configuration. Runtimes without user-scope support are skipped with a warning that lists the supported ones.",
 )
-@click.option(
-    "--ssh",
-    "use_ssh",
-    is_flag=True,
-    default=False,
-    help="Prefer SSH transport for shorthand (owner/repo) dependencies. Mutually exclusive with --https.",
-)
-@click.option(
-    "--https",
-    "use_https",
-    is_flag=True,
-    default=False,
-    help="Prefer HTTPS transport for shorthand (owner/repo) dependencies. Mutually exclusive with --ssh.",
-)
-@click.option(
-    "--allow-protocol-fallback",
-    "allow_protocol_fallback",
-    is_flag=True,
-    default=False,
-    help="Restore the legacy permissive cross-protocol fallback chain (escape hatch for migrating users; also: APM_ALLOW_PROTOCOL_FALLBACK=1). Caveat: fallback reuses the same port across schemes; on servers that use different SSH and HTTPS ports, omit this flag and pin the dependency with an explicit ssh:// or https:// URL.",
-)
-@click.option(
-    "--auth-first",
-    "auth_first",
-    is_flag=True,
-    default=False,
-    help="Skip the anonymous-first HTTPS attempt for github.com and use your resolved credentials immediately (also: APM_GITHUB_AUTH_FIRST=1, apm config set github-auth-first true). Escape hatch for TLS-inspecting proxies the isolated anonymous attempt cannot pass. Trade-off: forwards credentials on the first attempt.",
-)
+@transport_options
 @click.option(
     "--mcp",
     "mcp_name",
@@ -972,51 +939,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         "(only when no higher-priority selection exists); writes only for active targets."
     ),
 )
-@click.option(
-    "--transport",
-    type=click.Choice(["stdio", "http", "sse", "streamable-http"]),
-    default=None,
-    help="MCP transport (stdio, http, sse, streamable-http). Inferred from --url or post-- command when omitted (requires --mcp).",
-)
-@click.option(
-    "--url",
-    "url",
-    default=None,
-    help="MCP server URL for http/sse/streamable-http transports (requires --mcp).",
-)
-@click.option(
-    "--env",
-    "env_pairs",
-    multiple=True,
-    metavar="KEY=VALUE",
-    help="Environment variable for stdio MCP, repeatable (requires --mcp).",
-)
-@click.option(
-    "--header",
-    "header_pairs",
-    multiple=True,
-    metavar="KEY=VALUE",
-    help="HTTP header for remote MCP, repeatable (requires --mcp and --url).",
-)
-@click.option(
-    "--mcp-version",
-    "mcp_version",
-    default=None,
-    help="Pin MCP registry entry to a specific version (requires --mcp).",
-)
-@click.option(
-    "--registry",
-    "registry_url",
-    default=None,
-    metavar="URL",
-    help=(
-        "MCP registry URL (http:// or https://) for resolving --mcp NAME. "
-        "Precedence: this flag, MCP_REGISTRY_URL, apm config, then the public "
-        "default. Captured in apm.yml on the entry's "
-        "'registry:' field for auditability. Not valid with --url "
-        "or a stdio command (self-defined entries)."
-    ),
-)
+@mcp_options
 @click.option(
     "--skill",
     "skill_names",
@@ -1198,6 +1121,12 @@ def install(  # noqa: PLR0913
     transaction: InstallTransaction | None = None
     from ..install.service import InstallService, resolve_frozen
 
+    # One CLI selection whatever its spelling (--runtime is the single-value --target):
+    # every preflight and the team/personal split judge it; only --target bootstraps apm.yml.
+    selection = target or runtime
+    # A lone --runtime IS the selection: the services and LSP read it through the
+    # target decision (team-projected), never again as a raw runtime filter (FX8G9).
+    runtime_filter = runtime if target else None
     frozen = resolve_frozen(frozen, update or refresh or packages or mcp_name, global_, root)
     ctx.with_resource(InstallService.frozen_writes(frozen))
     ctx.with_resource(
@@ -1206,6 +1135,9 @@ def install(  # noqa: PLR0913
     from ..integration.targets import user_scope_link_policy
 
     ctx.with_resource(user_scope_link_policy(global_))
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     try:
         if mcp_name is not None:
             InstallService.reject_frozen_mutation(frozen, "--mcp")
@@ -1231,6 +1163,28 @@ def install(  # noqa: PLR0913
         InstallService.reject_missing_frozen_root(frozen, root)
     except FrozenInstallError as exc:
         raise click.ClickException(str(exc)) from exc
+    # Pure argv checks, before the first write (#6736). The post-`--` argv is
+    # computed BEFORE Click's silent handling: see _split_argv_at_double_dash().
+    from .install_argv import check_install_argv
+
+    _, command_argv = _split_argv_at_double_dash(_get_invocation_argv())
+    validated_registry_url = check_install_argv(
+        packages=packages,
+        command_argv=command_argv,
+        mcp_name=mcp_name,
+        skill_names=skill_names,
+        registry_url=registry_url,
+        mcp_flags={
+            "transport": transport,
+            "url": url,
+            "env": env_pairs,
+            "headers": header_pairs,
+            "mcp_version": mcp_version,
+        },
+        only=only,
+        update=update,
+        any_transport_flag=use_ssh or use_https or allow_protocol_fallback,
+    )
     # Refuse a --target apm.yml cannot record before any write (#3878).
     manifest_targets = preflight_bootstrap_targets(
         packages, target, mcp_name=mcp_name, global_=global_
@@ -1253,19 +1207,21 @@ def install(  # noqa: PLR0913
             legacy_skill_paths = should_use_legacy_skill_paths()
 
         create_user_config = not dry_run
-        from apm_cli.install.commit_gate import refuse_denied_install_entry
+        from apm_cli.install import commit_gate
 
-        # Before any entry (local bundle, --mcp, dependency pipeline) writes.
+        # Before any entry (bundle, --mcp, pipeline) writes: deny, <VAR> (#6297), replay (#4863).
         _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
-        refuse_denied_install_entry(
+        commit_gate.refuse_denied_install_entry(
             _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
             logger=logger,
-            cli_target=None if mcp_name else target,  # --mcp keeps its own errors
+            cli_target=None if mcp_name else selection,  # --mcp keeps its own errors
+            packages=bool(packages),
         )
-        # Every entry, before it writes: replay what a killed install left (#4863).
-        replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
+        from ..install.removed_placeholders import prepare_install_entry
+
+        prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
@@ -1393,43 +1349,10 @@ def install(  # noqa: PLR0913
         if verbose:
             os.environ["APM_VERBOSE"] = "1"
 
-        # --mcp branch (W3): when --mcp is set, route to the dedicated
-        # MCP-add path.  We compute the post-`--` argv here BEFORE Click's
-        # silent handling: see _split_argv_at_double_dash().
-        _, command_argv = _split_argv_at_double_dash(_get_invocation_argv())
-        # `packages` from Click already includes the post-`--` items; the
-        # pre-`--` portion is what the user typed as positional packages.
-        if command_argv:
-            split_idx = len(packages) - len(command_argv)
-            split_idx = max(split_idx, 0)
-            pre_dash_packages = builtins.tuple(packages[:split_idx])
-        else:
-            pre_dash_packages = builtins.tuple(packages)
-
-        # Validate --registry (raises UsageError on a bad URL).
-        validated_registry_url = _validate_registry_url(registry_url)
         from ..core.scope import InstallScope
 
         scope = InstallScope.USER if global_ else InstallScope.PROJECT
-
-        _validate_mcp_conflicts(
-            mcp_name=mcp_name,
-            packages=packages,
-            pre_dash_packages=pre_dash_packages,
-            transport=transport,
-            url=url,
-            env=env_pairs,
-            headers=header_pairs,
-            mcp_version=mcp_version,
-            command_argv=command_argv,
-            only=only,
-            update=update,
-            any_transport_flag=use_ssh or use_https or allow_protocol_fallback,
-            registry_url=validated_registry_url,
-        )
-        # Normalize --skill: '*' means all (same as absent). Reject with --mcp.
-        if skill_names and mcp_name is not None:
-            raise click.UsageError("--skill cannot be combined with --mcp.")
+        # Normalize --skill: '*' means all (same as absent).
         _skill_subset = cli_skill_subset(skill_names)
 
         if mcp_name is not None:
@@ -1496,7 +1419,7 @@ def install(  # noqa: PLR0913
         # Scope-aware paths
         manifest_path = get_manifest_path(scope)
         manifest_dir = manifest_path.parent  # Dry runs may redirect the manifest to a temp file.
-        apm_dir = get_apm_dir(scope)
+        apm_dir = logger.watching_lockfile(get_apm_dir(scope))
         # Display name for messages (short for project scope, full for user scope)
         manifest_display = str(manifest_path) if scope is InstallScope.USER else APM_YML_FILENAME
         manifest_path, dry_run_manifest_tmp = _prepare_dry_run_manifest_path(
@@ -1606,9 +1529,9 @@ def install(  # noqa: PLR0913
                 dry_run=dry_run,
                 update=update,
                 dev=dev,
-                runtime=runtime,
+                runtime=runtime_filter,
                 exclude=exclude,
-                target=target,
+                target=selection,
                 parallel_downloads=parallel_downloads,
                 allow_insecure=allow_insecure,
                 allow_insecure_hosts=allow_insecure_hosts,
@@ -1834,13 +1757,14 @@ def _install_apm_packages(ctx, outcome):
 
     from apm_cli.install.helpers.no_work import local_rows_need_reconciling
 
-    def _local_cleanup_pending(lockfile: "LockFile | None") -> bool:
+    def _local_cleanup_pending(lockfile: "LockFile | None", *, changes_only: bool = False) -> bool:
         return should_install_apm and local_rows_need_reconciling(
             lockfile,
             ctx.project_root,
             apm_package,
             target=ctx.target or ctx.runtime,
             scope=ctx.scope,
+            changes_only=changes_only,
         )
 
     pipeline_options = install_pipeline_options(
@@ -1892,14 +1816,16 @@ def _install_apm_packages(ctx, outcome):
 
             preview_declared_policy(ctx, prospective_plan, logger, apm_package)
 
-        from apm_cli.install.presentation.dry_run import render_and_exit
+        from apm_cli.install.presentation.dry_run import preview_personal_mcp, render_and_exit
 
+        preview_personal_mcp(ctx, apm_package, logger, should_install_mcp)
         render_and_exit(
             logger=logger,
             plan=prospective_plan,
             update=ctx.update,
             apm_dir=ctx.apm_dir,
-            local_cleanup_pending=_local_cleanup_pending,
+            # The preview names only what would change, never a kept edit (Copilot on #6923).
+            local_cleanup_pending=lambda lock: _local_cleanup_pending(lock, changes_only=True),
             project_root=None if ctx.scope is _InstallScope.USER else ctx.project_root,
             no_policy=ctx.no_policy,
             scope=ctx.scope,
@@ -1909,13 +1835,16 @@ def _install_apm_packages(ctx, outcome):
     _check_insecure_dependencies(
         project_manifest_dependencies(apm_package), ctx.allow_insecure, logger
     )
+    from apm_cli.core.scope import is_user_scope, manifest_root
     from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
 
-    enforce_explicit_policy_without_deps(ctx.project_root, apm_package, logger)
+    # -g checks the source at the scope manifest root ($APM_HOME), never the deploy root.
+    policy_root = manifest_root(ctx.project_root, user_scope=is_user_scope(ctx.scope))
+    enforce_explicit_policy_without_deps(policy_root, apm_package, logger, no_policy=ctx.no_policy)
     apm_count = 0
 
     reject_manifest_before_write(  # before hooks, scripts or the lock
-        apm_package, logger, cli_target=ctx.target, create_config=ctx.create_config
+        apm_package, logger, cli_target=ctx.target, create_config=ctx.create_config, scope=ctx.scope
     )
     from apm_cli.install.local_bundle_hook_trust import reconcile_scope_bundle_hooks
 
@@ -2045,6 +1974,11 @@ def _install_apm_packages(ctx, outcome):
     lsp_count = service_result.lsp_count
     if install_result is not None and install_result.post_install is not None:
         install_result.post_install()
+    if should_install_apm and install_result is None and not has_any_apm_deps:  # settled
+        from apm_cli.install.helpers.no_work import retire_after_settle
+
+        held = frozen_disposition.withhold_lockfile_writes  # --frozen: nothing personal
+        retire_after_settle(_cli_project_root, ctx.scope, logger, held=held)
 
     # Local .apm/ integration already ran inside the package pipeline.
 

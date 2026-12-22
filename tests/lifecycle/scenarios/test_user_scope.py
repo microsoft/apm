@@ -34,6 +34,7 @@ from tests.lifecycle.world.services import REGISTRY_SERVER
 
 pytestmark = [
     pytest.mark.e2e,
+    pytest.mark.home_harnesses,  # user scope: the developer has the harnesses
     pytest.mark.lifecycle_smoke,
     pytest.mark.requires_apm_binary,
     pytest.mark.promise("P-INV-I1", "P-INV-I5"),

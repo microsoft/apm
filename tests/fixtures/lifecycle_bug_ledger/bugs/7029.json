@@ -1,0 +1,22 @@
+{
+  "issue": 7029,
+  "pr": 7150,
+  "fixed_in": "Unreleased",
+  "summary": "A personal-layer write failure stopped or deferred the team's work. Releasing a tracked personal claim (uninstall, prune, the empty-team cleanup) wrote the personal record directly, so an OS error aborted the uninstall with exit 1 after its team cleanup had committed; and an uninstall or prune whose .git/apm writes were refused exited 0 but stopped at its first state write, leaving the dropped package's personal copies and exclude lines for the next command. release_tracked_personal now writes through unfailing_state_write (claim kept, failure named once), and retire_uninstalled retires first; on that committed exit-0 path a refused receipt save keeps the new exclude block (deleted files' lines dropped, survivors kept) so one run converges. Refused commands keep Law C's byte-identical exclude restore.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "transaction.committed_command_finishes",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unwritable_personal_record_never_blocks_the_team_uninstall",
+    "tests/lifecycle/scenarios/test_post_commit_state_failure.py::test_a_committed_removal_converges_in_one_run_when_its_state_cannot_be_saved",
+    "tests/lifecycle/scenarios/test_post_commit_state_failure.py::test_a_failed_post_commit_state_write_never_fails_the_command",
+    "tests/lifecycle/generator/test_team_shape_rows.py::test_team_shape_row"
+  ],
+  "why_missed": "Both shapes were pinned before 1.0 as strict KnownFailure cells (the release cell and the eight (uninstall|prune) x personal-save rows), so the suite expected them red; the #6982 post-commit cells asserted an unchanged exclude block for exit-0 uninstall and prune, which only held because nothing was retired, and no cell ran the unfaulted next command after a faulted removal (law: a committed command finishes in one run; Law C binds refusals only).",
+  "negative_control": "On 03fe83c2: the release cell fails with 'Law C: refused uninstall (exit 1)'; the eight rows fail I2 (the rerun changed the personal copies and .git/info/exclude); the eight new convergence cells fail on 'assert changed == []'. Mutations: release_tracked_personal saves the receipt directly -> only the release cell fails; the settled save restores the old exclude block (Law C) -> the 8 new cells, the 8 #6982 uninstall/prune cells and the 8 rows fail; drop_dead_notes aborts the retirement again -> the same 24 fail."
+}

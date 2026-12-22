@@ -10,6 +10,13 @@ the same cap. ``open_tar_gz`` reads every tar through a decompressed stream
 bounded by the cap plus a header allowance, so pax and GNU long-name headers
 cannot pass it.
 
+Link members (#3110) are materialized only through ``_LinkTable``: it plans
+them with ``git_sparse.plan_member_links`` (the one ``_LinkResolver`` that
+git installs use), charges every copy to the size and entry caps before any
+write, and never creates a filesystem link. Every link member, one left
+out of a subtree install included, is claimed as an input path against the
+other members before any write (#7078).
+
 Closed world, keyed on call shape rather than variable names:
 
 * only an allowlisted module may open an archive for reading, and it must
@@ -71,7 +78,7 @@ def _check_archive_extraction_limits(provider: FactsProvider) -> tuple[Violation
                 ("re", r"^def safe_extract_tar\(", 1, "eq"),
                 ("re", r"^def safe_extract_zip\(", 1, "eq"),
                 ("re", r"^def read_zip_member\(", 1, "eq"),
-                ("sub", "claims.claim(", 2, "eq"),
+                ("sub", "claims.claim(", 3, "eq"),
                 ("sub", "declared_total > size_limit", 1, "eq"),
                 ("sub", "file_type not in _ZIP_ALLOWED_FILE_TYPES", 1, "eq"),
                 ("sub", "total_uncompressed = _stream_member(", 1, "eq"),
@@ -80,6 +87,41 @@ def _check_archive_extraction_limits(provider: FactsProvider) -> tuple[Violation
                 ("sub", "problem = portable_name_problem(member_name)", 1, "eq"),
             ),
             "tar and zip extraction must validate every entry, then write through one size-capped writer",
+        )
+    )
+    findings.extend(
+        _count_checks(
+            provider,
+            inventory,
+            _RULE_ID,
+            _OWNER,
+            (
+                ("sub", "plans = plan_member_links(", 1, "eq"),
+                ("sub", "table.expand(", 2, "eq"),
+                ("sub", "self._inputs.claim(name, is_dir=False, error_type=error_type)", 1, "eq"),
+                ("sub", "claims.check(name, is_dir=False, error_type=error_type)", 1, "eq"),
+                ("sub", "if entries > max_entries:", 1, "eq"),
+                ("sub", "if declared > max_bytes:", 1, "eq"),
+                ("re", r"^class _?\w*LinkResolver\b", 0, "eq"),
+                ("re", r"\bos\.(?:sym)?link\(|\.(?:symlink_to|hardlink_to)\(", 0, "eq"),
+            ),
+            "archive links materialize through the git link resolver, charged to the caps, "
+            "never as a filesystem link, and every link member, left-out links included, "
+            "is claimed against the other members before any write",
+        )
+    )
+    findings.extend(
+        _count_checks(
+            provider,
+            inventory,
+            _RULE_ID,
+            "src/apm_cli/utils/git_sparse.py",
+            (
+                ("re", r"^class _LinkResolver\b", 1, "eq"),
+                ("re", r"^def plan_member_links\(", 1, "eq"),
+                ("sub", "resolver = _LinkResolver(entries, lambda oids:", 1, "eq"),
+            ),
+            "archive and git links share the one git link resolver",
         )
     )
     findings.extend(
@@ -102,8 +144,20 @@ def _check_archive_extraction_limits(provider: FactsProvider) -> tuple[Violation
             _RULE_ID,
             _REGISTRY_EXTRACTOR,
             (
-                ("sub", "safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError)", 1, "eq"),
-                ("sub", "safe_extract_zip(zf, dest_root, error_type=UnsafeTarballError)", 1, "eq"),
+                (
+                    "sub",
+                    "safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError, "
+                    "materialize_links=True)",
+                    1,
+                    "eq",
+                ),
+                (
+                    "sub",
+                    "safe_extract_zip(zf, dest_root, error_type=UnsafeTarballError, "
+                    "materialize_links=True)",
+                    1,
+                    "eq",
+                ),
             ),
             "registry archives must extract through the archive-limits owner for every format",
         )

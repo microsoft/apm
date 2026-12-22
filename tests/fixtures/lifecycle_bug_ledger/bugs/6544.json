@@ -18,7 +18,7 @@
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_two_local_dependencies_sharing_a_basename_fail_naming_both",
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_case_only_basename_collision_is_refused_identically",
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_lock_an_older_apm_wrote_for_the_shared_slot_is_refused_too",
-    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_shared_skill_name_under_an_alias_warns_naming_both",
+    "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_shared_skill_name_under_an_alias_goes_to_the_first_declared",
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_the_refusal_runs_no_pre_install_script_and_reaches_no_network",
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_duplicate_declaration_the_resolver_discards_claims_no_slot",
     "tests/lifecycle/scenarios/test_same_basename_local_deps.py::test_a_positional_package_is_not_fetched_or_added_for_a_refused_manifest",

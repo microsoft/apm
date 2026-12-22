@@ -35,9 +35,11 @@ from apm_cli.core.remediation import (
 )
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import serialized_lifecycle
+from apm_cli.utils import interactive
 
 from ..core.command_logger import CommandLogger
 from ..install.errors import PolicyViolationError
+from ..models.manifest_io import InvalidManifestError
 from ..policy.outcome_routing import resolve_trust_policy
 from ..policy.schema import ApmPolicy
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
@@ -293,6 +295,9 @@ def approve_cmd(
         raise click.UsageError(
             "Specify at least one package, or use --pending / --all / --recommended."
         )
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_scope)  # every remedy in this scope's form (#7365)
     logger = CommandLogger("approve")
     try:
         _reject_quoted_specs(packages, "approve", user_store=user_scope, global_scope=global_scope)
@@ -338,6 +343,9 @@ def approve_cmd(
             sys.exit(1)
     except PolicyViolationError as exc:
         _report_policy_block(exc)
+        sys.exit(1)
+    except InvalidManifestError as exc:
+        logger.error(str(exc))  # the read owner's refusal, never a traceback (#7081)
         sys.exit(1)
     finally:
         logger.render_summary()
@@ -1256,7 +1264,7 @@ def _confirm_first_approval(parked: list[tuple[str, list[str]]]) -> bool:
     _rich_echo(f"    Review: apm approve --pending  |  Approve them: apm approve {names}")
     if not _is_interactive():
         return True
-    return click.confirm("    Continue?", default=False)
+    return interactive.confirm("    Continue?", default=False)
 
 
 def _record_and_save(
@@ -1754,6 +1762,7 @@ def scan_installed_executable_packages(manifest: Path) -> list:
                 is_transitive=locked.depth > 1,
                 parent_name=locked.resolved_by if locked.depth > 1 else None,
                 original_identity=approval.original_identity,
+                skill_hooks=True,
             )
             native = _is_native_plugin(locked.package_type, package_dir)
             if native:
@@ -1801,6 +1810,7 @@ def scan_installed_executable_packages(manifest: Path) -> list:
                 name,
                 version,
                 manifest_data=manifest_data,
+                skill_hooks=True,
             )
             native = _is_native_plugin(None, pkg_dir)
             if native:

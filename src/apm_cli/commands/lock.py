@@ -53,7 +53,7 @@ from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write
 from apm_cli.install.locking import serialized_lifecycle
 
 from ..core.command_logger import InstallLogger
-from ..core.target_detection import TargetParamType
+from ..core.target_detection import TargetParamType, merge_repeated_target_option
 from ..export.formats import FORMAT_CYCLONEDX, SUPPORTED_FORMATS
 from ..install.errors import (
     AuthenticationError,
@@ -127,7 +127,9 @@ def _handle_lock_error(e: Exception, verbose: bool) -> None:
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         "Agent target(s) to scope policy enforcement during resolution "
@@ -164,6 +166,9 @@ def lock(
         apm lock --verbose       # Show resolution details
         apm lock export --format cyclonedx > sbom.json
     """
+    from ..core.remediation import bind_remedy_scope
+
+    bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
     # Subcommands (e.g. ``export``) own their own behavior; only the bare
     # ``apm lock`` invocation runs the resolve-and-write flow.
     if ctx.invoked_subcommand is not None:
@@ -245,13 +250,12 @@ def _run_lock(
 
     try:
         from apm_cli.commands.install import _install_apm_dependencies
+        from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
         from apm_cli.install.service import InstallService
 
-        if not no_policy and not global_:
-            from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
-
-            # A named source still loads (and fails closed) with no APM dependencies.
-            enforce_explicit_policy_without_deps(project_root, apm_package, logger)
+        # A named source or admin layer still loads (and fails closed) with no APM
+        # dependencies, at either scope, exactly as install routes it (#6724 T3).
+        enforce_explicit_policy_without_deps(project_root, apm_package, logger, no_policy=no_policy)
         # `apm lock --update` re-resolves like `apm update`: revalidate catalogs (#3961).
         with InstallService.catalog_freshness(update_refs=update_refs, refresh=False):
             result = _install_apm_dependencies(
@@ -322,10 +326,12 @@ def lock_export(fmt: str, output: str | None, global_: bool, timestamp: str | No
     the lockfile recorded (purls, hashes, declared licenses) and never
     re-resolves, re-hashes, or touches the network.
     """
+    from apm_cli.core.remediation import bind_remedy_scope
     from apm_cli.core.scope import InstallScope, get_apm_dir
     from apm_cli.deps.lockfile import LockFile, resolve_lockfile_path_for_read
     from apm_cli.export.sbom import export_sbom
 
+    bind_remedy_scope(user_scope=global_)  # export owns its -g, not the lock group (#7365)
     if global_:
         project_root = get_apm_dir(InstallScope.USER)
     else:

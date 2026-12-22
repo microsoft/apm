@@ -1,5 +1,6 @@
 """Helpers for deploying hook script bundles."""
 
+import functools
 import json
 import logging
 import os
@@ -117,14 +118,44 @@ def _target_root_for_hook_source(
 
 
 def governing_package_json(package_path: Path, hook_source_root: Path) -> Path | None:
-    """The ``package.json`` whose ``type`` governs *hook_source_root*, nearest first."""
+    """The ``package.json`` whose ``type`` governs *hook_source_root*, nearest first.
+
+    A sealed ``package.json`` deleted or left dangling after its seal is refused,
+    never skipped: skipping it would silently make the hooks commonjs.
+    """
+    return module_type_lookup(package_path, hook_source_root)[0]
+
+
+def module_type_lookup(
+    package_path: Path, hook_source_root: Path
+) -> tuple[Path | None, list[Path]]:
+    """The governing ``package.json`` and every level the lookup passed as absent.
+
+    One probe per level answers both (#6825 review): a seal binds the file and
+    records the passed levels from the same snapshot, so a ``package.json``
+    created between two walks can never be left neither bound nor absent.
+    """
+    from apm_cli.utils.sealed_probe import sealed_absent, sealed_member_present
+
+    passed: list[Path] = []
+    for package_json in package_json_chain(package_path, hook_source_root):
+        if sealed_absent(package_json):
+            passed.append(package_json)
+            continue  # judged absent when the hook was sealed (#6802)
+        if package_json.exists() or sealed_member_present(package_json):
+            return package_json, passed
+        passed.append(package_json)
+    return None, passed
+
+
+def package_json_chain(package_path: Path, hook_source_root: Path) -> list[Path]:
+    """Every ``package.json`` the module-type lookup may consult, nearest first."""
+    chain = []
     current = hook_source_root
     while True:
-        package_json = current / "package.json"
-        if package_json.exists():
-            return package_json
+        chain.append(current / "package.json")
         if current in (package_path, current.parent):
-            return None
+            return chain
         current = current.parent
 
 
@@ -139,8 +170,14 @@ def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
     if package_json is None:
         return node_module_type(None)
     try:
-        resolved = ensure_path_within(package_json, package_path)
-        data = json.loads(read_regular_file(resolved).decode("utf-8"))
+        from apm_cli.utils.sealed_probe import verified_bytes
+
+        # The seal is asked for the path itself (#6704), before resolving it: a
+        # sealed package.json swapped for a link is refused, never read through it.
+        raw = verified_bytes(package_json)
+        if raw is None:
+            raw = read_regular_file(ensure_path_within(package_json, package_path))
+        data = json.loads(raw.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError, OSError, PathTraversalError):
         return node_module_type(None)
     package_type = data.get("type") if isinstance(data, dict) else None
@@ -257,22 +294,80 @@ def _written_path(target_file: Path, checked: Path) -> Path:
     return normalized if normalized.resolve() == checked else checked
 
 
-def hook_containment_root(target, project_root: Path) -> Path:
-    """Return the root a target's deployed hook bundle must stay within (#4772).
+@functools.cache
+def relocatable_hook_targets() -> frozenset[str]:
+    """Targets that deploy hooks at user scope into a home a variable may relocate.
 
-    A Claude target relocated by an absolute ``CLAUDE_CONFIG_DIR`` outside the
-    deploy root is contained by that directory, so hooks deploy where Claude
-    reads them. Every other target keeps *project_root*; so does a Claude root
-    at the filesystem root or at an ancestor of HOME, which therefore stays
-    refused as before.
+    Derived from the harness user-root owner (``USER_ROOT_VARIABLES``) and the
+    target registry, never listed by hand.
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
+
+    return frozenset(
+        name
+        for name in USER_ROOT_VARIABLES
+        if name in KNOWN_TARGETS and KNOWN_TARGETS[name].supports_at_user_scope("hooks")
+    )
+
+
+def hook_containment_root(target, project_root: Path) -> Path:
+    """Return the root a target's deployed hook bundle must stay within (#4772, #7229).
+
+    A hook target whose user root an absolute variable relocated outside the
+    deploy root (``CLAUDE_CONFIG_DIR``, ``CODEX_HOME``, ``COPILOT_HOME``: see
+    :func:`relocatable_hook_targets`) is contained by that directory, so hooks
+    deploy where the harness reads them. Every other target keeps
+    *project_root*; so does a relocated root at the filesystem root or at an
+    ancestor of HOME, which therefore stays refused as before.
     """
     root = getattr(target, "managed_deploy_root", None)
-    if getattr(target, "name", None) != "claude" or root is None or not root.is_absolute():
+    relocatable = getattr(target, "name", None) in relocatable_hook_targets()
+    if not relocatable or root is None or not root.is_absolute():
         return project_root
+    return root if _admitted_relocated_root(root) else project_root
+
+
+def decide_relocated_hook_folders(target, project_root: Path, package_name: str) -> None:
+    """Decide a relocated hook root's folders before any hook write (#7229).
+
+    Only a root an absolute variable relocated (an absolute ``root_dir``) of a
+    target whose hook files :func:`hook_containment_root` contains is judged
+    here, against that same containment root the copy step uses: the hook file
+    folder and the package's script folder. A relocated root that is refused
+    (the filesystem root, an ancestor of HOME) is contained by HOME instead, so
+    it is refused before anything is written. Every other target and root keeps
+    its checks where the files are written.
+    """
+    name = getattr(target, "name", None)
+    if name not in relocatable_hook_targets() or not Path(target.root_dir).is_absolute():
+        return
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    root = hook_containment_root(target, project_root)
+    scripts = project_root / hook_scripts_parent(name, target.root_dir) / package_name
+    for folder in (project_root / target.root_dir / "hooks", scripts):
+        refuse_foreign_user_link(folder)  # a link the user policy refuses is named first
+        ensure_path_within(folder, root)
+
+
+def _admitted_relocated_root(root: Path) -> bool:
+    """Whether *root* is neither the filesystem root nor HOME or an ancestor of it.
+
+    Decided once per command: every hook file a command copies asks again.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook-relocated-root")
+    if memo is not None and root in memo:
+        return memo[root]
     resolved = root.resolve()
-    if resolved == Path(resolved.anchor) or Path.home().resolve().is_relative_to(resolved):
-        return project_root
-    return root
+    admitted = resolved != Path(resolved.anchor) and not (
+        Path.home().resolve().is_relative_to(resolved)
+    )
+    if memo is not None:
+        memo[root] = admitted
+    return admitted
 
 
 def hook_cleanup_root(target, project_root: Path) -> Path | None:
@@ -281,7 +376,9 @@ def hook_cleanup_root(target, project_root: Path) -> Path | None:
     The :func:`hook_containment_root` of *target*. An outside-HOME Claude root
     that is itself a symlink, as configured or as stored, may have been
     redirected since install, so it yields ``None``: the cleanup rewrites the
-    file in place, never deletes it.
+    file in place, never deletes it. A configured root that is the user's own
+    link (``-g`` link policy) and still resolves to the stored root is the root
+    install wrote through, so its files are removed through it (#7289).
     """
     from apm_cli.integration.targets import configured_user_root
 
@@ -293,9 +390,36 @@ def hook_cleanup_root(target, project_root: Path) -> Path | None:
         configured = configured_user_root(target.name)
     except PathTraversalError:
         return None
-    if root.is_symlink() or (configured and Path(os.path.normpath(configured)).is_symlink()):
+    if _linked_root(root, configured) and not _users_link_to(root, configured):
         return None
     return root
+
+
+def _users_link_to(root: Path, configured: Path | None) -> bool:
+    """Whether *configured* is the user's own link that still resolves to the stored *root*."""
+    from apm_cli.utils.path_security import user_owned_link
+    from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
+
+    if configured is None or root.is_symlink() or not USER_LINK_ROOTS.get():
+        return False
+    link = Path(os.path.normpath(configured))
+    return os.path.realpath(link) == os.path.realpath(root) and user_owned_link(link)
+
+
+def _linked_root(root: Path, configured: Path | None) -> bool:
+    """Whether the stored or configured relocated root is a link; read once per command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("hook-cleanup-root-link")
+    key = (root, configured)
+    if memo is not None and key in memo:
+        return memo[key]
+    linked = root.is_symlink() or bool(
+        configured and Path(os.path.normpath(configured)).is_symlink()
+    )
+    if memo is not None:
+        memo[key] = linked
+    return linked
 
 
 def copy_deployed_hook_bundle(

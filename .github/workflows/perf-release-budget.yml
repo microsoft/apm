@@ -1,0 +1,316 @@
+name: Perf release budget
+
+# The #6279 per-release check (docs/src/content/docs/reference/performance-budget.md).
+# It benches the published wheel and release binary of this release against the
+# previous release, judges each cell against scripts/perf/budget/<os>-<install>.json,
+# and leaves the validated perf-budget-asset artifact in the run.
+#
+# READ-ONLY: every job here gets contents: read and nothing else. The callers
+# (build-release.yml after a release, perf-release-budget-recovery.yml for
+# recovery and the one rerun) attach the asset and report in their own separate,
+# least-privilege jobs. A red run is a budget gap, not a failed release; never
+# re-tag for it.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag (vX.Y.Z).
+        required: true
+        type: string
+      previous:
+        description: Previous version (X.Y.Z); empty picks the latest earlier stable release.
+        required: false
+        type: string
+        default: ''
+      prior_run_id:
+        description: The INCONCLUSIVE run whose one rerun this is; empty for attempt 1.
+        required: false
+        type: string
+        default: ''
+    outputs:
+      asset:
+        description: "'true' when the validated perf-budget-asset artifact exists in this run."
+        value: ${{ jobs.assemble.outputs.asset }}
+      attempt:
+        description: 1, or 2 for the one rerun.
+        value: ${{ jobs.plan.outputs.attempt }}
+      complete:
+        description: "'true' when all four populations have a judged result."
+        value: ${{ jobs.assemble.outputs.complete }}
+
+permissions: {}
+
+# One budget run per tag at a time; a recover-tag re-publish never starts one
+# (create-release is skipped there), and a second dispatch for the same tag queues.
+concurrency:
+  group: perf-release-budget-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      new: ${{ steps.plan.outputs.new }}
+      previous: ${{ steps.plan.outputs.previous }}
+      attempt: ${{ steps.plan.outputs.attempt }}
+      pairs: ${{ steps.plan.outputs.pairs }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        sparse-checkout: scripts/perf/release_budget_asset.py
+        sparse-checkout-cone-mode: false
+    - name: Resolve versions
+      id: plan
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        PREVIOUS: ${{ inputs.previous }}
+        PRIOR: ${{ inputs.prior_run_id }}
+      run: |
+        set -euo pipefail
+        [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "[x] tag must be vX.Y.Z: $TAG"; exit 1; }
+        [[ -z "$PRIOR" || "$PRIOR" =~ ^[0-9]+$ ]] || { echo "[x] prior_run_id must be digits"; exit 1; }
+        new="${TAG#v}"
+        # Only attempt 1 picks a default baseline; the rerun keeps attempt 1's (preflight).
+        if [ -z "$PREVIOUS" ] && [ -z "$PRIOR" ]; then
+          PREVIOUS=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | NEW="$new" python3 -c '
+        import os, re, sys
+        key = lambda v: tuple(int(x) for x in v.split("."))
+        new = key(os.environ["NEW"])
+        found = [t[1:] for t in sys.stdin.read().split() if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", t)]
+        older = sorted((v for v in found if key(v) < new), key=key)
+        print(older[-1] if older else "")')
+        fi
+        pairs=5; attempt=1
+        if [ -n "$PRIOR" ]; then pairs=10; attempt=2; fi
+        # Refuse before any benchmark: a published attempt is final (never replaced),
+        # and the one rerun must name the run that published attempt 1 for this tag.
+        mkdir -p preflight
+        gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
+          > preflight/assets.txt
+        ATTEMPT1_FLAG=()
+        if [ "$attempt" = 2 ]; then
+          [ "$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$PRIOR" --jq .status)" = completed ] \
+            || { echo "[x] run $PRIOR is not a completed run of this repository"; exit 1; }
+          if grep -qx "perf-budget-$TAG.json" preflight/assets.txt; then
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "perf-budget-$TAG.json" \
+              --output preflight/attempt1.json
+            ATTEMPT1_FLAG=(--attempt1 preflight/attempt1.json)
+          fi
+        fi
+        PREVIOUS=$(python3 scripts/perf/release_budget_asset.py preflight --tag "$TAG" \
+          --attempt "$attempt" --assets preflight/assets.txt --previous "$PREVIOUS" \
+          --prior-run-id "$PRIOR" "${ATTEMPT1_FLAG[@]}")
+        [[ "$PREVIOUS" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "[x] no previous release for $TAG"; exit 1; }
+        {
+          echo "new=$new"; echo "previous=$PREVIOUS"; echo "attempt=$attempt"; echo "pairs=$pairs"
+        } >> "$GITHUB_OUTPUT"
+        echo "[i] $TAG vs $PREVIOUS, attempt $attempt, $pairs pairs per runner" >> "$GITHUB_STEP_SUMMARY"
+    - if: steps.plan.outputs.attempt == '2'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: perf-budget-attempt1
+        path: preflight/attempt1.json
+        if-no-files-found: error
+
+  bench:
+    name: Bench ${{ matrix.os }} ${{ matrix.install }} shard ${{ matrix.shard }}
+    needs: [plan]
+    runs-on: ${{ matrix.os == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, macos]
+        install: [pypi, binary]
+        shard: [1, 2, 3]
+    env:
+      BASE: ${{ needs.plan.outputs.previous }}
+      NEW: ${{ needs.plan.outputs.new }}
+      INSTALL: ${{ matrix.install }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: harness
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+    - name: Install the published previous and new apm
+      run: |
+        set -euo pipefail
+        for side in base new; do
+          version=$([ "$side" = base ] && echo "$BASE" || echo "$NEW")
+          # A just-published wheel can take a few minutes to appear on PyPI.
+          for try in 1 2 3 4 5 6 7 8 9 10; do
+            if apm=$(python harness/scripts/perf/fetch_release_apm.py "$INSTALL" "$version" \
+                --dest "$GITHUB_WORKSPACE/$side" | tail -n 1 | tr -d '\r'); then break; fi
+            [ "$try" = 10 ] && { echo "[x] $INSTALL $version did not install"; exit 1; }
+            sleep 30
+          done
+          echo "$side: $INSTALL $version $apm $("$apm" --version)"
+          if [ "$side" = base ]; then echo "BASE_APM=$apm" >> "$GITHUB_ENV"; else echo "NEW_APM=$apm" >> "$GITHUB_ENV"; fi
+        done
+    - name: Install harness
+      working-directory: harness
+      run: uv sync --frozen --extra dev --quiet
+    - name: Interleaved runs
+      working-directory: harness
+      env:
+        PAIRS: ${{ needs.plan.outputs.pairs }}
+        SHARD: ${{ matrix.shard }}
+      run: |
+        uv run --frozen python -m tests.benchmarks.ci_bench abab --population "$INSTALL" --trace-fresh \
+          --base-apm "$BASE_APM" --new-apm "$NEW_APM" --pairs "$PAIRS" --fixtures tree-10 \
+          --journeys install-cold,install-cold-auth,install-noop,install-noop-replay,copy-14-plugins \
+          --rtt 30 --out "$GITHUB_WORKSPACE/out/shard-$SHARD"
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: perf-budget-${{ matrix.os }}-${{ matrix.install }}-shard-${{ matrix.shard }}
+        path: out/shard-${{ matrix.shard }}/runs/**/*.json
+        if-no-files-found: warn
+
+  report:
+    name: Judge ${{ matrix.os }} ${{ matrix.install }}
+    needs: [plan, bench]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, macos]
+        install: [pypi, binary]
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: perf-budget-${{ matrix.os }}-${{ matrix.install }}-shard-*
+        path: shards
+    - if: needs.plan.outputs.attempt == '2'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: perf-budget-attempt1
+        path: preflight
+    - name: Judge against the budget
+      env:
+        TAG: ${{ inputs.tag }}
+        BASE: ${{ needs.plan.outputs.previous }}
+        NEW: ${{ needs.plan.outputs.new }}
+        PAIRS: ${{ needs.plan.outputs.pairs }}
+        ATTEMPT: ${{ needs.plan.outputs.attempt }}
+        POPULATION: ${{ matrix.os }}-${{ matrix.install }}
+        INSTALL: ${{ matrix.install }}
+      run: |
+        uv sync --frozen --extra dev --quiet
+        mkdir -p "result/perf-budget-result-$POPULATION"
+        out="result/perf-budget-result-$POPULATION"
+        PRIOR_FLAG=()
+        if [ "$ATTEMPT" = 2 ]; then
+          # The one rerun judges only populations with a rerunnable cell, against
+          # attempt 1 (verified in plan); a settled population is carried unchanged.
+          mode=$(python3 scripts/perf/release_budget_asset.py carry --population "$POPULATION" \
+            --attempt1 preflight/attempt1.json --out "$out" --prior prior.json)
+          if [ "$mode" = carry ]; then
+            status=$(cat "$out/exit-code")
+            { echo "## $POPULATION (carried from attempt 1, exit $status)"; cat "$out/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
+            echo "status=$status" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "$mode" = rerun ]; then PRIOR_FLAG=(--prior prior.json); fi
+        fi
+        set +e
+        uv run --frozen python -m tests.benchmarks.ci_bench report shards --json "$out/result.json" \
+          --base "$BASE" --new "$NEW" --shards 3 --pairs "$PAIRS" --release --population "$INSTALL" \
+          --control copy-14-plugins --control-window 0.98,1.02 \
+          --budget "scripts/perf/budget/$POPULATION.json" "${PRIOR_FLAG[@]}" > "$out/summary.md"
+        status=$?
+        set -e
+        echo "$status" > "$out/exit-code"
+        { echo "## $POPULATION (exit $status; 0 pass, 3 rerun due, 1 gap or VOID)"; cat "$out/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
+        echo "status=$status" >> "$GITHUB_ENV"
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: perf-budget-result-${{ matrix.os }}-${{ matrix.install }}
+        # The artifact carries its perf-budget-result-<pop>/ folder (the root is result/),
+        # so assemble's merged download keeps one folder per population (#6913 review).
+        path: result/
+        if-no-files-found: error
+    - name: Fail visibly on a budget gap
+      run: |
+        if [ "${status:-1}" != 0 ]; then
+          echo "[!] budget not met (exit $status): a budget gap, not a failed release; never re-tag for it"
+          exit 1
+        fi
+
+  assemble:
+    name: Assemble release assets
+    needs: [plan, report]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      asset: ${{ steps.build.outputs.asset }}
+      complete: ${{ steps.build.outputs.complete }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        sparse-checkout: scripts/perf/release_budget_asset.py
+        sparse-checkout-cone-mode: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: perf-budget-result-*
+        path: results
+        # A pattern's ONLY match extracts flat into path (download-artifact.ts:186-194);
+        # merged, every artifact's own perf-budget-result-<pop>/ folder lands under results/.
+        merge-multiple: true
+    - name: Build and validate
+      id: build
+      env:
+        TAG: ${{ inputs.tag }}
+        PREVIOUS: ${{ needs.plan.outputs.previous }}
+        ATTEMPT: ${{ needs.plan.outputs.attempt }}
+      run: |
+        set -euo pipefail
+        # Every population is in the asset; a missing result is VOID (complete=false).
+        python3 scripts/perf/release_budget_asset.py build --tag "$TAG" --previous "$PREVIOUS" \
+          --attempt "$ATTEMPT" --run-id "$GITHUB_RUN_ID" --results results --out asset \
+          >> "$GITHUB_OUTPUT"
+        python3 scripts/perf/release_budget_asset.py validate --tag "$TAG" --attempt "$ATTEMPT" asset
+        echo "asset=true" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: perf-budget-asset
+        path: asset/
+        if-no-files-found: error

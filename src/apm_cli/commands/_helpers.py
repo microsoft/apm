@@ -7,9 +7,9 @@ import builtins
 import functools
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import click
 from colorama import Fore, Style
@@ -606,7 +606,9 @@ def _regular_manifest(directory: Path) -> tuple[Path, os.stat_result] | None:
     return manifest, info
 
 
-def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, Path | None]:
+def discover_project_manifest(
+    start: Path | None = None, *, quiet: bool = False
+) -> tuple[Path | None, Path | None]:
     """``(apm.yml to use, apm.yml refused at or above $HOME)`` for ``start`` (or cwd).
 
     The one project-root discovery owner for ``apm update`` and ``apm lock``
@@ -627,7 +629,8 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
     walk continues. Windows ownership (SIDs) is not checked.
 
     Cost: one ``stat`` and one ``realpath`` of ``$HOME``, and one ``stat`` per
-    ancestor visited; local only.
+    ancestor visited; local only. *quiet* finds the same manifest without the warnings:
+    a caller that only selects a workspace (the reader gate) leaves them to the command.
     """
     cwd = (start or Path.cwd()).resolve()
     is_home = _home_matcher()
@@ -638,7 +641,7 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
                 filter(None, map(_regular_manifest, (candidate, *candidate.parents))), None
             )
             refused = found[0] if found is not None else None
-            if refused is not None:
+            if refused is not None and not quiet:
                 _rich_warning(
                     f"Not using {refused}: APM adopts your home directory, or a folder "
                     "above it, as a project only when you work from that directory.",
@@ -650,11 +653,12 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
             continue
         manifest, info = found
         if candidate != cwd and geteuid is not None and info.st_uid != geteuid():
-            _rich_warning(
-                f"Skipping {manifest}: owned by uid {info.st_uid}, not you, so APM does "
-                "not use it as this project's apm.yml.",
-                symbol="warning",
-            )
+            if not quiet:
+                _rich_warning(
+                    f"Skipping {manifest}: owned by uid {info.st_uid}, not you, so APM does "
+                    "not use it as this project's apm.yml.",
+                    symbol="warning",
+                )
             continue
         return manifest, None
     return None, None
@@ -723,24 +727,65 @@ def explicit_policy_option(command):
     def wrapper(*args, policy_source=None, **kwargs):
         if policy_source and kwargs.get("global_"):
             raise click.UsageError("--policy is not valid with --global (user scope)")
-        if policy_source and kwargs.get("no_policy"):
-            raise click.UsageError("--policy and --no-policy are mutually exclusive")
+        # A required admin file refuses the bypass before any usage error (#6724 R2).
         refuse_no_policy_with_selected_source(
             bool(kwargs.get("no_policy")), user_scope=bool(kwargs.get("global_"))
         )
+        refuse_policy_with_no_policy(policy_source, bool(kwargs.get("no_policy")))
         from ..policy.selected_source import bind_selected_policy_source
 
         bind_selected_policy_source(user_scope=bool(kwargs.get("global_")))
+        note_ignored_policy_variable(user_scope=bool(kwargs.get("global_")))
         click.get_current_context().with_resource(explicit_policy_scope(policy_source))
         return command(*args, **kwargs)
 
     return wrapper
 
 
+def refuse_policy_with_no_policy(policy_source: str | None, no_policy: bool) -> None:
+    """``--policy`` names a policy to enforce, so it never combines with ``--no-policy``."""
+    if policy_source and no_policy:
+        raise click.UsageError("--policy and --no-policy are mutually exclusive")
+
+
+def exit_if_policy_bypass_refused(no_policy: bool) -> None:
+    """Exit 1 with the one refusal line when a required admin policy file refuses a bypass."""
+    from ..policy.admin_source import refuse_disabled_under_required_admin
+    from ..utils.console import _rich_error
+
+    refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
+    if refusal is not None:
+        _rich_error(refusal, symbol="error")
+        sys.exit(1)
+
+
+def note_ignored_policy_variable(*, user_scope: bool) -> None:
+    """Say once that APM_POLICY_SOURCE does not govern this ``-g`` command (#3703)."""
+    from ..policy.admin_source import refuse_disabled_under_required_admin
+    from ..policy.discovery import policy_disabled_by_env
+    from ..policy.selected_source import ignored_variable_notice
+
+    # The switch is read through its owner first: a refused bypass leaves policy on.
+    refused = refuse_disabled_under_required_admin(no_policy=False) is not None
+    disabled = not refused and policy_disabled_by_env()
+    notice = None if disabled else ignored_variable_notice(user_scope=user_scope)
+    if notice is not None:
+        from ..core.command_logger import library_logger
+
+        # The command's logger renders it, so the logger owns where it goes (#6826).
+        library_logger().info(notice, symbol="info")
+
+
 def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool = False) -> None:
-    """``--no-policy`` cannot skip a policy the operator selected with APM_POLICY_SOURCE."""
+    """``--no-policy`` cannot skip a policy the operator selected with APM_POLICY_SOURCE.
+
+    Under a required admin policy file (#3703 slice 2) neither ``--no-policy``
+    nor ``APM_POLICY_DISABLE=1`` skips policy, at any scope.
+    """
     from ..policy.discovery import policy_disabled_by_env
     from ..policy.selected_source import POLICY_SOURCE_ENV, selected_policy_source
+
+    exit_if_policy_bypass_refused(no_policy)
 
     if not no_policy or user_scope or policy_disabled_by_env() or not selected_policy_source():
         return
@@ -748,3 +793,103 @@ def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool =
         f"--no-policy does not apply while {POLICY_SOURCE_ENV} selects the policy source; "
         "only the operator-level APM_POLICY_DISABLE=1 turns policy enforcement off."
     )
+
+
+# Grouped ``apm install`` options: each decorator adds its flags in the order
+# ``--help`` lists them.
+_TRANSPORT_OPTIONS = (
+    click.option(
+        "--ssh",
+        "use_ssh",
+        is_flag=True,
+        default=False,
+        help="Prefer SSH transport for shorthand (owner/repo) dependencies. Mutually exclusive with --https.",
+    ),
+    click.option(
+        "--https",
+        "use_https",
+        is_flag=True,
+        default=False,
+        help="Prefer HTTPS transport for shorthand (owner/repo) dependencies. Mutually exclusive with --ssh.",
+    ),
+    click.option(
+        "--allow-protocol-fallback",
+        "allow_protocol_fallback",
+        is_flag=True,
+        default=False,
+        help="Restore the legacy permissive cross-protocol fallback chain (escape hatch for migrating users; also: APM_ALLOW_PROTOCOL_FALLBACK=1). Caveat: fallback reuses the same port across schemes; on servers that use different SSH and HTTPS ports, omit this flag and pin the dependency with an explicit ssh:// or https:// URL.",
+    ),
+    click.option(
+        "--auth-first",
+        "auth_first",
+        is_flag=True,
+        default=False,
+        help="Skip the anonymous-first HTTPS attempt for github.com and use your resolved credentials immediately (also: APM_GITHUB_AUTH_FIRST=1, apm config set github-auth-first true). Escape hatch for TLS-inspecting proxies the isolated anonymous attempt cannot pass. Trade-off: forwards credentials on the first attempt.",
+    ),
+)
+
+_MCP_OPTIONS = (
+    click.option(
+        "--transport",
+        type=click.Choice(["stdio", "http", "sse", "streamable-http"]),
+        default=None,
+        help="MCP transport (stdio, http, sse, streamable-http). Inferred from --url or post-- command when omitted (requires --mcp).",
+    ),
+    click.option(
+        "--url",
+        "url",
+        default=None,
+        help="MCP server URL for http/sse/streamable-http transports (requires --mcp).",
+    ),
+    click.option(
+        "--env",
+        "env_pairs",
+        multiple=True,
+        metavar="KEY=VALUE",
+        help="Environment variable for stdio MCP, repeatable (requires --mcp).",
+    ),
+    click.option(
+        "--header",
+        "header_pairs",
+        multiple=True,
+        metavar="KEY=VALUE",
+        help="HTTP header for remote MCP, repeatable (requires --mcp and --url).",
+    ),
+    click.option(
+        "--mcp-version",
+        "mcp_version",
+        default=None,
+        help="Pin MCP registry entry to a specific version (requires --mcp).",
+    ),
+    click.option(
+        "--registry",
+        "registry_url",
+        default=None,
+        metavar="URL",
+        help=(
+            "MCP registry URL (http:// or https://) for resolving --mcp NAME. "
+            "Precedence: this flag, MCP_REGISTRY_URL, apm config, then the public "
+            "default. Captured in apm.yml on the entry's "
+            "'registry:' field for auditability. Not valid with --url "
+            "or a stdio command (self-defined entries)."
+        ),
+    ),
+)
+
+
+def _apply(options: tuple[Callable[[Any], Any], ...], func: Any) -> Any:
+    # Click lists a command's options in decorator order; applying the group
+    # bottom-up keeps that order.
+    for option in reversed(options):
+        func = option(func)
+    return func
+
+
+def transport_options(func: Any) -> Any:
+    """``--ssh``, ``--https``, ``--allow-protocol-fallback`` and ``--auth-first``."""
+    return _apply(_TRANSPORT_OPTIONS, func)
+
+
+def mcp_options(func: Any) -> Any:
+    """The flags an ``--mcp`` entry takes (``--transport`` ... ``--registry``)."""
+    return _apply(_MCP_OPTIONS, func)

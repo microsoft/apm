@@ -1,0 +1,30 @@
+{
+  "issue": 6453,
+  "pr": [
+    6529,
+    6546
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g retired a legacy skill copy recorded by an earlier --legacy-skill-paths install through a link: the stale-file cleanup deleted SKILL.md inside a symlinked skill folder or below a symlinked legacy skills root, and the kept line did not name the link. The folder and its target now stay untouched, keep their lockfile claim and are named once with the link target; a plain legacy copy is still retired. Red first: test_a_reinstall_never_removes_through_a_linked_legacy_skill_folder[folder] and [parent].",
+  "why_missed": "links.scope_policy already forbade deleting through a followed link, but its cells covered only pinned deletes and configured roots, and no cross-cutting oracle compared removed paths against links, so the legacy-retirement cleanup path was never observed",
+  "negative_control": "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_reinstall_removes_an_identical_earlier_opencode_copy",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "links.scope_policy",
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_reinstall_never_removes_through_a_linked_legacy_skill_folder",
+    "tests/unit/install/test_user_legacy_skill_gate.py::test_the_cleanup_keeps_every_stale_claim_in_a_linked_legacy_folder",
+    "tests/unit/install/test_user_legacy_skill_gate.py::test_a_linked_legacy_folder_is_walked_once_per_command",
+    "tests/unit/install/test_user_legacy_skill_gate.py::test_the_kept_line_names_a_windows_link_target_without_its_long_path_prefix",
+    "tests/unit/test_removals_below_a_link_rule.py::test_i10_follows_a_link_target_recorded_with_the_extended_prefix",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_removing_the_dependency_never_removes_through_a_linked_legacy_skill_folder",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_root_local_reinstall_never_removes_through_a_linked_legacy_skill_folder",
+    "tests/unit/test_removals_below_a_link_rule.py::test_i10_follows_a_link_target_spelled_in_another_case"
+  ]
+}

@@ -13,7 +13,8 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -202,10 +203,38 @@ def select_local_bundles(
             logger.error(f"Local bundle hooks could not be located: {bundle_scope}")
             sys.exit(1)
         return [], None
-    installed = _installed_slugs(bundle_scope) if names else set()
-    slugs = [name for name in names if name in installed]
-    for package in bundle_paths:
-        slugs.append(_path_slug(package, bundle_scope, scope=scope, logger=logger))
+    # A target whose root -g cannot search has unreadable hook records: it is left out of
+    # the lookup only, and a bundle refuses, naming it. Files behind a hooks folder that
+    # cannot be searched, under a readable root, are the link preflight's (#7279, #7326).
+    blocked = _unreadable_hook_records(bundle_scope, _unsearchable_hook_roots(bundle_scope, scope))
+    discovery = bundle_scope
+    if blocked:
+        discovery = replace(
+            bundle_scope, targets=[t for t in bundle_scope.targets if t.name not in blocked]
+        )
+    installed = _installed_slugs(discovery) if names or blocked else set()
+    # One slug per argument: a repeated path is deduplicated below, never a mixed call.
+    path_slugs = [
+        _path_slug(package, discovery, scope=scope, logger=logger) for package in bundle_paths
+    ]
+    slugs = [name for name in names if name in installed] + path_slugs
+    if blocked:
+        # The target's hook records cannot be read, so its hooks cannot be ruled out:
+        # refuse rather than remove the rest and leave those behind (I7).
+        selected = list(bundle_paths) + [
+            name
+            for name in names
+            if name in installed
+            or select_manifest_dependency(name, current_deps, lockfile).status
+            is DependencySelectionStatus.NOT_FOUND
+        ]
+        if selected:
+            refusal = next(iter(blocked.values()))
+            logger.error(
+                f"Uninstall stopped: '{selected[0]}' may be a local bundle with hooks behind a "
+                f"folder APM cannot search. {refusal} No APM writes were made."
+            )
+            sys.exit(1)
     if not slugs:
         return [], None
     if len(slugs) != len(packages):
@@ -311,6 +340,103 @@ def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) 
     return list(dict.fromkeys(lines))
 
 
+def _hook_root(target: Any, home: Path) -> Path:
+    """Where *target*'s user hooks live: its relocated root, else HOME's harness folder."""
+    from ...integration.hook_bundle import hook_containment_root
+
+    root = hook_containment_root(target, home)
+    return home / target.root_dir if root == home else root
+
+
+def _unsearchable_hook_roots(bundle_scope: _BundleScope, scope: Any) -> dict[str, str]:
+    """At -g, each hook target whose ``hooks`` folder cannot be searched, with its refusal.
+
+    One ``stat`` per target, before any hook ownership is read: a folder without search
+    permission must not read as holding no bundle (#7279). A missing folder holds none.
+    """
+    from ...core.scope import is_user_scope
+    from ...utils.user_link_policy import _NOWHERE_ERRNOS, unresolved_link_refusal
+
+    if not is_user_scope(scope):
+        return {}
+    blocked: dict[str, str] = {}
+    for target in bundle_scope.targets or ():
+        if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
+            continue
+        hooks = _hook_root(target, bundle_scope.root) / "hooks"
+        try:
+            os.stat(hooks)
+        except OSError as exc:
+            if exc.errno not in _NOWHERE_ERRNOS:
+                blocked[target.name] = unresolved_link_refusal(hooks) or str(exc)
+    return blocked
+
+
+def _unreadable_hook_records(bundle_scope: _BundleScope, blocked: dict[str, str]) -> dict:
+    """The *blocked* targets whose root -g cannot search, so their hook records are unread.
+
+    A target whose root is searchable keeps its hook config and sidecar readable: a
+    bundle is judged there by the link preflight, on the paths it recorded (#7326).
+    """
+    unreadable = {}
+    for target in bundle_scope.targets or ():
+        if target.name in blocked:
+            try:
+                os.lstat(_hook_root(target, bundle_scope.root) / "hooks")
+            except OSError:
+                unreadable[target.name] = blocked[target.name]
+    return unreadable
+
+
+def _refuse_unreachable_user_links(
+    bundle_scope: _BundleScope, slugs: list[str], scope: Any, logger: Any
+) -> None:
+    """At -g, judge every link on the selected bundles' paths before any change (#7279).
+
+    The same preflight a package uninstall runs (``pin_user_links_before_changes``), on
+    each selected bundle's recorded hook files and scripts, resolved as the removal
+    resolves them, and on the ``hooks`` folder of every target where the bundle has hook
+    entries (its commands run through it, even when the lockfile records the script at
+    the folder's resolved path): a user-owned link is pinned, so the removal goes through
+    it; a link that resolves nowhere, cannot be followed, or is not the user's refuses
+    here, naming it, with nothing changed. A bundle with nothing behind a link never
+    reads it.
+    """
+    from ...core.scope import is_user_scope
+    from ...install.local_bundle_hook_trust import (
+        _bundle_hook_inputs,
+        _relative_value,
+        _script_path,
+        deployed_bundle_hook_keys,
+        local_bundle_paths,
+    )
+    from ...utils.path_security import pin_user_links_before_changes
+
+    if not slugs or not is_user_scope(scope):
+        return
+    root, targets = bundle_scope.root, bundle_scope.targets
+    lock_paths = local_bundle_paths(bundle_scope.lock_dir)
+    hooked = [t for t in targets or () if callable(getattr(t, "supports", None))]
+    hooked = [t for t in hooked if t.supports("hooks")]
+    paths: list[Path] = []
+    for slug in slugs:
+        _state, hook_files, scripts = _bundle_hook_inputs(root, targets, slug, lock_paths)
+        for value in sorted({*hook_files, *scripts}):
+            found = _script_path(root, value, targets) if value in scripts else None
+            paths.append(found[0] if found else root / _relative_value(value, root))
+        if not any(f"/{slug}/" in f"/{value}" for value in lock_paths):
+            continue  # no file in a per-bundle hooks folder: bare commands, a link is off-path
+        for target in hooked:
+            if slug in deployed_bundle_hook_keys(root, [target], lock_paths):
+                paths.append(_hook_root(target, root) / "hooks" / slug / "scripts")
+    if refusal := pin_user_links_before_changes(paths):
+        # A link into a package's folder: name what APM placed there and the way out (#7259).
+        for slug in slugs:
+            _refuse_files_placed_in_a_package(bundle_scope, slug, scope, logger)
+        logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")
+        sys.exit(1)
+
+
 def _refuse_unproven_bundle_hooks(
     bundle_scope: _BundleScope, slugs: list, logger: Any, *, user_scope: bool = False
 ) -> None:
@@ -365,6 +491,70 @@ def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
     )
 
 
+def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, logger: Any):
+    """Refuse when a -g install wrote through a harness link into a package's own folder
+    (1.0.0 did; #7259). It names only the files APM placed there, as the lock records them
+    and with their recorded bytes, never the package's own files."""
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...install.local_bundle_hook_trust import bundle_hook_paths
+    from ...utils.content_hash import compute_file_hash
+
+    lock = LockFile.read(get_lockfile_path(bundle_scope.lock_dir))
+    hashes = (lock.local_deployed_file_hashes if lock else None) or {}
+    placed, link, package = [], None, None
+    for rel in bundle_hook_paths(
+        bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
+    ):
+        reached = _package_link_reached(bundle_scope.root / rel)
+        if reached is None:
+            continue
+        link, package = reached
+        spelled = bundle_scope.root / rel
+        # The folder resolved, never the file: a link in its place is not APM's file.
+        real = Path(os.path.realpath(spelled.parent)) / spelled.name
+        if not real.is_symlink() and real.is_file() and compute_file_hash(real) == hashes.get(rel):
+            placed.append(str(real))
+    if link is None:
+        return
+    files = f": {', '.join(placed)}. Delete those files" if placed else ""
+    if folders := _left_empty(placed, Path(os.path.realpath(link)), slug):
+        files += f", then the folders they leave empty: {', '.join(folders)}"
+    remedy = _by_name_remedy(scope)
+    remedy = remedy.with_command(remedy.command.replace("<installed-name>", slug))
+    logger.error(
+        f"Local bundle '{slug}' placed files inside the package at {package} through "
+        f"the link {link}{files}. Replace {link} with a regular directory, then "
+        f"{remedy.clause()}. No APM writes were made."
+    )
+    sys.exit(1)
+
+
+def _package_link_reached(path: Path) -> tuple[Path, Path] | None:
+    """``(link, package file)`` when a ``-g`` link on *path* resolves into a package (#7259)."""
+    from ...utils.path_security import foreign_user_link, package_source_reached
+
+    link = foreign_user_link(path)
+    found = package_source_reached(str(link)) if link is not None else None
+    return (link, found) if found is not None and found.name != "apm_modules" else None
+
+
+def _left_empty(placed: list[str], top: Path, slug: str) -> list[str]:
+    """Folders APM made below *top* for *slug* (at or below its slug segment) that hold
+    only *placed* files and such folders, deepest first; never one the package ships."""
+    gone = set(placed)
+    folders = {
+        parent
+        for file in placed
+        for parent in Path(file).parents
+        if top in parent.parents and slug in parent.relative_to(top).parts
+    }
+    emptied: list[Path] = []
+    for folder in sorted(folders, key=lambda d: len(d.parts), reverse=True):
+        if all(str(entry) in gone or entry in emptied for entry in folder.iterdir()):
+            emptied.append(folder)
+    return [str(folder) for folder in emptied]
+
+
 def uninstall_local_bundles(
     slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
 ) -> None:
@@ -394,6 +584,7 @@ def uninstall_local_bundles(
             )
         sys.exit(1)
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
+    _refuse_unreachable_user_links(bundle_scope, [s for s in slugs if s in deployed], scope, logger)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
     from ...core.scope import is_user_scope
 
@@ -469,12 +660,19 @@ def uninstall_selected_local_bundles(
     manifest_path: Path,
     logger: Any,
     dry_run: bool,
+    preflight: Callable[[], None] | None = None,
 ) -> bool:
-    """Uninstall the local bundles *packages* name; ``False`` when they name none."""
+    """Uninstall the local bundles *packages* name; ``False`` when they name none.
+
+    *preflight* is the caller's policy check a plain uninstall runs before its
+    first write (a dry run skips it, as there); it exits when the policy refuses.
+    """
     slugs, bundle_scope = select_local_bundles(
         packages, current_deps, lockfile, scope=scope, manifest_path=manifest_path, logger=logger
     )
     if bundle_scope is None:
         return False
+    if preflight is not None and not dry_run:
+        preflight()
     uninstall_local_bundles(slugs, bundle_scope, scope=scope, logger=logger, dry_run=dry_run)
     return True

@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from ...integration.cleanup import DeploymentEvidence
 from apm_cli.commands.uninstall.engine_support import (
     InstalledLockSelection,
+    KeptEditedMcpEntries,
     LocalSurvivorRefreshError,
     MCPUninstallCleanupError,
     _count_noun,
@@ -666,9 +667,10 @@ def _validate_uninstall_packages(
             else:
                 logger.error(
                     _mcp_server_hint(package, lockfile)
-                    or f"Invalid package format: {package}. "
-                    "Use 'owner/repo', 'plugin-name@marketplace', a local path, "
-                    "or a key copied from 'apm deps list'."
+                    # A bare name: an installed local bundle was selected before this.
+                    or f"{package} is not installed: no apm.yml dependency or local bundle "
+                    "has that name. Use 'owner/repo', 'plugin-name@marketplace', a local "
+                    "path, or a key copied from 'apm deps list'."
                 )
                 packages_not_found.append(package)
                 continue
@@ -1245,6 +1247,20 @@ def _keep_former_twin_scripts(buckets, project_root, targets, logger) -> None:
         )
 
 
+def _without_tracked_personal(
+    project_root: Path, managed: set[str] | None, user_scope: bool, logger=None
+) -> set[str] | None:
+    """*managed* minus each personal output git tracks: the team's, never removed; its
+    personal claim is dropped (t5a, the one ownership owner)."""
+    if managed is None or user_scope:
+        return managed
+    from ...install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
+
+    kept = cleanup_keeps(project_root, sorted(managed))
+    release_tracked_personal(project_root, logger)
+    return set(managed) - kept
+
+
 def _sync_integrations_after_uninstall(
     apm_package: object,
     project_root: Path,
@@ -1321,6 +1337,18 @@ def _sync_integrations_after_uninstall(
             logger=logger,
         )
     )
+    # Survivors rebuild in the rank install uses, so a same-name agent, prompt or
+    # instruction keeps its declared winner after an uninstall (#6610).
+    from ...core.scope import manifest_root as _manifest_root
+    from ...install.skill_winners import project_declaration_order as _declared_rank
+    from ...integration.same_name_winners import rebuild_rank
+
+    validated_survivors = sorted(
+        validated_survivors,
+        key=rebuild_rank(
+            lockfile, _declared_rank(_manifest_root(project_root, user_scope=user_scope), lockfile)
+        ),
+    )
 
     # Phase 2 re-integration walks the on-disk primitive set after Phase 1
     # has removed the uninstalled package's files. The process-scoped
@@ -1382,6 +1410,7 @@ def _sync_integrations_after_uninstall(
     # An empty lockfile inventory still authorizes no file removal. Only
     # installations without a lockfile may need legacy orphan detection.
     sync_managed = all_deployed_files if lockfile is not None or all_deployed_files else None
+    sync_managed = _without_tracked_personal(project_root, sync_managed, user_scope, logger)
     if sync_managed is not None:
         # Partition against default KNOWN_TARGETS for legacy/project-scope
         # paths, then merge with resolved targets in both skill layouts for
@@ -1602,6 +1631,8 @@ def _sync_integrations_after_uninstall(
     )
     # One same-name skill decision for every survivor, rebuilt or kept, before the
     # first rebuild write: the shallowest declaration wins, as install decides (#5832).
+    from ...core.scope import manifest_root
+    from ...install.skill_winners import project_declaration_order
     from .local_survivors import survivor_skill_winners
 
     planned = {
@@ -1613,6 +1644,8 @@ def _sync_integrations_after_uninstall(
         [(ref, info, planned.get(ref.get_unique_key(), [])) for ref, info in validated_survivors],
         lockfile,
         _resolved_targets,
+        project_declaration_order(manifest_root(project_root, user_scope=user_scope), lockfile),
+        integrator=_integrators["skills"],
     )
     with _integrators["skills"].ownership_snapshot(materialization_session=materialization_session):
         for dep_ref, pkg_info, authorized_targets in target_survivor_plan:
@@ -1623,23 +1656,24 @@ def _sync_integrations_after_uninstall(
 
             failures_before = reintegration_diagnostics.failed_package_count
             try:
-                integration_result = integrate_package_primitives(
-                    pkg_info,
-                    project_root,
-                    targets=authorized_targets,
-                    integrators=_integrator_bundle,
-                    force=False,
-                    managed_files=None,
-                    diagnostics=reintegration_diagnostics,
-                    package_name=dep_ref.get_identity(),
-                    logger=_SurvivorRebuildLogger(logger),
-                    scope=_rebuild_scope,
-                    skill_subset=selection.skill_subset,
-                    skill_pairing=selection.skill_pairing,
-                    allow_executables=_allow_executables,
-                    trust_bin=False,
-                    bin_skip_reason_override="not_retrusted_on_uninstall",
-                )
+                with BaseIntegrator.survivor_ownership(lockfile, dep_key, project_root):
+                    integration_result = integrate_package_primitives(
+                        pkg_info,
+                        project_root,
+                        targets=authorized_targets,
+                        integrators=_integrator_bundle,
+                        force=False,
+                        managed_files=None,
+                        diagnostics=reintegration_diagnostics,
+                        package_name=dep_ref.get_identity(),
+                        logger=_SurvivorRebuildLogger(logger),
+                        scope=_rebuild_scope,
+                        skill_subset=selection.skill_subset,
+                        skill_pairing=selection.skill_pairing,
+                        allow_executables=_allow_executables,
+                        trust_bin=False,
+                        bin_skip_reason_override="not_retrusted_on_uninstall",
+                    )
                 deployed_files.extend(integration_result["deployed_files"])
             except Exception as exc:
                 pkg_id = _dependency_public_label(dep_ref)
@@ -1801,8 +1835,13 @@ def _remove_stale_mcp_from_recorded_targets(
     user_scope: bool,
     scope: object | None,
     target_servers: dict[str, set[str]] | None = None,
+    kept: dict[str, set[tuple[str, str]]] | None = None,
 ) -> dict[str, set[str]]:
-    """Clean only runtimes recorded in the deployment ledger, without fail-fast."""
+    """Clean only runtimes recorded in the deployment ledger, without fail-fast.
+
+    An entry the user edited is kept in their file and released (#4864); its
+    (name, file) is added to *kept* under its runtime, and the caller refuses naming it.
+    """
     if target_servers is None:
         from ...install.mcp.ownership import resolve_mcp_target_servers
 
@@ -1821,6 +1860,7 @@ def _remove_stale_mcp_from_recorded_targets(
     failures: list[tuple[str, Exception]] = []
     from ...core.deployment_ledger import DeploymentLedgerCodec
     from ...install.mcp.retirement import _kept_refusal
+    from ...integration.mcp_integrator import keeping_edited_mcp_entries
 
     native_hashes = DeploymentLedgerCodec.mcp_native_hashes(lockfile)
     for runtime, managed_servers in sorted(target_servers.items()):
@@ -1828,16 +1868,20 @@ def _remove_stale_mcp_from_recorded_targets(
         if not scoped_stale:
             continue
         try:
-            MCPIntegrator.remove_stale(
-                scoped_stale,
-                runtime=runtime,
-                project_root=project_root,
-                user_scope=user_scope,
-                scope=scope,
-                fail_on_write_error=True,
-                stored_configs=lockfile.mcp_configs,
-                native_hashes=native_hashes,
-            )
+            with keeping_edited_mcp_entries() as edited:
+                MCPIntegrator.remove_stale(
+                    scoped_stale,
+                    runtime=runtime,
+                    project_root=project_root,
+                    user_scope=user_scope,
+                    scope=scope,
+                    fail_on_write_error=True,
+                    stored_configs=lockfile.mcp_configs,
+                    native_hashes=native_hashes,
+                )
+            if kept is not None:
+                for _runtime, name, where in edited:
+                    kept.setdefault(runtime, set()).add((name, where))
         except Exception as exc:
             # A kept, user-edited entry names the kept-entry remedy, as install does (#4864 R-U).
             failures.append((runtime, _kept_refusal(exc, user_scope=user_scope)))
@@ -1911,6 +1955,7 @@ def _cleanup_stale_mcp(
     )
     stale_retired = {runtime: names & stale_servers for runtime, names in retired.names.items()}
     retained_unowned: set[str] = set()
+    kept: dict[str, set[tuple[str, str]]] = {}
     if stale_servers:
         _remove_stale_mcp_from_recorded_targets(
             stale_servers,
@@ -1919,6 +1964,7 @@ def _cleanup_stale_mcp(
             user_scope=user_scope,
             scope=scope,
             target_servers=target_servers,
+            kept=kept,
         )
         # Report the heal like install does (C5d, #3967): removed servers,
         # kept user-edited ones, and deleted files.
@@ -1970,13 +2016,19 @@ def _cleanup_stale_mcp(
             mcp_target_servers=contracted_target_servers,
             native_hashes=contracted_hashes,
         )
-        return
-
-    lockfile.mcp_servers = sorted(surviving_mcp_servers)
-    lockfile.mcp_configs = surviving_configs
-    lockfile.mcp_config_provenance = surviving_provenance
-    DeploymentLedgerCodec.replace_mcp_target_servers(
-        lockfile,
-        contracted_target_servers,
-        native_hashes=contracted_hashes,
-    )
+    else:
+        lockfile.mcp_servers = sorted(surviving_mcp_servers)
+        lockfile.mcp_configs = surviving_configs
+        lockfile.mcp_config_provenance = surviving_provenance
+        DeploymentLedgerCodec.replace_mcp_target_servers(
+            lockfile,
+            contracted_target_servers,
+            native_hashes=contracted_hashes,
+        )
+    if kept:  # released above; the command still refuses, naming each kept edit (#4864)
+        raise MCPUninstallCleanupError(
+            [
+                (runtime, KeptEditedMcpEntries(runtime, names))
+                for runtime, names in sorted(kept.items())
+            ]
+        )

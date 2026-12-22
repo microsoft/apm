@@ -8,13 +8,13 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import _deployment_legacy, _deployment_queries
+from apm_cli.core import _deployment_legacy, _deployment_queries, receipt_root
 from apm_cli.core.deployment_state import (
     DeploymentIntent,
     DeploymentLedger,
@@ -223,8 +223,9 @@ class DeploymentMaterializationSession:
         self.scope = scope
         self.state_path, self.identity_path = materialization_evidence_paths(self.root, scope)
         self.mcp_state_path = self.state_path.parent / "mcp" / self.state_path.name
-        # Containment anchors above APM_HOME ($HOME by default); else the symlink check guards.
-        self._receipts_base = self.state_path.parent.parent.parent
+        # Anchored at APM_HOME: the home folder may be a link alias (#7284); a link
+        # below it is still refused.
+        self._receipts_base = self.state_path.parent.parent
         self._records: dict[str, DeploymentRecord] = {}
         self._destinations: dict[str, str] = {}
         self._bindings: dict[str, list[str]] = {}
@@ -272,12 +273,16 @@ class DeploymentMaterializationSession:
             (self.root, self.identity_path),
             (self.root, self.identity_path.parent / ".gitignore"),
         ):
-            ensure_path_within(path, base)
-            if has_symlink_component(base, path, raise_on_error=True):
-                raise PathTraversalError(
-                    f"Refusing symlinked materialization evidence at {path}. "
-                    "Restore a regular local state path before installing."
-                )
+            try:
+                ensure_path_within(path, base)
+                linked = has_symlink_component(base, path, raise_on_error=True)
+            except PathTraversalError:
+                # Only a refusal walks the components, to name the link (#7284).
+                if (named := receipt_root.linked_evidence_refusal(base, path)) is not None:
+                    raise PathTraversalError(named) from None
+                raise
+            if linked:
+                raise PathTraversalError(receipt_root.evidence_link_refusal(base, path))
             if path.exists() and not path.is_file():
                 raise ValueError(
                     f"Refusing non-regular materialization evidence at {path}. "
@@ -1035,6 +1040,13 @@ class DeploymentLedgerCodec(RowProjection):
         return claims
 
     @staticmethod
+    def unrecorded_claims(lockfile: LockFile, deployed: Iterable[str]) -> frozenset[str]:
+        """The *deployed* paths *lockfile* does not record; ``--frozen`` refuses any (#7388)."""
+        return frozenset(deployed).difference(
+            DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
+        )
+
+    @staticmethod
     def legacy_deployed_file_hash_paths(lockfile: LockFile) -> frozenset[str]:
         """Return paths explicitly file-shaped by compatibility hash views."""
         paths = set(lockfile.local_deployed_file_hashes)
@@ -1242,9 +1254,10 @@ class DeploymentLedgerCodec(RowProjection):
         for record in ledger.records.values():
             locator = record.locator
             if locator.target in service_targets and locator.runtime:
-                service_targets[locator.target].setdefault(locator.runtime, []).append(
-                    locator.value
-                )
+                if not _deployment_legacy.is_pending_mcp(lockfile, locator):  # #4864
+                    service_targets[locator.target].setdefault(locator.runtime, []).append(
+                        locator.value
+                    )
                 continue
             path = DeploymentLedgerCodec.legacy_value(locator)
             for owner in record.owners:
@@ -1560,34 +1573,8 @@ class DeploymentLedgerCodec(RowProjection):
         lockfile: LockFile,
         native_hashes: dict[str, dict[str, str]],
     ) -> None:
-        """Replace MCP URI content hashes from an authoritative map.
-
-        Coordinates present in *native_hashes* receive the supplied hash
-        (validated — malformed envelopes are rejected, stored as ``None``).
-        Coordinates absent from the map receive ``None``.
-        """
-        records = dict(lockfile.deployment_ledger.records)
-        changed = False
-        for key, record in list(records.items()):
-            locator = record.locator
-            if (
-                locator.kind is not LocatorKind.URI
-                or locator.target != "mcp"
-                or locator.runtime is None
-            ):
-                continue
-            supplied = (native_hashes.get(locator.runtime) or {}).get(locator.value)
-            new_hash = supplied if _is_mcp_entry_hash(supplied) else None
-            if new_hash != record.content_hash:
-                records[key] = DeploymentRecord(
-                    locator=locator,
-                    owners=record.owners,
-                    active_owner=record.active_owner,
-                    content_hash=new_hash,
-                )
-                changed = True
-        if changed:
-            lockfile.deployment_ledger = DeploymentLedger(records=records)
+        """Replace MCP URI content hashes; see :func:`_deployment_legacy.apply_mcp_native_hashes`."""
+        _deployment_legacy.apply_mcp_native_hashes(lockfile, native_hashes)
 
     @staticmethod
     def replace_context_local_files(context: Any, files: list[str]) -> None:

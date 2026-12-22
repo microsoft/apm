@@ -68,3 +68,44 @@ def test_sources_digest_changes_with_content_and_key(tmp_path: Path) -> None:
     assert first != xdist_shared.sources_digest(tmp_path, ["pkg"], ["rule-b"])
     module.write_text("A = 2\n", encoding="utf-8")
     assert first != xdist_shared.sources_digest(tmp_path, ["pkg"], ["rule-a"])
+
+
+def test_a_per_key_lookup_never_waits_for_another_keys_compute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7122: key B completes while key A's compute is held open, and two concurrent
+    requests for key A compute it once."""
+    import threading
+
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    started_a, release_a = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    def compute(item: str) -> list[str]:
+        calls.append(item)
+        if item == "rule-a":
+            started_a.set()
+            release_a.wait(10)
+        return [item]
+
+    lookup = xdist_shared.shared_per_key(_factory(tmp_path), "baseline", "d", compute)
+    results: dict[str, list[str]] = {}
+    threads = {
+        name: threading.Thread(target=lambda n=name, i=item: results.update({n: lookup(i)}))
+        for name, item in (("a1", "rule-a"), ("a2", "rule-a"), ("b", "rule-b"))
+    }
+    threads["a1"].start()
+    assert started_a.wait(10)
+    threads["a2"].start()
+    threads["b"].start()
+    threads["b"].join(10)
+    b_done_while_a_held = not threads["b"].is_alive() and "a1" not in results
+    release_a.set()
+    for thread in threads.values():
+        thread.join(10)
+
+    assert b_done_while_a_held, results
+    assert results == {"a1": ["rule-a"], "a2": ["rule-a"], "b": ["rule-b"]}
+    assert sorted(calls) == ["rule-a", "rule-b"]
+    assert len(list(tmp_path.glob("shared-baseline-d-*.json"))) == 2
+    assert not list(tmp_path.glob("*.lock"))

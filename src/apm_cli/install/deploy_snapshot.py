@@ -31,7 +31,6 @@ import os
 import re
 import secrets
 import shutil
-import stat
 import sys
 import tempfile
 import threading
@@ -46,6 +45,7 @@ from apm_cli.install import journal_modes as _modes
 from apm_cli.install.deploy_replay_state import LedgerUnavailable as LedgerUnavailable
 from apm_cli.install.deploy_replay_state import lockfile_identity as lockfile_identity
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
+from apm_cli.install.deploy_state import _absent_ancestors
 from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
 from apm_cli.install.deploy_state import tree_hashes as _tree_hashes
@@ -64,8 +64,7 @@ _STORE_PREFIX = "deploy-"
 _RETAINED_PREFIX = "retained-"
 _RETAINED_MARKER = "RETAINED"
 _MANIFEST = "journal.jsonl"
-_FORMAT = "apm-deploy-journal"
-_VERSION = 2  # 2 records modes (#5111); version 1 readers refuse it
+_FORMAT, _VERSION = _STAMP = ("apm-deploy-journal", 2)  # 2 records modes (#5111)
 _KINDS = ("absent", "file", "dir", "symlink")
 _COPY_NAME = re.compile(r"[0-9]+")
 _CROSSES = "kept: a parent directory is a symbolic link"
@@ -85,16 +84,6 @@ class _Unit:
     resolved: str | None = None  # where a -g write through a link landed (#5648)
 
 
-def _absent_ancestors(path: Path) -> tuple[Path, ...]:
-    """Return the missing parents of *path*, deepest first."""
-    missing = []
-    parent = path.parent
-    while parent != parent.parent and not os.path.lexists(parent):
-        missing.append(parent)
-        parent = parent.parent
-    return tuple(missing)
-
-
 def remove_empty_directories(directories: Iterable[Path]) -> None:
     """Remove each directory that is empty, deepest first; keep anything else."""
     for directory in sorted(set(directories), key=lambda p: len(p.parts), reverse=True):
@@ -111,6 +100,9 @@ def _remove(path: Path) -> None:
         robust_rmtree(path)
     elif os.path.lexists(path):
         path.unlink()
+
+
+RETAINED_COPIES_REASON = "pre-install copies retained here for recovery"
 
 
 class DeployJournal:
@@ -145,8 +137,10 @@ class DeployJournal:
     def _store(self) -> Path:
         if self.store is None:
             _modes.private_dir(self.store_parent)
+            _modes.mark_workspace(self)  # before the store: a reader stats it first
             self.store = Path(tempfile.mkdtemp(prefix=_STORE_PREFIX, dir=self.store_parent))
-            if self.root is not None:
+            if self.root is not None:  # an in-memory store has no reader to ask (#6649)
+                _modes.own_store(self.store)  # a reader asks this lock whether its install runs
                 header = {
                     "format": _FORMAT,
                     "version": _VERSION,
@@ -311,6 +305,7 @@ class DeployJournal:
     def restore(self, *, keep: bool = False) -> list[tuple[Path, str]]:
         """Put every recorded path back (*keep*: and keep the store); return those not restored."""
         issues: list[tuple[Path, str]] = []
+        failed: list[tuple[int, _Unit]] = []
         with self._lock:
             units = list(reversed(self._units))
         for unit in units:
@@ -321,10 +316,17 @@ class DeployJournal:
             try:
                 self._restore_unit(unit)
             except OSError as exc:
+                failed.append((len(issues), unit))
                 issues.append((unit.path, f"could not restore: {exc}"))
         remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
+        _links.run_undo(self.token)  # after the paths they cover (S-H2-3, Law C)
         if issues and self.store is not None:
-            issues.append((self._retain(), "pre-install copies retained here for recovery"))
+            store, retained = self.store, self._retain()
+            for at, unit in failed:  # where to copy each one back from (#7250)
+                if unit.copy is not None and unit.copy.is_relative_to(store):
+                    copy = retained / unit.copy.relative_to(store)
+                    issues[at] = (unit.path, f"{issues[at][1]}; its copy is {copy}")
+            issues.append((retained, RETAINED_COPIES_REASON))
         elif not keep:
             self.discard()
         return issues
@@ -345,6 +347,7 @@ class DeployJournal:
             "Pre-install copies kept after a failed restore.\n", encoding="ascii"
         )
         retained = self.store.with_name(_RETAINED_PREFIX + self.store.name[len(_STORE_PREFIX) :])
+        _modes.release_store_owner(self.store)
         release_held(self.store)
         try:
             self.store.rename(retained)
@@ -376,36 +379,37 @@ class DeployJournal:
 
     def discard(self) -> None:
         """Delete the stored copies and the empty store parent."""
+        _links.drop_undo(self.token)
         _modes.close_held(self)
         store, self.store = self.store, None
         if store is None:
             return
-        release_held(store)
-        shutil.rmtree(store, ignore_errors=True)
+        _modes.remove_store(store)
         with contextlib.suppress(OSError):
             release_held(store.parent)
             store.parent.rmdir()
+        _modes.clear_workspace(self)
 
 
 @dataclass(frozen=True)
 class ReplayOutcome:
-    """What replay restored, the paths it kept because they changed, and where."""
+    """What replay restored, the paths it kept because they changed, and where.
+
+    *settled* counts journals whose lockfile had committed: their deployment stands,
+    but the killed run's after-commit steps (personal overlay state) never ran (#7007).
+    """
 
     restored: int = 0
     kept: tuple[tuple[str, str], ...] = ()
     retained: tuple[Path, ...] = ()
+    settled: int = 0
 
 
 class JournalReplayError(Exception):
     """An abandoned journal was kept: replay could not prove or finish it (#4863)."""
 
     def __init__(
-        self,
-        store: Path,
-        issues: list[tuple[str, str]],
-        *,
-        applied: bool,
-        home: Path | None = None,
+        self, store: Path, issues: list[tuple[str, str]], *, applied: bool, home: Path | None = None
     ) -> None:
         super().__init__(f"abandoned deploy journal kept at {store}")
         self.store = store
@@ -425,37 +429,48 @@ class _Replay:
     copy: Path | None
     expected: Mapping[str, str]
     ancestors: tuple[Path, ...]
-    # Each written path below the unit ("" for the unit itself) -> its last
-    # write event: ("pending", expected hash) when begun, never sealed, or the sealed state.
+    # Each path below the unit ("" = itself) -> its last write: ("pending", hash) or the seal.
     events: Mapping[str, Any] = field(default_factory=dict)
     # The state replay puts back: the journaled copy's, or nothing.
     prior: dict[str, Any] = field(default_factory=lambda: dict(_ABSENT))
     # The verified recorded mode replay gives the restored path (#5111).
     mode: int | dict[str, int] | None = None
+    link: Path | None = None  # a -g link's unit: restored in its judged directory (#5578)
 
 
 def _read_manifest(
-    store: Path, *, allow_group_home: bool = False
+    store: Path, *, allow_group_home: bool = False, torn: list[Any] | None = None
 ) -> tuple[dict[str, Any], list[Any]]:
-    """Parse ``journal.jsonl``; raise ``ValueError`` when it is not a journal."""
+    """Parse ``journal.jsonl``; raise ``ValueError`` when it is not a journal. With *torn*,
+    a kill-torn tail is appended to it and the complete lines before it are returned."""
     # The store is this user's alone (#5134).
     _modes.require_private_store(store, allow_group_home=allow_group_home)
-    try:
-        text = _modes.read_private_journal(store / _MANIFEST)
-    except (OSError, UnicodeDecodeError) as exc:
+    try:  # a kill-torn tail is set aside; any other unparsable line is corrupt (#6649)
+        lines = _modes.journal_lines(_modes.read_private_journal(store / _MANIFEST))
+    except _modes.JournalUnparsable as exc:
+        if torn is None or not exc.lines:
+            raise
+        torn.append(exc)  # its complete lines are judged as any journal's (#6649)
+        lines = exc.lines
+    except OSError as exc:
         raise ValueError(f"journal manifest unreadable: {exc}") from exc
-    try:
-        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
     except RecursionError:
         raise ValueError("journal manifest is nested too deeply") from None
-    if not lines or not isinstance(lines[0], dict):
-        raise ValueError("journal manifest has no header")
-    header = lines[0]
-    if header.get("format") != _FORMAT or header.get("version") != _VERSION:
-        raise ValueError("journal manifest has an unknown format or version")
+    except UnicodeDecodeError as exc:  # the journal is ASCII JSON: never a kill's tail
+        raise ValueError(f"journal manifest is corrupt ({exc})") from None
+    if problem := _refusal(lines[0]):
+        raise ValueError(problem)
+    return lines[0], lines[1:]
+
+
+def _refusal(header: Any) -> str | None:  # why it is no journal to replay (torn or not)
+    if not isinstance(header, dict):
+        return "journal manifest has no header"
+    if (header.get("format"), header.get("version")) != _STAMP:
+        return "journal manifest has an unknown format or version"
     if not isinstance(header.get("root"), str) or not isinstance(header.get("workspace"), str):
-        raise ValueError("journal manifest names no deploy root or workspace")
-    return header, lines[1:]
+        return "journal manifest names no deploy root or workspace"
+    return None
 
 
 def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], dict[str, Any]]:
@@ -478,9 +493,9 @@ def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], dict
             )
             state = (
                 "pending",
-                _pending(line)[1],
+                _modes.pending_event(line)[1],
                 last[2] if isinstance(last, tuple) else last,
-                _pending(line)[3],
+                _modes.pending_event(line)[3],
             )
         if (
             type(index) is not int
@@ -493,17 +508,6 @@ def _parse(lines: list[Any]) -> tuple[list[Any], dict[int, dict[str, Any]], dict
             raise ValueError("journal manifest holds a malformed write event")
         events.setdefault(index, {})[sub] = state
     return units, events, marks
-
-
-def _pending(line: dict[str, Any]) -> tuple[str, str | None, Any, int | None]:
-    """A write APM began: ``("pending", <expected hash>, <last seal>, <expected size>)``."""
-    expected = line.get("expected")
-    if expected is not None and not isinstance(expected, str):
-        raise ValueError("journal manifest holds a malformed expected hash")
-    size = line.get("size")
-    if size is not None and (type(size) is not int or size < 0):
-        raise ValueError("journal manifest holds a malformed expected size")
-    return ("pending", expected, None, size)
 
 
 _MARKS = frozenset({"pending", "sealed", *_links.MARK_KEYS})
@@ -556,7 +560,7 @@ def _validate_unit(
     line: Any,
     store: Path,
     bases: _Bases,
-    ledger: Mapping[str, str | None],
+    ledger: Mapping[str, str | None] | None,
     events: Mapping[str, Any] | None = None,
 ) -> _Replay:
     """Check one manifest line against the store and the ledger, without applying it.
@@ -587,11 +591,11 @@ def _validate_unit(
         _links.settle_link(path, line, metadata)  # a -g link, unchanged: nothing to restore
         raise _Unproven(rel, _links.unvouched_link_reason(path, metadata))
     if kind == "absent":
-        if not metadata and (rel in ledger or any(k.startswith(f"{rel}/") for k in ledger)):
+        if not metadata and any(k == rel or k.startswith(f"{rel}/") for k in ledger or ()):
             raise _Unproven(rel, "the deployment ledger records a file the journal says was absent")
         return _Replay(rel, path, kind, None, {}, ancestors)
     copy, expected = _journaled_copy(line, store)
-    if not metadata:
+    if not metadata and ledger is not None:  # None: integrity only, nothing restored
         try:
             _check_vouched(rel, kind, expected, ledger)
         except _Unproven:
@@ -601,7 +605,8 @@ def _validate_unit(
     if mode is None:
         raise _Unproven(rel, "the journal does not record a verifiable mode")
     prior = _modes.with_recorded_mode(_state(copy), mode)
-    return _Replay(rel, path, kind, copy, expected, ancestors, prior=prior, mode=mode)
+    link = _links.journaled_link(line, bases.root, _inside)
+    return _Replay(rel, path, kind, copy, expected, ancestors, prior=prior, mode=mode, link=link)
 
 
 def _check_vouched(
@@ -646,7 +651,7 @@ def _shared_config_vouched(
         return False  # a write never sealed, or a missing file: nothing proves it
     if current == sealed:
         try:
-            prior = _read_no_follow(copy)
+            prior = _links.read_no_follow(copy)
         except OSError:
             return False
         return vouches_for_current_bytes(path, prior, journal=journal)
@@ -719,16 +724,6 @@ def _unit_paths(
     return paths[0], tuple(paths[1:])
 
 
-def _read_no_follow(path: Path) -> bytes:
-    """The bytes of regular file *path*, refusing a symbolic link."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise OSError(f"{path} is not a regular file")
-        return handle.read()
-
-
 def _apply(unit: _Replay) -> None:
     """Put *unit*'s prior state back; the bytes written must re-hash as recorded."""
     path = unit.path
@@ -738,10 +733,12 @@ def _apply(unit: _Replay) -> None:
         return
     if unit.copy is None:
         raise OSError("no journal copy to restore from")
+    if unit.link is not None:
+        return _links.apply_through_link(unit, _links.read_no_follow(unit.copy))
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.parent / f".apm-replay-{secrets.token_hex(8)}"  # moded before the rename
     try:
-        _modes.stage_private(unit.copy, staged, unit.kind, _read_no_follow)
+        _modes.stage_private(unit.copy, staged, unit.kind, _links.read_no_follow)
         written = {"": compute_file_hash(staged)} if unit.kind == "file" else _tree_hashes(staged)
         if written != unit.expected or unit.mode is None:
             raise OSError("restored bytes do not re-hash to the recorded hash")
@@ -765,6 +762,7 @@ def _keep(store: Path) -> Path:
             encoding="ascii",
         )
     retained = store.with_name(_RETAINED_PREFIX + store.name[len(_STORE_PREFIX) :])
+    _modes.release_store_owner(store)
     release_held(store)
     try:
         store.rename(retained)
@@ -818,25 +816,31 @@ def _replay_store(
 
     An ``abort`` mark (a rollback a kill cut short) is finished against the lockfile it replaced.
     """
+    torn: list[_modes.JournalUnparsable] = []
     try:
-        header, body = _read_manifest(store)
+        header, body = _read_manifest(store, torn=torn)
         lines, seals, marks = _parse(body)
     except _modes.HomeGroupWritable as exc:
         # Left as it is, never retained: it replays once the group write is removed.
         issues = [(rel, str(exc)) for rel in _deploy_paths(store)] or [(str(store), str(exc))]
         raise JournalReplayError(store, issues, applied=False, home=exc.home) from None
+    except _modes.JournalUnparsable as exc:  # set aside, never deleted; the install goes on
+        return ReplayOutcome(0, ((str(kept := _keep(store)), str(exc)),), (kept,))
     except ValueError as exc:
         raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
+    if torn:  # set aside once every complete unit passes replay's own unit checks (#6649)
+        if issues := _validated(lines, seals, store, bases, None)[1]:  # restores nothing
+            raise JournalReplayError(_keep(store), issues, applied=False)
+        return ReplayOutcome(0, ((str(kept := _keep(store)), str(torn[0])),), (kept,))
     put_back, prior, abort = False, None, marks.get("abort")
     try:
         if abort is not None:
             put_back, prior = _links.aborted_commit(header, abort, store)
             vouched = ledger(prior)
         elif _links.settles(header, marks, committed):
-            # The killed install's lockfile reached disk: its deployment is committed.
-            release_held(store)
-            shutil.rmtree(store, ignore_errors=True)
-            return ReplayOutcome()
+            if _links.settle_commit_marker(header):  # committed: its marker persists first
+                _modes.remove_store(store)
+            return ReplayOutcome(settled=1)
         else:
             vouched = ledger()
     except LedgerUnavailable as exc:
@@ -865,8 +869,7 @@ def _replay_store(
     if kept:
         # The copies of what was kept stay available for recovery.
         return ReplayOutcome(len(apply), tuple(kept), (_keep(store),))
-    release_held(store)
-    shutil.rmtree(store, ignore_errors=True)
+    _modes.remove_store(store)
     return ReplayOutcome(len(apply))
 
 
@@ -890,7 +893,7 @@ def _validated(
     seals: Mapping[int, dict[str, Any]],
     store: Path,
     bases: _Bases,
-    ledger: Mapping[str, str | None],
+    ledger: Mapping[str, str | None] | None,
 ) -> tuple[list[_Replay], list[tuple[str, str]]]:
     """Validate every unit line; return the units and the issues found."""
     units: list[_Replay] = []
@@ -898,7 +901,7 @@ def _validated(
     for index, line in enumerate(lines):
         try:
             unit = _validate_unit(line, store, bases, ledger, seals.get(index))
-            events = {"": _pending(line), **seals.get(index, {})}
+            events = {"": _modes.pending_event(line), **seals.get(index, {})}
         except _links.LinkSettled:
             continue
         except _Unproven as exc:  # a link and the file through it: named once (I9)
@@ -975,15 +978,13 @@ def replay_abandoned_journals(
     stores: list[Path] = []
     with contextlib.suppress(OSError):
         stores = sorted(store_parent.glob(f"{_STORE_PREFIX}*"))
-    restored, kept, retained = 0, [], []
+    restored, kept, retained, settled = 0, [], [], 0
     for store in stores:
         if not store.is_dir() or store.is_symlink() or os.path.lexists(store / _RETAINED_MARKER):
             continue
         if not os.path.lexists(store / _MANIFEST):
-            # An in-memory journal (a fast apply, or an older APM) recorded
-            # nothing replay can prove: reclaim it, as every install did before.
-            release_held(store)
-            shutil.rmtree(store, ignore_errors=True)
+            # An in-memory journal (fast apply, older APM) proves nothing: reclaim it as before.
+            _modes.remove_store(store)
             continue
         if not _replays_for(store, root, workspace):
             continue
@@ -991,8 +992,9 @@ def replay_abandoned_journals(
         restored += outcome.restored
         kept += outcome.kept
         retained += outcome.retained
+        settled += outcome.settled
     # Leave no empty store parent behind, as a settled journal does.
     with contextlib.suppress(OSError):
         release_held(store_parent)
         store_parent.rmdir()
-    return ReplayOutcome(restored, tuple(kept), tuple(retained))
+    return ReplayOutcome(restored, tuple(kept), tuple(retained), settled)

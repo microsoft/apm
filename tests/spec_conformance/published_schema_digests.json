@@ -1,6 +1,10 @@
 {
   "doc": "Published OpenAPM schema resources and their sha256 (raw bytes, LF per .gitattributes). An entry is never edited or removed; a new resource adds an entry. Guarded by tests/spec_conformance/test_published_schema_bytes.py (#6299).",
   "schemas": {
+    "audit-ci-output-v1.schema.json": {
+      "$id": "https://microsoft.github.io/apm/specs/schemas/audit-ci-output-v1.schema.json",
+      "sha256": "30ca22adc39cd7897f662b6066215871387ea1bd736646a14bc5ec2015f4befd"
+    },
     "lockfile-source-replacements-v1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/lockfile-source-replacements-v1.schema.json",
       "sha256": "af71397a4982b6748603df8732ebf91ed0638f97cb3a0c238d665d844dfcb35b"
@@ -41,9 +45,21 @@
       "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.48.schema.json",
       "sha256": "8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066"
     },
+    "manifest-v0.1.89.schema.json": {
+      "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.89.schema.json",
+      "sha256": "1d140312ee25f2f0aaca65d2fdf2fdc372632e5f547ed3e5b9d5bf217ce9d151"
+    },
     "manifest-v0.1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.schema.json",
       "sha256": "7bdefbe443d3315d71add021c777d776c9cfd4942acb19750a799f46fa0d1344"
+    },
+    "policy-1.0.0-rc.2.schema.json": {
+      "$id": "https://microsoft.github.io/apm/specs/schemas/policy-1.0.0-rc.2.schema.json",
+      "sha256": "0868c66ed3dd2e87d039dcf3e78c8de9ef3fc4625f13a09984e9d4c72dd1ebe4"
+    },
+    "policy-v0.1.92.schema.json": {
+      "$id": "https://microsoft.github.io/apm/specs/schemas/policy-v0.1.92.schema.json",
+      "sha256": "25c0d9a0e4547e8f47bdfaa36909280a4bc1fe2e8a75a72dda663f09a3aea43d"
     },
     "policy-v0.1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json",

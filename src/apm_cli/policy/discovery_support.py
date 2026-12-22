@@ -65,6 +65,9 @@ class PolicyFetchResult:
     # masked private-repo 404 (#3754). Data only: CommandLogger renders it
     # in verbose output, ``apm policy status`` and fail-closed errors.
     discovery_hint: str | None = None
+    # One row per composed policy layer, admin first (#3703 slice 3): each has
+    # ``layer``, ``source`` and ``state``; ``apm policy status`` lists them.
+    layers: tuple[dict[str, str], ...] = field(default=(), repr=False)
 
     # -- Hash-pin fields (#827 supply-chain hardening) --
     # raw_bytes_hash is the digest of the leaf policy bytes off the wire,
@@ -176,8 +179,9 @@ def _github_candidate_refs(
     """Cache refs of the GitHub org policy candidates (none for other hosts)."""
     if other_host:
         return ()
-    prefix = f"{host}/" if host and host != "github.com" else ""
-    return tuple(f"{prefix}{org}/{candidate}" for candidate in candidates)
+    from ._remote import github_policy_refs
+
+    return tuple(github_policy_refs(org, host, candidates))
 
 
 def _cache_key(repo_ref: str) -> str:
@@ -188,6 +192,31 @@ def _cache_key(repo_ref: str) -> str:
 def _policy_fingerprint(serialized: str) -> str:
     """Compute a fingerprint of a serialized policy."""
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:32]
+
+
+def with_admin_layer(discover):
+    """Discovery's chain entry composed beneath the admin layer (#3703 slice 2).
+
+    :mod:`admin_source` loads on the first call, not at import, which keeps it out of
+    the install verb's import budget; the composition itself is its ``with_admin_layer``.
+    """
+    import functools
+
+    @functools.wraps(discover)
+    def lazy(project_root, **options):
+        from .admin_source import with_admin_layer as compose
+
+        return compose(discover)(project_root, **options)
+
+    return lazy
+
+
+def merged_outcome(merged: ApmPolicy, outcomes: tuple[str | None, ...]) -> str:
+    """The outcome of a tighten-only merge of layers: judged on the merged policy,
+    never on one layer, so a deny in any layer is never reported as empty."""
+    if "cached_stale" in outcomes:
+        return "cached_stale"
+    return "empty" if _is_policy_empty(merged) else "found"
 
 
 def _is_policy_empty(policy: ApmPolicy) -> bool:

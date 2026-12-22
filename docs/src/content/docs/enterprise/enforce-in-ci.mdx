@@ -221,9 +221,20 @@ sets `.data.coverage.complete` to `false`. Keep `outdated.json` as a build artif
 you want the full report. Outdated or unknown dependencies never make `apm outdated`
 exit 1; a missing lockfile, an unparsable `apm.yml` or a refused marketplace check do (see
 [exit codes](../../reference/cli/outdated/#exit-codes)), which is why the first step above
-only warns. Known issue: a tag-pinned dependency
-whose highest tag is a SemVer pre-release is reported `up-to-date`
-([#6646](https://github.com/microsoft/apm/issues/6646)).
+only warns.
+
+## Parse the report in your own tooling
+
+For dashboards or custom annotations, write the audit as JSON instead of SARIF:
+
+```yaml
+- run: apm audit --ci --policy org -f json -o apm-audit.json
+- if: failure()
+  run: jq -r '.checks[] | select(.passed == false) | "::error::\(.name): \(.message)"' apm-audit.json
+```
+
+The report validates against `audit-ci-output-v1`, which stays stable for all
+of APM 1.x: see [`apm audit` JSON output](../../reference/cli/audit/) for the schema URL and an example report.
 
 ## When the check fails
 

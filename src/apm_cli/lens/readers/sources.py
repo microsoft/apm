@@ -115,6 +115,7 @@ class Observation:
     reason: str | None = None
     present: str = "yes"
     declaration: bool = False
+    declared_scope: str | None = None
 
 
 @dataclass

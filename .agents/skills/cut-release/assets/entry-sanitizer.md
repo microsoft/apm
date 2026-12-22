@@ -38,8 +38,10 @@ first, including its good/bad examples. This rubric applies it:
    deployed, and name the command that removes what it left behind.
    Only the history of how the bug happened moves to the PR.
    A patch release has no Upgrade notes section; a fix with a user
-   step goes under Fixed or Changed with the step inline, dropping no
-   step. In a minor or major release, only a must-act change that is
+   step goes under Fixed with the step inline, dropping no
+   step. From 1.0.0 a patch has only Highlights, Fixed and Security.
+   No release has a Known issues section: an open known issue is
+   fixed before the cut, never listed. In a minor or major release, only a must-act change that is
    not a fix goes under `### Upgrade notes` (rare).
    Never restate any of them under Added, Changed or Deprecated.
 6. CONCRETE LANGUAGE. Use the exact CLI surface affected:
@@ -125,7 +127,9 @@ Treat every line as a draft and re-sanitize the whole block:
   DROP list, even if a contributor added them.
 - PRESERVE every user-facing PR reference and every credit. After
   rewriting, diff the set of `#NNNN` refs and `@user` credits
-  before vs after; only DROP-list PRs may disappear.
+  before vs after; only DROP-list PRs and fixes dropped as in-cycle
+  bugs (Fixed lists only bugs present in a published release; list
+  them for the operator) may disappear.
 - If an existing entry references a PR not in Phase 1's output
   (likely because it was tagged Unreleased before the previous
   release), surface it to the operator at checkpoint 2; ask
@@ -178,7 +182,10 @@ rewritten block keeps that place:
 Omit empty sections. Section order: Highlights, Breaking changes,
 Upgrade notes, Added, Changed, Deprecated, Removed, Fixed,
 Security. `render` and `assemble` refuse a patch release that has
-Breaking changes.
+Breaking changes (from 1.0.0, anything but Fixed and Security).
+`release-check` refuses a Known issues section in any release and a
+1.x patch block over 10 bullets, Highlights included: keep it a
+short, plain, reassuring summary grouped by user-visible theme.
 
 An empty `[Unreleased]` placeholder stays above the new version
 heading -- the next release cycle adds entries to it.

@@ -156,8 +156,9 @@ Read `references/rubric.md` now.
 
 1. Severity and routing per the rubric. Record them with
    `python3 scripts/findings.py set --ledger findings.json --id RA-NNN route=<lane> pre_existing=<true|false>`.
-   A pre-existing non-security finding becomes `status=known-issue`
-   unless the release claims to fix it; a security finding never does.
+   A pre-existing should-fix or nit finding may become
+   `status=known-issue` (backlog, never listed in the release notes); a
+   blocker or a security finding never does: it is fixed before the tag.
 2. For every verified finding, write a failing-before test brief for
    `apm-lifecycle-tests` (template below). The finding keeps status
    `verified` and `lifecycle_test: null` until a test node exists that
@@ -208,6 +209,11 @@ stderr, and support `--help`.
 - `findings.json`, `coverage.csv`, `run.json`.
 - One failing-before test brief per verified finding.
 - Atlas drafts (experience page, break-pattern update).
+
+perf-budget red = budget gap, not a failed release; never re-tag for it.
+The non-gating `perf-budget` job (#6279) can turn a published release's run
+red: record it as a budget gap in the release-gate row, not as a release
+failure.
 
 ## References (load on trigger)
 

@@ -450,7 +450,8 @@ canonical names plus the deprecated `vscode` alias of `copilot`. The legacy
 | `targets: [all]` | Legacy; treated as omitted (auto-detect) |
 | `targets: [all, claude]` | Legacy compatibility treats the field as omitted and warns; remove `all` and list intended canonical targets |
 | `targets:` and `target:` both set | **Parse error** -- pick one |
-| `targets: []`, `targets: ""`, or `targets: null` | **Parse error** -- remove the line if you meant auto-detect |
+| `targets: []` | The team commits no harness files: install locks dependencies and deploys nothing for the team; a plain `apm compile` still writes the team's `AGENTS.md` (harness-neutral team content); in a dependency, no restriction. Needs the first APM release that implements req-mf-030 |
+| `targets: ""` or `targets: null` | **Parse error** -- remove the line if you meant auto-detect |
 | `target: null` | Legacy omission spelling; adds no package restriction |
 | `target: []` or `target: ""` | **Parse error** -- remove the line if you meant auto-detect |
 | `targets:`/`target:` omitted | Resolution falls through to auto-detect from filesystem signals (`.github/copilot-instructions.md`, `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/`, `.claude/`, `CLAUDE.md`, `.grok/`, `.cursor/`, `.cursorrules`, `.codex/`, `.gemini/`, `GEMINI.md`, `.opencode/`, `.windsurf/`, `.kiro/`, `.pi/`). For MCP, this makes lockfile runtime ownership intentionally machine-dependent; declare targets for portable ownership. |
@@ -603,7 +604,10 @@ Reference files that instructions link to, kept in `.apm/context/` (or
 `.apm/memory/`). Link them by a path relative to the instruction, for example
 `[architecture](../context/arch.context.md)`. `apm compile` resolves each link
 from its own instruction: the instruction's own package wins over a same-name
-file elsewhere. A bare name resolves only when exactly one package ships it;
+file elsewhere. Exception: if a package links a context file by path and also
+registers one with the same file name, install points the link at the
+registered copy (a link with a `#fragment` or `?query` keeps the linked file).
+A bare name resolves only when exactly one package ships it;
 otherwise compile warns and leaves the link as written. A path that names no
 file never falls back to another package's copy. A link that leaves its
 package (`../` or a symlink) is left as written and named. Qualified
@@ -646,6 +650,10 @@ Review ${input:pr_url} focusing on ${input:focus_areas}.
 When installed as a Claude Code slash command, APM maps `input:` to
 Claude's `arguments:` frontmatter and converts `${input:name}` to `$name`
 placeholders. An `argument-hint` is auto-generated unless one is already set.
+For OpenCode commands, `${input:name}` becomes positional `$1..$n` in
+`input:` order, with no `arguments:` key. If the body also uses native `$1` or
+`$ARGUMENTS`, or the target has no argument placeholders (for example Cursor),
+the text is kept and APM warns.
 Claude commands also keep `when_to_use`, `disable-model-invocation`,
 `user-invocable`, `disallowed-tools`, `effort`, `context`, `agent`,
 `background`, `shell`, and an authored `arguments` when there is no `input:`.
@@ -937,6 +945,8 @@ distinct from the portable Agent Plugins v1 `plugin.json` produced by
 for the portable format.
 
 When `apm.yml` `targets:` includes `claude`, `copilot`, or `codex`, `apm pack` also generates an ecosystem-specific `plugin.json` automatically (`.codex-plugin/plugin.json` for Codex) -- authors no longer need to maintain this file manually. The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `description`, `author`, `license`). A bundle build never reads back a manifest the same pack writes; the bundle's `plugin.json` comes from `apm.yml` or a root `plugin.json`. See the apm pack reference (reference/cli/pack/#plugin-manifests) for output paths, credential stripping, and per-ecosystem differences, or run `apm pack --help`.
+
+MCP credentials are stripped from `plugin.json` and from the bundle's `.mcp.json`, but a pure reference (`${MY_TOKEN}`, `$MY_TOKEN`, `${env:MY_TOKEN}`, `${{ secrets.MY_TOKEN }}`) is kept, so write MCP secrets as references. A bundle packed by APM 1.0.0 may carry `***REDACTED***` in their place; `apm install` of it warns, naming each server and field. Re-pack it with APM 1.0.1 or later.
 
 When a marketplace `plugin.json` declares `skills`, that declaration is the
 complete deploy list: declare each skill directory or an immediate container.

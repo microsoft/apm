@@ -296,3 +296,10 @@
 .github/workflows/*.lock.yml linguist-generated=true
 # Published OpenAPM schemas are served byte for byte; keep them LF on every checkout (#6299).
 docs/public/specs/schemas/*.json text eol=lf
+# Every member of a published OpenAPM file set is hashed byte for byte in
+# tests/spec_conformance/release_ledger.json; keep them LF on every checkout (#6299).
+docs/src/content/docs/specs/openapm-v*.md text eol=lf
+docs/public/specs/manifests/*.yml text eol=lf
+tests/fixtures/spec-conformance/**/*.md text eol=lf
+tests/fixtures/spec-conformance/**/*.yml text eol=lf
+tests/fixtures/spec-conformance/**/*.json text eol=lf

@@ -30,7 +30,11 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
-from apm_cli.utils.credential_rendering import FREE_TEXT_USERINFO, mask_scp_userinfo
+from apm_cli.utils.credential_rendering import (
+    FREE_TEXT_USERINFO,
+    gitlab_token_pattern,
+    mask_diagnostic_userinfo,
+)
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
@@ -126,8 +130,7 @@ _SECRET_ENV_ASSIGNMENT_RE = re.compile(
 )
 _BARE_PLATFORM_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:github_pat_[A-Za-z0-9_]{20,}|"
-    r"gh[oprsu]_[A-Za-z0-9_]{6,}|"
-    r"gl(?:agent|cbt|ft|pat|ptt|rt|soat)[-_][A-Za-z0-9_-]{6,}|"
+    r"gh[oprsu]_[A-Za-z0-9_]{6,}|" + gitlab_token_pattern(min_body=6, separator="[-_]") + r"|"
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|"
     r"[A-Za-z0-9]{75}AZDO[A-Za-z0-9]{5}|"
     r"[A-Za-z0-9]{52}"
@@ -569,7 +572,7 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
 def redact_git_diagnostic(text: str) -> str:
     """Redact credentials and private key paths from Git diagnostics."""
     without_url_secrets = _DIAGNOSTIC_GIT_URL_RE.sub(_redact_git_diagnostic_url, text)
-    without_userinfo = mask_scp_userinfo(without_url_secrets)
+    without_userinfo = mask_diagnostic_userinfo(without_url_secrets)
     query_redacted = _URL_SECRET_QUERY_RE.sub(r"\1***", without_userinfo)
     without_headers = _AUTH_HEADER_RE.sub(r"\1******", query_redacted)
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)
@@ -1014,6 +1017,12 @@ _TLS_TRANSPORT_CONFIG_KEYS: frozenset[str] = frozenset(
     {"http.sslbackend", "http.sslcainfo", "http.sslcapath"}
 )
 
+
+def _is_proxy_config_key(key: str) -> bool:
+    """``http.proxy`` or ``http.<url>.proxy``: how to reach the network, never origin access."""
+    return key == "http.proxy" or (key.startswith("http.") and key.endswith(".proxy"))
+
+
 # (stamp, answer) of the ambient (env=None) TLS probe; {} is a real answer.
 # The lock makes racing workers share one probe (each has a retry budget).
 _real_git_tls_config_cache: tuple[tuple, dict[str, str]] | None = None
@@ -1064,7 +1073,7 @@ def real_git_tls_config(env: dict[str, object] | None = None) -> dict[str, str]:
     stamp = ambient_tls_stamp() if env is None else None
     kept = _real_git_tls_config_cache
     if kept is not None and kept[0] == stamp:
-        return dict(kept[1])
+        return _tls_only(kept[1])
 
     def _probe() -> dict[str, str]:
         try:
@@ -1075,22 +1084,37 @@ def real_git_tls_config(env: dict[str, object] | None = None) -> dict[str, str]:
                 if entry.scope in {"local", "worktree"}:
                     continue
                 normalized = entry.key.lower()
-                if normalized in _TLS_TRANSPORT_CONFIG_KEYS:
+                if normalized in _TLS_TRANSPORT_CONFIG_KEYS or _is_proxy_config_key(normalized):
                     values[normalized] = entry.value
             return {key: value for key, value in values.items() if value}
         except (GitUrlRewriteProbeError, OSError):
             return {}
 
     if env is not None:
-        return _probe()
+        return _tls_only(_probe())
 
     with _real_git_tls_config_lock:
         kept = _real_git_tls_config_cache
-        if kept is not None and kept[0] == stamp:
-            return dict(kept[1])
-        result = _probe()
-        _real_git_tls_config_cache = (stamp, result)
-        return dict(result)
+        if kept is None or kept[0] != stamp:
+            kept = (stamp, _probe())
+            _real_git_tls_config_cache = kept
+    return _tls_only(kept[1])
+
+
+def _tls_only(values: dict[str, str]) -> dict[str, str]:
+    return {key: value for key, value in values.items() if key in _TLS_TRANSPORT_CONFIG_KEYS}
+
+
+def real_git_proxy_config() -> dict[str, str]:
+    """The ambient ``http.proxy`` / ``http.<url>.proxy`` config, from the same cached probe.
+
+    An anonymous environment (#7253) isolates the user's Git config; the proxy that
+    reaches the network is carried over, origin access never is.
+    """
+    real_git_tls_config()
+    kept = _real_git_tls_config_cache
+    values = kept[1] if kept is not None else {}
+    return {key: value for key, value in values.items() if _is_proxy_config_key(key)}
 
 
 def validate_resolved_git_url_rewrite(
@@ -1988,6 +2012,8 @@ def git_resolve_commit(
         subprocess.CalledProcessError: Nothing in the repository has that name.
     """
     git = (get_git_executable(), "--git-dir" if bare else "-C", str(worktree))
+    from apm_cli.utils.git_exact_ref import _listed_commit, _peeled_commit, exact_named_commit
+
     child_env = git_subprocess_env(env)
     if ref == "HEAD":
         commit = _peeled_commit(git, child_env, ref)
@@ -2007,67 +2033,10 @@ def git_exact_ref_commit(
     env: dict[str, object] | None = None,
 ) -> str | None:
     """The commit the full *refname* names, or ``None``; never a rev-parse name expansion."""
+    from apm_cli.utils.git_exact_ref import _listed_commit
+
     git = (get_git_executable(), "-C", str(worktree))
     return _listed_commit(git, (refname,), git_subprocess_env(env))
-
-
-_HEX_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-_FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-
-
-def _git_out(git: Sequence[str], env: dict[str, str], *args: str) -> str:
-    result = run_git_text(
-        [*git, *args],
-        capture_output=True,
-        timeout=30,
-        env=env,
-        stdin=subprocess.DEVNULL,
-    )
-    return (result.stdout or "").strip() if result.returncode == 0 else ""
-
-
-def _peeled_commit(git: Sequence[str], env: dict[str, str], oid: str) -> str | None:
-    sha = _git_out(git, env, "rev-parse", "--verify", "--quiet", f"{oid}^{{commit}}").lower()
-    return sha if _FULL_SHA_RE.match(sha) else None
-
-
-def _listed_commit(git: Sequence[str], names: Sequence[str], env: dict[str, str]) -> str | None:
-    """The commit of the first of *names* that exists exactly as a ref."""
-    listing = _git_out(git, env, "for-each-ref", "--format=%(objectname) %(refname)", *names)
-    found = {}
-    for line in listing.splitlines():
-        oid, _, refname = line.partition(" ")
-        found[refname] = oid
-    for name in names:
-        if name in found:
-            return _peeled_commit(git, env, found[name])
-    return None
-
-
-def exact_named_commit(git: Sequence[str], ref: str, env: dict[str, str]) -> str | None:
-    """Resolve *ref* exactly in the repository *git* (a command prefix) addresses.
-
-    A full commit resolves as itself. Any other name resolves as
-    ``refs/heads/<ref>`` then ``refs/tags/<ref>`` (or a fully spelled
-    ``refs/heads/`` or ``refs/tags/`` name), as Git prefers a ref; only when
-    no such ref exists does a hex name expand as a unique commit
-    abbreviation. Never a ``rev-parse`` name expansion, so a ref in another
-    namespace cannot answer for *ref*.
-    """
-    if not ref:
-        return None
-    if _HEX_RE.match(ref) and len(ref) == 40:
-        return _peeled_commit(git, env, ref.lower())
-    if ref.startswith(("refs/heads/", "refs/tags/")):
-        return _listed_commit(git, (ref,), env)
-    if ref.startswith("refs/"):
-        return None
-    commit = _listed_commit(git, (f"refs/heads/{ref}", f"refs/tags/{ref}"), env)
-    if commit is not None or not _HEX_RE.match(ref):
-        return commit
-    matches = _git_out(git, env, "rev-parse", f"--disambiguate={ref.lower()}").split()
-    commits = [oid for oid in matches if _git_out(git, env, "cat-file", "-t", oid) == "commit"]
-    return commits[0].lower() if len(commits) == 1 else None
 
 
 def git_current_branch(

@@ -483,7 +483,9 @@ def _marketplace_https_git_url(source: MarketplaceSource) -> str:
     # Legacy synth from owner/repo/host
     segments = [p for p in f"{source.owner}/{source.repo}".split("/") if p]
     encoded = "/".join(quote(seg, safe="") for seg in segments)
-    return f"https://{source.host}/{encoded}.git"
+    from ..core.host_providers import url_authority
+
+    return f"https://{url_authority(source.host)}/{encoded}.git"
 
 
 def _extract_in_repo_path_and_ref(
@@ -1055,7 +1057,13 @@ def _package_remote_access(
     transport_scheme = initial_transport_scheme(lookup)
     if transport_scheme == "ssh":
         remote_url = (
-            build_ado_ssh_url(lookup.ado_organization, lookup.ado_project, lookup.ado_repo)
+            build_ado_ssh_url(
+                lookup.ado_organization,
+                lookup.ado_project,
+                lookup.ado_repo,
+                host=lookup.host or "dev.azure.com",
+                port=lookup.port,
+            )
             if lookup.is_azure_devops()
             else build_ssh_url(
                 lookup.host,
@@ -1130,6 +1138,40 @@ def _ref_commit_lookup(
     return commit_of
 
 
+def _report_shadows(
+    plugin_name: str,
+    marketplace_name: str,
+    auth_resolver: object | None,
+    emit_warning: Callable[[str], None],
+) -> None:
+    """Warn when the same plugin name exists in other registered marketplaces.
+
+    Advisory: it helps users notice name-squatting, where an attacker publishes
+    a same-named plugin in a secondary marketplace.
+    """
+    try:
+        from .shadow_detector import detect_shadows
+
+        skipped: list[str] = []
+        shadows = detect_shadows(
+            plugin_name, marketplace_name, auth_resolver=auth_resolver, skipped=skipped
+        )
+        for shadow in shadows:
+            emit_warning(
+                f"Plugin '{plugin_name}' also found in marketplace '{shadow.marketplace_name}'. "
+                "Verify you are installing from the intended source."
+            )
+        if skipped:
+            emit_warning(
+                f"Did not check {', '.join(repr(name) for name in skipped)} for another "
+                f"'{plugin_name}': not cached, and an explicit refresh fetches only the "
+                "catalogs it needs."
+            )
+    except Exception:
+        # Shadow detection must never break installation
+        logger.debug("Shadow detection failed", exc_info=True)
+
+
 def resolve_marketplace_plugin(
     plugin_name: str,
     marketplace_name: str,
@@ -1140,6 +1182,7 @@ def resolve_marketplace_plugin(
     enforce_ref_pins: bool = True,
     accept_ref_change: bool = False,
     cached_only: bool = False,
+    report_shadows: bool = True,
 ) -> MarketplacePluginResolution:
     """Resolve a marketplace plugin reference to a canonical string and plugin row.
 
@@ -1171,6 +1214,9 @@ def resolve_marketplace_plugin(
             plugin), a changed ref is staged in place of the recorded pin.
         cached_only: Read the catalog without any network request
             (:func:`~apm_cli.marketplace.client.cached_catalog`).
+        report_shadows: Warn when another registered marketplace lists the
+            same plugin name. Origin-only provenance re-checks pass ``False``:
+            the resolution pass reports it once (#6478).
 
     Returns:
         :class:`MarketplacePluginResolution` (iterates as ``(canonical, plugin)``).
@@ -1467,32 +1513,8 @@ def resolve_marketplace_plugin(
         canonical,
     )
 
-    # -- Shadow detection (advisory) --
-    # Warn when the same plugin name exists in other registered
-    # marketplaces.  This helps users notice potential name-squatting
-    # where an attacker publishes a same-named plugin in a secondary
-    # marketplace.
-    try:
-        from .shadow_detector import detect_shadows
-
-        skipped: list[str] = []
-        shadows = detect_shadows(
-            plugin_name, marketplace_name, auth_resolver=auth_resolver, skipped=skipped
-        )
-        for shadow in shadows:
-            _emit_warning(
-                f"Plugin '{plugin_name}' also found in marketplace '{shadow.marketplace_name}'. "
-                "Verify you are installing from the intended source."
-            )
-        if skipped:
-            _emit_warning(
-                f"Did not check {', '.join(repr(name) for name in skipped)} for another "
-                f"'{plugin_name}': not cached, and an explicit refresh fetches only the "
-                "catalogs it needs."
-            )
-    except Exception:
-        # Shadow detection must never break installation
-        logger.debug("Shadow detection failed", exc_info=True)
+    if report_shadows:
+        _report_shadows(plugin_name, marketplace_name, auth_resolver, _emit_warning)
 
     return MarketplacePluginResolution(
         canonical=canonical,

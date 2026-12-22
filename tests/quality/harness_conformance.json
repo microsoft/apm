@@ -620,7 +620,7 @@
     "HC-PLUGIN-01.dryrun|pi|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_plugin_01_dryrun[pi-user]",
     "HC-PLUGIN-01.dryrun|windsurf|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_plugin_01_dryrun[windsurf-project]",
     "HC-PLUGIN-01.dryrun|windsurf|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_plugin_01_dryrun[windsurf-user]",
-    "HC-PLUGIN-01.refuse|pi|project": "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint",
+    "HC-PLUGIN-01.refuse|pi|project": "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint[no-home-harness]",
     "HC-PLUGIN-01.refuse|pi|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_plugin_01_refuse[pi-user]",
     "HC-PLUGIN-03.overlap|pi|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_plugin_03_overlap[pi-project]",
     "HC-PLUGIN-03|pi|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_plugin_03[pi-project]",

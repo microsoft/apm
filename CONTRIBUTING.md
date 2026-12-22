@@ -86,10 +86,13 @@ Area: project
 Reason: Explain the scope or capacity change.
 ```
 
-Do not edit or delete decisions to change their meaning. A missing referenced
-comment or edited record needs fresh evidence, not fallback to an older
-approval. Historical informal approvals need deliberate human confirmation;
-the September 12 acceptance withdrawals are not automatically restored.
+Do not edit or delete decisions, or the issue body after scope approval, to
+change their meaning. Editing the issue description after approval also
+triggers `needs-evidence` in the eligibility check. A missing referenced
+comment, edited issue body, or edited record needs fresh human confirmation,
+not fallback to an older approval. Historical informal approvals need deliberate
+human confirmation; the September 12 acceptance withdrawals are not
+automatically restored.
 
 The eligibility report is **always neutral**, even when it finds a record.
 It cannot judge whether code fits the issue or reconstruct a deleted withdrawal.

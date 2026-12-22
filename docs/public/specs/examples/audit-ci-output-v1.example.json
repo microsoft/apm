@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "passed": false,
+  "checks": [
+    {
+      "name": "lockfile-exists",
+      "passed": false,
+      "message": "Lockfile missing -- run 'apm install' to generate apm.lock.yaml",
+      "details": [
+        "apm.yml declares dependencies but apm.lock.yaml is absent"
+      ],
+      "remediation": {
+        "id": "lockfile-missing",
+        "command": "apm install",
+        "fixes": "generate apm.lock.yaml"
+      },
+      "remediations": [
+        {
+          "id": "lockfile-missing",
+          "command": "apm install",
+          "fixes": "generate apm.lock.yaml"
+        }
+      ]
+    },
+    {
+      "name": "dependency-allowlist",
+      "passed": true,
+      "message": "No dependency allow list configured",
+      "details": []
+    },
+    {
+      "name": "dependency-denylist",
+      "passed": true,
+      "message": "1 dependency(ies) match deny list (enforcement: warn)",
+      "details": [
+        "github.com/evil-org/tools: denied by pattern: evil-org/*"
+      ],
+      "warned": true,
+      "policy_attribution": [
+        {
+          "detail_index": 0,
+          "rule": "dependencies.deny",
+          "basis": "direct",
+          "sources": [
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "name": "scripts-policy",
+      "passed": true,
+      "message": "Scripts section present but denied by policy (enforcement: warn)",
+      "details": [
+        "build"
+      ],
+      "warned": true,
+      "policy_attribution": [
+        {
+          "detail_index": 0,
+          "rule": "manifest.scripts",
+          "basis": "direct",
+          "sources": [
+            1
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "total": 4,
+    "passed": 3,
+    "failed": 1,
+    "warned": 2
+  },
+  "drift": {
+    "drift": []
+  },
+  "policy": {
+    "enforced": true,
+    "source": "file:org-policy.yml + file:team-policy.yml",
+    "enforcement": "warn",
+    "chain": [
+      "file:org-policy.yml",
+      "file:team-policy.yml"
+    ]
+  }
+}

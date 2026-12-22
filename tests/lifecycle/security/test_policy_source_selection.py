@@ -24,10 +24,12 @@ import re
 import subprocess
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import yaml
 
+from apm_cli.policy._policy_http import POLICY_FETCH_TIMEOUT
 from tests.lifecycle import driver, oracles
 from tests.lifecycle.security.test_policy_outcomes import _replay
 from tests.lifecycle.world import World, routes, use_policy
@@ -39,6 +41,7 @@ from tests.lifecycle.world.services import (
     policy_documents,
 )
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.counting_dead_proxy import CountingDeadProxy
 
 pytestmark = [
     pytest.mark.e2e,
@@ -334,6 +337,76 @@ def test_extends_parent_on_the_source_host(lifecycle_world: World, op: str) -> N
     paths = {entry["path"] for entry in _source_requests(world)}
     assert {"/policies/leaf.yml", "/policies/base.yml"} <= paths, paths
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
+
+
+@pytest.mark.parametrize(
+    "parent", ["relative", "absolute", "missing", "two-level", "through-link", "policy-flag"]
+)
+@pytest.mark.parametrize("op", ["install", "audit"])
+def test_a_relative_extends_resolves_next_to_the_selected_file(
+    lifecycle_world: World, op: str, parent: str
+) -> None:
+    """#7087: a selected policy file's ``extends: ./org.yml`` resolves against the
+    folder of the file that declares it, never the working directory, as the admin
+    file's does; the parent's deny then applies. An absolute parent behaves as before,
+    and a relative parent that does not exist fails closed, naming the resolved path.
+    [two-level]: the parent's own ``./`` parent resolves next to the parent, and only
+    that grandparent denies. [through-link]: ``./alias/../org.yml`` climbs from the
+    link's real target, as the OS does; a lexical collapse would read the allow-only
+    ``org.yml`` beside the child and drop the deny (#7179 review). [policy-flag]: the
+    same file passed as ``--policy <file>`` (not APM_POLICY_SOURCE) resolves the same."""
+    if parent == "through-link" and os.name == "nt":
+        pytest.skip("POSIX directory links; Windows resolves '..' lexically")
+    world = lifecycle_world
+    _prepare(world, op)
+    policies = world.root / "selected-policies"
+    policies.mkdir()
+    deny = _document("deny-pkg")
+    if parent == "two-level":
+        org = {**_ALLOW, "name": "org", "extends": "./enterprise.yml"}
+        (policies / "org.yml").write_text(yaml.safe_dump(org))
+        (policies / "enterprise.yml").write_bytes(deny)
+    elif parent == "through-link":
+        inner = policies / "target" / "inner"
+        inner.mkdir(parents=True)
+        (policies / "alias").symlink_to(inner, target_is_directory=True)
+        (policies / "target" / "org.yml").write_bytes(deny)
+        (policies / "org.yml").write_text(yaml.safe_dump({**_ALLOW, "name": "lexical"}))
+    else:
+        (policies / "org.yml").write_bytes(deny)
+    extends = {
+        "relative": "./org.yml",
+        "absolute": str(policies / "org.yml"),
+        "missing": "./no-such-org.yml",
+        "two-level": "./org.yml",
+        "through-link": "./alias/../org.yml",
+        "policy-flag": "./org.yml",
+    }[parent]
+    child = policies / "child.yml"
+    child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": extends}))
+    argv = _argv(world, op)
+    if parent == "policy-flag":
+        argv = [*argv, "--policy", str(child)]
+    else:
+        _select(world, str(child))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, argv)
+
+    output = _output(result)
+    assert result.returncode == 1, output
+    if parent == "missing":
+        assert f"Policy chain incomplete: {policies / 'no-such-org.yml'} unreachable" in output
+    else:
+        assert "Policy chain incomplete" not in output, output
+        assert ("denied by pattern" if op == "install" else "dependency-denylist") in output
+    if parent != "policy-flag" or op == "audit":
+        # APM_POLICY_SOURCE and audit --policy replace discovery for every reader of
+        # the command (#7192); install --policy combines with the org policy, so it
+        # still asks the git host.
+        assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
 
 
 def test_unknown_policy_keys_warn_and_do_not_block(lifecycle_world: World) -> None:
@@ -671,6 +744,13 @@ def _normalized_lines(world: World, result: CommandResult) -> list[str]:
     return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
 
 
+_USER_SCOPE_NOTICE = (
+    "[i] APM_POLICY_SOURCE does not apply to user-scope (-g) commands; run "
+    "'apm config set policy-source <file-or-https-url>' to enforce an org policy on "
+    "user-scope (-g) commands."
+)
+
+
 def _user_install(world: World) -> CommandResult:
     return driver.run(world, ["install", world.packages[_USER_PACKAGE].spec], scope="user")
 
@@ -685,10 +765,12 @@ def test_user_scope_install_ignores_a_selected_source(
     control = _user_install(unset)
     assert control.returncode == 0, _output(control)
     assert _user_tree(unset) != before, "the control install deployed nothing"
+    assert "APM_POLICY_SOURCE" not in _output(control), _output(control)
 
     selected = clone(lifecycle_template, tmp_path / "twin")
     selected.services.reset()
-    _select(selected, _deny_everything_file(selected))
+    source = _deny_everything_file(selected)
+    _select(selected, source)
     assert _user_tree(selected) == before
     result = _user_install(selected)
 
@@ -697,8 +779,10 @@ def test_user_scope_install_ignores_a_selected_source(
     assert len(list(selected.apm_home.glob("deployment-receipts/*.json"))) == len(
         list(unset.apm_home.glob("deployment-receipts/*.json"))
     )
-    assert _normalized_lines(selected, result) == _normalized_lines(unset, control)
-    for marker in ("deny-everything", "APM_POLICY_SOURCE", "Policy:"):
+    # #3703: only the notice naming the ignored variable is new (QL rule (e)).
+    expected = [_USER_SCOPE_NOTICE, *_normalized_lines(unset, control)]
+    assert _normalized_lines(selected, result) == expected
+    for marker in ("deny-everything", "Policy:", str(source)):
         assert marker not in _output(result), _output(result)
 
 
@@ -714,3 +798,198 @@ def test_project_scope_install_enforces_the_same_selected_source(lifecycle_world
     assert result.returncode == 1, _output(result)
     assert "deny-everything" in _output(result), _output(result)
     assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_a_policy_add_chain_over_discovery_reports_as_before(lifecycle_world: World) -> None:
+    """#7091 control: a --policy-add file with an extends chain, over the discovered
+    policy, keeps audit's header, policy.source ("<discovered> + <file>"), policy.chain
+    and policy_attribution as on main."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    org = world.root / "org.yml"
+    rule = {"action": "deny", "directories": ["secrets"]}
+    org.write_text(yaml.safe_dump({**_ALLOW, "name": "org-file", "unmanaged_files": rule}))
+    child = world.root / "child.yml"
+    child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": str(org)}))
+    secret = world.project / "secrets" / "key.txt"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("x\n", encoding="utf-8")
+    argv = ["audit", "--ci", "--no-drift", "--policy-add", str(child)]
+
+    text = _run(world, argv)
+    data = _run(world, [*argv, "-f", "json"])
+
+    assert data.returncode == 1, _output(data)
+    policy = json.loads(data.stdout)["policy"]
+    assert " + " in policy["source"] and policy["source"].endswith("child.yml"), policy
+    assert "org.yml" not in policy["source"], policy
+    assert [Path(ref).name for ref in policy["chain"]][1:] == ["child.yml"], policy
+    header = next(line for line in text.stderr.splitlines() if " Policy: " in line)
+    assert header == f"[i] Policy: {policy['source']} -- enforcement=block", header
+    check = next(c for c in json.loads(data.stdout)["checks"] if c["name"] == "unmanaged-files")
+    rows = check["policy_attribution"]
+    assert rows and all(row["basis"] == "unknown" for row in rows), rows
+
+
+def _local_chain(world: World) -> Path:
+    """A local ``child.yml`` whose ``extends: ./org.yml`` denies the world's package."""
+    policies = world.root / "local-policies"
+    policies.mkdir(exist_ok=True)
+    (policies / "org.yml").write_bytes(_document("deny-pkg"))
+    child = policies / "child.yml"
+    child.write_text(yaml.safe_dump({**_ALLOW, "name": "child", "extends": "./org.yml"}))
+    return child
+
+
+def _route_through(world: World, proxy: CountingDeadProxy) -> None:
+    """Send every connection of the next command to *proxy*, the update check excluded.
+
+    The daily update check is a CLI request, not a policy one: a fresh stamp skips it.
+    """
+    home = Path(world.env["HOME"])
+    for stamp in (home / ".cache/apm", home / "AppData/Local/apm/cache"):
+        stamp.mkdir(parents=True, exist_ok=True)
+        (stamp / "last_version_check").touch()
+    routed = proxy.child_environment(world.env)
+    world.env.clear()
+    world.env.update(routed)
+
+
+def _deps_world(world: World, op: str, remote: str) -> None:
+    if remote == "ssh":
+        _prepare(world, op)
+        return
+    use_policy(world, "allow")
+    if op in ("update", "audit"):
+        _installed_without_policy(world)
+
+
+@pytest.mark.parametrize("remote", ["ssh", "github"])
+@pytest.mark.parametrize("route", ["policy-flag", "env", "discovery"])
+@pytest.mark.parametrize("op", ["audit", "install", "update"])
+def test_a_local_policy_chain_bounds_the_policy_network_contacts(
+    lifecycle_world: World, op: str, route: str, remote: str
+) -> None:
+    """#7192: with no network (every connection goes to a counting dead proxy), a
+    local policy chain is enforced with no policy contact on ``audit --ci --policy``
+    (8 on 970ee2ed: its MCP and executable trust readers discovered the org policy)
+    and on ``APM_POLICY_SOURCE`` (control), and at most one discovery attempt on
+    ``install``/``update --policy``, which still combine with the org policy. The
+    deny verdict and exit code are unchanged. [discovery] is the non-vacuous control:
+    the same command without a local source does contact the network."""
+    world = lifecycle_world
+    _deps_world(world, op, remote)
+    child = _local_chain(world)
+    argv = _argv(world, op)
+    if route == "policy-flag":
+        argv = [*argv, "--policy", str(child)]
+    elif route == "env":
+        _select(world, str(child))
+    proxy = CountingDeadProxy("closed")
+    _route_through(world, proxy)
+    try:
+        result = _run(world, argv)
+    finally:
+        proxy.close()
+
+    output = _output(result)
+    if route == "discovery":
+        assert result.returncode == 0, output
+        assert proxy.connections >= 1, "the control made no network attempt"
+        return
+    assert result.returncode == 1, output
+    assert ("denied by pattern" if op != "audit" else "dependency-denylist") in output, output
+    bound = 0 if op == "audit" or route == "env" else 1
+    assert proxy.connections <= bound, (proxy.connections, output)
+
+
+@pytest.mark.parametrize("mode", ["closed", "silent"])
+@pytest.mark.parametrize("op", ["install", "update"])
+def test_an_unreachable_org_host_keeps_the_local_policy_verdict(
+    lifecycle_world: World, op: str, mode: str
+) -> None:
+    """#7192: ``install``/``update --policy <local chain>`` with the org host refusing
+    or never answering makes one discovery attempt, within twice the policy fetch
+    timeout plus slack, and keeps the same deny verdict."""
+    world = lifecycle_world
+    _prepare(world, op)
+    child = _local_chain(world)
+    proxy = CountingDeadProxy(mode)
+    _route_through(world, proxy)
+    started = time.monotonic()
+    try:
+        result = _run(world, [*_argv(world, op), "--policy", str(child)])
+    finally:
+        proxy.close()
+    elapsed = time.monotonic() - started
+
+    output = _output(result)
+    assert result.returncode == 1, output
+    assert "denied by pattern" in output, output
+    assert proxy.connections <= 1, proxy.connections
+    assert elapsed < 2 * POLICY_FETCH_TIMEOUT + 5, elapsed
+
+
+def test_a_local_policy_never_relaxes_the_org_policy(lifecycle_world: World) -> None:
+    """#7192 no-bypass: ``install --policy`` still combines with the discovered org
+    policy, so a permissive local file cannot re-allow what the org denies; discovery
+    asks each policy repository at most once."""
+    world = lifecycle_world
+    use_policy(world, "deny-pkg")
+    permissive = world.root / "permissive.yml"
+    permissive.write_text(yaml.safe_dump({**_ALLOW, "name": "permissive"}))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, [*_argv(world, "install"), "--policy", str(permissive)])
+
+    output = _output(result)
+    assert result.returncode == 1, output
+    assert "denied by pattern" in output, output
+    assert not oracles.durable_changes(before, replay.observe())
+    paths = [e["path"] for e in world.services.egress_log() if "/contents/" in e["path"]]
+    assert paths and len(paths) == len(set(paths)), paths
+
+
+def test_an_audit_policy_selection_ends_with_its_command(lifecycle_world: World) -> None:
+    """#7192: ``audit --ci --policy`` binds its policy for that command only. The next
+    command in the same checkout discovers the org policy again."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    child = _local_chain(world)
+
+    audited = _run(world, ["audit", "--ci", "--policy", str(child)])
+    installed = _run(world, ["install"])
+
+    assert audited.returncode == 1, _output(audited)
+    assert installed.returncode == 0, _output(installed)
+    assert any(entry["host"] == SSH_HOST for entry in world.services.egress_log())
+
+
+@pytest.mark.parametrize(("org", "local"), [("mcp-deny", "allow"), ("allow", "mcp-deny")])
+def test_audit_policy_judges_like_the_selected_source_whatever_the_org_says(
+    lifecycle_world: World, org: str, local: str
+) -> None:
+    """#7192: the org policy and the local ``--policy`` file disagree on MCP servers;
+    ``audit --ci --policy`` reports exactly what ``APM_POLICY_SOURCE`` set to the same
+    file reports (it replaces discovery), checks and exit code alike."""
+    world = lifecycle_world
+    use_policy(world, org)
+    world.env["APM_POLICY_DISABLE"] = "1"
+    seeded = _run(world, ["install", world.packages[DENIED_PACKAGE].spec, "--trust-bin"])
+    del world.env["APM_POLICY_DISABLE"]
+    assert seeded.returncode == 0, _output(seeded)
+    # A rule keeps the file non-empty: an empty selected policy is skipped.
+    document = {**_ALLOW, "name": "local", "dependencies": {"deny": ["nobody/*"]}}
+    if local == "mcp-deny":
+        document["mcp"] = {"deny": ["*"]}
+    selected = world.root / "local.yml"
+    selected.write_text(yaml.safe_dump(document))
+
+    flagged = _run(world, ["audit", "--ci", "--policy", str(selected), "-f", "json"])
+    _select(world, str(selected))
+    chosen = _run(world, ["audit", "--ci", "-f", "json"])
+
+    assert flagged.returncode == chosen.returncode, (_output(flagged), _output(chosen))
+    assert json.loads(flagged.stdout)["checks"] == json.loads(chosen.stdout)["checks"]

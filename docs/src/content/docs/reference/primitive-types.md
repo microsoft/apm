@@ -12,7 +12,7 @@ Context files (`*.context.md`, `*.memory.md`) are reference files that instructi
 
 `apm compile` resolves each link from the instruction that holds it, in every generated `AGENTS.md` and `CLAUDE.md`:
 
-- A path relative to the instruction wins. A project instruction links the project's file and a dependency's instruction links its own package's copy, even when another package ships the same file name.
+- A path relative to the instruction wins. A project instruction links the project's file and a dependency's instruction links its own package's copy, even when another package ships the same file name. One exception comes from install: when a package's instruction links a context file by path and the package also registers a context file with the same file name (`.apm/context/` or `.apm/memory/`), install points the deployed copy's link at the registered copy. In a consumer project, `apm compile` reads the deployed copy of a dependency's instruction when there is one, so its link points where install pointed it; without a deployed copy, compile reads the package's own file and an existing relative path wins.
 - A bare file name such as `arch.context.md` resolves only when exactly one package ships that name. Otherwise the link stays as written and compile prints one warning naming every candidate.
 - A path that names no file falls back only to a same-name file in the instruction's own package, never to another package's copy.
 - `--single-agents` still inlines each linked file, and finds it the same way.
@@ -44,6 +44,7 @@ chatmode = Chatmode(
     name="assistant", 
     file_path=Path("local.agent.md"),
     description="Local assistant",
+    apply_to=None,
     content="...",
     source="local"  # New field
 )
@@ -53,6 +54,7 @@ dep_chatmode = Chatmode(
     name="reviewer",
     file_path=Path("dep.agent.md"), 
     description="Dependency assistant",
+    apply_to=None,
     content="...",
     source="dependency:company-standards"  # New field
 )

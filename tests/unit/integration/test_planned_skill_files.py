@@ -106,3 +106,41 @@ def test_planned_skill_files_unions_pairings_of_targets_sharing_a_skills_root(tm
     assert alone == {}
     assert {destination.parent.name for destination in shared.values()} == {"review"}
     assert all(source.is_file() for source in shared)
+
+
+def test_a_bundle_sibling_link_plans_to_the_configured_cowork_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#6912 review (skill_preflight:153, red at 0cd6acea): the bundle route planned links
+    under <root>/copilot-cowork/skills (the display placeholder) while its writer deploys to
+    the configured Cowork folder; a link to a sibling bundle skill names the deployed one."""
+    cowork = tmp_path / "cowork-skills"
+    monkeypatch.setenv("APM_COPILOT_COWORK_SKILLS_DIR", str(cowork))
+    root = tmp_path / "package" / "bundle"
+    for name in ("a", "b"):
+        skill = root / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {name}\n---\nSee ../b/SKILL.md\n", encoding="utf-8"
+        )
+    info = PackageInfo(
+        package=APMPackage(name="bundle", version="1.0.0", package_path=root),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("../bundle"),
+        package_type=PackageType.SKILL_BUNDLE,
+    )
+    target = KNOWN_TARGETS["copilot-cowork"].for_scope(user_scope=True)
+    plan = DeployableSourcePlan.create(
+        info,
+        [target],
+        skill_subset=None,
+        hooks_approved=False,
+        canvas_approved=False,
+        skip_bin=True,
+    )
+
+    planned = planned_skill_files(info, target, tmp_path / "home", plan)
+
+    sibling = root.resolve() / "skills" / "b" / "SKILL.md"
+    assert planned.get(sibling) == cowork / "b" / "SKILL.md", dict(planned)
+    assert all(path.is_file() for path in planned)

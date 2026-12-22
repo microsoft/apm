@@ -599,6 +599,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
+contracts-tests-edit-seam-writers
 contracts-tests-executable-contract-authorities
 contracts-tests-journal-kill-points
 contracts-tests-journey-oracle-owner
@@ -640,6 +641,7 @@ contracts-tooling-policy-content-hash
 contracts-tooling-policy-identity
 contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
+contracts-tooling-recreated-root-proof-every-os
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
 contracts-tooling-remediation-part-importers
@@ -648,6 +650,7 @@ contracts-tooling-source-replacements
 contracts-tooling-strip-charset
 contracts-tooling-update-plan-recorded-ref
 contracts-tooling-vcs-metadata-membership
+contracts-tooling-yaml-roundtrip-bom
 install-deployment-approval-outcome-routing
 install-deployment-approval-store-identity
 install-deployment-approve-command
@@ -655,6 +658,7 @@ install-deployment-audit-policy-discovery
 install-deployment-audit-replay
 install-deployment-bundle-admission-owner
 install-deployment-bundle-compile-staging
+install-deployment-bundle-server-name-owner
 install-deployment-bundle-user-scope-root
 install-deployment-bundle-native-layout
 install-deployment-base-integrator
@@ -680,6 +684,7 @@ install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context
 install-deployment-explicit-policy-source-owner
+install-deployment-user-policy-source-scope
 install-deployment-frozen-flag-reader
 install-deployment-frozen-mutation-eligibility
 install-deployment-git-object-field-authority
@@ -700,6 +705,9 @@ install-deployment-locked-source-cache
 install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
+install-deployment-stat-token-racy
+install-deployment-filesystem-locality
+install-deployment-personal-instruction-writer
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout
@@ -708,6 +716,8 @@ install-deployment-skill-adoption-baseline
 install-deployment-skill-adoption-trusted-receipt
 install-deployment-selection-merge
 install-deployment-server-name-rule
+install-deployment-same-name-claim-seed
+install-deployment-same-name-precedence
 install-deployment-locked-skill-subset-reconstruction
 install-deployment-lsp-capability-gate
 install-deployment-lsp-lifecycle
@@ -715,8 +725,12 @@ install-deployment-lsp-target-contract
 install-deployment-manifest-inheritance-includes
 install-deployment-manifest-snapshot
 install-deployment-manifest-text-read
+install-deployment-journal-fs-safety
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
+install-deployment-sealed-source-reader
+install-deployment-approved-bytes
+install-deployment-team-inference
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -736,10 +750,13 @@ install-deployment-policy-disable-switch-owner
 install-deployment-policy-field-types
 install-deployment-policy-mcp-pin-roots
 install-deployment-policy-mcp-transport-projection
+install-deployment-policy-opened-files
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
+install-deployment-policy-rule-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
+install-deployment-pre-install-deferral
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
@@ -753,6 +770,9 @@ install-deployment-link-creation-sites
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
+install-deployment-harness-overlay-owner
+install-deployment-diff-apply-personal-proof
+install-deployment-overlay-cross-read-judge
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements
@@ -771,7 +791,10 @@ install-deployment-skill-discovery
 install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
+install-deployment-trust-policy-skip-callers
+install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
+install-deployment-frontmatter-hooks-owner
 install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof
@@ -852,18 +875,21 @@ mutation_writes.user_hook_home_reference
 mutation_writes.user_root_scope
 onboarding-metadata-only
 contracts-tooling-root-context-write-eligibility
+hooks-integrations-body-description
 hooks-integrations-native-instruction-projection
 registry_delegation.agents_source_attribution
 registry_delegation.apm_home_resolution
 registry_delegation.audit_target_selection
 registry_delegation.bootstrap_project_name
 registry_delegation.build_id_verification
+registry_delegation.checkout_state_owner
 registry_delegation.cli_startup_imports
 registry_delegation.command_machine_output
 registry_delegation.compile_inventory_authority
 registry_delegation.compiled_output_writes
 registry_delegation.console_construction
 registry_delegation.console_streams
+registry_delegation.deny_refusal_owner
 registry_delegation.deprecation_catalog
 registry_delegation.diagnostic_ascii_owner
 registry_delegation.experimental_flags
@@ -871,14 +897,19 @@ registry_delegation.experimental_target_hints
 registry_delegation.harness_name_literals
 registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
+registry_delegation.init_discovery_user_profiles
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.intentional_stdout
+registry_delegation.interactive_questions
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
+registry_delegation.link_verdict_fill_owner
 registry_delegation.lockfile_version_authority
 registry_delegation.logger_redaction_attachment
 registry_delegation.manifest_schema_negotiation
+registry_delegation.marketplace_catalog_policy
 registry_delegation.mcp_effective_registries
 registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
@@ -890,11 +921,13 @@ registry_delegation.personal_state_readers
 registry_delegation.policy_ref_redaction
 registry_delegation.policy_target_projection
 registry_delegation.process_interrupt_signals
+registry_delegation.project_scope_eligibility
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
 registry_delegation.runtime_setup_runnable
 registry_delegation.scope_manifest_path
 registry_delegation.sigterm_termination_request
+registry_delegation.skill_copy_collision
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering
@@ -912,6 +945,7 @@ transport-platform-credential-origin-scope
 transport-platform-credential-report-owner
 transport-platform-credential-value-rendering
 transport-platform-deploy-store-verified-reads
+transport-platform-direct-output-sites
 transport-platform-egress-route-policy
 transport-platform-external-executable-owner
 transport-platform-git-cache-identity
@@ -919,10 +953,15 @@ transport-platform-git-child-environment
 transport-platform-git-credential-origin
 transport-platform-git-semver-preflight
 transport-platform-github-api-base-owner
+transport-platform-host-lookup-port
+transport-platform-https-api-port
+transport-platform-ssh-port-anonymous
+transport-platform-url-authority-owner
 transport-platform-github-credential-class
 transport-platform-github-host-env-owner
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan
+transport-platform-gitlab-token-mask-owner
 transport-platform-held-directory-release
 transport-platform-held-root-registration
 transport-platform-hidden-forbidden-routing
@@ -930,6 +969,7 @@ transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
+transport-platform-inherited-stdio-children
 transport-platform-link-copy-release
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
@@ -941,6 +981,8 @@ transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery
 transport-platform-resolved-ref-display
+transport-platform-resolved-value-registration
+transport-platform-resolved-value-sinks
 transport-platform-revision-pin-lock-consistency
 transport-platform-revision-pin-outcome
 transport-platform-rmtree-callback-no-follow-chmod
@@ -949,6 +991,7 @@ transport-platform-self-update-resolution
 transport-platform-sparse-symlink-validation
 transport-platform-tls-trust-injection
 transport-platform-unix-install-ownership
+transport-platform-unmasked-output-owner
 transport-platform-url-builder-credential-free
 transport-platform-url-path-security
 transport-platform-userinfo-redaction-owner

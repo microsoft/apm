@@ -21,7 +21,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.lifecycle.world.builder import build_template
+from tests.lifecycle.world.builder import (
+    build_template,
+    keep_home_bare,
+    seed_home_harnesses,
+    unseed_home_harnesses,
+)
 from tests.lifecycle.world.clone import clone, remove_tree
 from tests.lifecycle.world.contract import World
 
@@ -74,7 +79,24 @@ def lifecycle_template(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Wor
 
 
 @pytest.fixture
-def lifecycle_world(lifecycle_template: World, _world_dir: Path) -> World:
+def lifecycle_world(request, lifecycle_template: World, _world_dir: Path) -> World:
     world = clone(lifecycle_template, _world_dir)
     world.services.reset()
+    # A project-scope cell models a developer with no harness at home (a home
+    # harness is a personal target). A cell marked home_harnesses, or a cell run at
+    # user scope, keeps them from the start, so they are in its before-snapshot.
+    # A bare_home cell never gets them: it proves what the product itself creates.
+    bare = request.node.get_closest_marker("bare_home") is not None
+    keep_home_bare(world.home, bare)
+    if bare or (
+        request.node.get_closest_marker("home_harnesses") is None and not _user_scope_cell(request)
+    ):
+        unseed_home_harnesses(world.home)
+    else:
+        seed_home_harnesses(world.home)  # already there: recorded as seeded
     return world
+
+
+def _user_scope_cell(request) -> bool:
+    callspec = getattr(request.node, "callspec", None)
+    return callspec is not None and callspec.params.get("scope") == "user"

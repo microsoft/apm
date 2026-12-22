@@ -236,7 +236,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
         (
             Ev(_INSTALL, "install", "detect_local_bundle"),
             Ev(_INSTALL, "install", '"--registry"'),
-            Ev(_INSTALL, "install", '"--url"'),
+            Ev("src/apm_cli/commands/_helpers.py", "_MCP_OPTIONS", '"--url"'),
             Ev(
                 "src/apm_cli/models/dependency/reference.py",
                 "DependencyReference.parse_from_dict",
@@ -297,7 +297,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
             Ev(
                 "src/apm_cli/claude_plugins/admission.py",
                 "plan_native_claude_plugin",
-                "elif ships_bin and skip_bin:",
+                "its bin/ executables are not trusted in this run",
             ),
             Ev("src/apm_cli/native_plugins/record.py", "PLUGINS_RELATIVE", ".agents/plugins"),
             Ev(
@@ -375,7 +375,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
         "a local path whose package can deploy bin/ is a Claude plugin directory, which is "
         "the native-plugin source: bin/ deploys only for a MARKETPLACE_PLUGIN package, "
         "loose at user scope (exec_gate.plugin_bin_deployable) or whole at project scope "
-        "(admission.plan_native_claude_plugin), and a local directory with an eligible "
+        "(admission.native_claude_harnesses, the route plan_native_claude_plugin takes), and a local directory with an eligible "
         "apm.yml is an APM package (format_detection.NormalizationPlanner.plan), never a "
         "marketplace plugin. So OP x SRC=local-path x PRIM=bin maps to the same cell with "
         "SRC=native-plugin, which the M-SOURCE bin spine witnesses. Self-reinstating: the "
@@ -388,7 +388,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
             ),
             Ev(
                 "src/apm_cli/claude_plugins/admission.py",
-                "plan_native_claude_plugin",
+                "native_claude_harnesses",
                 "package_type is not PackageType.MARKETPLACE_PLUGIN",
             ),
             Ev(
@@ -526,7 +526,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
             Ev(
                 "docs/src/content/docs/enterprise/apm-policy.mdx",
                 "",
-                "Org policy does not govern user-scope (`-g`) installs",
+                "`update -g` and `uninstall -g` discover no org policy",
             ),
             Ev(
                 "docs/src/content/docs/enterprise/security.md",

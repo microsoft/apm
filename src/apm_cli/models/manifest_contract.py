@@ -18,11 +18,13 @@ from enum import Enum
 from pathlib import Path
 
 from .openapm_schema_id import SCHEMA_BASE as _SCHEMAS
-from .openapm_schema_id import SchemaVersion, parse_schema_id, parse_version
+from .openapm_schema_id import SchemaVersion, is_newer, parse_schema_id, parse_version
 
 OPENAPM_V01_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.schema.json"
 OPENAPM_V0141_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.41.schema.json"
 OPENAPM_V0148_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.48.schema.json"
+# Proposed amendment 0.1.89: the 0.1.48 contract that also admits `targets: []` (req-mf-030).
+OPENAPM_V0189_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.89.schema.json"
 OPENAPM_1_0_0_RC1_SCHEMA_URI = f"{_SCHEMAS}manifest-1.0.0-rc.1.schema.json"
 # Candidate working-draft contract for source replacements (issue #3180).
 # Unpublished until doc/schema/spec/release deliverables; do not claim ratified.
@@ -42,6 +44,7 @@ _EXACT_CONTRACTS = {
     OPENAPM_V01_SCHEMA_URI: ManifestContract.OPENAPM_V01,
     OPENAPM_V0141_SCHEMA_URI: ManifestContract.OPENAPM_V01,
     OPENAPM_V0148_SCHEMA_URI: ManifestContract.OPENAPM_V01,
+    OPENAPM_V0189_SCHEMA_URI: ManifestContract.OPENAPM_V01,
     OPENAPM_1_0_0_RC1_SCHEMA_URI: ManifestContract.OPENAPM_V1,
     SOURCE_REPLACEMENTS_V1_SCHEMA_URI: ManifestContract.SOURCE_REPLACEMENTS_V1,
 }
@@ -97,11 +100,12 @@ def choose_manifest_contract(data: dict) -> ManifestContractChoice:
             schema_uri,
             f" It names OpenAPM {version}, major {major}; this APM reads OpenAPM major "
             f"{majors} ({_NEWEST_KNOWN[min(_NEWEST_KNOWN)][0]} or a later version of that "
-            "major). Upgrade APM to read this manifest.",
+            "major). Upgrade APM to read this manifest. A contract below is safe only if "
+            "the manifest uses nothing beyond what that contract supports.",
         )
     understood, contract = known
     understood_version = parse_version(understood)
-    if understood_version is None or named.sort_key() <= understood_version.sort_key():
+    if understood_version is None or not is_newer(named, understood_version):
         raise _unsupported(schema_uri)
     return ManifestContractChoice(contract, newer_version=version, understood_version=understood)
 

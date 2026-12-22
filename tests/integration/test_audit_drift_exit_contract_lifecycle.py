@@ -3,7 +3,8 @@
 PROMISE: I8 -- bare ``apm audit`` exits 0 on advisory drift and exits 1 only
 when org policy sets ``security.audit.fail_on_drift``; an ``[x]`` drift line
 appears only when the run fails (source:
-docs/src/content/docs/reference/cli/audit.md, "Exit codes").
+docs/src/content/docs/reference/cli/audit.md, "Exit codes"). I9 -- the drift
+summary prints once per run, across stdout and stderr (#6552).
 CELL: OP=audit SRC=git PRIM=skill SCOPE=project TGT=claude GATE=fail_on_drift
 """
 
@@ -31,13 +32,35 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available"),
-    pytest.mark.promise("P-INV-I8"),
+    pytest.mark.promise("P-INV-I8", "P-INV-I9"),
 ]
 
 _PACKAGE = "pkg-drift"
 _DEPLOYED_SKILL = f".claude/skills/{_PACKAGE}-skill/SKILL.md"
 _ERROR_HEADER = "[x] Drift detected: 1 file(s)"
 _WARNING_HEADER = "[!] Drift detected: 1 file(s)"
+
+
+# What main printed for one drifted file under fail_on_drift (#6552): two summaries.
+_DOUBLE_PRINT = CommandResult(
+    ("apm", "audit"),
+    1,
+    "[x] Drift detected: 1 file(s)\n",
+    "[>] Diffing scratch vs working tree...\n[!] Drift detected: 1 file(s)\n",
+    Path("."),
+)
+
+
+def _drift_summaries(result: CommandResult) -> list[str]:
+    """The oracle: every drift summary line across both streams (#6552)."""
+    return [line for line in output(result).splitlines() if "Drift detected:" in line]
+
+
+def test_the_one_summary_oracle_flags_the_recorded_double_print() -> None:
+    """Negative control: the oracle counts two summaries in main's recorded run."""
+    assert _DOUBLE_PRINT.returncode == 1
+    assert len(_drift_summaries(_DOUBLE_PRINT)) == 2
+    assert "[!] Drift detected: 1 file(s)" in _DOUBLE_PRINT.stderr
 
 
 def _assert_output_oracles(result: CommandResult) -> None:
@@ -85,6 +108,8 @@ def test_plain_audit_drift_line_severity_matches_exit_code(
 
         lines = output(drifted).splitlines()
         report = drifted.stdout.splitlines()
+        # One drift summary per run, across both streams (#6552).
+        assert len(_drift_summaries(drifted)) == 1, output(drifted)
         assert (_ERROR_HEADER in lines) is fail_on_drift, output(drifted)
         assert (_WARNING_HEADER in report) is not fail_on_drift, output(drifted)
         assert f"    - {_DEPLOYED_SKILL}  [{package.slug}]" in lines, output(drifted)

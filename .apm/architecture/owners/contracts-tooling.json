@@ -52,7 +52,7 @@
       "decision": "Discovery inventory and consented consumer dependency delta; never source or deployment mutation",
       "owner": "adopt/discovery.py + adopt/materialize.py + adopt/manifest_edit.py",
       "selectors": ["src/apm_cli/adopt/*.py", "src/apm_cli/commands/discover.py", "src/apm_cli/commands/init.py"],
-      "guards": ["onboarding-metadata-only"]
+      "guards": ["onboarding-metadata-only", "registry-delegation-init-discovery-user-profiles"]
     },
     {
       "id": "dependency-identity-materialization",
@@ -86,7 +86,7 @@
         "src/apm_cli/install/phases/lockfile_rekey.py",
         "src/apm_cli/install/phases/lockfile_commit_guard.py"
       ],
-      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-marketplace-policy-source", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop"]
+      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-required-graph-routing", "contracts-tooling-marketplace-policy-source", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop", "contracts-tooling-recreated-root-proof-every-os"]
     },
     {
       "id": "native-lifecycle-evidence",
@@ -119,20 +119,23 @@
     },
     {
       "id": "cached-policy-shape",
-      "decision": "Cached policy shape, that a cached policy document is verified against its recorded fingerprint and the project policy.hash pin before any command uses it (#4218), and the APM_POLICY_DISABLE switch reader",
-      "owner": "policy/discovery.py (_policy_to_dict via _serialize_policy; _read_cache_entry, the only policy cache reader, verifying through policy/_cache_verify.py _cached_policy_verified; ADO_POLICY_PROJECT; ADO_POLICY_REPOSITORY; policy_disabled_by_env); a GitHub Contents 404 is reused only within one command run through core/invocation_memo.py (invocation_scope opened once by cli.py, memoized_per_invocation), never persisted",
+      "decision": "Cached policy shape, that a cached policy document is verified against its recorded fingerprint and the project policy.hash pin before any command uses it (#4218), a cached merged policy only while every local file it was built from is unchanged, the set of policy files the loader opened, which the install replay record keys by content (#6475), and the APM_POLICY_DISABLE switch reader",
+      "owner": "policy/discovery.py (_policy_to_dict via _serialize_policy; _read_cache_entry, the only policy cache reader, verifying through policy/_cache_verify.py _cached_policy_verified; ADO_POLICY_PROJECT; ADO_POLICY_REPOSITORY; policy_disabled_by_env); policy/opened_files.py (note_opened, opened_policy_files, content_identity, chain_files_unchanged) owns the opened-file set; a GitHub Contents 404 is reused only within one command run through core/invocation_memo.py (invocation_scope opened once by cli.py, memoized_per_invocation), never persisted",
       "selectors": [
         "src/apm_cli/core/invocation_memo.py",
         "src/apm_cli/policy/discovery.py",
         "src/apm_cli/policy/discovery_support.py",
         "src/apm_cli/policy/_cache_verify.py",
         "src/apm_cli/policy/_cached_candidates.py",
+        "src/apm_cli/policy/opened_files.py",
+        "src/apm_cli/policy/_ref_kind.py",
         "src/apm_cli/core/policy_fetch_ledger.py"
       ],
       "guards": [
         "contracts-tooling-cached-policy-shape",
         "install-deployment-policy-cache-pin",
-        "install-deployment-policy-disable-switch-owner"
+        "install-deployment-policy-disable-switch-owner",
+        "install-deployment-policy-opened-files"
       ]
     },
     {
@@ -155,9 +158,9 @@
     {
       "id": "frontmatter-bom-bounded-yaml",
       "decision": "Frontmatter delimiter detection, BOM decoding, and bounded YAML parsing",
-      "owner": "utils/yaml_io.py (load_frontmatter, loads_frontmatter, _BoundedYAMLHandler)",
+      "owner": "utils/yaml_io.py (load_frontmatter, loads_frontmatter, _BoundedYAMLHandler, yaml_roundtrip_for)",
       "selectors": ["src/apm_cli/utils/yaml_io.py"],
-      "guards": ["contracts-tooling-frontmatter-yaml"]
+      "guards": ["contracts-tooling-frontmatter-yaml", "contracts-tooling-yaml-roundtrip-bom"]
     },
     {
       "id": "deterministic-atomic-text-writes",
@@ -191,10 +194,12 @@
     },
     {
       "id": "lockfile-write-authority",
-      "decision": "When apm.lock.yaml reaches disk and which command may persist it: a closed writer set (install, install --mcp, local bundle install, lock, update, uninstall, prune, compile) commits the lockfile once per command",
-      "owner": "deps/lockfile_write_authority.py (LockfileWriter, lockfile_writer, lockfile_exists, flush_lockfile_writes, commits_on_failure, remove_lockfile, restore_lockfile_bytes); deps/lockfile.py (LockFile.write stages, LockFile.read reads staged)",
+      "decision": "When apm.lock.yaml reaches disk and which command may persist it: a closed writer set (install, install --mcp, local bundle install, lock, update, uninstall, prune, compile) commits the lockfile once per command; its first changed commit of the user-scope lockfile keeps the pair the command started from under $APM_HOME/previous/ (#6330)",
+      "owner": "deps/lockfile_write_authority.py (LockfileWriter, lockfile_writer, lockfile_exists, flush_lockfile_writes, commits_on_failure, remove_lockfile, restore_lockfile_bytes); deps/lockfile.py (LockFile.write stages, LockFile.read reads staged); deps/lockfile_pins.py (pin_local_skills: init --discover --apply pins local_path rows through LockFile.write under INIT, #6550); deps/previous_user_state.py (capture, keep), called only from the commit point",
       "selectors": [
         "src/apm_cli/deps/lockfile_write_authority.py",
+        "src/apm_cli/deps/previous_user_state.py",
+        "src/apm_cli/deps/lockfile_pins.py",
         "src/apm_cli/install/phases/services.py",
         "src/apm_cli/deps/lockfile_extensions.py",
         "src/apm_cli/deps/lockfile_fields.py",
@@ -285,6 +290,13 @@
       "owner": "tests/lifecycle/crash/kill_points.py (KILL_POINTS, KNOWN_RED)",
       "selectors": ["tests/lifecycle/crash/kill_points.py"],
       "guards": ["contracts-tests-journal-kill-points"]
+    },
+    {
+      "id": "edit-seam-writers",
+      "decision": "Which edit seam exercises a user's concurrent save against each apm.yml or consent writer under src/apm_cli/ (Law B), and which writers are declared gaps with a reason",
+      "owner": "tests/lifecycle/crash/edit_points.py (WRITER_SEAMS, WRITER_GAPS)",
+      "selectors": ["tests/lifecycle/crash/edit_points.py"],
+      "guards": ["contracts-tests-edit-seam-writers"]
     },
     {
       "id": "test-harness-launch",

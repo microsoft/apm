@@ -1,0 +1,15 @@
+# Exercises: req-cf-001, req-lk-014, req-ext-001 (forward compatibility; #6299 guard T5)
+# A lockfile a later 1.x writer produced: unknown fields at the top level and in
+# an entry, and x- extensions. A consumer keeps them, and its version, when it
+# rewrites the file.
+lockfile_version: "2"
+apm_version: "1.9.0"
+future_top_level: kept
+x-acme-build-id: ci-12345
+dependencies:
+  - repo_url: github.com/contoso/example
+    resolved_commit: "7f3c9a4d2e1b8c7f0a9e6d5c4b3a2918f7e6d5c4"
+    resolved_ref: v1.2.0
+    depth: 1
+    future_field: kept
+    x-acme-attestation-id: att-9876

@@ -61,6 +61,9 @@ class Scenario:
     replies: Mapping[str, tuple[Scripted, ...]] = field(default_factory=dict)
     journey: Mapping[str, object] = field(default_factory=dict)
     egress: tuple[Mapping[str, object], ...] = ()
+    # Content twins the world serves (O10): slug -> edits of its authored files
+    # (None removes one); ``{}`` serves the twin as authored.
+    twins: Mapping[str, Mapping[str, str | None]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -372,6 +375,25 @@ CONTROLS: tuple[Control, ...] = (
         ),
         writes={"apm.lock.yaml": _LOCK_OK, ".claude/settings.json": "{}\n"},
     ),
+    # #6512: a served twin drifts from its upstream's recorded primitive layout.
+    _control(
+        "O10",
+        "design",
+        "the sample-package twin's design-review prompt loses its mode key",
+        Scenario(
+            _step(),
+            (Scripted(0, _INSTALLED),),
+            twins={"microsoft/apm-sample-package": {}},
+        ),
+        twins={
+            "microsoft/apm-sample-package": {
+                ".apm/prompts/design-review.prompt.md": (
+                    '---\ndescription: "Review code for design compliance"\n---\n\n'
+                    "# Design Review\n\nReview the code.\n"
+                )
+            }
+        },
+    ),
     _control(
         "O11",
         "design",
@@ -382,6 +404,49 @@ CONTROLS: tuple[Control, ...] = (
             writes={".claude/skills/x/SKILL.md": "---\nname: x\ndescription: d\n---\n"},
         ),
         writes={".claude/skills/x/SKILL.md": "---\nname: x\n---\n"},
+    ),
+    # #6513: an inspecting command writes nothing; O11 checks the folder it names.
+    _control(
+        "O11",
+        "design-named-folder",
+        "the plugin tree a command names holds a plugin.json without a name",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n'},
+        ),
+        seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"version": "1"}\n'},
+    ),
+    # #6513 (VL): a native plugin command under the named folder is checked as a
+    # Claude command, so unsupported frontmatter there is never skipped.
+    _control(
+        "O11",
+        "design-plugin-command",
+        "a native plugin command carries frontmatter Claude Code does not read",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={
+                ".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n',
+                ".agents/plugins/p/commands/go.md": "---\ndescription: Go\n---\nGo.\n",
+            },
+        ),
+        seed_files={
+            ".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n',
+            ".agents/plugins/p/commands/go.md": "---\ndescription: Go\nbogus: 1\n---\nGo.\n",
+        },
+    ),
+    # #6513: an output that names no folder never passes O11 by checking nothing.
+    _control(
+        "O11",
+        "design-silent-output",
+        "the inspecting command prints no folder, so O11 has nothing to check",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n'},
+        ),
+        outputs=(Scripted(0, "[i] 1 native plugin(s) activated: p\n"),),
     ),
     _control(
         "O12",

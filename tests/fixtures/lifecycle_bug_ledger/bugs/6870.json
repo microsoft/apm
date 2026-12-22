@@ -1,0 +1,19 @@
+{
+  "issue": 6870,
+  "pr": 6871,
+  "fixed_in": "Unreleased",
+  "summary": "A -g command that flushed a lockfile commit and then removed the user lockfile kept ~/.apm/previous/, although a removed lockfile keeps no previous pair. The write authority never reported a removal as published None: the _Removed arm of the post-commit note was unreachable because on_disk defaulted to True.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.previous_user_state_kept"
+  ],
+  "regression_tests": [
+    "tests/unit/deps/test_previous_user_state_reads.py::test_a_command_that_commits_then_removes_the_user_lockfile_keeps_no_pair",
+    "tests/unit/deps/test_lockfile_write_authority.py::test_a_removal_after_a_flushed_commit_reports_the_lockfile_gone"
+  ],
+  "why_missed": "The post-commit _Removed arm was unreachable, and no cell exercised commit-then-remove inside one -g command; the mutation pilot's _commit__mutmut_5 survived until the triage.",
+  "negative_control": "Both cells fail on main ae70dd5a: the write authority reports only the flushed bytes, and the -g lifecycle cell finds ~/.apm/previous/ written. Restoring on_disk=True (mutant _commit__mutmut_5 reversed) fails both again; a command that commits without a removal still keeps the pair (test_a_successful_changing_command_keeps_the_pair_once).",
+  "component_only": "pure-function: the write authority's publish bookkeeping; no CLI command is known to commit then remove the user lockfile in one run, so the in-process -g lifecycle cell is the model"
+}

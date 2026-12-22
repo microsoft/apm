@@ -498,3 +498,172 @@ def test_publish_target_refuses_a_root_link_to_a_non_regular_file(tmp_path, kind
     with following_user_links([root]), pytest.raises(OSError, match="Refusing to replace"):
         atomic_write_text(link, "{}\n")
     assert link.is_symlink() and os.readlink(link) == str(target)
+
+
+def test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (atomic_io.py:338): a same-size save that lands right after the rename,
+    with its mtime set back, keeps device, inode, mtime and size; only the bytes this
+    write put there prove the file is still its own, so `written` is never called."""
+    import os
+
+    target = tmp_path / "apm.yml"
+    target.write_text("name: old\n", encoding="utf-8")
+    real_replace = os.replace
+
+    def replace_then_the_user_saves(source, destination, *args, **kwargs):
+        real_replace(source, destination, *args, **kwargs)
+        before = os.stat(destination)
+        with open(destination, "r+b") as handle:  # same inode, same size
+            handle.write(b"N")
+        os.utime(destination, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    monkeypatch.setattr(os, "replace", replace_then_the_user_saves)
+    credited: list[os.stat_result] = []
+
+    atomic_write_text(target, "name: new\n", written=credited.append)
+
+    assert target.read_bytes() == b"Name: new\n"
+    assert credited == []
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX FIFO")
+def test_a_fifo_swapped_in_after_the_rename_is_never_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (atomic_io.py:355; red at 81580c26: it read the FIFO): a FIFO or
+    device swapped in for the published file right after the rename is rejected on its
+    descriptor's status before any byte is read, so a stream can never fill memory while
+    the lifecycle lock is held, and the write is not credited."""
+    import os
+    import stat as stat_mod
+
+    target = tmp_path / "apm.yml"
+    real_replace, real_read = os.replace, os.read
+    swapped: list[bool] = []
+    reads: list[int] = []
+
+    def replace_then_a_fifo(source, destination, *args, **kwargs):
+        real_replace(source, destination, *args, **kwargs)
+        os.unlink(destination)
+        os.mkfifo(destination)
+        swapped.append(True)
+
+    def counting_read(fd, n):
+        if swapped:
+            reads.append(n)
+        return real_read(fd, n)
+
+    monkeypatch.setattr(os, "replace", replace_then_a_fifo)
+    monkeypatch.setattr(os, "read", counting_read)
+    credited: list[os.stat_result] = []
+
+    atomic_write_text(target, "name: new\n", written=credited.append)
+
+    assert stat_mod.S_ISFIFO(os.lstat(target).st_mode)
+    assert reads == [], "the swapped-in FIFO was read"
+    assert credited == []
+
+
+def test_a_write_left_alone_is_credited_to_the_write(tmp_path: Path) -> None:
+    """#6649 review (atomic_io.py:338) control: the file this write published, untouched,
+    is reported with its identity."""
+    import os
+
+    target = tmp_path / "apm.yml"
+    credited: list[os.stat_result] = []
+
+    atomic_write_text(target, "name: new\n", written=credited.append)
+
+    assert len(credited) == 1
+    assert credited[0].st_ino == os.stat(target).st_ino
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows leg")
+def test_windows_follows_no_user_link_and_writes_as_before(tmp_path: Path) -> None:
+    """#5578 platform gate: Windows enters no link roots, so no write binds a link site."""
+    from apm_cli.utils.path_security import (
+        following_user_links,
+        publish_sites_supported,
+        user_link_policy_active,
+    )
+
+    target = tmp_path / "settings.json"
+    with following_user_links([tmp_path]):
+        assert not user_link_policy_active()
+        assert not publish_sites_supported()
+        atomic_write_text(target, '{"a": 1}\n')
+    assert target.read_text(encoding="utf-8") == '{"a": 1}\n'
+
+
+def _later(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Every staging file made so far is *seconds* old."""
+    import time
+
+    real = time.time_ns
+    monkeypatch.setattr(time, "time_ns", lambda: real() + int(seconds * 1_000_000_000))
+
+
+def _leftovers(folder: Path) -> dict[str, str]:
+    import os
+
+    from apm_cli.utils.atomic_io import STAGING_PREFIX
+
+    staged = folder / f"{STAGING_PREFIX}r4prfgdz"
+    staged.write_text("pending\n", encoding="ascii")
+    os.chmod(staged, 0o600)
+    kept = {
+        "apm-atomic-notes.md": "notes\n",
+        "apm-atomic-r4prfgdz1": "nine characters\n",
+        "my-apm-atomic-r4prfgdz": "prefixed\n",
+        "shared.txt": "shared\n",
+    }
+    if sys.platform != "win32":
+        kept["apm-atomic-settings"] = "the user's settings\n"  # the umask's permissions
+    for name, text in kept.items():
+        (folder / name).write_text(text, encoding="ascii")
+    os.chmod(folder / "shared.txt", 0o600)
+    os.link(folder / "shared.txt", folder / "apm-atomic-hardlnk1")  # a second link
+    kept["apm-atomic-hardlnk1"] = "shared\n"
+    return kept
+
+
+def test_an_abandoned_staging_file_goes_and_every_lookalike_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7223: only the exact shape an atomic write leaves goes, on every platform."""
+    from apm_cli.utils.atomic_io import STAGING_ABANDONED_AFTER, discard_staging_leftovers
+
+    kept = _leftovers(tmp_path)
+    _later(monkeypatch, STAGING_ABANDONED_AFTER + 1)
+
+    assert discard_staging_leftovers(tmp_path) == ["apm-atomic-r4prfgdz"]
+    assert not (tmp_path / "apm-atomic-r4prfgdz").exists()
+    assert {name: (tmp_path / name).read_text(encoding="ascii") for name in kept} == kept
+
+
+def test_a_staging_file_a_write_may_still_own_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7223: a file younger than the age guard may still be renamed by its write."""
+    from apm_cli.utils.atomic_io import STAGING_ABANDONED_AFTER, discard_staging_leftovers
+
+    _leftovers(tmp_path)
+    _later(monkeypatch, STAGING_ABANDONED_AFTER - 2)
+
+    assert discard_staging_leftovers(tmp_path) == []
+    assert (tmp_path / "apm-atomic-r4prfgdz").read_text(encoding="ascii") == "pending\n"
+
+
+def test_the_folder_it_must_not_list_keeps_its_staging_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7223: APM home (-g) is never listed, so a recorded -g no-op stays valid."""
+    from apm_cli.utils.atomic_io import STAGING_ABANDONED_AFTER, discard_staging_leftovers
+
+    _leftovers(tmp_path)
+    _later(monkeypatch, STAGING_ABANDONED_AFTER + 1)
+
+    assert discard_staging_leftovers(tmp_path, unless=tmp_path) == []
+    assert (tmp_path / "apm-atomic-r4prfgdz").exists()

@@ -84,3 +84,25 @@ def shared_session_value(
         temporary.write_text(json.dumps(value), encoding="utf-8")
         os.replace(temporary, value_path)
         return value
+
+
+def shared_per_key(
+    tmp_path_factory: pytest.TempPathFactory,
+    name: str,
+    digest: str,
+    compute: Callable[[str], T],
+) -> Callable[[str], T]:
+    """``lookup(item)``: compute(item) once per session, digest and item, shared across
+    xdist workers behind one lock per item (#7122).
+
+    A worker waiting for one item never waits for another item's compute, so no
+    worker's setup pays for work it does not need.
+    """
+
+    def lookup(item: str) -> T:
+        tag = hashlib.sha256(item.encode("utf-8")).hexdigest()[:16]
+        return shared_session_value(
+            tmp_path_factory, name, f"{digest}-{tag}", lambda: compute(item)
+        )
+
+    return lookup

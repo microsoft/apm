@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
@@ -34,6 +34,51 @@ _BUNDLE_METADATA_FILES = frozenset(
         "com.microsoft.apm/lsp.json",
     }
 )
+
+
+def mcp_writes_admitted() -> bool:
+    """Whether the real run would write any MCP config at all (#7332, #7353).
+
+    The dry run's own policy preview decides: a block-mode verdict refuses the
+    whole install, so then no preview names an MCP write, neither a server nor a
+    config file. Both install routes read this one decision.
+    """
+    from ..policy.install_preflight import dry_run_refused
+
+    return not dry_run_refused()
+
+
+def bundle_mcp_runtimes(targets: Any, project_root: Path, *, user_scope: bool) -> list[str]:
+    """The MCP runtimes a bundle install's MCP stage resolves from its *targets*, read-only.
+
+    The same resolution the real run's wiring does, so a target without an MCP
+    adapter (Grok Build) is left out of the dry run as it is of the write (#7353).
+    """
+    from .config_writes import resolved_mcp_runtimes
+
+    names = [getattr(target, "name", target) for target in targets]
+    return resolved_mcp_runtimes(
+        project_root=project_root,
+        user_scope=user_scope,
+        runtime=None,
+        exclude=None,
+        apm_config={"targets": names, "scripts": {}},
+        explicit_target=names,
+        target_decision=None,
+        scope=None,
+    )
+
+
+def preview_bundle_mcp(deps: list[Any], target_names: list[str], logger: Any) -> None:
+    """Name each bundle MCP server a dry run would configure and its targets, as the
+    real run narrows them (#7332)."""
+    from ..integration.mcp_integrator_install import mcp_dependency_runtimes
+
+    for dep in deps:
+        if runtimes := mcp_dependency_runtimes(dep, target_names):
+            logger.dry_run_notice(
+                f"Would configure MCP server {dep.name} for: {', '.join(runtimes)}"
+            )
 
 
 def deployable_bundle_pack_files(bundle_info: LocalBundleInfo) -> dict[str, str]:
@@ -315,30 +360,30 @@ def _deploy_relative_candidate(
     return rel_path[len(matched_prefix) :] if matched_prefix else rel_path
 
 
-def markdown_declares_hooks(path: Path, *, unreadable: bool = True) -> bool:
-    """Whether a packed file's frontmatter declares ``hooks``.
+def report_bundle_skip(
+    warning: str, source: Path, diagnostics: Any, logger: Any, package: str
+) -> int:
+    """Name a skipped bundle file and return how many skips it counts (0 or 1).
 
-    Every packed file is checked, whatever its suffix: a primitive may deploy
-    as Markdown from another packed name. A file without a frontmatter fence
-    declares none. Frontmatter that cannot be read or decoded always counts as
-    declaring hooks. Frontmatter that is not valid YAML returns *unreadable*:
-    by default it counts as declaring hooks too, so it never deploys without
-    the bundle hook approval; a converter that judges YAML itself passes
-    ``False``.
+    A file is named once per command, however many targets skip it with the same
+    reason. A silent pass (no diagnostics, no logger, such as a policy preview)
+    names nothing and leaves the file unnamed for the real pass.
     """
-    import yaml
+    if diagnostics is None and logger is None:
+        return 1
+    from ..core.invocation_memo import invocation_memo
 
-    from ..utils.yaml_io import loads_frontmatter, read_frontmatter_block
-
-    try:
-        text = read_frontmatter_block(path)
-    except (OSError, UnicodeError):
-        return True
-    try:
-        metadata = loads_frontmatter(text).metadata
-    except (ValueError, yaml.YAMLError):
-        return unreadable
-    return not isinstance(metadata, dict) or "hooks" in metadata
+    memo = invocation_memo("local-bundle-skip-warnings")
+    key = (str(source), warning)
+    if memo is not None:
+        if key in memo:
+            return 0
+        memo[key] = True
+    if diagnostics is not None:
+        diagnostics.warn(message=warning, package=package)
+    else:
+        logger.warning(warning)
+    return 1
 
 
 def _declares_unapproved_hooks(
@@ -350,9 +395,17 @@ def _declares_unapproved_hooks(
     *,
     hooks_approved: bool,
 ) -> bool:
-    """Whether a packed Markdown *source* declares frontmatter hooks without approval."""
+    """Whether a packed *source* waits for hook approval: Markdown whose frontmatter
+    declares hooks, or any file of a skill folder whose ``SKILL.md`` does."""
     if hooks_approved or source is None:
         return False
+    from ..security.frontmatter_hooks import hooked_skill_folder, markdown_declares_hooks
+
+    parts = PurePosixPath(rel_path.replace("\\", "/")).parts
+    bundle_root = source.parents[len(parts) - 1]
+    if hooked_skill_folder(bundle_root, "/".join(parts)) is not None:
+        return True
+
     converted = target is not None and bool(
         bundle_rule_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
         or bundle_render_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
@@ -558,6 +611,7 @@ def declared_bundle_exec_types(
     """Executable types the bundle ships, before trust filters them."""
     from ..core.experimental import is_enabled
     from ..integration.canvas_integrator import is_canvas_bundle_path
+    from ..security.frontmatter_hooks import markdown_declares_hooks
 
     root = Path(bundle_info.source_dir) if bundle_info.source_dir is not None else None
     files = list(bundle_pack_files(bundle_info))
@@ -661,3 +715,45 @@ def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> 
     return (
         f"Skipped {record}: file exists with different content. Re-run with --force to overwrite."
     )
+
+
+def refused_preview(logger) -> bool:
+    """Whether this dry run's policy verdict refuses the real run; if so, say so once.
+
+    Checked before the bundle's files are staged, so no would-deploy line precedes
+    the refusal, verbose or not (#7426).
+    """
+    if mcp_writes_admitted():
+        return False
+    logger.dry_run_refused_summary()
+    return True
+
+
+def list_dry_run(
+    logger, paths, *, deploys: int, home: Path, rendered, user_reach: bool, mcp=()
+) -> None:
+    """IM5 file list, in default mode too; -g legacy skills (#6254); user-wide MCP (#7323);
+    the targets each bundle MCP server would be configured for (#7332).
+
+    *deploys* counts the files the bundle would deploy; *mcp* is
+    ``(deps, targets, user_scope)``. A dry run whose policy verdict refuses the real
+    run lists nothing and says so, as the refused run writes nothing (#7426).
+    """
+    from .skill_path_migration import preview_bundle_legacy_skills
+
+    if not mcp_writes_admitted():
+        logger.dry_run_refused_summary()
+        return
+    logger.dry_run_notice(f"Would deploy {deploys} file(s) from local bundle")
+    deps, targets, user_scope = mcp or ((), (), True)
+    for path in dict.fromkeys(paths):
+        logger.tree_item(path)
+    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
+    if not deps:
+        return
+    runtimes = bundle_mcp_runtimes(targets, home, user_scope=user_scope)
+    if not user_scope:
+        from .mcp.user_wide_notice import preview_user_wide_mcp
+
+        preview_user_wide_mcp(logger, deps, runtimes, home)
+    preview_bundle_mcp(deps, runtimes, logger)

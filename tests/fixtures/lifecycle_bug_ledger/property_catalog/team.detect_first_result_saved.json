@@ -1,0 +1,7 @@
+{
+  "id": "team.detect_first_result_saved",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "A clone keeps its saved personal choice: a harness installed later is named in one hint, once, and is never picked up silently.",
+  "negative_control": "mutation: src/apm_cli/install/harness_overlay.py:232 replace 'if saved is not None:' with 'if False:' in personal_choice -> tests/integration/test_detect_engine_rows.py::test_detect_first_result_saved 'assert world.personal() == overlay.PersonalChoice((\"cursor\",), overlay.SOURCE_SAVED)' fails (a later harness is picked up silently); and src/apm_cli/install/overlay_hints.py:42 replace '_write_hinted(project_root, hinted | set(new))' with 'pass' in new_harness_hints -> the same cell 'assert again == []' fails (the hint repeats)"
+}

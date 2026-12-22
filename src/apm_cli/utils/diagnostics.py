@@ -31,6 +31,8 @@ CATEGORY_SECURITY = "security"
 CATEGORY_POLICY = "policy"
 CATEGORY_AUTH = "auth"
 CATEGORY_DRIFT = "drift"
+# Expected same-name dedup: one kept copy, the others skipped (#7075).
+CATEGORY_SAME_NAME = "same_name"
 CATEGORY_INFO = "info"
 
 # Drift severities: kinds of divergence from the lockfile-defined state.
@@ -48,6 +50,7 @@ _CATEGORY_ORDER = [
     CATEGORY_AGENT_LOSSY_COMPILATION,
     CATEGORY_WARNING,
     CATEGORY_ERROR,
+    CATEGORY_SAME_NAME,
     CATEGORY_INFO,
 ]
 
@@ -56,6 +59,12 @@ def printable_ascii_text(value: str) -> str:
     """Replace non-printable or non-ASCII characters for safe diagnostics."""
     ascii_only = value.encode("ascii", "replace").decode("ascii")
     return "".join("?" if ord(char) < 0x20 or ord(char) == 0x7F else char for char in ascii_only)
+
+
+def shown_name(value: str, limit: int = 200) -> str:
+    """*value* as one short, printable diagnostic field: escaped, then truncated."""
+    text = printable_ascii_text(value)
+    return text if len(text) <= limit else f"{text[:limit]}...({len(value)} chars)"
 
 
 def terminal_safe_text(value: str, *, multiline: bool = False) -> str:
@@ -97,6 +106,7 @@ class DiagnosticCollector:
     def __init__(self, verbose: bool = False) -> None:
         self.verbose = verbose
         self._diagnostics: list[Diagnostic] = []
+        self._named_elsewhere: frozenset[str] = frozenset()
         self._warned_once: set[tuple[str, str]] = set()
         self._grouped: dict[str, tuple[int, list[str]]] = {}
         self._lock = threading.Lock()
@@ -108,6 +118,8 @@ class DiagnosticCollector:
     def skip(self, path: str, package: str = "") -> None:
         """Record a collision skip (file exists, not managed by APM)."""
         with self._lock:
+            if self._covers(path):
+                return
             self._diagnostics.append(
                 Diagnostic(
                     message=path,
@@ -115,6 +127,33 @@ class DiagnosticCollector:
                     package=package,
                 )
             )
+
+    def retract_skips(self, paths) -> None:
+        """Withdraw collision skips for files another line already names (#6608 R8b).
+
+        A skip for a kept path, or for the skill folder holding it, is dropped now
+        and refused later in the run, so the generic skipped-files count never
+        names that file a second time.
+        """
+        kept = {str(path).replace("\\", "/") for path in paths}
+        if not kept:
+            return
+        with self._lock:
+            self._named_elsewhere = self._named_elsewhere | kept
+            self._diagnostics = [
+                d
+                for d in self._diagnostics
+                if d.category != CATEGORY_COLLISION or not self._covers(d.message)
+            ]
+
+    def named_elsewhere(self, path: str) -> bool:
+        """Whether another line already names *path* (a pull-risk warning, #6972)."""
+        return str(path).replace("\\", "/") in self._named_elsewhere
+
+    def _covers(self, path: str) -> bool:
+        folder = path.replace("\\", "/").rstrip("/")
+        named = self._named_elsewhere
+        return folder in named or any(kept.startswith(f"{folder}/") for kept in named)
 
     def overwrite(self, path: str, package: str = "", detail: str = "") -> None:
         """Record a sub-skill or file overwrite."""
@@ -160,12 +199,51 @@ class DiagnosticCollector:
         The first call records ``render([item])``; each later new item re-renders
         the same warning in place, so N packages give one line, not N.
         """
+        self._record_grouped(
+            key, item, lambda items: (render(items), ""), category=CATEGORY_WARNING
+        )
+
+    def warn_grouped_detail(
+        self,
+        key: str,
+        item: str,
+        render: Callable[[list[str]], tuple[str, str]],
+        *,
+        package: str = "",
+    ) -> None:
+        """Like :meth:`warn_grouped`, where *render* returns ``(message, detail)``; the
+        detail (one line per item) shows only with ``--verbose`` (#7075)."""
+        self._record_grouped(key, item, render, category=CATEGORY_WARNING, package=package)
+
+    def same_name_grouped(
+        self, key: str, item: str, render: Callable[[list[str]], tuple[str, str]]
+    ) -> None:
+        """One ``[!]`` line per deployed path or skill name several packages ship (#7075).
+
+        A copy the user declared is not deployed, so each is a warning naming the
+        packages, grouped once per path or name; *render* returns ``(message,
+        detail)`` and the per-package detail shows only with ``--verbose``.
+        """
+        self._record_grouped(key, item, render, category=CATEGORY_SAME_NAME)
+
+    def _record_grouped(
+        self,
+        key: str,
+        item: str,
+        render: Callable[[list[str]], tuple[str, str]],
+        *,
+        category: str,
+        package: str = "",
+    ) -> None:
         with self._lock:
             index, items = self._grouped.get(key, (len(self._diagnostics), []))
             if item in items:
                 return
             items.append(item)
-            diagnostic = Diagnostic(message=render(list(items)), category=CATEGORY_WARNING)
+            message, detail = render(list(items))
+            diagnostic = Diagnostic(
+                message=message, category=category, package=package, detail=detail
+            )
             if key in self._grouped:
                 self._diagnostics[index] = diagnostic
             else:
@@ -457,6 +535,8 @@ class DiagnosticCollector:
                 self._render_warning_group(items)
             elif cat == CATEGORY_ERROR:
                 self._render_error_group(items)
+            elif cat == CATEGORY_SAME_NAME:
+                self._render_same_name_group(items)
             elif cat == CATEGORY_INFO:
                 self._render_info_group(items)
 
@@ -557,7 +637,7 @@ class DiagnosticCollector:
     def _render_overwrite_group(self, items: list[Diagnostic]) -> None:
         count = len(items)
         noun = "skill" if count == 1 else "skills"
-        _rich_warning(f"  [!] {count} {noun} replaced by a different package (last installed wins)")
+        _rich_warning(f"  [!] {count} {noun} replaced by a different package")
         if not self.verbose:
             _rich_info("    Run with --verbose to see details")
         else:
@@ -576,6 +656,21 @@ class DiagnosticCollector:
             _rich_warning(f"  [!] {pkg_prefix}{_shown_detail(d.message)}")
             if d.detail and self.verbose:
                 _rich_echo(f"    +- {_shown_detail(d.detail)}", color="dim")
+
+    def _render_same_name_group(self, items: list[Diagnostic]) -> None:
+        # One warning per path or skill name, naming the packages (1.0.0 install.md).
+        for d in items:
+            _rich_warning(f"  [!] {_shown_detail(d.message)}")
+            if d.detail and self.verbose:
+                self._render_detail_lines(d.detail)
+        if not self.verbose and any(d.detail for d in items):
+            _rich_info("    Run with --verbose to see each skipped copy")
+
+    @staticmethod
+    def _render_detail_lines(detail: str) -> None:
+        # Escape first: splitlines() also breaks on \r, \x0b, \x0c, \x1c and \x85.
+        for line in _shown_detail(detail).split("\n"):
+            _rich_echo(f"    +- {line}", color="dim")
 
     def _render_lossy_agent_compilation_group(self, items: list[Diagnostic]) -> None:
         """Render per-agent losses and deduplicate their shared remediation."""

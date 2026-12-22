@@ -1,0 +1,17 @@
+{
+  "issue": 6609,
+  "pr": 6608,
+  "fixed_in": "Unreleased",
+  "summary": "With apm.yml declaring targets: [claude], apm install --mcp X --target cursor ignored the out-of-team --target: it added the server to the team's apm.yml, wrote claude's .mcp.json and locked it, and wrote no cursor config. It is now refused before any write, naming apm targets add cursor; a declared harness, a project with no targets: key and -g install as before.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay_mcp.py::test_an_mcp_install_for_an_undeclared_target_is_personal_or_refused"
+  ],
+  "why_missed": "MCP install cells never combined --mcp with a --target outside a declared team set",
+  "negative_control": "tests/lifecycle/scenarios/test_team_overlay_mcp.py::test_an_mcp_install_for_a_declared_target_keeps_the_team_behaviour"
+}

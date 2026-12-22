@@ -25,13 +25,14 @@ import requests
 
 from ..cache.url_normalize import normalize_repo_url
 from ..core.auth import AuthResolver, HostInfo
-from ..core.auth_chain import AdoAuthChainExhaustedError
+from ..core.auth_chain import AdoAuthChainExhaustedError, anonymous_git_env
 from ..core.auth_outcome import AuthAttemptFailed
-from ..core.host_providers import github_api_base
+from ..core.host_providers import github_api_base, url_authority
 from ..models.apm_package import DependencyReference
 from ..models.dependency.host_virtual import dependency_repository_owner, repository_owner_and_repo
 from ..utils.archive import (
     ArchiveError,
+    link_outside_subtree,
     read_zip_member,
     safe_extract_zip,
     staged_directory,
@@ -47,7 +48,11 @@ from ..utils.github_host import (
     default_host,
     is_github_hostname,
 )
-from ..utils.http_credentials import unfollowed_redirect_request
+from ..utils.http_credentials import (
+    _anonymous_for_ssh_origin,
+    ssh_origin_redirect_hooks,
+    unfollowed_redirect_request,
+)
 from .artifactory_entry import _NoNetrcSession
 from .git_file_transport import (
     GitFileFetchResult,
@@ -55,8 +60,17 @@ from .git_file_transport import (
     GitSparseFileTransport,
 )
 from .github_rate_limit import GitHubThrottleError, github_throttle_error
-from .host_backends import backend_for
-from .transport_selection import fallback_port_warning, initial_transport_scheme
+from .host_backends import (
+    anonymous_https_transport,
+    backend_for,
+    https_api_reference,
+    ssh_port_reference,
+)
+from .transport_selection import (
+    fallback_port_warning,
+    first_fallback_notice,
+    initial_transport_scheme,
+)
 
 # ---------------------------------------------------------------------------
 # Module-level debug helper (mirrors the one in github_downloader so that
@@ -108,17 +122,12 @@ def _close_git_file_transports(transports: dict[object, object]) -> None:
 
 
 def _refused_link_hint(member: str, owner: str, repo: str) -> str:
-    """The one action a user can take on a proxy archive's link member (#3110)."""
-    from .artifactory_orchestrator import ArtifactoryRouter
+    """The one action a user can take on a refused proxy archive link (#3110).
 
-    fix = f"Ask the package author to replace '{member}' with a regular file in {owner}/{repo}"
-    if ArtifactoryRouter.is_registry_only():
-        return (
-            f"\n  {fix}. A direct git install is not available because PROXY_REGISTRY_ONLY is set."
-        )
-    return (
-        f"\n  {fix}, or install this dependency without PROXY_REGISTRY_URL if your policy allows."
-    )
+    Git refuses the same escaping, broken or looping link, so only the
+    package author can repair it.
+    """
+    return f"\n  Ask the package author to repair the link '{member}' in {owner}/{repo}."
 
 
 class DownloadDelegate:
@@ -194,6 +203,12 @@ class DownloadDelegate:
         last_exc = None
         last_response = None
         for attempt in range(max_retries):
+            # An origin an ssh:// source declared is read anonymously, asked per send (#7269).
+            anonymous = _anonymous_for_ssh_origin(url, headers or {})
+            if anonymous is not None:
+                headers, allow_netrc = anonymous, False
+            # requests re-applies .netrc on a redirect it follows; a hop into one is refused.
+            redirect_hooks = ssh_origin_redirect_hooks()
             try:
                 if redirect_base is not None:
                     response = unfollowed_redirect_request(
@@ -211,6 +226,7 @@ class DownloadDelegate:
                         headers=headers,
                         timeout=timeout,
                         stream=stream,
+                        hooks=redirect_hooks,
                     )
                 else:
                     with _NoNetrcSession() as session:
@@ -219,6 +235,7 @@ class DownloadDelegate:
                             headers=headers,
                             timeout=timeout,
                             stream=stream,
+                            hooks=redirect_hooks,
                         )
 
                 throttle = github_throttle_error(response, "GitHub API")
@@ -338,7 +355,10 @@ class DownloadDelegate:
             )
 
         if use_ssh:
-            return backend.build_clone_ssh_url(dep_ref)
+            from .transport_selection import ProtocolPreference
+
+            prefer_ssh = getattr(self._host, "_protocol_pref", None) == ProtocolPreference.SSH
+            return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=prefer_ssh))
         if is_insecure:
             return backend.build_clone_http_url(dep_ref)
         return backend.build_clone_https_url(dep_ref)
@@ -393,11 +413,16 @@ class DownloadDelegate:
         target_path: Path,
         url: str,
         refused_links: list[str] | None = None,
+        subdir: str | None = None,
     ) -> None:
         """Extract an Artifactory VCS archive with shared ZIP safety guards.
 
-        A link member refuses the archive; its package-relative path is named
-        in the error and appended to *refused_links* (#3110).
+        A link member is written as a copy of its in-archive target, resolved
+        as a git install resolves it, and never as a link (#3110). A link that
+        escapes, is broken or loops refuses the archive; its package-relative
+        path is named in the error and appended to *refused_links*. With
+        *subdir*, only links inside that subtree or on its path are resolved;
+        any other link is not part of the selected package and is not written.
         """
 
         def describe_link(member: str) -> str:
@@ -405,10 +430,7 @@ class DownloadDelegate:
             member = printable_ascii_text(member)
             if refused_links is not None:
                 refused_links.append(member)
-            return (
-                f"archive member '{member}' is a symbolic link; "
-                "APM does not install symbolic links from proxy archives"
-            )
+            return f"archive member '{member}' is a symbolic link APM cannot install"
 
         names = zf.namelist()
         if not names:
@@ -434,6 +456,8 @@ class DownloadDelegate:
             error_type=ArchiveError,
             member_name_transform=strip_root,
             describe_link=describe_link,
+            skip_link=link_outside_subtree(subdir) if subdir else None,
+            materialize_links=True,
         )
 
     def download_artifactory_archive(
@@ -447,6 +471,7 @@ class DownloadDelegate:
         scheme: str = "https",
         *,
         fold_case: bool = False,
+        subdir: str | None = None,
     ) -> None:
         """Download and extract a zip archive from Artifactory VCS proxy.
 
@@ -455,7 +480,8 @@ class DownloadDelegate:
         this method strips that prefix on extraction so files land directly
         in *target_path*. The archive is extracted beside *target_path* and
         replaces it only once fully written, so a refused archive leaves
-        *target_path* as it was (#3110).
+        *target_path* as it was (#3110). *subdir* names the subtree a
+        subdirectory dependency selects; links outside it do not refuse.
 
         Raises RuntimeError on failure.
         """
@@ -506,7 +532,7 @@ class DownloadDelegate:
                             zipfile.ZipFile(archive_path) as zf,
                             staged_directory(target_path) as payload,
                         ):
-                            self._extract_artifactory_zip(zf, payload, url, refused_links)
+                            self._extract_artifactory_zip(zf, payload, url, refused_links, subdir)
                     _debug(f"Extracted Artifactory archive to {target_path}")
                     return
                 else:
@@ -697,7 +723,7 @@ class DownloadDelegate:
             file_path,
             ref,
             host,
-            dep_ref.port,
+            dep_ref.https_port,
         )
 
         resolver = self._host.auth_resolver
@@ -724,7 +750,7 @@ class DownloadDelegate:
                 host,
                 _request,
                 org=dep_ref.ado_organization,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
             )
             return response.content
@@ -752,7 +778,7 @@ class DownloadDelegate:
                     file_path,
                     fallback_ref,
                     host,
-                    dep_ref.port,
+                    dep_ref.https_port,
                 )
                 try:
                     return _fetch(fallback_url)
@@ -767,7 +793,7 @@ class DownloadDelegate:
                 host,
                 "download",
                 org=dep_ref.ado_organization,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 dep_url=dep_ref.repo_url,
                 attempts=exhausted.attempts,
             )
@@ -844,7 +870,12 @@ class DownloadDelegate:
         file_path: str,
         ref: str,
     ) -> GitFileFetchResult:
-        """Fetch a throttled GitHub virtual file through one sparse Git transport."""
+        """Fetch a throttled GitHub virtual file through one sparse Git transport.
+
+        It replaces a Contents API read, so it uses the same HTTPS origin: an SSH
+        dependency's port never names it (#7253).
+        """
+        dep_ref = https_api_reference(dep_ref)
         host = dep_ref.host or default_host()
         if (
             self._host.auth_resolver.uses_public_github_anonymous_first(
@@ -1020,23 +1051,33 @@ class DownloadDelegate:
                 use_ssh=attempt.scheme == "ssh",
             )
             effective_url = attempt.effective_url or requested_url
+            # An HTTPS attempt carrying the SSH port goes anonymously (#7253).
+            anonymous = attempt.anonymous is True
             attempt_ctx = (
-                resolver.resolve_for_remote(
-                    host,
-                    effective_url,
-                    dependency_repository_owner(dep_ref),
-                    port=dep_ref.port,
-                    host_type=dep_ref.host_type,
+                None
+                if anonymous
+                else (
+                    resolver.resolve_for_remote(
+                        host,
+                        effective_url,
+                        dependency_repository_owner(dep_ref),
+                        port=dep_ref.port,
+                        host_type=dep_ref.host_type,
+                    )
+                    if attempt.use_token
+                    else None
                 )
-                if attempt.use_token
-                else None
             )
             if attempt_ctx is not None:
                 rest_token = attempt_ctx.token
             git_env = (
-                resolver.git_env_for_remote(attempt_ctx, effective_url)
-                if attempt.use_token
-                else resolver.build_native_git_credential_env(host_info, effective_url)
+                anonymous_git_env(resolver, None)
+                if anonymous
+                else (
+                    resolver.git_env_for_remote(attempt_ctx, effective_url)
+                    if attempt.use_token
+                    else resolver.build_native_git_credential_env(host_info, effective_url)
+                )
             )
             # Revalidate before reuse: a cached checkout must not bypass changed policy.
             effective_url = validate_git_url_rewrite_safety(requested_url, git_env) or effective_url
@@ -1045,13 +1086,12 @@ class DownloadDelegate:
                 and previous_attempt is not None
                 and previous_attempt.scheme != attempt.scheme
             ):
-                _rich_warning(
-                    redact_git_diagnostic(
-                        f"Protocol fallback: {previous_attempt.label} GitLab sparse fetch of "
-                        f"{project_path} failed; retrying with {attempt.label}."
-                    ),
-                    symbol="warning",
+                notice = redact_git_diagnostic(
+                    f"Protocol fallback: {previous_attempt.label} GitLab sparse fetch of "
+                    f"{project_path} failed; retrying with {attempt.label}."
                 )
+                if first_fallback_notice(notice):
+                    _rich_warning(notice, symbol="warning")
             try:
                 content = self._download_gitlab_file_via_git(
                     dep_ref,
@@ -1066,12 +1106,12 @@ class DownloadDelegate:
                 last_error = exc
                 previous_attempt = attempt
                 failures.append(redact_git_diagnostic(f"{attempt.label}: {exc}"))
-                rest_eligible = rest_eligible or self._gitlab_rest_eligible(
-                    effective_url, host_info.api_base
+                rest_eligible = rest_eligible or (
+                    not anonymous and self._gitlab_rest_eligible(effective_url, host_info.api_base)
                 )
                 if rest_eligible and rest_remote is None:
                     rest_remote = effective_url
-                if not escalated and not attempt.use_token:
+                if not escalated and not attempt.use_token and not anonymous:
                     escalated, rest_token = self._gitlab_escalate(
                         dep_ref, plan, attempt, exc, effective_url, candidate_url, host_info
                     )
@@ -1202,8 +1242,9 @@ class DownloadDelegate:
         same URL with it; the REST read resolves nothing of its own (#5672).
         """
         host = dep_ref.host or default_host()
+        # The REST API lives on the HTTPS origin; an ssh:// port never names it (#7253).
         host_info = self._host.auth_resolver.classify_host(
-            host, port=dep_ref.port, host_type=dep_ref.host_type
+            host, port=dep_ref.https_port, host_type=dep_ref.host_type
         )
         project_path = dep_ref.repo_url
         org = project_path.split("/")[0]
@@ -1268,7 +1309,7 @@ class DownloadDelegate:
                 )
                 if not token:
                     error_msg += self._host.auth_resolver.build_error_context(
-                        host, "download", org=org, port=dep_ref.port
+                        host, "download", org=org, port=dep_ref.https_port
                     )
                 else:
                     error_msg += (
@@ -1345,6 +1386,7 @@ class DownloadDelegate:
                     file_path,
                     candidate_ref,
                     is_github_host=True,
+                    port=dep_ref.https_port,
                 )[0]
                 response = self._host._resilient_get(
                     api_url,
@@ -1374,7 +1416,7 @@ class DownloadDelegate:
                 host,
                 _contents_request,
                 org=owner,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 path=dep_ref.repo_url,
                 host_type=dep_ref.host_type,
                 unauth_first=True,
@@ -1389,7 +1431,7 @@ class DownloadDelegate:
                     host,
                     "download",
                     org=owner,
-                    port=dep_ref.port,
+                    port=dep_ref.https_port,
                     dep_url=dep_ref.repo_url,
                 )
                 raise RuntimeError(
@@ -1411,6 +1453,7 @@ class DownloadDelegate:
                             file_path,
                             ref,
                             is_github_host=True,
+                            port=dep_ref.https_port,
                         ),
                         is_github_host=True,
                         fallback_ref=refs[-1] if len(refs) > 1 else None,
@@ -1468,7 +1511,7 @@ class DownloadDelegate:
         if (
             self._host.auth_resolver.uses_public_github_anonymous_first(
                 host,
-                port=dep_ref.port,
+                port=dep_ref.https_port,
                 host_type=dep_ref.host_type,
             )
             is True
@@ -1490,7 +1533,10 @@ class DownloadDelegate:
         # Resolve auth once through the same per-dependency boundary used by
         # clone URLs. Generic hosts intentionally return None here so APM
         # does not attach managed PATs to ad-hoc HTTP requests.
-        file_ctx = self._host._resolve_dep_auth_ctx(dep_ref)
+        # The API origin's port, never an SSH dependency's SSH port (#7253).
+        file_ctx = self._host._resolve_dep_auth_ctx(https_api_reference(dep_ref))
+        if file_ctx is None:
+            file_ctx = self._declared_https_origin_ctx(dep_ref, owner)
         token = file_ctx.token if file_ctx else None
 
         # --- CDN fast-path for github.com without a token ---
@@ -1520,7 +1566,8 @@ class DownloadDelegate:
         # raw URL path first, then negotiate API versions v1 -> v3.
         is_github_host = is_github_hostname(host) or self._is_configured_ghes(host)
         if not is_github_host:
-            raw_url = f"https://{host}/{owner}/{repo}/raw/{ref}/{file_path}"
+            origin = url_authority(host, dep_ref.https_port)  # the dependency's port (#7236)
+            raw_url = f"https://{origin}/{owner}/{repo}/raw/{ref}/{file_path}"
             raw_headers = self._build_generic_host_auth_headers(host, file_ctx, accept=None)
             if verbose_callback:
                 verbose_callback(f"Trying raw URL on generic host {host}: {raw_url}")
@@ -1544,7 +1591,13 @@ class DownloadDelegate:
         # --- Contents API path (authenticated, enterprise, or raw fallback) ---
         # Build API URL candidates - format differs by host type
         api_url_candidates = self._build_contents_api_urls(
-            host, owner, repo, file_path, ref, is_github_host=is_github_host
+            host,
+            owner,
+            repo,
+            file_path,
+            ref,
+            is_github_host=is_github_host,
+            port=dep_ref.https_port,
         )
         api_url = api_url_candidates[0]
 
@@ -1630,6 +1683,7 @@ class DownloadDelegate:
                     file_path,
                     fallback_ref,
                     is_github_host=is_github_host,
+                    port=dep_ref.https_port,
                 )
 
                 for fallback_url in fallback_url_candidates:
@@ -1707,7 +1761,7 @@ class DownloadDelegate:
                             host,
                             "download",
                             org=owner,
-                            port=dep_ref.port if dep_ref else None,
+                            port=dep_ref.https_port if dep_ref else None,
                             dep_url=dep_ref.repo_url if dep_ref else None,
                         )
                     else:
@@ -1777,8 +1831,9 @@ class DownloadDelegate:
         ref: str,
         *,
         is_github_host: bool | None = None,
+        port: int | None = None,
     ) -> list[str]:
-        """Return the ordered list of Contents-API URL candidates for *host*.
+        """Return the ordered list of Contents-API URL candidates for *host* (on *port*).
 
         Thin wrapper around the per-host backends -- the actual URL shape
         lives on the backend. Kept as a static method on
@@ -1797,7 +1852,8 @@ class DownloadDelegate:
                     host=host,
                     kind="generic",
                     has_public_repos=False,
-                    api_base=f"https://{host}",
+                    api_base=f"https://{url_authority(host, port)}",
+                    port=port,
                 )
             )
         elif host_lower == "github.com":
@@ -1827,10 +1883,30 @@ class DownloadDelegate:
                     host=host,
                     kind="ghes",
                     has_public_repos=False,
-                    api_base=github_api_base(host),
+                    api_base=github_api_base(host, port),
+                    port=port,
                 )
             )
         return backend.build_contents_api_urls(owner, repo, file_path, ref)
+
+    def _declared_https_origin_ctx(self, dep_ref, owner: str):
+        """The access git uses for an explicit ``https://host:PORT`` source (#7236).
+
+        A declared HTTPS port names an HTTPS origin: its single-file read resolves
+        what ``git ls-remote`` of the same origin resolves, keyed on that port, and
+        sends it only there. Never for a port taken from an ``ssh://`` URL or one
+        whose scheme a lock row could not recover (#7253).
+        """
+        if (
+            getattr(dep_ref, "explicit_scheme", None) != "https"
+            or dep_ref.https_port is None
+            or anonymous_https_transport(dep_ref)
+        ):
+            return None
+        # Host-scoped lookup keyed on the port, as ``git credential fill`` asks for it.
+        return self._host.auth_resolver.resolve(
+            dep_ref.host, owner, port=dep_ref.https_port, host_type=dep_ref.host_type
+        )
 
     @staticmethod
     def _build_generic_host_auth_headers(

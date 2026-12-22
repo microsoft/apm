@@ -320,6 +320,7 @@ def deploy_plugin(
     *,
     approved_pin: str | None = None,
     pin_of: Fingerprint | None = None,
+    keep_only: str | None = None,
 ) -> Deployment:
     """Make ``root/name`` an exact copy of the approved bytes.
 
@@ -333,14 +334,41 @@ def deploy_plugin(
         # upgrade from a copy deployed before #1620's guard is tightened.
         _owner_only(destination)
         return Deployment(False)
+    if keep_only is not None:
+        # Admitted to stay as deployed without --trust-bin: restaging would write
+        # bin/ (OpenAPM req-sc-014), so a copy changed since planning refuses (#6825).
+        # *keep_only* is the caller's catalog remedy for its scope.
+        raise NativeLayoutError(
+            f"The deployed copy of {name} changed after it was checked; nothing was "
+            f"restaged. {keep_only}"
+        )
     root.mkdir(parents=True, exist_ok=True)
     staging = _checked(root, root / f"{_STAGING}{name}-{uuid.uuid4().hex}")
     replaced: Path | None = None
+    from apm_cli.security.trust_fingerprint import native_seal_changed, native_seal_members
+
+    # A sealed plugin publishes exactly its admitted file set (#6825 review): a file
+    # added, removed or edited since the seal refuses before anything is staged.
+    changed = native_seal_changed(source_root)
+    if changed is not None:
+        raise NativeLayoutError(
+            f"The copy of {name} is not the content admitted: {changed}. Nothing was "
+            "deployed; run the install again."
+        )
+    members = native_seal_members(source_root)
     try:
-        for relative in native_plugin_files(source_root):
+        from apm_cli.utils.sealed_probe import verified_bytes
+
+        for relative in native_plugin_files(source_root) if members is None else members:
             target = staging / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_root / relative, target)
+            # A sealed plugin is staged from the bytes its approval was judged on (#6802).
+            sealed = verified_bytes(source_root / relative)
+            if sealed is None:
+                shutil.copy2(source_root / relative, target)
+            else:
+                target.write_bytes(sealed)
+                shutil.copymode(source_root / relative, target)
         _owner_only(staging)
         if fingerprint_of(staging) != fingerprint:
             raise NativeLayoutError(
@@ -348,10 +376,12 @@ def deploy_plugin(
                 "apm_modules changed during install; run the install again."
             )
         if approved_pin is not None and pin_of is not None and pin_of(staging) != approved_pin:
+            from apm_cli.core.remediation import scoped_command
+
             raise NativeLayoutError(
                 f"The copy of native plugin {name} does not match the content approved with "
-                "'apm approve'. Nothing was deployed; review it with 'apm approve --pending' "
-                "and approve it again."
+                f"'{scoped_command('apm approve')}'. Nothing was deployed; review it with "
+                f"'{scoped_command('apm approve --pending')}' and approve it again."
             )
         if destination.exists():
             replaced = _checked(root, root / f"{_STAGING}retiring-{name}-{uuid.uuid4().hex}")

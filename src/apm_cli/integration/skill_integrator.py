@@ -13,6 +13,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation as _remediation
+from apm_cli.core.deployment_personal import personal_writer, writing_for
+from apm_cli.install import skill_winners as _winners
 from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
 from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills, source_memo_key
@@ -49,6 +51,7 @@ from apm_cli.integration.skill_support import (
     _build_deployable_copy_ignore,
     build_skill_ownership_maps,
     skill_dir_has_content,
+    skill_root_target_names,
 )
 from apm_cli.integration.targets import TargetProfile
 from apm_cli.integration.write_seam import write_text_lf
@@ -444,8 +447,8 @@ class SkillIntegrator(BaseIntegrator):
 
     def _skill_member_skipped(self, path: Path) -> None:
         self._skill_can_complete = False
-        # A declared member left on disk is kept, never cleaned as stale.
-        if self._materialization_session is not None and self._skill_targets:
+        # A declared member left on disk is kept, never stale; a tied writer's member is not.
+        if _winners.keeps_skipped_member(self, path):
             self._materialization_session.keep(path, self._skill_targets)
 
     def _skill_materialization_complete(self, project_root: Path) -> bool:
@@ -547,8 +550,8 @@ class SkillIntegrator(BaseIntegrator):
             ),
             on_member_skipped=self._skill_member_skipped,
             unchanged=unchanged,
-            write_allowed=lambda path: (
-                self._replay_owners is None or self._replay_owners.get(path, owner) == owner
+            write_allowed=lambda path: _winners.member_write_allowed(
+                self, path, owner, destination.name, directory_entry
             ),
             force=force or managed_files is None,
             diagnostics=diagnostics,
@@ -571,6 +574,7 @@ class SkillIntegrator(BaseIntegrator):
                 self, source, destination, project_root, ignore=ignore, diagnostics=diagnostics
             )
         self._skill_session_hashes.update(written_hashes)
+        _winners.note_member_owners(self, written_hashes, owner)
         self._skill_files.extend(copied)
         plan = self._skill_source_plan
         if plan is not None and plan.skill_discovery_complete is True:
@@ -1007,6 +1011,12 @@ class SkillIntegrator(BaseIntegrator):
                     and not is_self_overwrite
                     and not unchanged
                 ):
+                    # A personal writer never overwrites a tracked file, --force or not (F-E).
+                    if force and BaseIntegrator.check_collision(
+                        target, rel_path, set(), True, diagnostics=diagnostics
+                    ):
+                        rewriter._skill_can_complete = False
+                        continue
                     # User-authored skill: respect force flag
                     if not force:
                         rewriter._skill_can_complete = False
@@ -1018,16 +1028,16 @@ class SkillIntegrator(BaseIntegrator):
                                 f"{_remediation.LOCAL_FILE_UNMANAGED.sentence()}"
                             )
                         else:
-                            try:
-                                from apm_cli.utils.console import _rich_warning
+                            from apm_cli.utils.console import _rich_warning
 
-                                _rich_warning(
-                                    f"Skipping skill '{sub_name}' -- local skill exists (not managed by APM). "
-                                    f"{_remediation.LOCAL_FILE_UNMANAGED.sentence()}"
-                                )
-                            except ImportError:
-                                pass
+                            _rich_warning(
+                                f"Skipping skill '{sub_name}' -- local skill exists (not managed by APM). "
+                                f"{_remediation.LOCAL_FILE_UNMANAGED.sentence()}"
+                            )
                         continue  # SKIP: protect user content
+            elif BaseIntegrator.keeps_tracked(target, rel_path, False, force, diagnostics):
+                rewriter._skill_can_complete = False  # a deleted tracked skill stays deleted (F-E)
+                continue
 
             copied = rewriter._copy_skill_bundle(
                 sub_skill_path,
@@ -1069,9 +1079,9 @@ class SkillIntegrator(BaseIntegrator):
                         _rich_warning(detail)
         return promoted, deployed
 
-    def _primary_adopted_count(self) -> int:
+    def _primary_adopted_count(self, *, written: set[str]) -> int:
         """Count promoted skills adopted, not written, in the primary skills root."""
-        return len(self._skill_adopted.get(self._skill_primary_root, ()))
+        return len(self._skill_adopted.get(self._skill_primary_root, set()) - written)
 
     _build_ownership_maps = staticmethod(build_skill_ownership_maps)
 
@@ -1087,44 +1097,7 @@ class SkillIntegrator(BaseIntegrator):
         _, native_owners = SkillIntegrator._build_ownership_maps(lockfile_root)
         return {path.rsplit("/", 1)[-1]: owner for path, owner in native_owners.items()}
 
-    @staticmethod
-    def _skill_root_target_names(targets, skills_root) -> dict[Path, tuple[str, ...]]:
-        """Group skill-capable target names by the resolved skills root they share."""
-        grouped: dict[Path, list[str]] = {}
-        for target in targets:
-            if target.supports("skills"):
-                grouped.setdefault(skills_root(target).resolve(), []).append(target.name)
-        return {root: tuple(names) for root, names in grouped.items()}
-
-    def _distinct_skill_roots(
-        self, package_info, project_root, targets, root_of, *, source_plan, skill_pairing, logger
-    ) -> Iterator[tuple[Path, bool, tuple[str, ...]]]:
-        """Yield ``(root, is_primary, target_names)`` once per distinct skills root.
-
-        Links in each root name the copies this install deploys there (#5733).
-        """
-        root_targets = self._skill_root_target_names(targets, root_of)
-        seen: set[Path] = set()
-        for target in targets:
-            if not target.supports("skills"):
-                continue
-            root = root_of(target)
-            resolved = root.resolve()
-            if resolved in seen:
-                if logger:
-                    logger.progress(
-                        f"{root} -- already deployed, skipping for {target.name}", symbol="info"
-                    )
-                continue
-            is_primary = not seen
-            seen.add(resolved)
-            if is_primary:
-                self._skill_primary_root = resolved
-            self.init_target_link_resolver(
-                package_info, project_root, target, source_plan, skill_pairing, targets
-            )
-            write_seam.mkdir(root, parents=True, exist_ok=True)
-            yield root, is_primary, root_targets[resolved]
+    _skill_root_target_names = staticmethod(skill_root_target_names)  # moved to skill_support
 
     @staticmethod
     def _paired_name_filter(
@@ -1170,8 +1143,11 @@ class SkillIntegrator(BaseIntegrator):
         )
         if unfiltered:
             name_filter = skill_subset = skill_pairing = None
-        if not sub_skills_dir.is_dir() and not has_skill_selection(skill_subset):
-            return 0, []
+        # Receipt-backed source_paths need no .apm/skills mirror (#6828); an empty
+        # mapping names no child, so it is no source either.
+        if not source_paths and not sub_skills_dir.is_dir():
+            if not has_skill_selection(skill_subset):
+                return 0, []
 
         if targets is None:
             from apm_cli.integration.targets import active_targets
@@ -1202,23 +1178,24 @@ class SkillIntegrator(BaseIntegrator):
             skill_pairing=skill_pairing,
             logger=logger,
         ):
-            n, deployed = self._promote_sub_skills(
-                sub_skills_dir,
-                target_skills_root,
-                parent_name,
-                warn=is_primary,
-                owned_by=owned_by if is_primary else None,
-                diagnostics=diagnostics,
-                managed_files=managed_files,
-                force=force,
-                project_root=project_root,
-                logger=logger if is_primary else None,
-                name_filter=self._paired_name_filter(name_filter, skill_pairing, root_names),
-                link_rewriter=self,
-                skip_bin=skip_bin,
-                source_plan=source_plan,
-                source_paths=source_paths,
-            )
+            with writing_for(*root_names):  # the keep is the writer's (F-E)
+                n, deployed = self._promote_sub_skills(
+                    sub_skills_dir,
+                    target_skills_root,
+                    parent_name,
+                    warn=is_primary,
+                    owned_by=owned_by if is_primary else None,
+                    diagnostics=diagnostics,
+                    managed_files=managed_files,
+                    force=force,
+                    project_root=project_root,
+                    logger=logger if is_primary else None,
+                    name_filter=self._paired_name_filter(name_filter, skill_pairing, root_names),
+                    link_rewriter=self,
+                    skip_bin=skip_bin,
+                    source_plan=source_plan,
+                    source_paths=source_paths,
+                )
             if is_primary:
                 count = n
             all_deployed.extend(deployed)
@@ -1313,12 +1290,19 @@ class SkillIntegrator(BaseIntegrator):
         current_key: str | None = dep_ref.get_unique_key() if dep_ref is not None else None
 
         seen_skill_dirs: set[Path] = set()
+        sharers = skill_root_target_names(
+            targets, lambda t: self._target_skills_root(t, project_root)
+        )
 
         for target in targets:
             if not target.supports("skills"):
                 continue
 
-            is_primary = primary_skill_md is None  # first successful target owns result/diagnostics
+            # The first successful TEAM root owns result/diagnostics, judged by every harness
+            # sharing it (as _distinct_skill_roots does); a personal-only copy is named on its
+            # package's personal line (#6608 R5).
+            root = self._target_skills_root(target, project_root).resolve()
+            is_primary = primary_skill_md is None and not personal_writer(*sharers[root])
             target_skill_dir = self._target_skill_dir(target, project_root, skill_name)
 
             # Security: validate name + containment + symlink rejection.
@@ -1359,28 +1343,41 @@ class SkillIntegrator(BaseIntegrator):
             session_owned = resolved in self._native_skill_session_owners
             target_existed = skill_dir_has_content(target_skill_dir)
             owned = {rel_path} if session_owned else collision_managed
+            mine = rel_path in owned
             # A would-be collision equal to this install's output is adopted (#3994).
-            may_adopt = target_existed and not force and rel_path not in owned
+            may_adopt = target_existed and not force and not mine
             unchanged = may_adopt and tree_equals_install_output(
                 self, package_path, target_skill_dir, native_ignore
             )
-            collides = target_existed and not unchanged
-            if collides and self.check_collision(
-                target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
-            ):
-                self._skill_can_complete = False
-                continue
-
-            copied = self._copy_skill_bundle(
-                package_path,
+            with self.writing_unless_kept(
+                sharers[root],
                 target_skill_dir,
-                project_root,
-                ignore=native_ignore,
-                managed_files=collision_managed,
+                rel_path,
+                owned,
+                existed=target_existed,
                 force=force,
                 diagnostics=diagnostics,
-                unchanged=unchanged,
-            )
+            ) as kept:
+                kept = kept or (
+                    target_existed
+                    and not unchanged
+                    and self.check_collision(
+                        target_skill_dir, rel_path, owned, force, diagnostics=diagnostics
+                    )
+                )
+                if kept:
+                    self._skill_can_complete = False
+                    continue
+                copied = self._copy_skill_bundle(
+                    package_path,
+                    target_skill_dir,
+                    project_root,
+                    ignore=native_ignore,
+                    managed_files=collision_managed,
+                    force=force,
+                    diagnostics=diagnostics,
+                    unchanged=unchanged,
+                )
             if target_skill_dir / "SKILL.md" in copied:
                 all_target_paths.append(target_skill_dir)
                 if is_primary:
@@ -1434,22 +1431,23 @@ class SkillIntegrator(BaseIntegrator):
             # durable unique key (current_key), not skill_name -- the folder
             # name collides across owners (see _build_ownership_maps).
             target_skills_root = self._target_skills_root(target, project_root)
-            _, sub_deployed = self._promote_sub_skills(
-                sub_skills_dir,
-                target_skills_root,
-                current_key or skill_name,
-                warn=is_primary,
-                owned_by=owned_by if is_primary else None,
-                diagnostics=diagnostics,
-                managed_files=managed_files,
-                force=force,
-                project_root=project_root,
-                logger=logger if is_primary else None,
-                link_rewriter=self,
-                skip_bin=skip_bin,
-                source_plan=source_plan,
-                source_paths=source_paths,
-            )
+            with writing_for(*sharers[target_skills_root.resolve()]):
+                _, sub_deployed = self._promote_sub_skills(
+                    sub_skills_dir,
+                    target_skills_root,
+                    current_key or skill_name,
+                    warn=is_primary,
+                    owned_by=owned_by if is_primary else None,
+                    diagnostics=diagnostics,
+                    managed_files=managed_files,
+                    force=force,
+                    project_root=project_root,
+                    logger=logger if is_primary else None,
+                    link_rewriter=self,
+                    skip_bin=skip_bin,
+                    source_plan=source_plan,
+                    source_paths=source_paths,
+                )
             all_target_paths.extend(sub_deployed)
 
         # Count changed unique sub-skills from primary target only
@@ -1467,10 +1465,7 @@ class SkillIntegrator(BaseIntegrator):
             references_copied=files_copied,
             links_resolved=0,
             sub_skills_promoted=sub_skills_count,
-            skills_changed=sub_skills_count
-            + (
-                primary_skill_md is not None and primary_skill_md.parent in self._skill_changed_dirs
-            ),
+            skills_changed=self._team_skills_changed(all_target_paths, project_root, targets),
             target_paths=all_target_paths,
             deployed_files=tuple(self._skill_files),
             complete=self._skill_materialization_complete(project_root),
@@ -1531,28 +1526,29 @@ class SkillIntegrator(BaseIntegrator):
             package_info,
             project_root,
             targets,
-            lambda target: project_root / target.skills_rel_root,
+            lambda target: self._target_skills_root(target, project_root),  # dynamic roots too
             source_plan=source_plan,
             skill_pairing=skill_pairing,
             logger=logger,
         ):
-            n, deployed = self._promote_sub_skills(
-                skills_dir,
-                target_skills_root,
-                parent_name,
-                warn=is_primary,
-                owned_by=owned_by if is_primary else None,
-                diagnostics=diagnostics,
-                managed_files=managed_files,
-                force=force,
-                project_root=project_root,
-                logger=logger if is_primary else None,
-                name_filter=self._paired_name_filter(_name_filter, skill_pairing, root_names),
-                link_rewriter=self,
-                skip_bin=skip_bin,
-                source_plan=source_plan,
-                source_paths=source_paths,
-            )
+            with writing_for(*root_names):  # the keep is the writer's (F-E)
+                n, deployed = self._promote_sub_skills(
+                    skills_dir,
+                    target_skills_root,
+                    parent_name,
+                    warn=is_primary,
+                    owned_by=owned_by if is_primary else None,
+                    diagnostics=diagnostics,
+                    managed_files=managed_files,
+                    force=force,
+                    project_root=project_root,
+                    logger=logger if is_primary else None,
+                    name_filter=self._paired_name_filter(_name_filter, skill_pairing, root_names),
+                    link_rewriter=self,
+                    skip_bin=skip_bin,
+                    source_plan=source_plan,
+                    source_paths=source_paths,
+                )
             if is_primary:
                 total_promoted = n
                 if n > 0:
@@ -1579,12 +1575,34 @@ class SkillIntegrator(BaseIntegrator):
             references_copied=0,
             links_resolved=0,
             sub_skills_promoted=total_promoted,
-            skills_changed=total_promoted,
-            sub_skills_adopted=self._primary_adopted_count(),
+            skills_changed=self._team_skills_changed(all_deployed, project_root, targets),
+            sub_skills_adopted=self._primary_adopted_count(written=self._team_written),
             target_paths=all_deployed,
             deployed_files=tuple(self._skill_files),
             complete=self._skill_materialization_complete(project_root),
         )
+
+    def _team_skills_changed(self, paths, project_root: Path, targets) -> int:
+        """Skills whose bytes changed in ANY team skill root (J37: an added harness's copy
+        is announced); a personal-only root's copy is on the personal line (#6608 R5)."""
+        changed = [p for p in paths if p in self._skill_changed_dirs]
+        self._team_written: set[str] = set()
+        if not changed:
+            return 0
+        if targets is None:
+            from apm_cli.integration.targets import active_targets
+
+            targets = active_targets(project_root)
+        sharers = (
+            skill_root_target_names(targets, lambda t: self._target_skills_root(t, project_root))
+            if any(personal_writer(t.name) for t in targets)
+            else {}
+        )  # else no root to resolve
+        parents = {p.parent for p in changed} if sharers else set()  # one resolve per root
+        personal = {d for d in parents if personal_writer(*sharers.get(d.resolve(), ()))}
+        names = {p.name for p in changed if p.parent not in personal}
+        self._team_written = names  # never also counted as adopted (#6973 review)
+        return len(names)
 
     def serve_natively(self, harnesses: frozenset[str]) -> None:
         """Name the harnesses a native plugin route serves for the next package (#5036).
@@ -1722,8 +1740,8 @@ class SkillIntegrator(BaseIntegrator):
                     references_copied=0,
                     links_resolved=0,
                     sub_skills_promoted=sub_skills_count,
-                    skills_changed=sub_skills_count,
-                    sub_skills_adopted=self._primary_adopted_count(),
+                    skills_changed=self._team_skills_changed(sub_deployed, project_root, targets),
+                    sub_skills_adopted=self._primary_adopted_count(written=self._team_written),
                     target_paths=sub_deployed,
                     deployed_files=tuple(self._skill_files),
                     complete=self._skill_materialization_complete(project_root),
@@ -2006,7 +2024,9 @@ class SkillIntegrator(BaseIntegrator):
         """
         skip_copy = False
         if dest_file.exists() and not force:
-            src_hash = hashlib.sha256(src_file.read_bytes()).hexdigest()
+            from apm_cli.utils.sealed_probe import read_package_bytes
+
+            src_hash = hashlib.sha256(read_package_bytes(src_file)).hexdigest()
             dst_hash = hashlib.sha256(dest_file.read_bytes()).hexdigest()
             skip_copy = src_hash == dst_hash
         if not skip_copy:

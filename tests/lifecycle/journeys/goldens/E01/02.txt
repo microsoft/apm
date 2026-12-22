@@ -8,7 +8,7 @@ $ apm install --dry-run
 [i] APM dependencies (2):
 [i]   - microsoft/apm-sample-package#v1.0.0 -> install
 [i]   - github/awesome-copilot/skills/review-and-refactor -> install
-[i] [dry-run] Stale-file cleanup (renames within a package or in the project's .apm/ content) is not previewed -- it requires running integration. Run without --dry-run to apply.
+[i] [dry-run] Stale-file cleanup (renames within a package or in the project's .apm/ content) and same-name skill winners are not previewed -- they require running integration. Run without --dry-run to apply.
 
 [i] Dry run completed: would install 2 APM dependencies in <DUR>.
 --- stderr

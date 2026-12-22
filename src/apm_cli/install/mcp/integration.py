@@ -163,16 +163,9 @@ def run_owned_mcp_integration(
     if not dependencies and not old_owned:
         return 0
     new_names = _OwnedMCPIntegrator.get_server_names(dependencies)
-    conflicts = {
-        name
-        for name in new_names
-        if (existing := lockfile.mcp_config_provenance.get(name)) is not None
-        and existing != owner_token
-    }
-    if conflicts:
-        raise ValueError(
-            "Bundle MCP server name conflicts with another owner: " + ", ".join(sorted(conflicts))
-        )
+    from apm_cli.install.mcp.ownership import refuse_mcp_owner_conflicts
+
+    refuse_mcp_owner_conflicts(lockfile, new_names, owner_token)
 
     previous_targets = {target: set(names) for target, names in lockfile.mcp_target_servers.items()}
     # Claims naming the retired Copilot MCP files are healed, never live ownership.
@@ -505,6 +498,7 @@ def run_mcp_integration(  # noqa: PLR0913
         restore_pending_retired_claims,
         split_mcp_claims,
     )
+    from apm_cli.install.overlay_services import judged_service_writes
     from apm_cli.integration.mcp_config_view import select_integration
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
@@ -557,6 +551,7 @@ def run_mcp_integration(  # noqa: PLR0913
     )
     recorded = (old_mcp_servers, old_mcp_configs)
     mcp_deps, current_view, retained, deferred = select_integration(prepared, targeted, recorded)
+    mcp_deps = judged_service_writes(mcp_deps, target_decision, logger, "MCP")  # FPpH4
     if frozen and current_view is not None:
         mcp_deps = current_view.replay_recorded_roots(mcp_deps, old_mcp_configs)
 
@@ -583,15 +578,15 @@ def run_mcp_integration(  # noqa: PLR0913
     mcp_count = 0
     new_mcp_servers: builtins.set = builtins.set()
     new_mcp_configs: builtins.dict = {}
-    mcp_apm_config: dict = {"scripts": apm_package.scripts or {}}
     from apm_cli.core.errors import TargetResolutionError
-    from apm_cli.models.apm_package import (
-        canonical_package_target_config,
-        package_target_declaration,
-    )
+    from apm_cli.install.mcp.mcp_destinations import mcp_write_inputs
+    from apm_cli.models.apm_package import package_target_declaration
 
     try:
-        mcp_apm_config.update(canonical_package_target_config(apm_package))
+        inputs = mcp_write_inputs(
+            apm_package, target_decision, project_root, user_scope, record=True
+        )
+        mcp_apm_config: dict = inputs.apm_config
         package_target_declaration(apm_package).validate_for_install()
     except TargetResolutionError as exc:
         logger.error(str(exc), symbol="error")
@@ -794,6 +789,7 @@ def run_mcp_integration(  # noqa: PLR0913
             record_refused_retirement,
             retire_mcp_claims,
             stale_claim_remover,
+            warn_released_edits,
         )
         from apm_cli.integration.mcp_integrator_install import mcp_servers_for_runtime
 
@@ -897,9 +893,10 @@ def run_mcp_integration(  # noqa: PLR0913
             )
             mark_unowned_mcp_writes(project_root, user_scope, dropped, logger)
 
-        retire_mcp_claims(
+        released = retire_mcp_claims(
             retired_by_target, (stale_servers, cleanup_owners, exclude), _remove, _record_refusal
         )
+        warn_released_edits(logger, released)  # converged: the claims are gone (#4864)
 
         _keep_unhealed(healed)
         # Persist the new MCP server set, configs, and transitive provenance.
@@ -930,7 +927,8 @@ def run_mcp_integration(  # noqa: PLR0913
             )
             if undeclared_moved:
                 cleanup_owners.setdefault("copilot", builtins.set()).update(undeclared_moved)
-            from apm_cli.install.mcp.retirement import stale_claim_remover
+            from apm_cli.install.mcp.retirement import retire_undeclared_claims, stale_claim_remover
+            from apm_cli.install.mcp.retirement import warn_released_edits as _warn_released
 
             # The one install retirement path, so a refusal names the kept remedy (#4864 R).
             remove = stale_claim_remover(
@@ -938,10 +936,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 (project_root, user_scope, scope),
                 (old_mcp_configs, old_native_hashes),
             )
-            for cleanup_runtime, managed_servers in sorted(cleanup_owners.items()):
-                scoped_stale = builtins.set(old_mcp_servers).intersection(managed_servers)
-                if scoped_stale:
-                    remove(scoped_stale, cleanup_runtime, exclude)
+            released = retire_undeclared_claims(remove, cleanup_owners, old_mcp_servers, exclude)
             MCPIntegrator.update_lockfile(
                 builtins.set(),
                 lock_path,
@@ -952,6 +947,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 fail_on_write_error=True,
                 stamp_version=translated,
             )
+            _warn_released(logger, released)  # converged: the claims are gone
         logger.verbose_detail("No MCP dependencies found in apm.yml")
     elif not should_install and old_mcp_servers:
         # --only=apm: APM install regenerated the lockfile and dropped
@@ -984,7 +980,9 @@ def run_mcp_integration(  # noqa: PLR0913
             target_decision=target_decision,
         )
         if pre_install_lock is not None and not frozen and runtime is None and not targeted:
-            retire_unowned_mcp_writes(lock_path, configs, project_root, user_scope, exclude, logger)
+            retire_unowned_mcp_writes(
+                lock_path, configs, project_root, user_scope, exclude, logger, target_decision
+            )
 
     if prepared.omission_view is not None and lockfile_exists(lock_path):
         lockfile = LockFile.read(lock_path)

@@ -56,6 +56,7 @@ class VerdictStage:
         self._lock = threading.Lock()
         self._scratch: str | None = None
         self._memo: dict[str, object] = {}
+        self._inflight: dict[str, threading.Event] = {}
         # One origin listing per remote for this attempt (see branch_and_tag_refs).
         self.listings: dict = {}
 
@@ -76,13 +77,29 @@ class VerdictStage:
             return Path(self._scratch)
 
     def remember(self, key: str, compute):
-        """*compute()*'s value for digest *key*, computed once per attempt."""
-        with self._lock:
-            if key in self._memo:
-                return self._memo[key]
-        value = compute()
-        with self._lock:
-            return self._memo.setdefault(key, value)
+        """*compute()*'s value for digest *key*, computed once per attempt.
+
+        Single flight: a caller that finds *key* in flight on another worker
+        waits for it instead of computing it again (one git spawn, not one per
+        worker). If that computation raised, the next caller computes it.
+        """
+        while True:
+            with self._lock:
+                if key in self._memo:
+                    return self._memo[key]
+                pending = self._inflight.get(key)
+                if pending is None:
+                    pending = self._inflight[key] = threading.Event()
+                    break
+            pending.wait()
+        try:
+            value = compute()
+            with self._lock:
+                return self._memo.setdefault(key, value)
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            pending.set()
 
     def commit(self) -> None:
         """Write the staged verdicts (best effort: a missing one is re-checked)."""
@@ -391,7 +408,13 @@ def _origin(downloader, dep_ref) -> tuple[Path, str]:
     cache = getattr(downloader, "persistent_git_cache", None)
     root = getattr(cache, "_cache_root", None)
     root = Path(root if isinstance(root, (str, Path)) else get_cache_root(ensure=False))
-    return root, downloader._persistent_cache_remote(dep_ref, dep_ref.to_github_url())
+    from ..deps.cache_remote import cache_remote
+
+    return root, cache_remote(
+        dep_ref,
+        getattr(downloader, "auth_resolver", None),
+        getattr(downloader, "_protocol_pref", None),
+    )
 
 
 def _at_origin(downloader, dep_ref, fn) -> None:
@@ -560,11 +583,14 @@ def _record_observed_tip(downloader, dep_ref, sha: str, url: str, env) -> None:
 
 
 def _record_tip(downloader, dep_ref, sha: str) -> None:
-    from ..deps.transport_selection import initial_transport_scheme
+    from ..deps.transport_selection import contact_scheme
     from .url_normalize import cache_shard_key
 
     root, origin = _origin(downloader, dep_ref)
-    ssh = not dep_ref.artifactory_prefix and initial_transport_scheme(dep_ref) == "ssh"
+    ssh = (
+        not dep_ref.artifactory_prefix
+        and contact_scheme(dep_ref, getattr(downloader, "_protocol_pref", None)) == "ssh"
+    )
     contact = downloader._build_repo_url(dep_ref.repo_url, use_ssh=ssh, dep_ref=dep_ref)
     if not _persists(downloader):
         return
@@ -617,11 +643,16 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
 
     Raises:
         CommitNotReachableError: The commit is not admitted.
+        UnsupportedObjectFormatError: The commit is a SHA-256 object id (#6503).
     """
+    from apm_cli.utils.object_format import refuse_unsupported_object_id
+
+    refuse_unsupported_object_id(sha)
     if sha and len(sha) in (40, 64) and _COMMIT_RE.match(sha):
         _require_at_origin(downloader, dep_ref, sha.lower())
         return
     commit, fresh_tip = _resolved_commit(downloader, dep_ref, resolved)
+    refuse_unsupported_object_id(commit)
     hex_name = bool(sha) and bool(_COMMIT_RE.match(sha))
     if commit is None:
         if hex_name:
@@ -655,6 +686,16 @@ def _list_origin_once(downloader, dep_ref) -> None:
 
 
 def admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
+    """Return what to fetch for *ref* (see :func:`_admit_fetch_ref`), refusing a
+    SHA-256 repository before any cache, bare or clone fetch (#6503)."""
+    from apm_cli.utils.object_format import refuse_unsupported_object_id
+
+    admitted = _admit_fetch_ref(downloader, dep_ref, ref)
+    refuse_unsupported_object_id(admitted)
+    return admitted
+
+
+def _admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
     """Admit *ref*'s commit and return what to fetch: any named ref by its commit.
 
     A branch or tag can move after admission, and ``git clone --branch``
@@ -788,14 +829,16 @@ def name_a_lost_admitted_commit(download):
 
 
 def _commit_gone(ref: str, admitted: str, now: str) -> AdmittedCommitGoneError:
+    from apm_cli.core.remediation import scoped_command
+
     from ..utils.diagnostics import printable_ascii_text
 
     ref = printable_ascii_text(repr(ref))
     return AdmittedCommitGoneError(
         f"{ref} was admitted at commit {admitted[:12]}, which can no longer be "
         f"fetched from the origin ({ref} now points to {now}). Run the install "
-        "again to admit its current commit, or 'apm update' when the lockfile "
-        "pins it."
+        f"again to admit its current commit, or '{scoped_command('apm update')}' when the "
+        "lockfile pins it."
     )
 
 

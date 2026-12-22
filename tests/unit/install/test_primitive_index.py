@@ -90,6 +90,16 @@ def test_an_agents_folder_linked_out_of_the_package_is_never_read(
         return real_read_text(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", spy)
+    # Package reads go through the seal probe's regular-file reader, which opens with
+    # os.open: spy that I/O boundary too, so "never read" covers both read paths.
+    real_open = os.open
+
+    def open_spy(path, flags, *args, **kwargs):
+        if kwargs.get("dir_fd") is None and isinstance(path, (str, os.PathLike)):
+            read.append(Path(path).resolve())
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_spy)
 
     index = package_primitive_index(package, "pkg")
     shown = capsys.readouterr()

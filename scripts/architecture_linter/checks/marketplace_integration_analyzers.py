@@ -40,9 +40,6 @@ from scripts.architecture_linter.checks.marketplace_locked_evidence import (
 from scripts.architecture_linter.checks.marketplace_pack_credential_files import (
     RULES as _PACK_CREDENTIAL_FILE_RULES,
 )
-from scripts.architecture_linter.checks.marketplace_pack_directory import (
-    RULES as _PACK_DIRECTORY_RULES,
-)
 from scripts.architecture_linter.checks.marketplace_pack_lock_check import (
     RULES as _PACK_LOCK_CHECK_RULES,
 )
@@ -79,7 +76,6 @@ RULES = (
     + _PACK_PLUGIN_MANIFEST_RULES
     + _DEPENDENCY_CONFUSION_RULES
     + _PACK_CREDENTIAL_FILE_RULES
-    + _PACK_DIRECTORY_RULES
     + _PACK_LOCK_CHECK_RULES
     + _REF_PIN_COMMIT_RULES
     + _CODEX_OFFLINE_LAUNCH_RULES

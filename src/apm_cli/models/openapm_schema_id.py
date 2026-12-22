@@ -14,9 +14,10 @@ from dataclasses import dataclass
 
 SCHEMA_BASE = "https://microsoft.github.io/apm/specs/schemas/"
 
-_VERSION = re.compile(
-    r"(v)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:-rc\.([1-9][0-9]*))?"
-)
+# Each numeric component is bounded, so an absurdly long number is "not an id"
+# (the caller's unsupported-schema path), never an int() conversion error.
+_N = r"(0|[1-9][0-9]{0,8})"
+_VERSION = re.compile(rf"(v)?{_N}\.{_N}(?:\.{_N})?(?:-rc\.([1-9][0-9]{{0,8}}))?")
 _SUFFIX = ".schema.json"
 
 
@@ -64,3 +65,12 @@ def parse_schema_id(uri: object, kind: str) -> SchemaVersion | None:
     if not isinstance(uri, str) or not uri.startswith(prefix) or not uri.endswith(_SUFFIX):
         return None
     return parse_version(uri[len(prefix) : -len(_SUFFIX)])
+
+
+def is_newer(named: SchemaVersion, known: SchemaVersion) -> bool:
+    """Whether *named* sorts after *known*; a missing patch counts as 0.
+
+    The one ordering every ``$schema`` negotiator uses, so ``1.0`` and
+    ``1.0-rc.3`` sort after ``1.0.0-rc.2``.
+    """
+    return named.sort_key() > known.sort_key()

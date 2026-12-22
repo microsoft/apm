@@ -43,7 +43,7 @@ jobs:
           # resolve the merge-base against origin/main. Without this the
           # gate's unresolvable-merge-base branch becomes reachable in CI.
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Orphan check (anchors == manifest == Appendix C == markers)
         run: uv run --frozen --extra dev python -m tests.spec_conformance.orphan_check
@@ -60,6 +60,13 @@ jobs:
         env:
           BASE_REF: origin/${{ github.event.pull_request.base.ref || 'main' }}
         run: uv run --frozen --extra dev python -m tests.spec_conformance.published_schemas --base-ref "$BASE_REF"
+
+      # Every published version keeps its file set (#6299): each member keeps
+      # its bytes, a cut lists what its prose names, and no release changes.
+      - name: Release ledger is append-only
+        env:
+          BASE_REF: origin/${{ github.event.pull_request.base.ref || 'main' }}
+        run: uv run --frozen --extra dev python -m tests.spec_conformance.release_ledger --base-ref "$BASE_REF"
 
       # Use only this checkout's complete, successful collection as input to
       # the generator. An execution shard's coverage map is not authoritative.
@@ -87,7 +94,7 @@ jobs:
       SHARD: "1"
     steps: &spec-tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Execute conformance tests
         run: |
           uv run --frozen --extra dev python -m pytest tests/spec_conformance -p no:randomly --no-header -q \

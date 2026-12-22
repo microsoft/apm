@@ -78,6 +78,9 @@ from tests.unit.adopt.test_native_skill_collision import (
     test_native_skill_preserves_unowned_directory as _native_skill_collision_contract,
 )
 from tests.unit.deps.test_immutable_requirement_conflicts import (
+    test_a_reselection_lists_tags_once_and_records_a_final_chain as _run_intersection_pick,
+)
+from tests.unit.deps.test_immutable_requirement_conflicts import (
     test_a_selected_release_must_satisfy_every_declared_range as _run_range_contract,
 )
 from tests.unit.deps.test_immutable_requirement_conflicts import (
@@ -145,6 +148,16 @@ def test_unmet_version_ranges_fail_closed_without_first_wins(
     """Clause 2: a release missing a declared range fails closed naming both chains."""
     _run_range_contract(tmp_path, first, second, valid, frozen)
     assert not (tmp_path / "apm.lock.yaml").exists(), "no lock is written on a conflict"
+
+
+@pytest.mark.req("req-rs-001")
+def test_a_diamond_selects_the_highest_release_satisfying_every_range(tmp_path: Path) -> None:
+    """Clause 1 (OpenAPM 0.1.101, #6797): a range found after selection that excludes
+    the selected release re-selects it, at the highest release every range admits,
+    and the lock records the nearest live chain as its constraint."""
+    _run_intersection_pick(tmp_path)
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert "name: shared-v1.4.0" in shared.read_text(encoding="utf-8")
 
 
 @pytest.mark.req("req-rs-010")
@@ -920,3 +933,35 @@ def test_documented_case_insensitive_hosts_do_not_depend_on_the_environment(
     lock.add_dependency(LockedDependency(repo_url="Org/Repo", host=host, resolved_commit="a" * 40))
     lock.write(tmp_path / "apm.lock.yaml")
     assert f"- repo_url: {expected}\n" in (tmp_path / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.req("req-pr-003")
+def test_equal_depth_transitive_skills_go_to_the_first_in_lockfile_order() -> None:
+    """Transitive deps are appended in lockfile order; at equal depth the first one wins."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.skill_winners import SkillClaim, declaration_order, select_skill_winners
+
+    first = LockedDependency(
+        repo_url="_local/a", depth=2, source="local", local_path="./vendor/z/a"
+    )
+    later = LockedDependency(
+        repo_url="_local/z", depth=2, source="local", local_path="./vendor/a/z"
+    )
+    lock = LockFile()
+    for row in (later, first):
+        lock.dependencies[row.get_unique_key()] = row
+    order = declaration_order([], lockfile=lock)
+    claims = [
+        SkillClaim(
+            row.get_unique_key(),
+            2,
+            row.get_unique_key(),
+            frozenset({"review"}),
+            order[row.get_unique_key()],
+        )
+        for row in (later, first)
+    ]
+
+    assert [row.repo_url for row in lock.get_all_dependencies()] == ["_local/a", "_local/z"]
+    assert select_skill_winners(claims).winner_of("review") == first.get_unique_key()
+    assert_spec_contains("transitive deps appended in lockfile order", "first declared")

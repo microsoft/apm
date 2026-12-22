@@ -21,6 +21,19 @@ from ..version import get_version
 from . import self_update as self_update_command
 from ._helpers import HIGHLIGHT, RESET, _get_console, _load_apm_config
 
+
+def _project_manifest(logger: CommandLogger) -> dict | None:
+    """apm.yml for the configuration table; an apm.yml the read owner refuses (#7081)
+    exits 1 with its message, like the other readers."""
+    from ..models.manifest_io import InvalidManifestError
+
+    try:
+        return _load_apm_config()
+    except InvalidManifestError as exc:
+        logger.error(render_config_value("apm.yml", exc))
+        sys.exit(1)
+
+
 # Restore builtin since a subcommand is named ``set``
 set = builtins.set
 
@@ -91,6 +104,9 @@ def _get_config_getters():
     }
 
 
+_POLICY_SOURCE_UNSET = "Not set (user-scope -g commands load no org policy)"
+
+
 # Keys still accepted by get/set so existing scripts keep working, but no
 # longer advertised. Each maps to the warning shown when it is used.
 _DEPRECATED_CONFIG_KEYS = {
@@ -105,6 +121,7 @@ _CONFIG_KEYS: tuple[tuple[str, str | None, bool], ...] = (
     ("self-update.channel", None, True),
     ("self-update.install-dir", None, True),
     ("mcp-registry-url", None, True),
+    ("policy-source", None, True),
     ("temp-dir", None, True),
     ("allow-protocol-fallback", None, True),
     ("prefer-ssh", None, True),
@@ -214,6 +231,15 @@ def _show_all_user_config(logger: CommandLogger) -> None:
         mcp_url if mcp_url is not None else "Not set (using default https://api.mcp.github.com)",
         indent="  ",
     )
+    from ..config import get_policy_source
+    from ..policy.selected_source import display_policy_source
+
+    policy_source = get_policy_source()
+    _echo_setting(
+        "policy-source",
+        display_policy_source(policy_source) if policy_source is not None else _POLICY_SOURCE_UNSET,
+        indent="  ",
+    )
 
     if is_enabled("registries"):
         from ..config import list_registry_configs
@@ -306,8 +332,8 @@ def config(ctx):
             config_table.add_column("Value", style="cyan")
 
             # Show apm.yml if in project
-            if manifest_file(Path(".")).exists():
-                apm_config = _load_apm_config()
+            apm_config = _project_manifest(logger) if manifest_file(Path(".")).exists() else None
+            if apm_config is not None:
                 _add_table_row(config_table, "Project", "Name", apm_config.get("name", "Unknown"))
                 _add_table_row(config_table, "", "Version", apm_config.get("version", "Unknown"))
                 _add_table_row(config_table, "", "Entrypoint", apm_config.get("entrypoint", "None"))
@@ -401,8 +427,8 @@ def config(ctx):
             # Fallback display
             logger.progress("Current APM Configuration:")
 
-            if manifest_file(Path(".")).exists():
-                apm_config = _load_apm_config()
+            apm_config = _project_manifest(logger) if manifest_file(Path(".")).exists() else None
+            if apm_config is not None:
                 click.echo(f"\n{HIGHLIGHT}Project (apm.yml):{RESET}")
                 _echo_setting("Name", apm_config.get("name", "Unknown"), indent="  ")
                 _echo_setting("Version", apm_config.get("version", "Unknown"), indent="  ")
@@ -550,6 +576,7 @@ def set(key, value):  # noqa: F811
             parsed = set_install_target(value)
             rendered = _render_target_value(parsed)
             logger.success(f"Default install target set to: {render_config_value(key, rendered)}")
+            logger.warning(redact_secrets(deprecation_message("config-set-target")))
         except ValueError as exc:
             logger.error(redact_secrets(str(exc)))
             sys.exit(1)
@@ -594,6 +621,22 @@ def set(key, value):  # noqa: F811
             "Credentials, tokens, mirror URLs, commands, and installer args are not persisted."
         )
         sys.exit(1)
+
+    if key == "policy-source":
+        from ..config import set_policy_source
+        from ..policy.selected_source import display_policy_source
+
+        try:
+            stored = set_policy_source(value)
+        except ValueError as exc:
+            logger.error(redact_secrets(str(exc)))
+            sys.exit(1)
+        logger.success(
+            "User-scope policy source set to: "
+            f"{render_config_value(key, display_policy_source(stored))}. "
+            "User-scope (-g) installs, updates and uninstalls now enforce it."
+        )
+        return
 
     if key == "mcp-registry-url":
         from ..config import get_mcp_registry_url, set_mcp_registry_url
@@ -752,6 +795,17 @@ def get(key):
                 _echo_setting("self-update.install-dir", value)
             return
 
+        if key == "policy-source":
+            from ..config import get_policy_source
+            from ..policy.selected_source import display_policy_source
+
+            value = get_policy_source()
+            _echo_setting(
+                "policy-source",
+                _POLICY_SOURCE_UNSET if value is None else display_policy_source(value),
+            )
+            return
+
         if key == "mcp-registry-url":
             from ..config import get_mcp_registry_url
 
@@ -809,6 +863,20 @@ def get(key):
 def list_config():
     """List all user-settable configuration values with effective values."""
     _show_all_user_config(CommandLogger("config list"))
+
+
+def _unset_source_key(logger: CommandLogger, key: str) -> None:
+    """Remove the policy-source or mcp-registry-url key and say what applies now."""
+    if key == "policy-source":
+        from ..config import unset_policy_source
+
+        unset_policy_source()
+        logger.success("User-scope policy source removed (-g commands load no org policy)")
+        return
+    from ..config import unset_mcp_registry_url
+
+    unset_mcp_registry_url()
+    logger.success("MCP registry URL configuration removed (will use env var or default)")
 
 
 @config.command(help="Unset a configuration value")
@@ -883,11 +951,8 @@ def unset(key):
             )
         return
 
-    if key == "mcp-registry-url":
-        from ..config import unset_mcp_registry_url
-
-        unset_mcp_registry_url()
-        logger.success("MCP registry URL configuration removed (will use env var or default)")
+    if key in ("policy-source", "mcp-registry-url"):
+        _unset_source_key(logger, key)
         return
 
     if key == "audit-on-install":

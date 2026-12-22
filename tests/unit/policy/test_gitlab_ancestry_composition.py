@@ -363,7 +363,7 @@ def test_an_unreadable_contract_refuses_instead_of_serving_the_stale_composition
     cached = {path.name: path.read_text("utf-8") for path in cache_dir.glob("*.yml")}
     assert cached, "the first discovery cached the composition"
     later = time.time() + 2 * discovery.DEFAULT_CACHE_TTL
-    unreadable = f"$schema: '{_SCHEMAS}policy-1.0.0.schema.json'\n{projects[level]}"
+    unreadable = f"$schema: '{_SCHEMAS}policy-2.0.0.schema.json'\n{projects[level]}"
 
     with patch("time.time", return_value=later):
         result = _discover(project, _GitLab({**projects, level: unreadable}))

@@ -5,6 +5,7 @@ Re-exported by :mod:`apm_cli.policy.ci_checks`; behaviour is unchanged.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence  # noqa: UP035
@@ -18,6 +19,57 @@ if TYPE_CHECKING:
     from ..integration.targets import TargetProfile
     from ..models.apm_package import APMPackage
     from ..models.dependency.reference import DependencyReference
+
+
+# The gitignore filter logs under ci_checks, where it was defined first.
+_logger = logging.getLogger("apm_cli.policy.ci_checks")
+
+
+def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
+    """Return only paths from rel_paths that are NOT gitignored.
+
+    A gitignored path is absent by design on a fresh clone and must not be
+    reported as a missing deployment.  Uses ``git check-ignore --stdin -z``
+    for reliable, gitignore-spec-compliant evaluation.
+
+    Falls back to returning the original list unchanged when git is not
+    available or when ``project_root`` is not inside a git repository, so
+    the behaviour reverts to the pre-fix state rather than silently passing.
+
+    Args:
+        project_root: Absolute path to the root of the git repository.
+        rel_paths: Paths relative to ``project_root`` to evaluate.
+
+    Returns:
+        The subset of ``rel_paths`` whose entries are NOT gitignored.
+    """
+    if not rel_paths:
+        return rel_paths
+    try:
+        import subprocess
+
+        from ..utils.git_env import get_git_executable, git_subprocess_env
+
+        git_exe = get_git_executable()
+        result = subprocess.run(
+            [git_exe, "check-ignore", "--stdin", "-z"],
+            input="\x00".join(rel_paths),
+            cwd=str(project_root),
+            env=git_subprocess_env(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        # git check-ignore exits 0 if at least one path is ignored, 1 if none
+        # are ignored, and 128 on fatal errors.  We only care about stdout.
+        ignored = {p for p in result.stdout.split("\x00") if p}
+        return [p for p in rel_paths if p not in ignored]
+    except (OSError, subprocess.SubprocessError, ImportError):
+        _logger.warning(
+            "Could not query gitignore status for %d path(s); reporting all absent paths as missing",
+            len(rel_paths),
+        )
+        return rel_paths
 
 
 def _missing_recorded_skill_subset_paths(
@@ -173,3 +225,23 @@ def _audit_trust_provider(
         return resolved[0]
 
     return provide
+
+
+def _check_removed_mcp_placeholders(apm_yml_path: Path, *, user_scope: bool) -> Any:
+    """``removed-mcp-placeholders``: fails on each ``<VAR>`` MCP server apm.yml authors,
+    with install's own refusal lines (one rule, ``install/removed_placeholders.py``);
+    None when there is none, so a clean project reports nothing (#7082)."""
+    from ..install.removed_placeholders import removed_placeholder_refusals
+    from .models import CheckResult
+
+    refusals = removed_placeholder_refusals(apm_yml_path, user_scope=user_scope)
+    if not refusals:
+        return None
+    if len(refusals) == 1:
+        return CheckResult(name="removed-mcp-placeholders", passed=False, message=refusals[0])
+    return CheckResult(
+        name="removed-mcp-placeholders",
+        passed=False,
+        message=f"{len(refusals)} MCP servers use removed <VAR> placeholders; see details",
+        details=refusals,
+    )

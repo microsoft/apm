@@ -12,6 +12,7 @@ import click
 from apm_cli.core.remediation import (
     EXPERIMENTAL_FLAGS_UNKNOWN,
 )
+from apm_cli.utils import interactive
 
 from ..core.command_logger import CommandLogger
 from ..core.experimental import (
@@ -358,11 +359,13 @@ def reset_flags(ctx, name: str | None, yes: bool, verbose: bool):
             logger.progress(line)
 
         try:
-            from rich.prompt import Confirm
+            from rich.prompt import (
+                Confirm,  # noqa: F401  # availability probe for the click fallback
+            )
 
-            confirmed = Confirm.ask("Proceed?", default=False)
+            confirmed = interactive.rich_confirm("Proceed?", default=False)
         except ImportError:
-            confirmed = click.confirm("Proceed?", default=False)
+            confirmed = interactive.confirm("Proceed?", default=False)
 
         if not confirmed:
             logger.progress("Operation cancelled")

@@ -15,8 +15,9 @@ every ``apm ...`` command the CLI prints, whatever words lead it ("Run",
 
 A row is mapped when it names the journey step that executes it
 (``"J13:3"``, see ``hint`` / ``remediate`` / ``diagnose`` in
-tests/lifecycle/journeys/test_journeys.py) and the outcome that step asserts,
-or a ``known`` entry citing an issue. The count of unmapped rows is a
+tests/lifecycle/journeys/test_journeys.py) and the outcome that step asserts.
+A ``known`` entry maps nothing: ``check`` refuses it, since no issue-state owner
+reads it (#6342), so a row is mapped only by a step. The count of unmapped rows is a
 shrink-only ratchet (``unmapped_ceiling``): it may only fall, at the base ref
 too, so a new unmapped remedy fails closed.
 
@@ -69,6 +70,10 @@ _PROSE = frozenset(
     }
 )  # fmt: skip
 _END = ",;.:)"
+# "'apm config set target' is deprecated": the quoted command names the deprecated
+# surface, never advice (QL, #6612). Only a quoted command immediately followed by
+# " is deprecated" is skipped; "'apm x' (is deprecated in 2.0)" still counts.
+_DEPRECATED_SURFACE = re.compile(r"'(?P<command>apm [^'\n]*)' is deprecated\b")
 _SHELL = frozenset({"&&", "||", ";", "|", ">", ">>"})
 # {value}, <user-value>, and a logging substitution (%s, %(name)s, %d, %r);
 # an escaped %% is a literal percent, never a slot (#6462).
@@ -108,6 +113,14 @@ NOT_COMMANDS: Mapping[tuple[str, str], str] = {
         "src/apm_cli/utils/executable_exclusion.py::ProjectShadowedExecutableError.__init__",
         "from",
     ): "launch apm from outside it",
+}
+# Rows whose command is named in prose that never tells the user to run it,
+# keyed by the exact row id and read in the code; an unused entry is stale (#6617).
+# Pinned at one entry (test_remedy_inventory): any change needs a QL naming.
+NOT_ADVICE: Mapping[str, str] = {
+    "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update --check": (
+        "--check forwards to 'apm self-update --check' in text mode only (says what it refuses)"
+    ),
 }
 _STEP = re.compile(r"(?P<journey>[A-Z]\d+):(?P<n>\d+)")
 
@@ -170,11 +183,14 @@ def commands_in(
     text = _RICH_TAG.sub(lambda tag: "\n" if tag.group(0)[1] == "/" else "", template)
     found = []
     position = 0
+    deprecated = {m.start("command") for m in _DEPRECATED_SURFACE.finditer(text)}
     # Resume after each command, never after its tail: "apm init, then add
     # lifecycle: with apm lifecycle init" prints two commands.
     while match := _COMMAND.search(text, position):
         name = match.group("name")
         position = match.end()
+        if match.start() in deprecated:
+            continue
         if name[0] != "{" and name not in names:
             if unknown is not None and name not in _PROSE:
                 unknown.append(name)
@@ -458,6 +474,11 @@ def scan(
                 for value in resolutions[key]:
                     site = f"{path}::{qualname}"
                     _add(rows, site, command.replace(word, value, 1))["catalog"].add(ident)
+    if src == SRC:  # NOT_ADVICE describes the shipped source tree only
+        unresolved += [
+            f"stale NOT_ADVICE entry {key!r}" for key in sorted(set(NOT_ADVICE) - set(rows))
+        ]
+        rows = {key: row for key, row in rows.items() if key not in NOT_ADVICE}
     for row in rows.values():
         row["catalog"] = sorted(row["catalog"])
         if not row["catalog"]:

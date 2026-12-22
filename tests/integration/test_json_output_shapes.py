@@ -40,9 +40,11 @@ from apm_cli.core.deployment_state import (
 from apm_cli.deps.lockfile import LOCKFILE_NAME, LockedDependency, LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from tests.integration._target_compile_kit import write_package, write_project
+from tests.utils.audit_ci_schema import audit_ci_schema_errors
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_gitlab_policy_https_fixture import local_gitlab_policy_fixture
+from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -79,6 +81,7 @@ POLICY_STATUS = {
     "error": _STR_OR_NULL,
     "extends_chain": [str],
     "fetch_error": _STR_OR_NULL,
+    "layers": [{"layer": str, "source": str, "state": str}],
     "outcome": str,
     "rule_counts": {},
     "rule_summary": [str],
@@ -95,6 +98,8 @@ POLICY_WITH_RULES = {
         "mcp_deny": int,
         "mcp_allow": int,
         "mcp_transports_allowed": int,
+        "compilation_strategy_enforced": int,
+        "compilation_target_enforced": int,
         "compilation_targets_allowed": int,
         "manifest_required_fields": int,
         "unmanaged_files_directories": int,
@@ -327,10 +332,12 @@ LIST = {
         "copies": {
             "total": int,
             "locked": int,
+            "personal": int,
             "modified": int,
             "missing": int,
             "orphaned": int,
             "edits_not_tracked": int,
+            "kept": int,
             "untracked": int,
             "not_checked": int,
             "project_scope": int,
@@ -349,6 +356,8 @@ LIST = {
                 {"transport": str},
             ),
             "source": _LIST_SOURCE,
+            # A personal harness's receipt-only copy (#6608 F1): pinned to true, else absent.
+            "personal?": True,
             "state": str,
             "locations": [
                 {
@@ -850,6 +859,7 @@ def test_audit_json_keeps_its_scan_report_shape(
     payload = json.loads(result.stdout)
     assert bool(payload["findings"]) is hidden
     assert _mismatches(payload, AUDIT_SCAN) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_SCAN)
     if hidden:
         (finding,) = payload["findings"]
@@ -887,7 +897,9 @@ def test_audit_json_structured_prompt(tmp_path: Path, apm_binary_path: Path, ci:
         assert check["primitive_coverage"]
         (finding,) = check["content_findings"]
         spec = AUDIT_CI
+        assert audit_ci_schema_errors(payload) == []
     else:
+        assert audit_ci_schema_errors(payload)
         assert payload["coverage"]["primitives"]
         (finding,) = payload["findings"]
         spec = AUDIT_SCAN
@@ -907,6 +919,7 @@ def test_audit_ci_json_keeps_its_check_report_shape(tmp_path: Path, apm_binary_p
     assert result.returncode == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout)
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
 
 
@@ -923,6 +936,7 @@ def test_audit_ci_json_drift_findings(tmp_path: Path, apm_binary_path: Path) -> 
     payload = json.loads(result.stdout)
     assert payload["drift"]["drift"], result.stdout
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "drift", "drift", 0)
 
@@ -939,6 +953,7 @@ def test_audit_ci_json_lockfile_remedies(tmp_path: Path, apm_binary_path: Path) 
     assert failed["passed"] is False and failed["details"]
     assert failed["remediation"] == failed["remediations"][0]
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "remediation")
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "remediations", 0)
@@ -967,6 +982,7 @@ def test_audit_ci_json_policy_chain(tmp_path: Path, apm_binary_path: Path) -> No
     payload = json.loads(result.stdout)
     assert len(payload["policy"]["chain"]) == 2
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     payload["policy"]["chain"] = [False]
     assert _mismatches(payload, AUDIT_CI)
@@ -989,6 +1005,7 @@ def test_audit_ci_json_policy_attribution(tmp_path: Path, apm_binary_path: Path)
         {"detail_index": 0, "rule": "dependencies.deny", "basis": "direct", "sources": [0]}
     ]
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "policy_attribution", 0)
     checks[index]["policy_attribution"][0]["sources"] = ["0"]
@@ -1008,6 +1025,7 @@ def test_audit_ci_json_uncertifiable_lock(tmp_path: Path, apm_binary_path: Path)
     assert payload["passed"] is False and "policy" not in payload
     assert payload["summary"]["warned"] == 0 and "warned" not in check
     assert _mismatches(payload, AUDIT_CI_REFUSAL) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI_REFUSAL)
     _assert_nested_breaks(payload, AUDIT_CI_REFUSAL, "summary")
     assert _mismatches(payload, AUDIT_CI)
@@ -1026,6 +1044,7 @@ def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
     assert _mismatches(payload, AUDIT_ERROR) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
@@ -1045,6 +1064,7 @@ def test_audit_json_click_and_exit_errors_keep_the_error_envelope_shape(
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
     assert _mismatches(payload, AUDIT_ERROR) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
@@ -1066,6 +1086,63 @@ def test_list_json_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Pat
     assert _seeded_breaks(payload, LIST)
     _assert_nested_breaks(payload, LIST, "duplicates", 0)
     assert _mismatches({**payload, "different_files": [False]}, LIST)
+
+
+def test_list_json_pins_the_personal_harness_additions(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6608 F1: a personal harness's copy adds three schema-1 fields, all pinned:
+    the "personal" location status, item "personal": true and summary.copies.personal."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    cli = _Cli(tmp_path, apm_binary_path)
+    # A developer's clone, never CI (which deploys the team only): no runner marker.
+    env = {k: v for k, v in cli.env.subprocess_env().items() if k not in CI_ENV_VARS}
+    subprocess.run(["git", "init", "-q", str(cli.project)], env=env, check=True)
+    factory = LocalPackageFactory(cli.project / "vendor")
+    kit = factory.create("kit", version="1.0.0")
+    factory.add_skill(
+        kit, "kit-skill", "---\nname: kit-skill\ndescription: Kit.\n---\n\nUse kit.\n"
+    )
+    cli.write(
+        "apm.yml",
+        "name: demo\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm: [./vendor/kit]\n",
+    )
+    (cli.project / ".claude").mkdir()  # an untracked project folder: this developer's claude
+
+    installed = cli.run("install", env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    result = cli.run("list", "--format", "json", env=env)
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["schema_version"] == 1
+    mine = [i for i, item in enumerate(payload["items"]) if "personal" in item]
+    assert mine, result.stdout
+    assert all(payload["items"][i]["personal"] is True for i in mine)
+    statuses = {loc["status"] for i in mine for loc in payload["items"][i]["locations"]}
+    assert "personal" in statuses, statuses
+    # #6608 C3i (#6844 thread 5): a receipt-only copy never claims the lockfile.
+    origins = {
+        (loc["origin"], loc["lock_target"])
+        for i in mine
+        for loc in payload["items"][i]["locations"]
+    }
+    assert origins == {("unknown", None)}, origins
+    # #6612 FYmgi: whatever its status, an edited receipt-only copy never claims the lock.
+    edited = next((cli.project / ".claude" / "skills").rglob("SKILL.md"))
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nMine.\n", encoding="utf-8")
+    after = json.loads(cli.run("list", "--format", "json", env=env).stdout)
+    copies = [loc for item in after["items"] if "personal" in item for loc in item["locations"]]
+    assert {loc["status"] for loc in copies} - {"personal"}, copies
+    assert all((c["origin"], c["lock_target"]) == ("unknown", None) for c in copies), copies
+    assert payload["summary"]["copies"]["personal"] >= 1, payload["summary"]
+    assert _mismatches(payload, LIST) == []
+    assert _seeded_breaks(payload, LIST)
+    _assert_nested_breaks(payload, LIST, "items", mine[0])
+    flipped = deepcopy(payload)
+    flipped["items"][mine[0]]["personal"] = False
+    assert _mismatches(flipped, LIST), "item personal is pinned to true"
 
 
 def test_list_json_managed_and_self_reported_sources(tmp_path: Path, apm_binary_path: Path) -> None:

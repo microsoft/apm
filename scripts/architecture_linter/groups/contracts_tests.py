@@ -19,6 +19,9 @@ from scripts.architecture_linter.checks.contracts_dependency_policy import RULES
 from scripts.architecture_linter.checks.contracts_dependency_replacements import (
     RULES as REPLACEMENT_RULES,
 )
+from scripts.architecture_linter.checks.contracts_edit_seam_writers import (
+    RULES as EDIT_SEAM_WRITER_RULES,
+)
 from scripts.architecture_linter.checks.contracts_governance import RULES as GOVERNANCE_RULES
 from scripts.architecture_linter.checks.contracts_journal_kill_points import (
     RULES as JOURNAL_KILL_POINT_RULES,
@@ -49,6 +52,9 @@ from scripts.architecture_linter.checks.contracts_lockfile_write_authority impor
 from scripts.architecture_linter.checks.contracts_mutating_command_owner import (
     RULES as MUTATING_COMMAND_OWNER_RULES,
 )
+from scripts.architecture_linter.checks.contracts_recreated_root_gate import (
+    RULES as RECREATED_ROOT_GATE_RULES,
+)
 from scripts.architecture_linter.checks.contracts_remediation_advice import (
     RULES as REMEDIATION_RULES,
 )
@@ -61,6 +67,9 @@ from scripts.architecture_linter.checks.contracts_update_plan_ref import (
     RULES as UPDATE_PLAN_REF_RULES,
 )
 from scripts.architecture_linter.checks.contracts_vcs_metadata import RULES as VCS_METADATA_RULES
+from scripts.architecture_linter.checks.contracts_yaml_roundtrip_bom import (
+    RULES as YAML_ROUNDTRIP_BOM_RULES,
+)
 from scripts.architecture_linter.checks.install_approve_command import (
     RULES as APPROVE_COMMAND_RULES,
 )
@@ -89,6 +98,9 @@ RULES = (
     *LOCK_COMMIT_BACKSTOP_RULES,
     *SHIPPED_ENTRYPOINT_LAUNCH_RULES,
     *JOURNAL_KILL_POINT_RULES,
+    *EDIT_SEAM_WRITER_RULES,
+    *YAML_ROUNDTRIP_BOM_RULES,
+    *RECREATED_ROOT_GATE_RULES,
 )
 
 __all__ = ["COLLECTORS", "RULES"]

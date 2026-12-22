@@ -15,8 +15,6 @@ def export_claude_plugin_bundle(
     dry_run: bool = False,
     force: bool = False,
     logger=None,
-    source_read_only: bool = False,
-    generated_manifests: set[Path] | None = None,
 ) -> PackResult:
     """Export the historical Claude plugin layout without changing its behavior."""
     return export_plugin_bundle(
@@ -28,8 +26,6 @@ def export_claude_plugin_bundle(
         dry_run=dry_run,
         force=force,
         logger=logger,
-        source_read_only=source_read_only,
-        generated_manifests=generated_manifests,
     )
 
 

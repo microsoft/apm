@@ -297,7 +297,20 @@ def compare_native_mcp_connection(
                 logger.debug("Unusable locked declaration for %s", name)
         comparable = client.managed_server_config(native)
         matches_baseline = any(client.json_identical(comparable, render) for render in renders)
-    if managed and isinstance(stored_config, dict):
+    # The pending-row owner loads only when a comparison runs (install's import budget).
+    from apm_cli.install.mcp.pending_retirement import _pending_retirement
+
+    if _pending_retirement(client, name, stored_config, native, native_hash, removal=removal):
+        # A claim the declaration no longer targets (#4864): only the fingerprint of
+        # what APM wrote there proves it, never a render of the current declaration.
+        # A masked fingerprint hid the resolved values, so it cannot show they were
+        # not edited: the entry is kept and reported, as receipt retirement does.
+        from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
+        matches_baseline = not is_masked_fingerprint(native_hash) and proves_managed_fingerprint(
+            client, client.managed_server_config(native), native_hash
+        )
+    elif managed and isinstance(stored_config, dict):
         try:
             dependency = MCPDependency.from_dict(stored_config)
             legacy_baseline = requested
@@ -576,14 +589,14 @@ def require_removable_mcp_connections(
     path: str | None = None,
 ) -> set[str]:
     """Refuse removal when recorded names do not prove unchanged native content."""
-    from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.install.errors import McpOwnershipRefusal
     from apm_cli.install.mcp.removal_proof import mcp_removal_conflicts
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     conflicts = mcp_removal_conflicts(client, names, stored_configs, native_hashes, text=text)
     if conflicts:
         shown = printable_ascii_text(path or str(client.get_config_path()))
-        raise RequiredIntegrationError(
+        raise McpOwnershipRefusal(
             f"Preserved MCP connection(s) {', '.join(conflicts)} in "
             f"{client.target_name} config ({shown}): "
             "the native connection differs from its managed baseline or the baseline "
@@ -955,3 +968,22 @@ def reconcile_legacy_truncated_key(
                 f"record of writing it for '{dep_name}'. Remove it manually if it is "
                 f"an outdated copy of '{dep_name}'."
             )
+
+
+def refuse_mcp_owner_conflicts(lockfile: Any, names: Iterable[str], owner_token: str) -> None:
+    """Refuse MCP server *names* another owner holds in *lockfile* (#7232).
+
+    The one decision for every route that installs a bundle's servers: install
+    calls it before it writes anything, and the owned MCP reconcile keeps it as
+    its backstop. *owner_token* is the provenance the installing owner records.
+    """
+    conflicts = {
+        name
+        for name in names
+        if (existing := lockfile.mcp_config_provenance.get(name)) is not None
+        and existing != owner_token
+    }
+    if conflicts:
+        raise ValueError(
+            "Bundle MCP server name conflicts with another owner: " + ", ".join(sorted(conflicts))
+        )

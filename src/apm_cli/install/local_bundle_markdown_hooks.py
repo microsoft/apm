@@ -203,8 +203,8 @@ def record_bundle_markdown_hooks(
     slug = _package_id(approval_key)
     from ..core.scope import InstallScope
     from ..integration.hook_ownership import BUNDLE_RECORD_MARKDOWN, write_per_file_bundle_record
+    from ..security.frontmatter_hooks import markdown_declares_hooks
     from .local_bundle_hook_trust import _relative_value
-    from .local_bundle_paths import markdown_declares_hooks
 
     root = Path(project_root)
     hooked: dict[str, str] = {}
@@ -266,8 +266,8 @@ def _hooked_rows(project_root: Path, targets: Any, lock_paths: Collection[str]) 
     A row under a target's ``hooks/`` directory is a hook script, owned by the
     hook trust owner, never a Markdown primitive.
     """
+    from ..security.frontmatter_hooks import markdown_declares_hooks
     from .local_bundle_hook_trust import _hooks_prefixes, _relative_value
-    from .local_bundle_paths import markdown_declares_hooks
 
     frames = _frames(Path(project_root), targets)
     scripts = _hooks_prefixes(targets)

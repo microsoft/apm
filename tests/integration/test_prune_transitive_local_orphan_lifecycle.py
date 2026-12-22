@@ -1369,3 +1369,212 @@ def test_a_blocked_rekey_leaves_an_unrelated_promotion_standing(
     assert "Run 'apm install --no-frozen'" in frozen, frozen
     world.apm("install", "--no-frozen")
     assert _rows(world)["_local/h"].get("resolved_by") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_blocked_chains_descendants_never_veto_an_unrelated_promotion(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6875 (Copilot on #6900): x's draw leaves c to h's blocked chain, and with it
+    everything only c reaches. c declares d through d-link while a surviving t -> z
+    branch records d under z: that spelling is h's chain to settle, never a veto of
+    x's promotion. h stays blocked (p kept); x and s are promoted, so y and r go."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("d", ()),
+        ("c", ("../d-link",)),
+        ("h", ("../c",)),
+        ("p", ("../h",)),
+        ("x", ("../c-link",)),
+        ("y", ("../x",)),
+        ("s", ()),
+        ("r", ("../s",)),
+        ("z", ("../d",)),
+        ("t", ("../z",)),
+    ):
+        _skill_package(vendor / name, name, deps)
+    _link_dir(vendor / "c-link", vendor / "c")
+    _link_dir(vendor / "d-link", vendor / "d")
+    _manifest(world, ["./vendor/p", "./vendor/y", "./vendor/r", "./vendor/t"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert _rows(world)["_local/d"]["resolved_by"] == "_local/z"
+    _manifest(world, ["./vendor/h", "./vendor/x", "./vendor/s", "./vendor/t"])
+
+    result = world.apm("prune")
+    pruned = _output(result)
+    assert result.returncode == 0, pruned
+
+    rows = _rows(world)
+    assert "Retained _local/p: _local/h still resolves through it" in pruned, pruned
+    assert "Retained _local/y" not in pruned and "Retained _local/r" not in pruned, pruned
+    assert "_local/y" not in rows and "_local/r" not in rows, sorted(rows)
+    assert rows["_local/x"].get("resolved_by") is None, rows["_local/x"]
+    assert rows["_local/s"].get("resolved_by") is None, rows["_local/s"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_row_an_already_direct_parent_wins_is_drawn_as_install_records_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6875 (Copilot on #6900): only a promotion or a blocked chain owns a row it
+    wins. d is recorded under z; prune drops q, apm.yml promotes m (p stays) and a,
+    already direct, now declares d too. a is d's nearest parent, as install ranks
+    it, so prune records d under a, where install --no-frozen then records it too."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("d", ()),
+        ("m", ("../d",)),
+        ("p", ("../m",)),
+        ("z", ("../d",)),
+        ("a", ()),
+        ("q", ()),
+    ):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/a", "./vendor/p", "./vendor/z", "./vendor/q"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert _rows(world)["_local/d"]["resolved_by"] == "_local/z"
+    _skill_package(vendor / "a", "a", ("../d",))
+    _manifest(world, ["./vendor/a", "./vendor/p", "./vendor/z", "./vendor/m"])
+
+    result = world.apm("prune")
+    pruned = _output(result)
+    assert result.returncode == 0, pruned
+
+    rows = _rows(world)
+    assert "_local/q" not in rows, (pruned, sorted(rows))
+    assert rows["_local/d"]["resolved_by"] == "_local/a", (pruned, rows["_local/d"])
+    recorded = (rows["_local/d"]["resolved_by"], rows["_local/d"]["depth"])
+    # a's own content changed (it now declares d), so only --no-frozen re-resolves.
+    world.apm("install", "--no-frozen")
+    after = _rows(world)["_local/d"]
+    assert (after["resolved_by"], after["depth"]) == recorded, after
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_nested_promotion_is_validated_as_its_own_draw(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6875 (Copilot on #6900): p -> h -> x -> c-link while t -> z -> c records c under
+    z. apm.yml replaces p with h and x, so both would be promoted, and x's draw meets c
+    through its c-link spelling, which prune cannot re-spell as install would (c-link
+    under x, depth 2). x's promotion is validated on its own even though its parent h is
+    re-keyed too, so the chain fails closed and is named; prune never records c under z
+    beside two promotions."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("c", ()),
+        ("x", ("../c-link",)),
+        ("h", ("../x",)),
+        ("p", ("../h",)),
+        ("z", ("../c",)),
+        ("t", ("../z",)),
+    ):
+        _skill_package(vendor / name, name, deps)
+    _link_dir(vendor / "c-link", vendor / "c")
+    _manifest(world, ["./vendor/p", "./vendor/t"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert _row_named(world, "c")[1]["resolved_by"] == "_local/z", sorted(_rows(world))
+    _manifest(world, ["./vendor/h", "./vendor/x", "./vendor/t"])
+
+    before = (world.project / "apm.lock.yaml").read_bytes()
+
+    result = world.apm("prune")
+    pruned = _output(result)
+    assert result.returncode == 0, pruned
+
+    assert "Retained _local/p: _local/h still resolves through it" in pruned, pruned
+    assert (world.project / "apm.lock.yaml").read_bytes() == before, pruned
+
+
+def _dangling_parents(world: ReplayWorld) -> dict[str, str]:
+    """Rows whose declaring_parent is no row's canonical lock key (get_unique_key()).
+
+    An anchored row's only key is ``local:<anchored_local_path>``: its relative
+    local_path (e.g. ``../p2-link``) names no row, so it counts as dangling.
+    """
+    lock = LockFile.read(world.project / "apm.lock.yaml")
+    keys = {dep.get_unique_key() for dep in lock.dependencies.values()}
+    return {
+        dep.name: dep.declaring_parent
+        for dep in lock.dependencies.values()
+        if dep.declaring_parent and dep.declaring_parent not in keys
+    }
+
+
+def _shared_manifest(world: ReplayWorld, prod: list[str]) -> None:
+    """apm.yml with *prod* as dependencies and ./vendor/p0 as the dev dependency."""
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": prod},
+            "devDependencies": {"apm": ["./vendor/p0"]},
+        },
+        world.project / "apm.yml",
+    )
+
+
+def test_prune_records_the_surviving_declarer_of_a_shared_local_dependency(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7048 (#7151, req-mf-016 (h) writer): dev p0 and p1 both declare p2, and p1 reaches
+    it through an alias, so install records p2 under p1. When ``apm prune`` removes p1,
+    the written lock names the surviving declarer ./vendor/p0: every declaring_parent
+    names a row of the lock, only p1's row and files change, install --frozen and
+    audit --ci accept the pruned lock, and a repeated install changes no byte (I2). Graph of the generated-graph seed 1423614487, on the installed CLI."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("p3", ()),
+        ("p4", ()),
+        ("p2", ("../../vendor/p3", "../p4-link")),
+        ("p0", ("../../vendor/p4", "../p2")),
+        ("p1", ("../../vendor/p3", "../p2-link")),
+    ):
+        _skill_package(vendor / name, name, deps)
+    for name in ("p2", "p4"):
+        _link_dir(vendor / f"{name}-link", vendor / name)
+    _shared_manifest(world, ["./vendor/p1"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert _row_named(world, "p2")[1]["declaring_parent"] == "./vendor/p1", _rows(world)
+    _shared_manifest(world, [])
+    _skill_package(vendor / "p1", "p1", ("../p2-link",))
+    before = tree_digest(world.project)
+
+    pruned = _output(world.apm("prune"))
+
+    assert "Removed _local/p1" in pruned and pruned.count("Removed _local/") == 1, pruned
+    rows = _rows(world)
+    assert {row["name"] for row in rows.values()} == {"p0", "p2", "p3", "p4"}, sorted(rows)
+    assert _dangling_parents(world) == {}, rows
+    assert _row_named(world, "p2")[1]["declaring_parent"] == "./vendor/p0", rows
+    after = tree_digest(world.project)
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    assert (
+        changed
+        <= {
+            "apm.lock.yaml",
+            ".claude/skills/p1-skill/SKILL.md",
+            ".gitattributes",
+        }
+        and {"apm.lock.yaml", ".claude/skills/p1-skill/SKILL.md"} <= changed
+    ), sorted(changed)
+    # A second prune and install --frozen keep the pruned lock; the first unfrozen
+    # install re-records p2 by its own spelling (as the seed cell pins), and a repeat
+    # of it changes no byte (I2). --no-frozen: under CI an unflagged install with a
+    # lock defaults to --frozen and would only replay the pruned lock.
+    _assert_prune_converged(world, no_frozen=False)
+    world.apm("audit", "--ci")  # policy on
+    world.apm("install", "--no-frozen")
+    settled = tree_digest(world.project)
+    world.apm("install", "--no-frozen")
+    assert tree_digest(world.project) == settled
+    assert _dangling_parents(world) == {}, _rows(world)

@@ -144,17 +144,31 @@ def warn_unsupported_primitives(
         warned = set()
         ctx.unsupported_warned_targets = warned
     package_label = package_name or getattr(package_info, "name", "unknown")
+    from apm_cli.install.harness_overlay import note_withheld_hooks, withheld_kinds
+
+    package_path = Path(package_info.install_path)
+    package = getattr(package_info, "package", None)
+    finders = _kind_finders(diagnostics, getattr(package, "name", None) or package_label)
+    # A personal harness's withheld kinds are the overlay's to name, not a gap (S4).
+    for target in targets:
+        if "hooks" in withheld_kinds(ctx, target.name):
+            note_withheld_hooks(
+                ctx, target.name, package_label, len(finders["hooks"](package_path))
+            )
     gaps = [
         (target, kinds)
         for target in targets
         if (target.name, package_label) not in warned
-        and (kinds := uncarried_primitives(target, PRIMITIVE_CARRIERS))
+        and (
+            kinds := tuple(
+                kind
+                for kind in uncarried_primitives(target, PRIMITIVE_CARRIERS)
+                if kind not in withheld_kinds(ctx, target.name)
+            )
+        )
     ]
     if not gaps:
         return
-    package_path = Path(package_info.install_path)
-    package = getattr(package_info, "package", None)
-    finders = _kind_finders(diagnostics, getattr(package, "name", None) or package_label)
     shipped: dict[str, bool] = {}
 
     def ships(kind: str) -> bool:

@@ -27,7 +27,7 @@ from ..core.build_orchestrator import (
 from ..core.command_logger import CommandLogger
 from ..core.deprecations import deprecation_message
 from ..core.plugin_manifest import plugin_manifest_notes_once
-from ..core.target_detection import TargetParamType
+from ..core.target_detection import TargetParamType, merge_repeated_target_option
 from ..deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ..install.locking import serialized_lifecycle_unless
 from ..utils.json_output import with_schema_version
@@ -180,6 +180,27 @@ def _parse_marketplace_filter(
     return tuple(requested)
 
 
+def _build_pack(
+    options: BuildOptions, logger: CommandLogger, marketplace_filter: str | None, check_clean: bool
+):
+    """Preflight all local destinations before any producer can write."""
+    from ..marketplace.native_files import NativePlan, prepare_native_files
+
+    native = NativePlan()
+    if marketplace_filter is not None and options.marketplace_formats != ():
+        try:
+            native = prepare_native_files(options.project_root, check_clean)
+        except (OSError, ValueError) as exc:
+            raise BuildError(str(exc)) from exc
+    result = BuildOrchestrator().run(options, logger=logger)
+    if native.writes and not options.dry_run:
+        try:
+            native.publish()
+        except (OSError, ValueError) as exc:
+            raise BuildError(str(exc)) from exc
+    return result, native
+
+
 @click.command(name="pack", help=_PACK_HELP)
 @click.option(
     "--claude-plugin",
@@ -197,15 +218,15 @@ def _parse_marketplace_filter(
         "Bundle format selector. 'agent-plugin' emits portable Agent Plugins v1; "
         "'plugin' is the compatibility alias for the legacy Claude plugin bundle; "
         "'claude' / 'claude-plugin' also emit that bundle; and 'apm' emits the "
-        "legacy APM bundle layout. 'directory' writes the Claude bundle directly "
-        "into --output without replacing unrelated files. "
-        "The current no-flag default is 'claude-plugin'."
+        "legacy APM bundle layout. The current no-flag default is 'claude-plugin'."
     ),
 )
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help="[Deprecated] Target platform filter. Bundles are now target-agnostic; the consumer's project decides where files land at install time. Value is recorded in pack.target as informational metadata only and is ignored by 'apm install'. The flag will be removed in a future release.",
 )
@@ -458,7 +479,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
 
     try:
         with plugin_manifest_notes_once():
-            result = BuildOrchestrator().run(options, logger=logger)
+            result, native = _build_pack(options, logger, marketplace_filter, check_clean)
     except MetadataEnrichmentError as exc:
         if json_output:
             from ..marketplace.builder import BuildReport
@@ -662,6 +683,17 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                         gate_errors.extend(
                             {"code": code, "message": message} for message in messages
                         )
+
+    for notice in native.notices:
+        if json_output:
+            authoring_warnings.append(notice)
+        else:
+            logger.warning(notice)
+    for message in native.drift:
+        drift_gate_failed = True
+        gate_errors.append({"code": "marketplace_drift", "message": message})
+        if not json_output:
+            logger.error(message)
 
     # -- JSON output mode: consistent envelope --
     if json_output:
@@ -920,7 +952,7 @@ def _render_bundle_result(
                 "mcp.json, supported skills/, and an embedded apm.lock.yaml "
                 "for integrity verification."
             )
-        elif fmt in (BundleFormat.CLAUDE_PLUGIN, BundleFormat.DIRECTORY):
+        elif fmt == BundleFormat.CLAUDE_PLUGIN:
             logger.progress(
                 "Claude plugin bundle ready -- contains plugin.json, "
                 "plugin-native directories, and an embedded apm.lock.yaml "
@@ -934,12 +966,7 @@ def _render_bundle_result(
             share = Path(pack_result.bundle_path)
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
             # Only the Claude plugin layout installs imperatively (#3994).
-            if fmt == BundleFormat.DIRECTORY:
-                logger.info(
-                    "Directory output is ready for your plugin host. "
-                    "Use --format plugin for a standalone bundle to share with 'apm install'."
-                )
-            elif fmt == BundleFormat.CLAUDE_PLUGIN:
+            if fmt == BundleFormat.CLAUDE_PLUGIN:
                 logger.info(f"Share with: apm install {share_arg}")
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")
