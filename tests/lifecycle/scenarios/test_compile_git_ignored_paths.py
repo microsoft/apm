@@ -211,7 +211,8 @@ def test_a_claude_directory_rule_for_an_ignored_folder_is_never_pinned_there(lif
         "---\ndescription: site\napplyTo: 'public/**'\n---\n\nShip static pages.\n",
         encoding="ascii",
     )
-    scenario.run("install")  # claude deploys the new local rule to .claude/rules/
+    scenario.source_moved()  # a new local rule: an input edit
+    scenario.run("install")  # claude deploys it to .claude/rules/
     compiled = scenario.run("compile")
     with_public = _context_files(project)
 
