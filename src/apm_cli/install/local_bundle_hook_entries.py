@@ -155,6 +155,8 @@ def bundle_script_runner(project_root: Path, targets: Any, lock_paths: Any):
 
     root = Path(project_root)
     read: dict[str, list[tuple[str, Path]]] = {}
+    # A bundle whose recorded hook file cannot be read may run anything: fail closed.
+    unreadable: set[str] = set()
 
     def commands(slug: str) -> list[tuple[str, Path]]:
         if slug in read:
@@ -178,7 +180,11 @@ def bundle_script_runner(project_root: Path, targets: Any, lock_paths: Any):
         for value in sorted(bundle.hook_files if bundle else ()):
             path = root / _relative_value(value, root)
             with contextlib.suppress(OSError, ValueError, TypeError):
-                for entries in (read_hook_object(path).get("hooks") or {}).values():
+                hooks = read_hook_object(path).get("hooks") or {}
+                if not isinstance(hooks, dict):
+                    unreadable.add(slug)
+                    continue
+                for entries in hooks.values():
                     found += [
                         (text, path.parent)
                         for entry in (entries if isinstance(entries, list) else ())
@@ -191,9 +197,12 @@ def bundle_script_runner(project_root: Path, targets: Any, lock_paths: Any):
         # As written, or the same file by identity: a command spelled through one root's
         # link runs a row recorded at the folder it reaches (#7562), whatever the roots' names.
         refs, script = script_refs(root, [value]), [root / _relative_value(value, root)]
+        found = commands(slug)
+        if slug in unreadable:
+            return True
         return any(
             runs_script(text, refs, (root, base), root) or resolves_to_script(text, script, (base,))
-            for text, base in commands(slug)
+            for text, base in found
         )
 
     return runs
