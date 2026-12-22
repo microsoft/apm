@@ -70,6 +70,7 @@ def _counts(report: dict) -> dict[str, int]:
         "passed": sum(1 for check in checks if check["passed"] is True),
         "failed": sum(1 for check in checks if check["passed"] is False),
         "warned": sum(1 for check in checks if check.get("warned") is True),
+        "not_run": sum(len(check.get("not_run", [])) for check in checks),
     }
 
 
