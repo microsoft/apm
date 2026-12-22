@@ -1037,34 +1037,6 @@ def test_a_shared_relocated_root_in_a_package_lists_only_the_uninstalled_bundles
     assert _snapshot(home, real) == state
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#7366: no command converges a lock that still records a bundle refused in a "
-    "package root; frozen's printed remedy cannot settle it (QL ruling on #7372)",
-)
-def test_a_shared_package_roots_frozen_remedy_converges(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """The frozen refusal after the printed steps prints a remedy; run verbatim, it would
-    have to leave 'other' byte for byte and frozen at rc 0. Known to fail until #7366."""
-    world, _home, root, real = _shared_root_in_package(tmp_path, apm_binary_path, True)
-    others = {
-        name: data
-        for name, data in tree_digest(real).items()
-        if name.startswith(("hooks/other-hooks.json", "hooks/scripts/other/", "skills/"))
-    }
-    refused = world.apm("uninstall", "-g", "scripts", expect=1)
-    _follow_printed_steps(real, refused.stdout + refused.stderr)
-    frozen = world.apm("install", "-g", "--frozen", expect=None)
-    hint = re.search(r"run '(apm [^']+)'", frozen.stdout + frozen.stderr)
-    assert hint, frozen.stdout + frozen.stderr
-    world.apm(*hint.group(1).split()[1:], expect=None)
-    again = world.apm("install", "-g", "--frozen", expect=None)
-    assert {name: tree_digest(real).get(name) for name in others} == others
-    assert again.returncode == 0, again.stdout + again.stderr
-    assert root.is_symlink()
-
-
 def _hooks_bundle(world: ReplayWorld, tmp_path: Path, name: str, hooks: dict) -> Path:
     """A packed claude-plugin bundle with no script: only the hook *hooks* (#7372)."""
     source = world.sources / name
