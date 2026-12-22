@@ -1,6 +1,6 @@
 {
   "issue": 7543,
-  "pr": 0,
+  "pr": 7620,
   "fixed_in": "Unreleased",
   "summary": "With CLAUDE_CONFIG_DIR and COPILOT_HOME naming one folder outside HOME, apm install -g wrote both harnesses into it and audit --ci then failed, a layout v1.0.0 never installed into (it refused any user root outside HOME). User-scope target resolution (integration/targets.resolve_targets) now asks one guard at the user-root owner (integration/user_root_paths.refuse_shared_root_outside_home), before any write: install -g, install -g --frozen and audit --ci refuse with one line naming the folder and both variables, and the way out (different folders, or inside HOME) converges. A single root outside HOME, and a folder shared inside HOME, install as before.",
   "failure_modes": [
