@@ -1,9 +1,10 @@
-"""Updating the ref of an object-form dependency from the command line (#5154).
+"""Updating the ref of an object-form dependency from the command line (#5154, #7644).
 
 PROMISE: P-INV-I5 -- ``apm install <pkg>#<ref>`` on a dependency apm.yml
-declares as an object changes only that entry's ``ref``; its other fields
-(skills, targets, alias) are the user's and survive (source:
-install/package_resolution.py merge_structured_entry_into_current_deps).
+declares as an object changes only that entry's ``ref`` (a ``git:`` entry) or
+``version`` (an ``id:`` registry entry); its other fields (skills, targets,
+alias) are the user's and survive (source: install/package_resolution.py
+merge_structured_entry_into_current_deps).
 
 A bare ``apm install <pkg>`` (no ref) on that entry is already in apm.yml
 and leaves it unchanged; that contract is kept here as a control.
@@ -15,6 +16,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
+from tests.lifecycle.world.scopes import use_registry
 
 pytestmark = [
     pytest.mark.e2e,
@@ -67,6 +69,43 @@ def test_install_with_a_ref_changes_only_the_ref_of_an_object_entry(
     world = lifecycle_world
     world.services.publish_revision(_SLUG, {"CHANGELOG.md": "v2\n"}, tag="v2.0.0")
     _declare_object_entry(world)
+    assert driver.run(world, ["install"]).returncode == 0
+
+    result = driver.run(world, ["install", *args])
+
+    assert result.returncode == 0, _text(result)
+    assert _declared(world) == expected, _text(result)
+
+
+_ID_ENTRY = {
+    "id": _SLUG,
+    "version": "1.0.0",
+    "skills": ["p-skill"],
+    "targets": ["copilot"],
+    "alias": "kit",
+}
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        pytest.param(
+            [f"{_SLUG}#1.1.0"], [{**_ID_ENTRY, "version": "1.1.0"}], id="version-update-keeps"
+        ),
+    ],
+)
+def test_install_with_a_version_changes_only_the_version_of_an_id_entry(
+    lifecycle_world, args: list, expected: list
+) -> None:
+    """An ``id:`` entry keeps skills/targets/alias when ``#1.1.0`` names a new
+    version (main: the entry was replaced by ``id`` + ``version`` alone, so every
+    skill deployed to every target)."""
+    world = lifecycle_world
+    use_registry(world)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.setdefault("dependencies", {})["apm"] = [dict(_ID_ENTRY)]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     assert driver.run(world, ["install"]).returncode == 0
 
     result = driver.run(world, ["install", *args])
