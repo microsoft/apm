@@ -25,6 +25,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import types
 from collections import Counter
 from pathlib import Path
@@ -47,6 +48,12 @@ pytestmark = [
 _FAILURE_LINE = "architecture-linter-failure"
 ROOT = Path(__file__).resolve().parents[2]
 _FULL_RUN_TIMEOUT = 360
+# The CLI --workers 4 run repeats the in-process four-worker run's buckets plus
+# interpreter start-up. Its timeout scales with that run's measured wall, so
+# xdist peers sharing the runner's CPUs cannot time out a correct run (#7627),
+# while a hung run still fails within twice the measured work.
+_CLI_WALL_MARGIN = 2.0
+_CLI_STARTUP_SECONDS = 60
 
 
 def _write_synthetic_repo(root: Path, guard_ids: list[str]) -> None:
@@ -526,10 +533,12 @@ def parity_runs(tmp_path_factory: pytest.TempPathFactory) -> ParityRuns:
         )
 
     single = runner.run(copy_root)
-    reports = {
-        workers: parallel.run_parallel(copy_root, parallel.plan_buckets(workers))
-        for workers in (2, 3, 4)
-    }
+    reports: dict[int, RunReport] = {}
+    four_worker_wall = 0.0
+    for workers in (2, 3, 4):
+        started = time.monotonic()
+        reports[workers] = parallel.run_parallel(copy_root, parallel.plan_buckets(workers))
+        four_worker_wall = time.monotonic() - started
     cli_run = subprocess.run(
         [
             sys.executable,
@@ -543,7 +552,7 @@ def parity_runs(tmp_path_factory: pytest.TempPathFactory) -> ParityRuns:
         capture_output=True,
         text=True,
         check=False,
-        timeout=_FULL_RUN_TIMEOUT,
+        timeout=max(_FULL_RUN_TIMEOUT, _CLI_WALL_MARGIN * four_worker_wall + _CLI_STARTUP_SECONDS),
     )
     return ParityRuns(injected, single, reports, cli_run)
 
