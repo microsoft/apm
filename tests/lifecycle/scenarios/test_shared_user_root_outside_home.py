@@ -246,8 +246,9 @@ def test_a_refused_install_writes_nothing_in_any_root(
 
 
 def test_no_pre_install_script_runs_before_the_refusal(lifecycle_world: World) -> None:
-    """A user-scope pre-install script (the user tier needs no trust) never runs for an install the shared
-    root refuses: the refusal is decided before any lifecycle script."""
+    """A user-scope pre-install script (the user tier needs no trust) never runs for an
+    install the shared root refuses: the refusal is decided before any lifecycle script.
+    Control: the same script runs once the roots are back inside HOME."""
     world = lifecycle_world
     package = _package(world)
     shared, roots = _fresh_shared(world, package)
@@ -265,6 +266,12 @@ def test_no_pre_install_script_runs_before_the_refusal(lifecycle_world: World) -
 
     assert not marker.exists(), text
     assert _durable(roots) == before, text
+
+    # Positive control: same world and script, roots not shared -> the script runs.
+    del world.env["CLAUDE_CONFIG_DIR"], world.env["COPILOT_HOME"]
+    installed = driver.run(world, ("install",), scope="user")
+    assert installed.returncode == 0, _said(installed)
+    assert marker.read_text(encoding="ascii").strip() == "ran", _said(installed)
 
 
 def test_an_mcp_install_is_refused_before_any_write(lifecycle_world: World) -> None:
