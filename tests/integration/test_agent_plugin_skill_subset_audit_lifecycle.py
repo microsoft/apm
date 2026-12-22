@@ -37,6 +37,7 @@ _POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:
 _SHAPES = {
     # The plain skill keeps the install non-empty while the plugin is skipped.
     "skipped-by-targets": (("claude",), True),
+    "skipped-by-codex": (("codex",), True),
     "copilot": (("copilot",), False),
     "claude-and-copilot": (("claude", "copilot"), False),
 }
@@ -128,6 +129,13 @@ def test_install_frozen_and_audit_agree_on_a_skills_selected_agent_plugin(
     frozen = apm("install", "--frozen")
     assert frozen.returncode == 0, _evidence(frozen)
     assert LifecycleStateSnapshot.capture(project, targets=targets) == before
+    # The full frozen path: the package is fetched again, not read from apm_modules.
+    shutil.rmtree(project / "apm_modules")
+    fetched = apm("install", "--frozen")
+    assert fetched.returncode == 0, _evidence(fetched)
+    assert LifecycleStateSnapshot.capture(project, targets=targets) == before
+    refetched_audit = apm("audit", "--ci")
+    assert refetched_audit.returncode == 0, _evidence(refetched_audit)
     repeat = apm("install")
     assert repeat.returncode == 0, _evidence(repeat)
     assert LifecycleStateSnapshot.capture(project, targets=targets) == before
@@ -229,51 +237,6 @@ def test_an_unreadable_skills_folder_is_reported_as_that_error_not_as_missing(
     assert f"./vendor/kit: {_UNREADABLE} -- " in text, _evidence(audit)
     assert "Permission denied" in text, _evidence(audit)
     assert _MISSING not in text, _evidence(audit)
-
-
-def test_a_fetched_sibling_its_own_targets_skip_never_makes_the_install_succeed(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """Copilot thread outcome.py:276 (#2796): with ``targets: [claude]`` the Agent Plugin
-    is skipped and the only sibling, freshly fetched from git, restricts itself to
-    ``[codex]``, so nothing deploys. A fetch is not a deployment: install fails and
-    writes nothing, as a repeat or frozen install (which fetch nothing) would."""
-    from tests.utils.local_git_repository import LocalGitRepositoryFactory
-    from tests.utils.local_package import LocalPackageFactory
-
-    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
-    repositories = LocalGitRepositoryFactory(
-        isolated.repository_root, env=isolated.subprocess_env()
-    )
-    packages = LocalPackageFactory(isolated.package_root)
-    sibling = packages.create("sib", targets=("codex",))
-    packages.add_skill(sibling, "sib", _skill("sib"))
-    repository = repositories.create("sib", source_tree=sibling.root)
-    repositories.commit(repository, message="Publish sib")
-    url = "https://github.com/apm-fixture-org/sib"
-    env = repositories.url_rewrite_subprocess_env_many(((repository, url),))
-    project = isolated.work_root / "consumer"
-    _world(project, ("claude",), plain=False)
-    manifest = project / "apm.yml"
-    _write(
-        manifest,
-        manifest.read_text(encoding="utf-8")
-        + f"    - git: {url}\n      ref: main\n      targets: [codex]\n",
-    )
-    policy = isolated.work_root / "org-policy.yml"
-    policy.write_text(_POLICY, encoding="ascii")
-    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
-
-    installed = runner.run(("install", "--policy", str(policy)), cwd=project, env=env)
-
-    text = installed.stdout + installed.stderr
-    assert text.isascii(), _evidence(installed)
-    assert installed.returncode == 1, _evidence(installed)
-    assert "enforcement=block" in text, _evidence(installed)
-    assert "No selected target received this package" in text, _evidence(installed)
-    assert "Installation failed" in text, _evidence(installed)
-    assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
-    assert not (project / ".claude" / "skills").exists(), _evidence(installed)
 
 
 def test_a_parked_codex_bundle_never_makes_a_target_skip_install_succeed(

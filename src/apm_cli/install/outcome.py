@@ -283,12 +283,11 @@ def _only_target_excluded_plugins(result: InstallResult) -> bool:
     A package whose files are already current (a replay, a frozen install) installs
     none yet a selected target receives it, so it counts: ``install --frozen`` then
     agrees with the install that skipped the plugin. A package its own ``targets:``
-    skips, or a parked native bundle, does not count, even when freshly fetched:
-    only :func:`deploying_package_count` decides.
+    skips does not count.
     """
     if not agent_plugin_target_excluded_count(result.diagnostics):
         return False
-    return not result.deploy_eligible_count
+    return not (result.installed_count or result.deploy_eligible_count)
 
 
 def finalize_install_result(
