@@ -280,18 +280,15 @@ def refuse_shared_root_at_entry(cli_target, manifest_path: Path, *, user_scope: 
         raise click.ClickException(str(exc)) from None
 
 
-def _declared_targets(manifest_path: Path) -> list[str] | None:
-    """The ``targets:`` (or ``target:``) a user manifest declares; ``None`` when unread."""
-    from apm_cli.models.manifest_io import load_manifest
+def _declared_targets(manifest_path: Path) -> str | list[str] | None:
+    """The targets a user manifest declares; ``None`` when unread or unrestricted."""
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
 
     try:
-        data = load_manifest(manifest_path) if manifest_path.is_file() else None
+        declaration = read_manifest_target_declaration(manifest_path, lenient=True)
+        return (declaration.selection or None) if declaration is not None else None
     except Exception:  # the command's own manifest checks report it
         return None
-    raw = (data.get("targets") or data.get("target")) if isinstance(data, dict) else None
-    if isinstance(raw, str):
-        raw = [part.strip() for part in raw.split(",")]
-    return [str(name) for name in raw] if isinstance(raw, list) and raw else None
 
 
 _MOVED_ROOT_LISTED = 5

@@ -246,7 +246,7 @@ def test_a_refused_install_writes_nothing_in_any_root(
 
 
 def test_no_pre_install_script_runs_before_the_refusal(lifecycle_world: World) -> None:
-    """A trusted user-scope pre-install script never runs for an install the shared
+    """A user-scope pre-install script (the user tier needs no trust) never runs for an install the shared
     root refuses: the refusal is decided before any lifecycle script."""
     world = lifecycle_world
     package = _package(world)
@@ -259,8 +259,6 @@ def test_no_pre_install_script_runs_before_the_refusal(lifecycle_world: World) -
         + f'    - {{type: command, bash: "echo ran > {marker.as_posix()}"}}\n',
         encoding="ascii",
     )
-    trusted = driver.run(world, ("lifecycle", "trust"), scope="user")
-    assert trusted.returncode == 0, _said(trusted)
     before = _durable(roots)
 
     text = _refused(driver.run(world, ("install",), scope="user"), shared)
