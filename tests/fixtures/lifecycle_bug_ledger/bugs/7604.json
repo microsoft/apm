@@ -2,7 +2,7 @@
   "issue": 7604,
   "pr": 7604,
   "fixed_in": "Unreleased",
-  "summary": "A local bundle declared in apm.yml was admitted without the bundle admission check that apm install <path> applies. Both routes now call the one owner in install/bundle_admission.py (declared_bundle_integrity_refusal over bundle_integrity_refusal), from where a local source is admitted (install/phases/local_content.py read_local_package_source, and the unchanged-image reuse decision), so install, frozen install and audit replay apply it with the explicit route's message.",
+  "summary": "A local bundle declared in apm.yml was admitted without the bundle admission check that apm install <path> applies. Both routes now use the one owner in install/bundle_admission.py (declared_bundle_refusal classifies with detect_local_bundle and judges with bundle_integrity_outcome, under the run's org policy), from where a local source is admitted (install/phases/local_content.py read_local_package_source and the unchanged-image reuse decision), so install, frozen install and audit name the explicit route's reason.",
   "failure_modes": [
     "outcome"
   ],
@@ -14,10 +14,15 @@
     "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_changed_declared_bundle_is_refused_as_an_explicit_install_is[project-exec-gated]",
     "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_changed_declared_bundle_is_refused_as_an_explicit_install_is[user-exec-open]",
     "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_changed_declared_bundle_is_refused_as_an_explicit_install_is[user-exec-gated]",
+    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_declared_bundle_without_its_pack_manifest_is_refused_as_an_explicit_install_is[project]",
+    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_declared_bundle_without_its_pack_manifest_is_refused_as_an_explicit_install_is[user]",
+    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_declared_bundle_without_a_lock_gets_the_explicit_outcome[hashes-optional]",
+    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_declared_bundle_without_a_lock_gets_the_explicit_outcome[hashes-required]",
     "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_an_unchanged_declared_bundle_installs_as_before[project]",
     "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_an_unchanged_declared_bundle_installs_as_before[user]",
-    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_declared_bundle_changed_after_deploy_fails_audit_frozen_and_install"
+    "tests/integration/test_declared_local_bundle_admission_lifecycle.py::test_a_declared_bundle_changed_after_deploy_fails_audit_frozen_and_install",
+    "tests/unit/install/test_bundle_admission_user_scope.py::test_each_install_run_judges_a_declared_bundle_afresh"
   ],
   "why_missed": "Bundle admission cells drove only the path argument route; no cell declared the same bundle in apm.yml and compared the two routes' admission outcome.",
-  "negative_control": "On main e59e5e08 the four test_a_changed_declared_bundle_is_refused_as_an_explicit_install_is cells and test_a_declared_bundle_changed_after_deploy_fails_audit_frozen_and_install fail; the two unchanged-bundle controls pass on main and head. Mutation: skip declared_bundle_integrity_refusal in read_local_package_source; the same five cells go red."
+  "negative_control": "On main 9d92b892 src the nine changed/pack-less/lockless/deployed-then-changed cells and the two-runs unit cell fail; the two unchanged-bundle controls pass on main and head. Mutation: skip declared_bundle_refusal in read_local_package_source; the same nine lifecycle cells go red."
 }
