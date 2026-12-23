@@ -22,6 +22,20 @@ def _registry_identity(dep_ref: Any) -> str:
     return routed.get_identity()
 
 
+def _spelled_as_declared_id(dep_ref: Any, existing_ref: Any) -> bool:
+    """Whether *dep_ref* spells the declared registry ``id:`` letter for letter.
+
+    A string reads a third segment as a path, whose casing counts; an ``id:`` folds
+    it. Any other casing could name a path of another package, so it is no match.
+    """
+
+    def spelling(ref: Any) -> tuple:
+        name = f"{ref.repo_url}/{ref.virtual_path}" if ref.virtual_path else ref.repo_url
+        return ref.host, ref.port, ref.artifactory_prefix, name
+
+    return existing_ref.source == "registry" and spelling(existing_ref) == spelling(dep_ref)
+
+
 def skill_pin_identity(
     dep_ref: Any,
     current_deps: builtins.list,
@@ -49,6 +63,8 @@ def skill_pin_identity(
             registry_wiring.should_skip_github_probe_for_dep(existing_ref, default_registry)
         )
         if served and _registry_identity(existing_ref) == wanted:
+            return existing_ref.get_identity()
+        if not dep_ref.reference and _spelled_as_declared_id(dep_ref, existing_ref):
             return existing_ref.get_identity()
     return identity
 
@@ -85,13 +101,15 @@ def adopt_declared_version(
         return None
     if declared.source == "git":
         dep_ref.source = "git"
+    if declared.source == "registry":
+        # A string reads as owner/repo plus a path; an id may hold more segments.
+        dep_ref.source = "registry"
+        dep_ref.registry_name = declared.registry_name
+        dep_ref.repo_url = declared.repo_url
+        dep_ref.virtual_path = declared.virtual_path
+        dep_ref.is_virtual = declared.is_virtual
     if selecting:
         dep_ref.reference = declared.reference
-        if declared.source == "registry":
-            # A string reads as owner/repo plus a path; an id may hold more segments.
-            dep_ref.repo_url = declared.repo_url
-            dep_ref.virtual_path = declared.virtual_path
-            dep_ref.is_virtual = declared.is_virtual
     return declared
 
 

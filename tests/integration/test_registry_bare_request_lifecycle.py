@@ -147,20 +147,28 @@ def test_a_bare_request_keeps_a_git_entry_on_git(tmp_path: Path, apm_binary_path
     [("beta", {"skills": ["alpha", "beta"]}), ("*", {})],
     ids=["named", "reset"],
 )
-def test_a_skill_request_keeps_a_registry_id_of_three_segments(
-    tmp_path: Path, apm_binary_path: Path, skill: str, pinned: dict
+@pytest.mark.parametrize("package", ["acme/team/skills", "Acme/Team/Skills"])
+def test_a_request_keeps_a_registry_id_of_three_segments(
+    tmp_path: Path, apm_binary_path: Path, package: str, skill: str, pinned: dict
 ) -> None:
-    """The request alone reads as ``acme/team`` plus the path ``skills``, another package."""
-    world = _World(tmp_path, apm_binary_path, "acme/team/skills")
-    entry = {"id": "acme/team/skills", "version": "1.0.0"}
+    """The request alone reads as ``acme/team`` plus the path ``skills``, another package.
+
+    A path keeps its casing and an ``id:`` folds it, so the mixed case must match too.
+    """
+    world = _World(tmp_path, apm_binary_path, package)
+    entry = {"id": package, "version": "1.0.0"}
     _declare(world, {**entry, "skills": ["alpha"]})
 
     with world.serve():
-        world.install("acme/team/skills", "--skill", skill)
-        assert world.declared() == [{**entry, **pinned}]
+        world.install(package)
+        assert load_yaml(world.project / "apm.yml")["dependencies"]["apm"] == [
+            {**entry, "skills": ["alpha"]}
+        ]
+        world.install(package, "--skill", skill)
+        assert load_yaml(world.project / "apm.yml")["dependencies"]["apm"] == [{**entry, **pinned}]
         world.install("--frozen")
 
-    assert world.locked().repo_url == "acme/team/skills"
+    assert world.locked().repo_url.lower() == "acme/team/skills"
     assert world.deployed() == set(pinned.get("skills", ("alpha", "beta", "gamma")))
 
 
@@ -182,7 +190,7 @@ def test_a_bare_request_checks_a_git_entry_at_its_declared_ref(
         assert tree_bytes(world.project) == before
         assert not proxy.requests_to(REGISTRY_HOST)
 
-    assert world.declared() == [entry]
+    assert load_yaml(world.project / "apm.yml")["dependencies"]["apm"] == [entry]
 
 
 @pytest.mark.parametrize("extra", [(), ("--skill", "alpha")], ids=["bare", "skill"])
