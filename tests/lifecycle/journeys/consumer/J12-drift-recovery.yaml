@@ -204,4 +204,19 @@ steps:
     files: [apm.lock.yaml]
     key_lines: ["check(s) passed"]
     forbidden_lines: ["[x]"]
+  # Step 15 runs the check step 13's caveat names, as printed, after the remedy:
+  # it no longer reports the paths, so nothing is left to move aside (#7678).
+  - n: 15
+    hint:
+      from: 13
+      advice: apm audit --ci
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: ["- .agents/skills/p-skill"]}
+    env: {CI: "true"}
+    run: [apm audit --ci]
+    exit: 0
+    files: []
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]", "is deployed by apm install but not recorded"]
 known_cells:

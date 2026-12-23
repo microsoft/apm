@@ -2250,6 +2250,21 @@ journeys:
     - O3
     - O6
     - O9
+  - n: 15
+    cmd: 'apm audit --ci (the check step 13''s caveat names) under CI, after the remedy'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J13
   persona: consumer
   title: Run scripts (experimental)

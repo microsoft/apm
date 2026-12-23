@@ -1,16 +1,20 @@
 """``apm audit --ci``: apm.lock.yaml records every row ``apm install`` wrote (#7381).
 
 An install records each deployed file and each dependency skill folder in
-``deployed_files``, and hashes each file. A lockfile that hashes a file, or a
-dependency skill's ``SKILL.md``, without recording the file or its folder makes
-``apm install --frozen`` refuse; ``audit --ci`` refuses the same lockfile with the
-same remedy. The decision is the owner's: ``DeploymentLedgerCodec.unrecorded_claims``
-over the rows the lockfile's hashes imply, the set the install fast path declines on.
+``deployed_files``, and hashes each file. A lockfile that hashes a dependency's file,
+or a dependency skill's ``SKILL.md``, without recording the file or its folder makes
+``apm install --frozen`` refuse; ``audit --ci`` reports it too, with the same remedy,
+except for the limits below. The decision is the owner's:
+``DeploymentLedgerCodec.unrecorded_claims`` over the rows the lockfile's hashes imply,
+the set the install fast path declines on, less the project's own rows.
 A recorded folder row ``X/`` counts as ``X``. The row is reported only when it fails.
 
-Limit: a missing folder row for a skill from the project's own ``.apm/skills`` is
-not reported, though ``--frozen`` refuses it, as on v1.0.0. Local bundle skills
-never have a folder row; both commands accept that.
+Limit: audit does not report a missing row for the project's own ``.apm`` content or
+for a local bundle (#7684): both share ``local_deployed_files`` and cannot be told
+apart. For own content ``--frozen`` may still refuse, as on v1.0.0. A path a
+dependency hashes too is still judged. A skill whose Markdown links were rewritten at
+deploy, with only its folder row removed by hand, is reported by audit although
+``--frozen`` accepts it.
 
 A skill folder whose tree differs from the rows the lockfile records is the user's
 (``skill_adoption.tree_differs_from_rows``, install's ``dircmp`` decision): install
@@ -27,7 +31,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..core.remediation import FROZEN_LOCKFILE_WITHHELD
+from ..core.remediation import FROZEN_LOCKFILE_STILL_REPORTED, FROZEN_LOCKFILE_WITHHELD
 from .models import CheckResult
 
 if TYPE_CHECKING:
@@ -58,7 +62,10 @@ def check_lock_records_deployments(
     from ..install.frozen_selection import _outermost
 
     claims = frozenset(r.rstrip("/") for r in codec.legacy_deployed_file_claims(lock))
-    missing = codec.unrecorded_claims(lock, codec.implied_deployed_rows(lock)) - claims
+    hashed = {p for o, d in lock.dependencies.items() if o != "." for p in d.deployed_file_hashes}
+    # Own .apm and local bundle rows share one list; neither is judged (#7684).
+    own = frozenset(lock.local_deployed_file_hashes).difference(hashed)
+    missing = codec.unrecorded_claims(lock, codec.implied_deployed_rows(lock) - own) - claims
     rows = claims.union(codec.legacy_deployed_file_hash_paths(lock))
     users = [p for p in missing if _is_users(p, deployment_root, targets, rows)]
     unrecorded = _outermost(
@@ -78,6 +85,6 @@ def check_lock_records_deployments(
             f"{path} is deployed by apm install but not recorded in apm.lock.yaml"
             for path in unrecorded
         ],
-        next_step=FROZEN_LOCKFILE_WITHHELD.sentence(),
+        next_step=f"{FROZEN_LOCKFILE_WITHHELD.sentence()} {FROZEN_LOCKFILE_STILL_REPORTED}",
         remediations=(FROZEN_LOCKFILE_WITHHELD,),
     )

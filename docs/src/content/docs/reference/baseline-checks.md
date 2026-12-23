@@ -164,21 +164,30 @@ the [policy schema](../policy-schema/).
 ### `lockfile-records-deployments`
 
 - **What it verifies.** That `deployed_files` records every row `apm install`
-  writes: each file the lockfile hashes, and the folder of each hashed skill
-  `SKILL.md` a dependency deploys. `apm install --frozen` refuses the same
-  lockfile. A recorded folder row `X/` counts as `X`. The check is listed only
-  when it fails, so a passing audit prints the same table as before.
-- **Fails when.** A file or dependency skill-folder row is missing, for example
-  after a hand edit or a bad merge of `apm.lock.yaml`. Each finding names the
-  path. A missing folder row is not reported when the folder holds an entry the
-  lockfile does not record (`__pycache__` and other `filecmp` defaults aside);
-  install treats such a folder as yours.
-- **Limit.** A missing folder row for a skill from the project's own
-  `.apm/skills` is not reported, though `apm install --frozen` refuses it, as in
-  v1.0.0. Local bundle skills never have a folder row; both commands accept that.
+  writes for a dependency: each file a dependency hashes, and the folder of each
+  hashed `SKILL.md` a dependency deploys under a skills folder of a target. A
+  prompt, agent, rule or hook file named `SKILL.md` is a file, not a skill
+  folder. `apm install --frozen` refuses such a lockfile too, except for the
+  limits below. A recorded folder row `X/` counts as `X`. The check is listed
+  only when it fails, so a passing audit prints the same table as before.
+- **Fails when.** A dependency's file or skill-folder row is missing, for
+  example after a hand edit or a bad merge of `apm.lock.yaml`. Each finding
+  names the path. A missing folder row is not reported when the folder holds an
+  entry the lockfile does not record (`__pycache__` and other `filecmp`
+  defaults aside); install treats such a folder as yours.
 - **Remediation.** `Run 'apm install --no-frozen' to record what this install
   deployed in apm.lock.yaml (keeping --root DIR or --global if specified), then
-  commit the deployed files and apm.lock.yaml.`
+  commit the deployed files and apm.lock.yaml.` If `apm audit --ci` still
+  reports these paths after that, move them aside (for a skill, its whole
+  folder) and run `apm install --no-frozen` again. The reinstall keeps files you
+  edited or added, but may remove APM's own files in that folder, and
+  `apm audit --ci` can still fail until you move the paths aside and reinstall.
+- **Limits.** If install rewrote a skill's links and only that skill's folder row is missing
+  from `apm.lock.yaml`, `apm audit --ci` fails where 1.0.0 passed, while
+  `apm install --frozen` still accepts the lockfile. The steps above clear it.
+  This check does not report a missing row for the project's own `.apm`
+  content, which `apm install --frozen` still refuses as on 1.0.0, or for files
+  from a local bundle, which neither command reports (#7684).
 
 ### `deployed-files-present`
 

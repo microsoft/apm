@@ -227,6 +227,82 @@ def _orphaned_local_package(world) -> bytes:
     return (world.project / "apm.lock.yaml").read_bytes()
 
 
+def test_a_prompt_named_skill_is_not_a_skill_folder_for_audit(lifecycle_world) -> None:
+    """#7381's thread: a dependency prompt and agent named SKILL deploy for claude as
+    ``.claude/commands/SKILL.md`` and ``.claude/agents/SKILL.md``. They are files, not
+    skill folders: the lock install writes passes ``audit --ci`` and both frozen paths,
+    as on v1.0.0. A real skill's folder row removed by hand is still refused by audit."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    source = world.root / "p-named"
+    for rel, body in (
+        (".apm/skills/a/SKILL.md", "---\nname: a\ndescription: a\n---\nUse a.\n"),
+        (".apm/prompts/SKILL.prompt.md", "---\ndescription: p\n---\nRun it.\n"),
+        (".apm/agents/SKILL.agent.md", "---\ndescription: g\n---\nAct.\n"),
+    ):
+        (source / rel).parent.mkdir(parents=True, exist_ok=True)
+        (source / rel).write_text(body, encoding="ascii")
+    (source / "apm.yml").write_text("name: p-named\nversion: 1.0.0\n", encoding="ascii")
+    world.services.publish(f"{ORG}/p-named", source)
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    installed = driver.run(world, ("install", f"{ORG}/p-named#v1.0.0"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert (world.project / ".claude/commands/SKILL.md").is_file()
+    assert (world.project / ".claude/agents/SKILL.md").is_file()
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    for name, result in _legs(world).items():
+        said = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 0, (name, said)
+        assert "[x]" not in said, (name, said)
+    assert law_c.capture(roots) == before, "a passing leg changed the project"
+
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dependency,) = lock["dependencies"]
+    dependency["deployed_files"].remove(".claude/skills/a")
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    edited = lock_path.read_bytes()
+
+    audited = driver.run(world, ("audit", "--ci"))
+
+    said = " ".join((audited.stdout + audited.stderr).split())
+    assert audited.returncode == 1, said
+    assert ".claude/skills/a is deployed by apm install but not recorded" in said, said
+    assert ".claude/commands is" not in said and ".claude/agents is" not in said, said
+    assert lock_path.read_bytes() == edited, "audit --ci rewrote apm.lock.yaml"
+
+
+def test_a_local_bundle_file_row_dropped_passes_every_leg(lifecycle_world) -> None:
+    """#7678 limit (#7684): a local bundle's rows live in ``local_deployed_files``
+    beside the project's own; audit does not judge them. With one bundle file row
+    removed by hand, ``audit --ci`` and both ``--frozen`` paths exit 0, as on v1.0.0,
+    where no reinstall but ``apm install <bundle>`` could restore the row."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    installed = driver.run(world, ("install", str(world.packages["p-pack:bundle"].spec)))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    rows = [r for r in lock.get("local_deployed_files") or [] if not r.endswith("/")]
+    hashed = set(lock.get("local_deployed_file_hashes") or {})
+    dropped = next(r for r in rows if r in hashed and (world.project / r).is_file())
+    lock["local_deployed_files"].remove(dropped)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    for name, result in _legs(world).items():
+        said = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 0, (name, dropped, said)
+        assert f"{dropped} is deployed by apm install but not recorded" not in said, (name, said)
+    assert law_c.capture(roots) == before, "a passing leg changed the project"
+
+
 _EXTRA = ".agents/skills/a/notes.md"
 
 
