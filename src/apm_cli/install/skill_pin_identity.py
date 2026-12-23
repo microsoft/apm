@@ -198,6 +198,8 @@ def declared_skill_pin_requests(
                     )
                 ]
                 continue
+            except ValueError:  # a malformed request is left for validation to refuse
+                continue
             if identity == requested:
                 continue
             for entry in other_deps:
