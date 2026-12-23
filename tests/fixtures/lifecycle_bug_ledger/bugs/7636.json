@@ -1,0 +1,20 @@
+{
+  "issue": 7636,
+  "pr": 7570,
+  "fixed_in": "Unreleased",
+  "summary": "In a project or user scope that names no targets (auto-detect), a skipped Agent Plugin beside an MCP-only dependency still failed the install as nothing deployed, although the sibling's server was configured. The deployment plan returned before noting the service candidate when the package selection was empty (install/deployment_plan.py), and ServiceIntegrationResult.reconciled_runtimes counted no runtime for an auto-detected decision. The candidate is now noted before that return, and reconciled_runtimes falls back to the runtimes this command's MCP install recorded it wrote to (install/mcp/mcp_destinations.recorded_mcp_write_set), never re-resolving: a run that wrote to none (--only=apm, deps update, update) still counts no row.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_auto_detected_user_install_counts_the_server_it_configured",
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_auto_detected_install_counts_no_earlier_run_row_for_another_runtime",
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_auto_detected_rerun_puts_back_a_deleted_server_entry_or_refuses",
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_auto_detected_install_counts_the_server_on_its_detected_target"
+  ],
+  "why_missed": "The #7559 and #7635 cells named targets in apm.yml or with --target; the only auto-detected cell pinned the 1.0.1 stance that an auto-detected run counts no server, so no cell configured a server in an auto-detected run and expected the install to succeed.",
+  "negative_control": "PENDING: red-first on 9e2e36cb and the #7570 port head, v1.0.0 beside it, recorded after the host slot opens."
+}

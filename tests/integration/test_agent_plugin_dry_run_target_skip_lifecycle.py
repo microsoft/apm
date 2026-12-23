@@ -743,6 +743,142 @@ def test_an_auto_detected_install_counts_the_server_on_its_detected_target(
     assert _tree_bytes(project) == before, _evidence(rerun)
 
 
+def _auto_detected_rerun_world(tmp_path: Path, apm_binary_path: Path, first: str, server):
+    """An install declaring ``targets: [first]`` configured the MCP-only sibling's server
+    (its own ``targets: [server]``, or unrestricted) beside the skipped plugin; the
+    project then drops the declaration, so the next install auto-detects its targets."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, first, with_plugin=True, server_targets=server)
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    assert "local-srv" in (project / _MCP_CONFIG[first]).read_text(encoding="utf-8")
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii").replace(f"targets:\n  - {first}\n", ""),
+        encoding="ascii",
+    )
+    return runner, env, project, policy
+
+
+@pytest.mark.parametrize(("first", "detected"), [("codex", "claude"), ("claude", "codex")])
+def test_an_auto_detected_install_counts_no_earlier_run_row_for_another_runtime(
+    tmp_path: Path, apm_binary_path: Path, first: str, detected: str
+) -> None:
+    """The earlier run's server row is for *first* only (the server's own targets), and
+    the auto-detected rerun reconciles *detected*, where the server has no entry: the
+    row is an earlier run's, so it cannot satisfy #2796 beside the skipped plugin. The
+    rerun refuses once with no changed byte, exactly as v1.0.0 (#7635, #7636)."""
+    runner, env, project, policy = _auto_detected_rerun_world(
+        tmp_path, apm_binary_path, first, server=first
+    )
+    (project / f".{detected}").mkdir(exist_ok=True)
+    before = _tree_bytes(project)
+
+    rerun = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+
+    assert rerun.returncode == 1, _evidence(rerun)
+    assert rerun.stdout.isascii() and rerun.stderr.isascii(), _evidence(rerun)
+    assert len(_lines(rerun, _REFUSAL)) == 1, _evidence(rerun)
+    assert _tree_bytes(project) == before, _evidence(rerun)
+    assert not (project / _MCP_CONFIG[detected]).exists(), _evidence(rerun)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_an_auto_detected_rerun_puts_back_a_deleted_server_entry_or_refuses(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """The server entry was deleted from the tool's config between runs: the
+    auto-detected rerun puts it back and exits 0, or exits 1 with the one refusal
+    line. Exit 0 with the server missing is the failure this guards (#7636)."""
+    runner, env, project, policy = _auto_detected_rerun_world(
+        tmp_path, apm_binary_path, target, server=None
+    )
+    config = project / _MCP_CONFIG[target]
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("local-srv", "user-renamed"), "utf-8"
+    )
+    (project / f".{target}").mkdir(exist_ok=True)
+
+    rerun = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+
+    assert rerun.stdout.isascii() and rerun.stderr.isascii(), _evidence(rerun)
+    present = "local-srv" in config.read_text(encoding="utf-8")
+    assert rerun.returncode == (0 if present else 1), _evidence(rerun)
+    assert len(_lines(rerun, _REFUSAL)) == rerun.returncode, _evidence(rerun)
+    assert "user-renamed" in config.read_text(encoding="utf-8"), _evidence(rerun)
+
+
+@pytest.mark.parametrize(
+    ("server_targets", "transitive", "rc"),
+    [(None, False, 0), ("copilot", False, 1), (None, True, 1)],
+    ids=["configured", "server-targets-elsewhere", "untrusted-transitive"],
+)
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_an_auto_detected_user_install_counts_the_server_it_configured(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    server_targets: str | None,
+    transitive: bool,
+    rc: int,
+) -> None:
+    """-g with no ``targets:``: APM detects the harness, skips the Agent Plugin with its
+    notice and configures the MCP-only sibling's server for it. That server is this
+    run's deployment, so the install exits 0 with the server in the user config (#7636;
+    v1.0.0 refused it as nothing deployed), and ``--frozen`` then a second install
+    change no byte in HOME. Red-team: a server whose own ``targets:`` leave out every
+    detected runtime is neither configured nor counted, and a transitive server the
+    blocking policy withholds (no --trust-transitive-mcp) never counts: each refuses and
+    writes nothing."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.config_root.parent
+    (home / f".{target}").mkdir(exist_ok=True)
+    seed = isolated.work_root / "seed"
+    _mcp_world(seed, target, with_plugin=True, server_targets=server_targets)
+    leaf = seed / "vendor" / ("mid" if transitive else "mcp-only")
+    (isolated.config_root / "apm.yml").write_text(
+        f"name: user\nversion: 0.1.0\ndependencies:\n  apm:\n"
+        f"    - {seed / 'vendor' / 'ap-kit'}\n    - {leaf}\n",
+        encoding="ascii",
+    )
+    policy = _policy_file(isolated.work_root)
+    configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=home, env=env)
+    assert configured.returncode == 0, _evidence(configured)
+    user_configs = {"claude": home / ".claude.json", "codex": home / ".codex" / "config.toml"}
+    before = _home_tree(home)
+    trust = () if transitive else ("--trust-transitive-mcp",)
+
+    installed = runner.run(("install", "-g", *trust), cwd=home, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == rc, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert text.isascii(), _evidence(installed)
+    # The policy preflight refuses an untrusted transitive server before integration.
+    assert len(_lines(installed, _SKIP)) == (0 if transitive else 1), _evidence(installed)
+    assert len(_lines(installed, _REFUSAL)) == (0 if transitive else rc), _evidence(installed)
+    written = user_configs[target]
+    server = "local-srv" in (written.read_text(encoding="utf-8") if written.is_file() else "")
+    assert server is (rc == 0), _evidence(installed)
+    if rc:
+        assert _home_tree(home) == before, _evidence(installed)
+        return
+    converged = _home_tree(home)
+    for args in (
+        ("install", "-g", "--frozen", "--trust-transitive-mcp"),
+        ("install", "-g", "--trust-transitive-mcp"),
+    ):
+        again = runner.run(args, cwd=home, env=env)
+        assert again.returncode == 0, _evidence(again)
+        assert _home_tree(home) == converged, _evidence(again)
+
+
 _POST_INSTALL = (
     "lifecycle:\n  post-install:\n    - type: command\n      run: touch post-install-ran\n"
 )

@@ -382,6 +382,8 @@ def prepare_package_deployment(  # noqa: PLR0913
         targets, dep_target_subset, package_info, diagnostics, package_name
     )
     log_package_target_restriction(logger, selection, package_name)
+    # Before the no-target return: an auto-detected run names no selection (#7636).
+    _record_service_deployment(ctx, package_name, package_info)
     if not selection.targets:
         return PackageDeploymentPlan(selection)
     from apm_cli.native_plugins.scopes import native_skill_selection
@@ -568,7 +570,6 @@ def prepare_package_deployment(  # noqa: PLR0913
         )
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
     claude = native_claude_plugin
-    _record_service_deployment(ctx, package_name, package_info)
     return PackageDeploymentPlan(
         selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck
     )
@@ -577,10 +578,11 @@ def prepare_package_deployment(  # noqa: PLR0913
 def _record_service_deployment(ctx: Any, package_name: str, package_info: Any) -> None:
     """Note a package that declares MCP or LSP servers (#7559).
 
-    Reached only with a non-empty target selection. The note only holds the #2796
-    verdict for the services stage, whose admission alone judges grants and
-    per-server pins: the package counts once that stage reports it configured a
-    server entry on a selected target (install/outcome.py).
+    Reached with or without a target selection: an auto-detected run names none
+    (#7636). The note is only a candidate holding the #2796 verdict for the services
+    stage, whose admission alone judges grants and per-server pins: the package
+    counts once that stage reports it configured a server entry on a runtime this
+    run reconciled (install/outcome.py). An Agent Plugin's own servers never count.
     """
     keys = getattr(ctx, "service_candidate_keys", None)
     package = getattr(package_info, "package", None)

@@ -209,6 +209,16 @@ def record_mcp_write_set(runtimes: Iterable[str] | None) -> None:
         memo["runtimes"] = tuple(runtimes or ())
 
 
+def recorded_mcp_write_set() -> tuple[str, ...] | None:
+    """The runtimes this command's MCP install wrote to, or None when it resolved none.
+
+    Only the write set :func:`record_mcp_write_set` recorded: never re-resolved.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    return (invocation_memo(_WRITE_SET) or {}).get("runtimes")
+
+
 def mcp_runtime_selection(
     project_root: Path,
     *,
@@ -233,10 +243,10 @@ def mcp_runtime_selection(
     if recorded:
         from apm_cli.core.invocation_memo import invocation_memo
 
-        memo = invocation_memo(_WRITE_SET) or {}
-        if "runtimes" in memo:
-            return memo["runtimes"]
-        inputs = memo.get("inputs")
+        written = recorded_mcp_write_set()
+        if written is not None:
+            return written
+        inputs = (invocation_memo(_WRITE_SET) or {}).get("inputs")
     if inputs is None:
         inputs = audit_mcp_write_inputs(manifest, project_root, user_scope)
     runtimes = None if inputs is None else _resolve_quietly(inputs, exclude)

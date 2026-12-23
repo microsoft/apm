@@ -50,16 +50,22 @@ class ServiceIntegrationResult:
 
         A narrowed ``--target`` (or ``--runtime``) leaves an earlier run's rows for
         the runtimes it did not select in the lockfile; only these runtimes' rows are
-        this run's. A run whose target decision names no runtime vouches for none, so
-        no row counts and the #2796 verdict is judged as on v1.0.0.
+        this run's. An auto-detected decision names no MCP runtime: the runtimes this
+        run's MCP install wrote to count (#7636), and a run that wrote to none vouches
+        for no row, so the #2796 verdict is judged as on v1.0.0.
         """
         if runtime:
             return frozenset({runtime})
         decision = self.target_decision
-        if decision is None:
-            return frozenset()
-        mcp = decision.runtime_targets_for_scope(user_scope=user_scope)
-        return frozenset((*(mcp or ()), *(decision.lsp_targets or ())))
+        mcp = (
+            None if decision is None else decision.runtime_targets_for_scope(user_scope=user_scope)
+        )
+        if mcp is None:
+            from apm_cli.install.mcp.mcp_destinations import recorded_mcp_write_set
+
+            mcp = recorded_mcp_write_set()
+        lsp = () if decision is None else decision.lsp_targets or ()
+        return frozenset((*(mcp or ()), *lsp))
 
 
 def run_service_integrations(  # noqa: PLR0913
