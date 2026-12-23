@@ -2632,6 +2632,79 @@ def test_a_separate_git_dir_checkout_deploys_personal_targets_as_any_checkout(
     assert (_tree_bytes(bob.project), _tree_bytes(git_dir)) == files, _args(bob, again)
 
 
+_UNREAD_STEP = re.compile(
+    r"\[!\] Ignoring this clone's personal harness record \S+ \(the Git config (\S+) "
+    r"includes other files \(\[include\]\), so APM cannot tell whether its Git directory "
+    r"is this checkout's; only personal settings are off for this checkout; the team "
+    r"install is complete\): APM writes no personal file until it can read it; to use "
+    r"personal settings here, remove every \[include\] and \[includeIf\] section from "
+    r"(\S+) \(copy any core\.\* keys the included files set into that file first\), "
+    r"then rerun\."
+)
+
+
+@pytest.mark.parametrize("layout", ["separate-git-dir", "submodule"])
+def test_an_included_git_config_turns_off_only_personal_settings_until_the_printed_step(
+    tmp_path: Path, layout: str
+) -> None:
+    # #7581 follow-up: a Git directory whose config includes other files cannot be
+    # read in full, so APM turns off only the personal layer and names one safe step.
+    # Run as printed, that step turns personal settings back on and leaves the team
+    # files, the lock and (for a submodule) the parent's index as they were.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    parent = tmp_path / "parent"
+    if layout == "separate-git-dir":
+        git_dir = tmp_path / "bob-git"
+        bob.git("init", "--quiet", f"--separate-git-dir={git_dir}")
+    else:
+        bob.git_in(tmp_path, "init", "--quiet", str(parent))
+        add = ("-c", "protocol.file.allow=always", "submodule", "add", str(bob.project), "sub")
+        bob.git_in(parent, *add)
+        bob.project, git_dir = parent / "sub", parent / ".git" / "modules" / "sub"
+    _policy(world, bob, "claude-cursor", ("claude", "cursor"))
+    config = git_dir / "config"
+    (git_dir / "extra.inc").write_text("[user]\n\tname = included\n", encoding="utf-8")
+    config.write_text(config.read_text("utf-8") + "[include]\n\tpath = extra.inc\n", "utf-8")
+    lock = (bob.project / "apm.lock.yaml").read_bytes()
+    team = _tree_bytes(bob.project / ".claude")
+    personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+
+    def index() -> list[str]:
+        return (
+            bob.git_in(parent, "status", "--porcelain").stdout.splitlines()
+            if (parent / ".git").is_dir()
+            else []
+        )
+
+    staged = index()
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args, said = _args(bob, result), result.stdout + result.stderr
+    steps = _UNREAD_STEP.findall(said)
+    assert result.returncode == 0 and said.isascii() and len(steps) == 1, args
+    assert ".git file" not in said and "git worktree repair" not in said, args
+    named, step_config = steps[0]
+    assert named == step_config and Path(named).resolve() == config.resolve(), args
+    assert not personal.exists(), args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert _tree_bytes(bob.project / ".claude") == team, args
+
+    bob.git_in(tmp_path, "config", "--file", step_config, "--remove-section", "include")
+    again = bob.apm("install", "--target", "cursor")
+
+    args, said = _args(bob, again), again.stdout + again.stderr
+    assert again.returncode == 0 and "Ignoring this clone" not in said, args
+    assert personal.is_file(), args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert _tree_bytes(bob.project / ".claude") == team, args
+    assert index() == staged, args
+    compiled = bob.apm("compile")
+    assert compiled.returncode == 0, _args(bob, compiled)
+
+
 # Kills the install at its first post-commit state write (the saved choice), after
 # the personal files are written and before the publish settles the exclude block.
 _CRASH_BEFORE_SETTLE = """
