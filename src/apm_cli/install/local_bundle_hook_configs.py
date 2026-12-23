@@ -60,6 +60,28 @@ def split_edited_configs(
     return tuple(retirable), tuple(edited), tuple(unproven)
 
 
+def bundle_config_path(project_root: Path, value: str, targets) -> Path | None:
+    """The one resolver of a per-file config row, for the edit check and the removal.
+
+    A row under a per-file target's hooks folder, else an absolute row of a root
+    relocated outside HOME (``COPILOT_HOME``, #7229) under that root; ``None`` when refused.
+    """
+    from apm_cli.install.local_bundle_hook_trust import (
+        _hooks_dir_prefix,
+        _per_file_targets,
+        _script_path,
+        contained_bundle_path,
+    )
+
+    per_file = _per_file_targets(targets)
+    prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in per_file)
+    path = contained_bundle_path(project_root, value, prefixes)
+    if path is None and Path(value).is_absolute():
+        found = _script_path(project_root, value, per_file)
+        path = found[0] if found else None
+    return path
+
+
 def kept_config_notice(project_root: Path, value: str, slug: str) -> str:
     """The one line naming an edited config a reinstall kept (class 3)."""
     from apm_cli.core.remediation import kept_note
@@ -371,11 +393,6 @@ def settle_edited_configs(
     (no recorded hash) is moved aside on either path (R156); one it cannot move stays
     in place with its claim and the caller reports the retirement incomplete.
     """
-    from apm_cli.install.local_bundle_hook_trust import (
-        _hooks_dir_prefix,
-        _per_file_targets,
-        contained_bundle_path,
-    )
     from apm_cli.utils.path_security import SymlinkedDeployError
 
     # One config can be recorded in several spellings (relative, absolute, through a
@@ -386,13 +403,12 @@ def settle_edited_configs(
     configs = tuple(
         min(forms, key=lambda form: (Path(form).is_absolute(), form)) for forms in aliases.values()
     )
-    prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in _per_file_targets(targets))
     retirable, edited, unproven = split_edited_configs(
         project_root,
         configs,
         lock_paths,
         recorded,
-        lambda value: contained_bundle_path(project_root, value, prefixes),
+        lambda value: bundle_config_path(project_root, value, targets),
     )
     diagnostics, logger, *scoped = report
     user_scope = scoped[0] if scoped and scoped[0] is not None else None
@@ -408,7 +424,7 @@ def settle_edited_configs(
             notices.append(kept_config_notice(project_root, value, slug))
             continue
         why = admitted if revoked else "no recorded hash proves it unedited"
-        path = contained_bundle_path(project_root, value, prefixes)
+        path = bundle_config_path(project_root, value, targets)
         try:
             aside = move_aside(project_root, path, value, lock_dir=lock_dir, user_scope=user_scope)
         except SymlinkedDeployError as exc:
@@ -617,7 +633,9 @@ def set_aside_edited_scripts(
     so a withdrawn approval must not leave it where any hook entry may run it.
     It moves, byte-identical and not executable, under APM's ``disabled-hooks``
     state (never overwritten), and one line names it and how to restore it.
-    An unedited script is retired by the byte check as before.
+    So does a script with no recorded hash outside the deploy root (a relocated
+    root or the user's hooks link): nothing proves it unedited. An unedited
+    script is retired by the byte check as before.
     """
     from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
     from apm_cli.install.local_bundle_hook_trust import _script_path
@@ -631,7 +649,13 @@ def set_aside_edited_scripts(
             continue  # refused or linked paths are the byte check's to name
         digest = recorded.get(value)
         try:
-            if digest is None or digest == compute_file_hash(found[0]):
+            # Any link below the root, the user's followed hooks link included, relocates it.
+            at_root = found[1] == project_root and os.path.realpath(found[0]) == os.path.join(
+                os.path.realpath(project_root), os.path.relpath(found[0], project_root)
+            )
+            if digest is None and at_root:
+                continue  # unhashed at the deploy root itself: the byte check retires it
+            if digest is not None and digest == compute_file_hash(found[0]):
                 continue
             refuse_linked_aside(project_root, scripts, targets, lock_dir, report)
             aside = move_aside(

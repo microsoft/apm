@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from apm_cli.integration.targets import TargetProfile
 from apm_cli.integration.cleanup_support import (
     EDITED,
+    RECORDED,
     SYMLINKED,
     UNPROVEN,
     UNREADABLE,
@@ -719,6 +720,8 @@ class DeploymentEvidence(DisprovedClaims):
             same = same or (
                 self.user_scope and earlier_spelling_owned(rendered, physical, self._locked, claim)
             )
+            if not same and actual in self._recorded_envelopes(claim):
+                return RECORDED  # the recorded bytes, not an edit
         except OSError:
             return UNREADABLE
         return AUTHORIZED if same else EDITED
@@ -862,6 +865,7 @@ def _render_locked(
         modules_root=scratch / "apm_modules",
         user_scope=user_scope,
         include_recorded_targets=True,
+        recorded_exec_authority=True,
     )
     try:
         snapshot.parent.mkdir()  # write-seam-exempt: private scratch tree
