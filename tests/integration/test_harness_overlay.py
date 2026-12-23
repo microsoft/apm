@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -656,6 +657,194 @@ def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repa
     assert exclude.read_bytes() == before
     said = capsys.readouterr().out
     assert "git worktree repair" not in said, said
+
+
+def _submodule(tmp_path: Path, name: str = "sub") -> Path:
+    """A real submodule ``parent/<name>``: its ``.git`` file names
+    ``parent/.git/modules/<name>``."""
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "a",
+        "GIT_AUTHOR_EMAIL": "a@x",
+        "GIT_COMMITTER_NAME": "a",
+        "GIT_COMMITTER_EMAIL": "a@x",
+    }
+    child = _repo(tmp_path / "child")
+    _commit(child, "README.md")
+    subprocess.run(["git", "-C", str(child), "commit", "--quiet", "-m", "c"], check=True, env=env)
+    parent = _repo(tmp_path / "parent")
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "protocol.file.allow=always",
+            "-C",
+            str(parent),
+            "submodule",
+            "add",
+            "--quiet",
+            str(child),
+            name,
+        ],
+        check=True,
+        env=env,
+    )
+    sub = parent / name
+    assert (sub / ".git").is_file()
+    return sub
+
+
+def test_a_git_submodule_is_a_normal_checkout_with_its_own_personal_record(
+    tmp_path: Path, home: Path
+) -> None:
+    """#7510: a submodule's ``.git`` file names a Git directory under the parent's
+    ``.git/modules/`` that has no ``gitdir`` back-link; it was never moved, so its
+    personal record is read and written as in any other checkout."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import unreadable_state
+
+    sub = _submodule(tmp_path)
+
+    with invocation_scope():
+        assert unreadable_state(sub) is None
+        overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
+        assert set(overlay.load_receipt(sub)) == {".cursor/mine.mdc"}
+    assert (sub.parent / ".git" / "modules" / "sub" / "apm" / "harness-overlay.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "commented",
+        pytest.param(
+            "quoted",
+            marks=pytest.mark.skipif(os.name == "nt", reason='a " cannot name a Windows folder'),
+        ),
+    ],
+)
+def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_checkout(
+    tmp_path: Path, home: Path, written: str
+) -> None:
+    """#7581: ``core.worktree`` is read as Git reads it: a trailing ``# comment`` ends
+    the value, and a quoted value (Git quotes a path holding ``#``) has its quotes
+    removed and ``\\"`` decoded, so the submodule keeps its personal record."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import unreadable_state
+
+    sub = _submodule(tmp_path, 'su"b #1' if written == "quoted" else "sub")
+    git_dir = sub.parent / ".git" / "modules" / sub.name
+    config = git_dir / "config"
+    text = config.read_text(encoding="utf-8")
+    if written == "commented":
+        assert "\tworktree = ../../../sub\n" in text
+        config.write_text(
+            text.replace("worktree = ../../../sub", "worktree = ../../../sub # location"),
+            encoding="utf-8",
+        )
+    else:
+        assert '\tworktree = "../../../su\\"b #1"\n' in text
+
+    with invocation_scope():
+        assert unreadable_state(sub) is None
+        overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
+        assert set(overlay.load_receipt(sub)) == {".cursor/mine.mdc"}
+    assert (git_dir / "apm" / "harness-overlay.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "other-repository",
+        "plain-folder",
+        "no-head-objects",
+        "copied-submodule",
+        "bare-repository",
+        "bare-key-only",
+    ],
+)
+def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal(
+    tmp_path: Path, home: Path, target: str
+) -> None:
+    """#7510: a ``.git`` file naming another checkout's ``.git``, a folder that is no Git
+    directory, a copy of a submodule still reaching the original's (its ``core.worktree``
+    names the original) or a bare repository (``core.bare`` true, a bare ``bare`` key
+    included) is not this checkout's; it stays refused with the step that fixes that
+    ``.git`` file, and nothing is written anywhere (the original's record included)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import (
+        OverlayStateUnreadable,
+        unreadable_line,
+        unreadable_state,
+    )
+
+    if target == "copied-submodule":
+        sub = _submodule(tmp_path)
+        with invocation_scope():
+            overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
+        project = sub.parent / "sub2"
+        shutil.copytree(sub, project)
+        named = project / "../.git/modules/sub"
+    else:
+        if target == "other-repository":
+            named = _repo(tmp_path / "other") / ".git"
+        elif target.startswith("bare"):
+            named = tmp_path / "bare-store"
+            subprocess.run(["git", "init", "--quiet", "--bare", str(named)], check=True)
+            if target == "bare-key-only":
+                config = named / "config"
+                text = config.read_text(encoding="utf-8")
+                assert "\tbare = true\n" in text
+                config.write_text(text.replace("\tbare = true\n", "\tbare\n"), encoding="utf-8")
+        else:
+            named = tmp_path / "plain"
+            named.mkdir()
+            if target == "no-head-objects":
+                (named / "config").write_text("[core]\n\tbare = false\n", encoding="utf-8")
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
+    receipt = {".cursor/x.mdc": _written(project, ".cursor/x.mdc")}
+    before = {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    with invocation_scope():
+        error = unreadable_state(project)
+        assert error is not None and error.path == project / ".git", error
+        assert unreadable_line(error) == (
+            f"Ignoring this clone's personal harness record {project / '.git'} (the .git file "
+            f"names {named}, which is not this checkout's Git directory): APM writes no "
+            "personal file until it can read it; correct or remove that .git file, then rerun."
+        )
+        with pytest.raises(OverlayStateUnreadable):
+            overlay.save_receipt(project, receipt)
+    assert {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")} == before
+
+
+def test_the_printed_git_worktree_repair_heals_a_worktree_moved_without_git(
+    tmp_path: Path, home: Path
+) -> None:
+    """#7510 negative control: a linked worktree really moved without git (it has
+    ``commondir``) is still refused, and git's own repair makes it a checkout again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import unreadable_line, unreadable_state
+
+    _project, linked = _main_and_linked(tmp_path)
+    moved = tmp_path / "moved"
+    os.rename(linked, moved)
+
+    with invocation_scope():
+        error = unreadable_state(moved)
+        assert error is not None and "'git worktree repair'" in unreadable_line(error), error
+
+    subprocess.run(["git", "-C", str(moved), "worktree", "repair"], check=True)
+
+    with invocation_scope():
+        assert unreadable_state(moved) is None
+        overlay.save_receipt(moved, {".cursor/mine.mdc": _written(moved, ".cursor/mine.mdc")})
+        assert set(overlay.load_receipt(moved)) == {".cursor/mine.mdc"}
+    ignored = subprocess.run(
+        ["git", "-C", str(moved), "check-ignore", "-q", ".cursor/mine.mdc"], check=False
+    )
+    assert ignored.returncode == 0
 
 
 def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
