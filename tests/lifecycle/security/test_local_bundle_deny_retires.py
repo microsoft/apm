@@ -12,12 +12,15 @@ the key the install printed, and installed again: its hook and MCP server are
 wired. ``apm deny`` names the bundle as the user installed it (its path) or as
 the install named it (its content-bound key). The next install retires the hook
 and the MCP server, a sibling package keeps its bytes, frozen and audit agree,
-and every command the output prints runs as printed.
+and every command the output prints runs as printed. At project and user scope a
+deny by the path as typed, then an approve by the printed key, round-trip the same
+bundle (#7261).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
@@ -397,3 +400,100 @@ def test_a_user_store_deny_prints_commands_that_keep_to_the_user_store(
     retired = _run(world, "install")
     assert retired.returncode == 0, _output(retired)
     assert _wired(world, hooks) == (False, False), _output(retired)
+
+
+_APPROVE_ANY_SCOPE = re.compile(r"(apm approve (?:-g )?'[^']+')")
+_DENIED = re.compile(r"Denied (\S+#\S+?)[.,;:]?(?:\s|$)")
+
+
+def _typed_bundle(world: World, form: str) -> tuple[str, str]:
+    """Place the packed bundle where *form* names it; return (install argument, deny argument).
+
+    ``dot`` is ``./b.zip`` in the project, ``tilde`` is ``~/b.zip`` (the shell expands it
+    for the install; the deny gets it as typed), ``link`` is ``./dist/current.zip``
+    linking to the packed bundle.
+    """
+    packed = world.packages["p-exec:bundle"].spec
+    if form == "dot":
+        shutil.copyfile(packed, world.project / "b.zip")
+        return "./b.zip", "./b.zip"
+    if form == "tilde":
+        shutil.copyfile(packed, world.home / "b.zip")
+        return str(world.home / "b.zip"), "~/b.zip"
+    link = world.project / "dist" / "current.zip"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(packed)
+    return "./dist/current.zip", "./dist/current.zip"
+
+
+def _scope_hooks(world: World, scope: str) -> dict[str, bytes]:
+    """The bundle's deployed hook files at *scope*, as its lock records them, with bytes."""
+    lock_dir, root = (
+        (world.project, world.project) if scope == "project" else (world.apm_home, world.home)
+    )
+    lock = lock_dir / "apm.lock.yaml"
+    found: list[str] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(key)
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, str):
+            found.append(node)
+
+    walk(yaml.safe_load(lock.read_text(encoding="utf-8")) if lock.is_file() else None)
+    named = {t for t in found if "p-exec" in t and "hook" in t and t.endswith(".json") and "/" in t}
+    return {t: (root / t).read_bytes() for t in sorted(named) if (root / t).is_file()}
+
+
+@pytest.mark.parametrize("form", ["dot", "tilde", "link"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_deny_by_the_typed_path_and_an_approve_by_the_printed_key_round_trip(
+    lifecycle_world: World, scope: str, form: str
+) -> None:
+    """#7261 R1: the bundle record keeps ``source`` as the resolved path and
+    ``source_typed`` as typed. A deny by the same typed path (``./b``, ``~/b``, a link)
+    exits 0 and the next install retires exactly that bundle's hooks; ``apm approve``
+    with the key the CLI printed lifts the deny and the next install rewires the same
+    hook bytes, so the resolved source and the printed key name one bundle."""
+    world = lifecycle_world
+    flag = ("-g",) if scope == "user" else ()
+    record = (world.apm_home if scope == "user" else world.project) / _RECORD
+    if scope == "project":
+        use_policy(world, "exec-gate-on")
+    install_arg, deny_arg = _typed_bundle(world, form)
+    first = _run(world, "install", *flag, install_arg)
+    assert first.returncode == 0, _output(first)
+    printed = _APPROVE_ANY_SCOPE.search(_output(first))
+    if printed is not None:
+        approved = _run(world, *shlex.split(printed.group(1))[1:])
+        assert approved.returncode == 0, _output(approved)
+        again = _run(world, "install", *flag, install_arg)
+        assert again.returncode == 0, _output(again)
+    hooks = _scope_hooks(world, scope)
+    assert hooks, _output(first)
+    (entry,) = json.loads(record.read_text(encoding="utf-8"))["bundles"].values()
+    assert entry["source"] == os.path.realpath(world.project / install_arg), entry
+    assert entry["source_typed"] == install_arg, entry
+
+    denied = _run(world, "deny", *flag, deny_arg)
+
+    assert denied.returncode == 0, _output(denied)
+    key = _DENIED.search(_output(denied))
+    assert key is not None, _output(denied)
+    if printed is not None:
+        assert shlex.split(printed.group(1))[-1] == key.group(1), _output(denied)
+    assert entry["approval_key"] == key.group(1), entry
+    retired = _run(world, "install", *flag)
+    assert retired.returncode == 0, _output(retired)
+    assert _scope_hooks(world, scope) == {}, _output(retired)
+
+    lifted = _run(world, "approve", *flag, key.group(1))
+    assert lifted.returncode == 0, _output(lifted)
+    rewired = _run(world, "install", *flag)
+    assert rewired.returncode == 0, _output(rewired)
+    assert _scope_hooks(world, scope) == hooks, _output(rewired)
