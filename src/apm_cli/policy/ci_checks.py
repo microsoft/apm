@@ -1611,6 +1611,7 @@ def _check_local_bundle_hooks(
     *,
     user_scope: bool,
     no_policy: bool,
+    ownership: bool = True,
 ) -> CheckResult:
     """Fail when a deployed local-bundle hook or canvas extension's approval no longer holds."""
     from ..core.deployment_ledger import DeploymentLedgerCodec
@@ -1639,7 +1640,9 @@ def _check_local_bundle_hooks(
     try:
         # Each hook config, sidecar and bundle record is read once per audit (#5211).
         states = read_bundle_hook_states(deployment_root, targets)
-        problems = bundle_hook_ownership(deployment_root, targets, bundle_paths, states)
+        problems = []  # install --frozen asks only the admission verdict (#7605)
+        if ownership:
+            problems = bundle_hook_ownership(deployment_root, targets, bundle_paths, states)
         unadmitted = unadmitted_bundle_hooks(
             deployment_root, targets, allow_provider, bundle_paths, states
         )

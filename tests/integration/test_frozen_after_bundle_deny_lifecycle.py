@@ -1,0 +1,178 @@
+"""APMLifecycle: install --frozen after a deny agrees with audit --ci for a local bundle (#7605).
+
+PROMISE: P-INV-I3 -- ``apm install --frozen`` and ``apm audit --ci`` agree.
+After a local bundle installed by path is denied by its content key,
+``apm install --frozen`` run before any plain install refuses with the reason
+audit reports and writes nothing; the plain ``apm install`` it names
+converges, after which ``--frozen`` and ``audit --ci`` both pass and a repeat
+install writes nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.world import World
+from tests.lifecycle.world.fixtures import (  # noqa: F401
+    _world_dir,
+    lifecycle_template,
+    lifecycle_world,
+)
+from tests.utils.apm_lifecycle_runner import CommandResult
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I3"),
+    pytest.mark.promise("P-INV-I7"),
+]
+
+_BUNDLE = "p-exec:bundle"
+_HOOK_MANIFEST = {
+    "name": "p-hook",
+    "version": "1.0.0",
+    "license": "MIT",
+    "dependencies": {"apm": []},
+}
+_SESSION_HOOK = {
+    "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo p-hook"}]}]}
+}
+
+
+def _hook_only_bundle(world: World) -> str:
+    """Pack a local package whose only executable is one hook; return the archive."""
+    root = world.root / "authored" / "p-hook"
+    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / "apm.yml").write_text(yaml.safe_dump(_HOOK_MANIFEST), encoding="utf-8")
+    (root / ".apm" / "hooks" / "session.json").write_text(
+        json.dumps(_SESSION_HOOK, indent=2) + "\n", encoding="ascii"
+    )
+    out = world.root / "dist-p-hook"
+    packed = subprocess.run(
+        [*driver.driver_command("binary"), "pack", "--archive", "-o", str(out)],
+        cwd=root,
+        env=world.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert packed.returncode == 0, packed.stdout + packed.stderr
+    (bundle,) = sorted(out.iterdir())
+    return str(bundle)
+
+
+def _evidence(result: CommandResult) -> str:
+    return (
+        f"command={result.command!r}\nexit={result.returncode}\n"
+        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    )
+
+
+def _apm(world: World, *args: str, scope: str = "project") -> CommandResult:
+    return driver.run(world, list(args), scope=scope, entry_point=driver.driver_command("binary"))
+
+
+def _audit_scope(scope: str) -> str:
+    """``apm audit`` has no -g: at user scope it runs from APM_HOME."""
+    return "apm-home" if scope == "user" else scope
+
+
+def _ok(world: World, *args: str, scope: str = "project") -> CommandResult:
+    result = _apm(world, *args, scope=scope)
+    assert result.returncode == 0, _evidence(result)
+    return result
+
+
+def _state(*roots: Path) -> dict[str, tuple[bytes, int]]:
+    """Bytes and modification time of every file under *roots*."""
+    return {
+        path.as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for root in roots
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and ".git" not in path.relative_to(root).parts
+    }
+
+
+def _roots(world: World, scope: str) -> tuple[Path, ...]:
+    if scope == "project":
+        return (world.project,)
+    return (world.apm_home, world.home / ".copilot")
+
+
+def _audit_check(result: CommandResult, name: str) -> dict:
+    checks = json.loads(result.stdout)["checks"]
+    (check,) = [check for check in checks if check["name"] == name]
+    return check
+
+
+def _text(result: CommandResult) -> str:
+    return " ".join(f"{result.stdout} {result.stderr}".split())
+
+
+def _manifest(world: World, scope: str) -> Path:
+    return world.project / "apm.yml" if scope == "project" else world.apm_home / "apm.yml"
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_frozen_after_a_bundle_deny_agrees_with_audit(
+    lifecycle_world: World,  # noqa: F811
+    scope: str,
+) -> None:
+    world = lifecycle_world
+    spec = _hook_only_bundle(world)
+    first = _apm(world, "install", spec, scope=scope)
+    key = re.search(r'"(p-hook#[^"]+@sha256:[0-9a-f]+)"', first.stdout)
+    assert key, _evidence(first)
+    manifest = _manifest(world, scope)
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.setdefault("executables", {}).setdefault("allow", {})[key.group(1)] = {
+        "hooks": True,
+    }
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _ok(world, "install", spec, scope=scope)
+    _ok(world, "deny", key.group(1), scope=scope)
+
+    roots = _roots(world, scope)
+    before = _state(*roots)
+    audit = _apm(world, "audit", "--ci", "-f", "json", scope=_audit_scope(scope))
+    frozen = _apm(world, "install", "--frozen", scope=scope)
+    assert audit.returncode == 1, _evidence(audit)
+    assert frozen.returncode == 1, "I3: --frozen passed a denied bundle\n" + _evidence(frozen)
+    assert _state(*roots) == before, "I7: refused --frozen changed durable state"
+
+    # One verdict and one remedy: frozen prints audit's, word for word.
+    check = _audit_check(audit, "local-bundle-hooks")
+    text = _text(frozen)
+    assert f"[x] --frozen: {check['message']}." in text, _evidence(frozen)
+    for detail in check["details"]:
+        assert f"- {detail}" in text, _evidence(frozen)
+    assert "--no-frozen" not in text, _evidence(frozen)
+    remedy = re.search(r"run '(apm install[^'<]*)' to retire", _text(frozen))
+    assert remedy, _evidence(frozen)
+
+    # The printed remedy, run exactly as printed, converges.
+    _ok(world, *shlex.split(remedy.group(1))[1:], scope=scope)
+    _ok(world, "install", "--frozen", scope=scope)
+    _ok(world, "audit", "--ci", scope=_audit_scope(scope))
+    settled = _state(*roots)
+    _ok(world, "install", scope=scope)
+    assert _state(*roots) == settled, "a converged repeat install wrote bytes"
+
+
+def test_control_an_allowed_bundle_passes_frozen_and_audit(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    spec = world.packages[_BUNDLE].spec
+    _ok(world, "install", spec)
+    _ok(world, "install", "--frozen")
+    _ok(world, "audit", "--ci")

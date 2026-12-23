@@ -1,0 +1,18 @@
+{
+  "issue": 7605,
+  "fixed_in": "Unreleased",
+  "summary": "After a local bundle installed by path was denied by its content key, apm install --frozen run before any plain install disagreed with apm audit --ci: at project scope it exited 0 and kept the denied bundle's hooks; at user scope it exited 1 but first retired the hooks, writing under ~/.apm and ~/.copilot. The frozen precheck now asks the audit owner's question (policy/ci_checks._check_local_bundle_hooks, admission verdict only) from install/frozen_retirement.refuse_frozen_retirements, so --frozen refuses before any write with audit's verdict, detail and remedy, and the plain apm install it names converges.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_after_a_bundle_deny_agrees_with_audit[project]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_after_a_bundle_deny_agrees_with_audit[user]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_control_an_allowed_bundle_passes_frozen_and_audit"
+  ],
+  "why_missed": "The deny cells ran a plain apm install after the deny, which retires the hooks; no cell ran --frozen first against a local bundle denied by its content key, and the frozen precheck owner asked only about withdrawn package hooks and LSP, not the local-bundle-hooks question audit asks.",
+  "negative_control": "At 9e2e36cb src (and v1.0.0) both scope cells fail: project --frozen exits 0, user --frozen exits 1 after writing ~/.apm/deployment-receipts and ~/.copilot hooks (Law C). The allowed-bundle control passes there and at the fix."
+}
