@@ -75,12 +75,27 @@ def _linked_marker(path: Path) -> bool:
         return False
 
 
-def read_small(path: Path, limit: int = 1 << 16) -> str:
+_SMALL_LIMIT = 1 << 16
+
+
+def read_small(path: Path, limit: int = _SMALL_LIMIT) -> str:
     """Text of a regular file, never blocking on a FIFO or following a link."""
     from apm_cli.utils.path_security import open_regular_file
 
     with open_regular_file(path) as handle:
         return handle.read(limit).decode("utf-8", errors="replace")
+
+
+def _read_whole_small(path: Path, limit: int = _SMALL_LIMIT) -> str | None:
+    """Text of a regular file of at most *limit* bytes, or ``None`` when it is longer
+    (a cut-off read could miss a later setting)."""
+    from apm_cli.utils.path_security import open_regular_file
+
+    with open_regular_file(path) as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        return None
+    return data.decode("utf-8", errors="replace")
 
 
 _CONFIG_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
@@ -166,9 +181,10 @@ def _is_own_git_dir(git_dir: Path, root: Path) -> bool:
     or one ``--separate-git-dir`` made, which sets no ``core.worktree``, holds ``HEAD``
     and ``objects/``, is not named ``.git`` (another checkout's) and is not bare."""
     try:
-        core = _core_settings(read_small(git_dir / "config"))
+        text = _read_whole_small(git_dir / "config")
     except OSError:
         return False
+    core = None if text is None else _core_settings(text)
     if core is None:
         return False
     if "worktree" not in core:

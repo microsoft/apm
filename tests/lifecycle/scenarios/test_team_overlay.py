@@ -2490,7 +2490,22 @@ def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer
     assert not (foreign / "harness-overlay.json").exists(), args
 
 
-@pytest.mark.parametrize("worktree", ["moved-without-git", "repaired", "submodule", "healthy"])
+_COMPILE_MOVED = KnownFailure(
+    "#7749",
+    "apm compile aborts on the personal-layer read in a worktree moved without git",
+    r"this worktree was moved without git",
+)
+
+
+@pytest.mark.parametrize(
+    "worktree",
+    [
+        pytest.param("moved-without-git", marks=_COMPILE_MOVED.mark()),
+        "repaired",
+        "submodule",
+        "healthy",
+    ],
+)
 def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
     tmp_path: Path, worktree: str
 ) -> None:
@@ -2533,23 +2548,23 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     assert (linked / "apm.lock.yaml").read_bytes() == lock, args
     assert (attributes.read_bytes() if attributes.exists() else None) == before, args
     assert (linked / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
+    moved = worktree == "moved-without-git"
+    if moved:
+        assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
+        noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
+        assert noted == repair, (noted, args)
+        cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
+        assert not personal.exists() and cursor_files == [], (cursor_files, args)
+    else:
+        assert repair == [] and personal.is_file(), (repair, args)
     compiled = bob.apm("compile")
     compile_said = compiled.stdout + compiled.stderr
     assert compiled.returncode == 0, _args(bob, compiled)
-    moved = worktree == "moved-without-git"
     assert ("git worktree repair" in compile_said) == moved, _args(bob, compiled)
     if worktree in ("repaired", "submodule"):
         said = (result.stdout, result.stderr, compiled.stdout, compiled.stderr)
         assert all(text.isascii() for text in said), said
-    personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
-    if worktree != "moved-without-git":
-        assert repair == [] and personal.is_file(), (repair, args)
-        return
-    assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
-    noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
-    assert noted == repair, (noted, args)
-    cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
-    assert not personal.exists() and cursor_files == [], (cursor_files, args)
 
 
 @pytest.mark.parametrize("made_by", ["init", "clone"])

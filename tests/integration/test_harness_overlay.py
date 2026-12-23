@@ -758,6 +758,7 @@ def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_check
         "plain-folder",
         "no-head-objects",
         "copied-submodule",
+        "copied-submodule-long-config",
         "bare-repository",
         "bare-key-only",
     ],
@@ -767,9 +768,10 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
 ) -> None:
     """#7510: a ``.git`` file naming another checkout's ``.git``, a folder that is no Git
     directory, a copy of a submodule still reaching the original's (its ``core.worktree``
-    names the original) or a bare repository (``core.bare`` true, a bare ``bare`` key
-    included) is not this checkout's; it stays refused with the step that fixes that
-    ``.git`` file, and nothing is written anywhere (the original's record included)."""
+    names the original, even past the first 64 KiB of its config) or a bare repository
+    (``core.bare`` true, a bare ``bare`` key included) is not this checkout's; it stays
+    refused with the step that fixes that ``.git`` file, and nothing is written anywhere
+    (the original's record included)."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_state_file import (
         OverlayStateUnreadable,
@@ -777,13 +779,21 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
         unreadable_state,
     )
 
-    if target == "copied-submodule":
+    if target.startswith("copied-submodule"):
         sub = _submodule(tmp_path)
         with invocation_scope():
             overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
         project = sub.parent / "sub2"
         shutil.copytree(sub, project)
         named = project / "../.git/modules/sub"
+        if target == "copied-submodule-long-config":
+            # core.worktree past the first 64 KiB of the config still names the original
+            config = sub.parent / ".git" / "modules" / "sub" / "config"
+            text = config.read_text(encoding="utf-8")
+            assert "\tworktree = ../../../sub\n" in text
+            pad = ("\t# " + "x" * 76 + "\n") * 1000
+            config.write_text(text.replace("\tworktree =", pad + "\tworktree =", 1), "utf-8")
+            assert config.stat().st_size > 1 << 16
     else:
         if target == "other-repository":
             named = _repo(tmp_path / "other") / ".git"
