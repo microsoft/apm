@@ -759,6 +759,7 @@ def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_check
         "no-head-objects",
         "copied-submodule",
         "copied-submodule-long-config",
+        "copied-submodule-include",
         "bare-repository",
         "bare-key-only",
     ],
@@ -768,10 +769,10 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
 ) -> None:
     """#7510: a ``.git`` file naming another checkout's ``.git``, a folder that is no Git
     directory, a copy of a submodule still reaching the original's (its ``core.worktree``
-    names the original, even past the first 64 KiB of its config) or a bare repository
-    (``core.bare`` true, a bare ``bare`` key included) is not this checkout's; it stays
-    refused with the step that fixes that ``.git`` file, and nothing is written anywhere
-    (the original's record included)."""
+    names the original, even past the first 64 KiB of its config or through an
+    ``[include]``) or a bare repository (``core.bare`` true, a bare ``bare`` key
+    included) is not this checkout's; it stays refused with the step that fixes that
+    ``.git`` file, and nothing is written anywhere (the original's record included)."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_state_file import (
         OverlayStateUnreadable,
@@ -794,6 +795,16 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
             pad = ("\t# " + "x" * 76 + "\n") * 1000
             config.write_text(text.replace("\tworktree =", pad + "\tworktree =", 1), "utf-8")
             assert config.stat().st_size > 1 << 16
+        elif target == "copied-submodule-include":
+            # core.worktree set through an [include] still names the original
+            config = sub.parent / ".git" / "modules" / "sub" / "config"
+            text = config.read_text(encoding="utf-8")
+            assert "\tworktree = ../../../sub\n" in text
+            (config.parent / "worktree.inc").write_text(
+                "[core]\n\tworktree = ../../../sub\n", "utf-8"
+            )
+            text = text.replace("\tworktree = ../../../sub\n", "", 1)
+            config.write_text(text + "[include]\n\tpath = worktree.inc\n", "utf-8")
     else:
         if target == "other-repository":
             named = _repo(tmp_path / "other") / ".git"

@@ -2493,7 +2493,9 @@ def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer
 _COMPILE_MOVED = KnownFailure(
     "#7749",
     "apm compile aborts on the personal-layer read in a worktree moved without git",
-    r"this worktree was moved without git",
+    # anchored on the compile assertion's own prefix: install's [!] line carries the
+    # same phrase, so an earlier assertion must never read as this known failure
+    r"^compile-7749: .*this worktree was moved without git",
 )
 
 
@@ -2560,7 +2562,7 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
         assert repair == [] and personal.is_file(), (repair, args)
     compiled = bob.apm("compile")
     compile_said = compiled.stdout + compiled.stderr
-    assert compiled.returncode == 0, _args(bob, compiled)
+    assert compiled.returncode == 0, f"compile-7749: {_args(bob, compiled)}"
     assert ("git worktree repair" in compile_said) == moved, _args(bob, compiled)
     if worktree in ("repaired", "submodule"):
         said = (result.stdout, result.stderr, compiled.stdout, compiled.stderr)
