@@ -174,5 +174,9 @@ def test_control_an_allowed_bundle_passes_frozen_and_audit(
     world = lifecycle_world
     spec = world.packages[_BUNDLE].spec
     _ok(world, "install", spec)
-    _ok(world, "install", "--frozen")
-    _ok(world, "audit", "--ci")
+    before = _state(world.project)
+    frozen = _apm(world, "install", "--frozen")
+    audit = _apm(world, "audit", "--ci")
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert audit.returncode == 0, _evidence(audit)
+    assert _state(world.project) == before, "an allowed --frozen install wrote bytes"
