@@ -1,5 +1,6 @@
 {
   "issue": 7617,
+  "pr": 7706,
   "fixed_in": "Unreleased",
   "summary": "With an empty inferred team, apm compile --single-agents could create or replace personal Claude instructions.",
   "failure_modes": ["routing"],
