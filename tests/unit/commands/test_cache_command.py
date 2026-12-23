@@ -54,18 +54,25 @@ class TestCacheInfo:
 
 
 class TestCacheClean:
-    def test_clean_force_skips_confirmation(self, runner) -> None:
+    def test_clean_force_skips_confirmation(self, runner, tmp_path) -> None:
         """--force flag skips confirm and cleans."""
         with (
-            patch("apm_cli.cache.paths.get_cache_root", return_value="/tmp/cache"),
+            patch("apm_cli.cache.paths.get_cache_root", return_value=tmp_path / "cache"),
+            patch("apm_cli.utils.interactive.confirm") as mock_confirm,
             patch("apm_cli.cache.git_cache.GitCache") as MockGit,
             patch("apm_cli.cache.http_cache.HttpCache") as MockHttp,
+            patch("apm_cli.cache.deploy_store.DeployStore") as MockDeploy,
         ):
             MockGit.return_value.clean_all.return_value = []
             MockHttp.return_value.clean_all.return_value = []
+            MockDeploy.return_value.clean_all.return_value = []
             result = runner.invoke(cli, ["cache", "clean", "--force"])
 
         assert result.exit_code == 0, result.output
+        mock_confirm.assert_not_called()
+        MockGit.return_value.clean_all.assert_called_once_with()
+        MockHttp.return_value.clean_all.assert_called_once_with()
+        MockDeploy.return_value.clean_all.assert_called_once_with()
 
     def test_clean_cache_root_error(self, runner) -> None:
         """Lines 67-71: get_cache_root raises OSError → error + exit 1."""
@@ -77,28 +84,45 @@ class TestCacheClean:
 
         assert result.exit_code == 1
 
-    def test_clean_confirm_no_aborts(self, runner) -> None:
+    def test_clean_confirm_no_aborts(self, runner, tmp_path) -> None:
         """Lines 75->79: user declines confirm → aborted, no cleaning."""
         with (
-            patch("apm_cli.cache.paths.get_cache_root", return_value="/tmp/cache"),
+            patch("apm_cli.cache.paths.get_cache_root", return_value=tmp_path / "cache"),
+            patch("apm_cli.cache.git_cache.GitCache") as MockGit,
+            patch("apm_cli.cache.http_cache.HttpCache") as MockHttp,
+            patch("apm_cli.cache.deploy_store.DeployStore") as MockDeploy,
         ):
+            MockGit.return_value.clean_all.return_value = []
+            MockHttp.return_value.clean_all.return_value = []
+            MockDeploy.return_value.clean_all.return_value = []
             # CliRunner input="n\n" simulates user typing 'n' at the confirm prompt
             result = runner.invoke(cli, ["cache", "clean"], input="n\n")
 
         assert result.exit_code == 0, result.output
+        assert "Aborted." in result.output
+        MockGit.return_value.clean_all.assert_not_called()
+        MockHttp.return_value.clean_all.assert_not_called()
+        MockDeploy.return_value.clean_all.assert_not_called()
 
-    def test_clean_yes_flag_skips_confirmation(self, runner) -> None:
+    def test_clean_yes_flag_skips_confirmation(self, runner, tmp_path) -> None:
         """--yes flag skips confirm and cleans."""
         with (
-            patch("apm_cli.cache.paths.get_cache_root", return_value="/tmp/cache"),
+            patch("apm_cli.cache.paths.get_cache_root", return_value=tmp_path / "cache"),
+            patch("apm_cli.utils.interactive.confirm") as mock_confirm,
             patch("apm_cli.cache.git_cache.GitCache") as MockGit,
             patch("apm_cli.cache.http_cache.HttpCache") as MockHttp,
+            patch("apm_cli.cache.deploy_store.DeployStore") as MockDeploy,
         ):
             MockGit.return_value.clean_all.return_value = []
             MockHttp.return_value.clean_all.return_value = []
+            MockDeploy.return_value.clean_all.return_value = []
             result = runner.invoke(cli, ["cache", "clean", "--yes"])
 
         assert result.exit_code == 0, result.output
+        mock_confirm.assert_not_called()
+        MockGit.return_value.clean_all.assert_called_once_with()
+        MockHttp.return_value.clean_all.assert_called_once_with()
+        MockDeploy.return_value.clean_all.assert_called_once_with()
 
 
 class TestCachePrune:
