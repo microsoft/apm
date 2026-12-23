@@ -8,11 +8,13 @@ AGENTS.md stale. Placement and coverage read these paths through
 compile agree in every checkout.
 
 A path is left out only on positive evidence: git itself names it (or a folder
-holding it) as ignored and untracked. A tracked file always counts, even when an
-ignore rule matches it. Anything git does not name counts, as it did before, so a
+holding it) as ignored and untracked. A tracked file counts even when an ignore
+rule matches it. Anything git does not name counts, as it did before, so a
 path spelled differently from git's listing is never dropped by inference. Outside
 git (or when git cannot answer) nothing is ignored, so a project that is not a git
-repository compiles as before.
+repository compiles as before. Known limit: on Windows with core.ignorecase off, a
+tracked file renamed only in case can be missed when the first ignored name does
+not survive a case swap (for example one with a sharp s).
 
 cost: one batched ``git ls-files`` per compile
 (:func:`apm_cli.install.checkout_listing.ignored_listing`); on a case-insensitive

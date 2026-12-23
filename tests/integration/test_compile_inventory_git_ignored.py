@@ -222,7 +222,8 @@ def test_a_compile_with_an_untracked_folder_asks_git_once(
 def test_an_ignored_primitive_still_compiles_as_on_v1(tmp_path, monkeypatch) -> None:
     """A fresh project before its first commit: .apm/ is untracked and git ignores one
     instruction in it. Sources are discovered as on v1.0.0 (only placement reads git's
-    ignored listing), so both instructions compile, from one listing."""
+    ignored listing), so both instructions compile, from one listing (two on a
+    case-insensitive disk)."""
     root = tmp_path
     _git(root, "init", "-q")
     _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
@@ -250,7 +251,8 @@ def test_an_ignored_primitive_still_compiles_as_on_v1(tmp_path, monkeypatch) -> 
     agents = (root / "AGENTS.md").read_text(encoding="utf-8")
     assert "Team rule." in agents
     assert "Private rule." in agents
-    assert len([argv for argv in spawns if "ls-files" in argv]) == 1, spawns
+    folding = (root / ".APM").exists()  # a case-insensitive disk adds the tracked listing
+    assert len([argv for argv in spawns if "ls-files" in argv]) == (2 if folding else 1), spawns
 
 
 _NFC, _NFD = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
