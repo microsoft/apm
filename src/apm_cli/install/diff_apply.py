@@ -283,7 +283,7 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
                 # marker; the full run's cache-pin sync does (cache_pin.py).
                 raise Decline("cache pin marker")
             # A present copy must already prove its locked content: decline before any write.
-            if locked_copy_is_stale(dep, install_path) or locked_content_mismatch(
+            if locked_copy_is_stale(dep, install_path, lock) or locked_content_mismatch(
                 key, dep, install_path, lockfile=lock
             ):
                 raise Decline("stale package copy")

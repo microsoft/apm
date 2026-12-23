@@ -159,41 +159,57 @@ def build_materialization_path(
         ensure_path_within(result, apm_modules_dir)
         return result
 
+    result = apm_modules_dir.joinpath(*_remote_parts(dependency))
+    ensure_path_within(result, apm_modules_dir)
+    return result
+
+
+def _remote_parts(dependency: DependencyReference) -> tuple[str, ...]:
+    """The segments below ``apm_modules`` of a remote dependency, decided lexically.
+
+    The one layout rule :func:`build_materialization_path` joins and
+    :func:`materialization_parts` compares (#7330).
+    """
     repo_parts = dependency.repo_url.split("/")
     validate_path_segments(dependency.repo_url, context="repo_url")
     if dependency.virtual_path:
         validate_path_segments(dependency.virtual_path, context="virtual_path")
+    ado = dependency.is_azure_devops() and len(repo_parts) >= 3
+    if dependency.is_virtual and dependency.is_virtual_subdirectory():
+        if ado or len(repo_parts) >= 2:
+            head = repo_parts[:3] if ado else repo_parts
+            return (*head, *PurePosixPath(dependency.virtual_path).parts)
+    elif dependency.is_virtual:
+        package_name = dependency.get_virtual_package_name()
+        if ado:
+            return repo_parts[0], repo_parts[1], package_name
+        if len(repo_parts) >= 2:
+            return repo_parts[0], package_name
+    elif ado:
+        return tuple(repo_parts[:3])
+    return tuple(repo_parts)
 
-    result: Path | None = None
-    if dependency.is_virtual:
-        if dependency.is_virtual_subdirectory():
-            if dependency.is_azure_devops() and len(repo_parts) >= 3:
-                result = apm_modules_dir.joinpath(
-                    repo_parts[0],
-                    repo_parts[1],
-                    repo_parts[2],
-                    dependency.virtual_path,
-                )
-            elif len(repo_parts) >= 2:
-                result = apm_modules_dir.joinpath(
-                    *repo_parts,
-                    dependency.virtual_path,
-                )
-        else:
-            package_name = dependency.get_virtual_package_name()
-            if dependency.is_azure_devops() and len(repo_parts) >= 3:
-                result = apm_modules_dir / repo_parts[0] / repo_parts[1] / package_name
-            elif len(repo_parts) >= 2:
-                result = apm_modules_dir / repo_parts[0] / package_name
-    elif dependency.is_azure_devops() and len(repo_parts) >= 3:
-        result = apm_modules_dir / repo_parts[0] / repo_parts[1] / repo_parts[2]
-    elif len(repo_parts) >= 2:
-        result = apm_modules_dir.joinpath(*repo_parts)
 
-    if result is None:
-        result = apm_modules_dir.joinpath(*repo_parts)
-    ensure_path_within(result, apm_modules_dir)
-    return result
+def materialization_parts(dependency: DependencyReference) -> tuple[str, ...] | None:
+    """Where *dependency* materializes below ``apm_modules``, as exact path segments.
+
+    Pure path arithmetic, never a filesystem call: the layout of
+    :func:`build_materialization_path` without its containment checks. ``None``
+    for a local package (its ``_local`` slot nests in no remote package) or a
+    layout that cannot be placed (an unresolved marketplace entry, an unsafe
+    segment), which :func:`build_materialization_path` refuses anyway.
+    """
+    try:
+        dependency = dependency.ownership_reference
+        if dependency.is_marketplace or dependency.is_local:
+            return None
+        alias = parse_alias_override(dependency.alias)
+        parts = PurePosixPath(alias).parts if alias is not None else _remote_parts(dependency)
+    except (ValueError, PathTraversalError):
+        return None
+    if not parts or any(part in ("", ".", "..") or "/" in part for part in parts):
+        return None
+    return tuple(parts)
 
 
 def materialization_dir_name(dependency: DependencyReference) -> str:
