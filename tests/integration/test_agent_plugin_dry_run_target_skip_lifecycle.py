@@ -1,5 +1,9 @@
 """APMLifecycle: --dry-run reports the req-tg-011 skip of an excluded Agent Plugin (#5781).
 
+PROMISE: P-INV-I3 -- ``apm install --frozen`` and ``apm audit --ci`` agree with
+``apm install`` on that skip: frozen exits 0 with the same single skip line and
+writes nothing, with or without a ``skills:`` selection (#7512).
+
 PROMISE: P-INV-I7 -- ``apm install --dry-run`` reports the same per-dependency
 deployment decision a real install makes, without mutating state: an Agent
 Plugins dependency the selected targets exclude is shown as skipped with the
@@ -27,10 +31,25 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
-    pytest.mark.promise("P-INV-I7"),
+    pytest.mark.promise("P-INV-I7", "P-INV-I3"),
 ]
 
 _SKIP = "No selected target received this package"
+
+
+# Policy enforcement on (record #7512): block mode, denying nothing these cells install.
+_POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
+
+
+def _policy_file(root: Path) -> Path:
+    path = root / "org-policy.yml"
+    path.write_text(_POLICY, encoding="ascii")
+    return path
+
+
+def _with_policy(args: tuple[str, ...], policy: Path) -> tuple[str, ...]:
+    """Every install and audit run is governed by the block-mode policy."""
+    return (*args, "--policy", str(policy)) if args[0] in ("install", "audit") else args
 
 
 def _evidence(result: CommandResult) -> str:
@@ -49,7 +68,13 @@ def _skill(name: str) -> str:
     return f"---\nname: {name}\ndescription: Skill {name}.\n---\n# {name}\n"
 
 
-def _world(project: Path, target: str) -> None:
+def _world(
+    project: Path,
+    target: str,
+    selected: bool = False,
+    deps: tuple[str, ...] = ("kit", "plain"),
+    plain_targets: str | None = None,
+) -> None:
     """The #5781 reporter's batch: one Agent Plugins kit and one ordinary package."""
     kit = project / "vendor" / "ap-kit"
     _write(kit / "skills" / "kit-skill" / "SKILL.md", _skill("kit-skill"))
@@ -66,7 +91,25 @@ def _world(project: Path, target: str) -> None:
     _write(
         project / "apm.yml",
         f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\n"
-        "dependencies:\n  apm:\n    - ./vendor/ap-kit\n    - ./vendor/plain\n",
+        "dependencies:\n  apm:\n"
+        + (
+            (
+                "    - path: ./vendor/ap-kit\n      skills: [kit-skill]\n"
+                if selected
+                else "    - ./vendor/ap-kit\n"
+            )
+            if "kit" in deps
+            else ""
+        )
+        + (
+            (
+                f"    - path: ./vendor/plain\n      targets: [{plain_targets}]\n"
+                if plain_targets
+                else "    - ./vendor/plain\n"
+            )
+            if "plain" in deps
+            else ""
+        ),
     )
 
 
@@ -82,10 +125,11 @@ def test_dry_run_reports_the_agent_plugin_skip_a_real_install_makes(
     env = isolated.subprocess_env()
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
     project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
     _world(project, target)
 
     def apm(*args: str) -> CommandResult:
-        result = runner.run(args, cwd=project, env=env)
+        result = runner.run(_with_policy(args, policy), cwd=project, env=env)
         for stream in (result.stdout, result.stderr):
             assert stream.isascii(), _evidence(result)
         return result
@@ -93,6 +137,7 @@ def test_dry_run_reports_the_agent_plugin_skip_a_real_install_makes(
     before = LifecycleStateSnapshot.capture(project, targets=(target,))
     preview = apm("install", "--dry-run")
     assert preview.returncode == 0, _evidence(preview)
+    assert "enforcement=block" in preview.stdout + preview.stderr, _evidence(preview)
     # The preview mutates nothing.
     assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
 
@@ -111,3 +156,259 @@ def test_dry_run_reports_the_agent_plugin_skip_a_real_install_makes(
     skills = project / KNOWN_TARGETS[target].skills_rel_root
     assert (skills / "plain-skill" / "SKILL.md").is_file()
     assert not (skills / "kit-skill").exists()
+
+
+@pytest.mark.parametrize("selected", [False, True], ids=["whole-plugin", "skills-selected"])
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_frozen_install_and_audit_agree_with_the_install_that_skipped_the_plugin(
+    tmp_path: Path, apm_binary_path: Path, target: str, selected: bool
+) -> None:
+    """After an install that skips the Agent Plugin for its targets, ``install --frozen``
+    on the same lockfile exits 0 with the same skip line and writes nothing, and
+    ``audit --ci`` passes (#7512)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _world(project, target, selected)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(args, policy), cwd=project, env=env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in installed.stdout + installed.stderr, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    frozen = apm("install", "--frozen")
+
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert _lines(frozen, _SKIP) == _lines(installed, _SKIP), _evidence(frozen)
+    assert "Installation failed" not in frozen.stdout + frozen.stderr, _evidence(frozen)
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+    if not selected:  # a selected plugin's audit is #7511's cell below
+        audit = apm("audit", "--ci")
+        assert audit.returncode == 0, _evidence(audit)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_audit_agrees_with_the_install_that_skipped_a_skills_selected_plugin(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """``audit --ci`` passes after the install that skipped a ``skills:``-selected
+    Agent Plugin for its targets (#7511)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _world(project, target, selected=True)
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in installed.stdout + installed.stderr, _evidence(installed)
+
+    audit = runner.run(_with_policy(("audit", "--ci"), policy), cwd=project, env=env)
+
+    assert audit.returncode == 0, _evidence(audit)
+
+
+def _runner(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    deps: tuple[str, ...],
+    plain_targets: str | None = None,
+):
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _world(project, target, deps=deps, plain_targets=plain_targets)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(args, policy), cwd=project, env=env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    return project, apm
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_plain_dependencies_install_and_frozen_install_as_before(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Control: without an Agent Plugin, install then ``install --frozen`` exit 0, frozen
+    writes nothing and no skip line prints (#7512 leaves this path as it was)."""
+    project, apm = _runner(tmp_path, apm_binary_path, target, ("plain",))
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in installed.stdout + installed.stderr, _evidence(installed)
+    assert _lines(installed, _SKIP) == [], _evidence(installed)
+    skills = project / KNOWN_TARGETS[target].skills_rel_root
+    assert (skills / "plain-skill" / "SKILL.md").is_file()
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+
+    frozen = apm("install", "--frozen")
+
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert _lines(frozen, _SKIP) == [], _evidence(frozen)
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+    audit = apm("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_an_install_whose_only_dependency_is_a_skipped_plugin_still_fails(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#2796 on the installed CLI: when the target-excluded Agent Plugin is the only
+    dependency, nothing is deployed and the install fails, naming the skip once."""
+    project, apm = _runner(tmp_path, apm_binary_path, target, ("kit",))
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+
+    installed = apm("install")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+    assert not (project / "apm.lock.yaml").exists()
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_skipped_plugin_beside_a_dependency_its_own_targets_skip_still_fails(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#2796 with a sibling: the other dependency's own ``targets:`` keeps it from every
+    selected target, so nothing deploys and install fails as when the plugin is alone;
+    ``install --frozen`` on a lockfile that matches, narrowed by ``--target`` to the
+    same all-skipped batch, fails at the same rule with the skip named (#7512)."""
+    other = "codex" if target == "claude" else "claude"
+    project, apm = _runner(tmp_path, apm_binary_path, target, ("kit", "plain"), other)
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+
+    installed = apm("install")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+    # A lockfile that matches: both targets selected, so the restricted sibling deploys.
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii").replace(
+            f"targets:\n  - {target}\n", f"targets:\n  - {target}\n  - {other}\n"
+        ),
+        encoding="ascii",
+    )
+    (project / KNOWN_TARGETS[other].root_dir).mkdir(parents=True, exist_ok=True)
+    seeded = apm("install")
+    assert seeded.returncode == 0, _evidence(seeded)
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    frozen = apm("install", "--frozen", "--target", target)
+
+    said = frozen.stdout + frozen.stderr
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert len(_lines(frozen, _SKIP)) == 1, _evidence(frozen)
+    assert "Installation failed" in said, _evidence(frozen)
+    assert "apm.lock.yaml not found" not in said and "no lockfile" not in said.lower()
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_content_free_aggregator_of_a_skipped_plugin_still_fails(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#2796 through an aggregator: a local package with no content of its own whose only
+    dependency is the target-excluded Agent Plugin deploys nothing, so install fails and
+    writes nothing (#7512)."""
+    project, apm = _runner(tmp_path, apm_binary_path, target, ())
+    aggregator = project / "vendor" / "agg"
+    _write(
+        aggregator / "apm.yml",
+        "name: agg\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../ap-kit\n",
+    )
+    (project / "apm.yml").write_text(
+        f"name: repro\nversion: 0.1.0\ntargets:\n  - {target}\n"
+        "dependencies:\n  apm:\n    - ./vendor/agg\n",
+        encoding="ascii",
+    )
+    before = LifecycleStateSnapshot.capture(project, targets=(target,))
+
+    installed = apm("install")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert LifecycleStateSnapshot.capture(project, targets=(target,)) == before
+    assert not (project / "apm.lock.yaml").exists()
+    assert not (project / "apm_modules").exists()
+
+
+def _home_tree(home: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(home).as_posix(): path.read_bytes()
+        for path in sorted(home.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def test_a_skipped_plugin_beside_a_parked_codex_plugin_still_fails_at_user_scope(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """-g: the Agent Plugin no selected target hosts, beside a Codex native plugin the
+    executables gate parks, deploys nothing; install fails and ``install --frozen``
+    agrees, with nothing written (#7512). Policy comes from ``apm config set``, since
+    ``--policy`` and APM_POLICY_SOURCE do not govern -g."""
+    from tests.integration.test_codex_native_plugin_lifecycle import _source as codex_source
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.config_root.parent
+    (home / ".codex").mkdir(exist_ok=True)
+    seed = isolated.work_root / "seed"
+    _world(seed, "codex", deps=())
+    native = seed / "vendor" / "cx"
+    codex_source(native, "parked")
+    kit = seed / "vendor" / "ap-kit"
+    (isolated.config_root / "apm.yml").write_text(
+        "name: user\nversion: 0.1.0\ntargets: [codex]\n"
+        f"dependencies:\n  apm:\n    - {kit}\n    - {native}\n"
+        # The gate is on: only an unrelated package is approved, so the plugin parks.
+        "executables:\n  allow:\n    other/approved:\n      hooks: true\n",
+        encoding="ascii",
+    )
+    policy = _policy_file(isolated.work_root)
+    configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=home, env=env)
+    assert configured.returncode == 0, _evidence(configured)
+    before = _home_tree(home)
+
+    installed = runner.run(("install", "-g"), cwd=home, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert "Installation failed" in text, _evidence(installed)
+    assert text.isascii(), _evidence(installed)
+    assert _home_tree(home) == before
+    frozen = runner.run(("install", "-g", "--frozen"), cwd=home, env=env)
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert _home_tree(home) == before

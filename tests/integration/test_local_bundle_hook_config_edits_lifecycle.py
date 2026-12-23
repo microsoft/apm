@@ -812,3 +812,140 @@ def test_withdrawn_approval_moves_an_edited_config_aside_on_every_path(
     assert "Could not retire" not in text, text
     if user:
         assert "'apm install -g <bundle>'" in text, text
+
+
+def _user_bundle(world: MarketplacePackWorld, tmp_path: Path, root: str):
+    """An approved -g Copilot consumer: (producer, bundle key, APM home, config)."""
+    producer = _producer(world)
+    bundle, key = _pack(world, producer, tmp_path, "1.0.0")
+    home = world.isolated.home
+    write(home / ".apm" / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [copilot]\n")
+    _allow(home / ".apm", key)
+    copilot = home / ".copilot"
+    if root == "copilot-home":  # absolute, outside HOME (#7229)
+        copilot = world.isolated.root / "profiles" / "copilot-profile"
+        copilot.mkdir(parents=True)
+        world.env = {**world.env, "COPILOT_HOME": str(copilot)}
+    world.apm(world.isolated.work_root, "install", "-g", str(bundle))
+    (config,) = (copilot / "hooks").glob("*.json")
+    return producer, key, home / ".apm", config
+
+
+@pytest.mark.parametrize("change", ["edited", "unedited", "unhashed"])
+@pytest.mark.parametrize("path", ["revoke", "deny", "drop"])
+@pytest.mark.parametrize("root", ["default", "copilot-home"])
+def test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root(
+    tmp_path: Path, apm_binary_path: Path, root: str, path: str, change: str
+) -> None:
+    """-g with COPILOT_HOME outside HOME keeps the user's edit as ~/.copilot does: a
+    drop keeps it in place and names it, a revocation moves it aside under APM's state
+    and names it (an approval withdrawn from apm.yml or an ``apm deny``); an unedited
+    config is removed on both roots, silently. A config no
+    recorded hash proves unedited is moved aside and named on both paths (R156)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer, key, apm_home, config = _user_bundle(world, tmp_path, root)
+    home = world.isolated.home
+    shown = config.relative_to(home).as_posix() if root == "default" else config.as_posix()
+    if change == "edited":
+        config.write_bytes(config.read_bytes() + _EDIT.encode())
+    elif change == "unhashed":
+        _strip_hash(world, apm_home, shown)
+    edited = config.read_bytes()
+    if path == "revoke":
+        manifest = load_yaml(apm_home / "apm.yml")
+        manifest["executables"] = {}
+        dump_yaml(manifest, apm_home / "apm.yml")
+        argv: tuple[str, ...] = ("install", "-g")
+    elif path == "deny":
+        world.apm(world.isolated.work_root, "deny", key, "-g")
+        argv = ("install", "-g")
+    else:
+        shutil.rmtree(producer / ".apm" / "hooks")
+        hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+        argv = ("install", "-g", str(hookless))
+
+    result = world.apm(world.isolated.work_root, *argv, expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    assert "Could not retire" not in text, text
+    aside_root = apm_home / "disabled-hooks"
+    asides = sorted(aside_root.rglob("*.disabled")) if aside_root.is_dir() else []
+    if change == "unedited":
+        assert not config.exists(), "an unedited config was not retired"
+        assert asides == [], asides
+        assert "Kept hook config" not in text and "Moved hook config" not in text, text
+    elif path == "drop" and change == "edited":
+        assert config.read_bytes() == edited, "the user's edited config was not kept"
+        assert asides == [], asides
+        assert _named(text, f"Kept hook config {shown} ") == 1, text
+        assert "you edited it, so APM did not remove it" in text, text
+    else:
+        assert not config.exists(), "a retired config is still active"
+        (aside,) = asides
+        assert aside.read_bytes() == edited, "the user's file was not moved aside intact"
+        assert aside.is_relative_to(aside_root), aside
+        assert _named(text, f"Moved hook config {shown} ") == 1, text
+        assert "Delete " in text and "once you have reviewed it" in text, text
+        assert "'apm install -g <bundle>'" in text if path != "drop" else True, text
+
+    again = world.apm(world.isolated.work_root, *argv, expect=None)
+
+    second = _squeezed(again)
+    assert again.returncode == 0, second
+    assert "Moved hook config" not in second and "Could not retire" not in second, second
+    assert (sorted(aside_root.rglob("*.disabled")) if aside_root.is_dir() else []) == asides
+    assert config.read_bytes() == edited if config.exists() else True
+    # The second install says what the default root says: only a kept edit is named again.
+    assert _named(second, f"Kept hook config {shown} ") == (path == "drop" and change == "edited")
+
+
+@pytest.mark.parametrize("layout", ["linkhooks", "copilot-home"])
+def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation(
+    tmp_path: Path, apm_binary_path: Path, layout: str
+) -> None:
+    """-g with ~/.copilot/hooks a user link into dotfiles (#7289), or COPILOT_HOME outside
+    HOME (#7229): a withdrawn approval moves a bundle script no recorded hash proves
+    unedited aside under APM's state and names it; it is never deleted."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    dotfiles = home / "dotfiles" / "copilot-hooks"
+    write(dotfiles / "user-own-hooks.txt", "mine\n")
+    if layout == "linkhooks":
+        (home / ".copilot").mkdir()
+        (home / ".copilot" / "hooks").symlink_to(dotfiles)
+    else:
+        copilot = world.isolated.root / "profiles" / "copilot-profile"
+        (copilot / "hooks").mkdir(parents=True)
+        world.env = {**world.env, "COPILOT_HOME": str(copilot)}
+        dotfiles = copilot / "hooks"
+    producer = _producer(world)
+    bundle, key = _pack(world, producer, tmp_path, "1.0.0")
+    apm_home = home / ".apm"
+    write(apm_home / "apm.yml", "name: user\nversion: 0.1.0\ntargets: [copilot]\n")
+    _allow(apm_home, key)
+    world.apm(world.isolated.work_root, "install", "-g", str(bundle))
+    (script,) = dotfiles.rglob("x.sh")
+    body = script.read_bytes()
+    rows = load_yaml(apm_home / "apm.lock.yaml")["local_deployed_file_hashes"]
+    (row,) = [value for value in rows if value.endswith("/x.sh")]
+    _strip_hash(world, apm_home, row)
+    manifest = load_yaml(apm_home / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, apm_home / "apm.yml")
+
+    result = world.apm(world.isolated.work_root, "install", "-g", expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    assert not script.exists(), "an unproven script of a withdrawn approval stayed active"
+    aside_root = apm_home / "disabled-hooks"
+    asides = sorted(aside_root.rglob("x.sh.disabled")) if aside_root.is_dir() else []
+    assert len(asides) == 1, (asides, text)
+    assert asides[0].read_bytes() == body, "the unproven script was not moved aside intact"
+    assert _named(text, "Moved hook script ") == 1, text
+    assert "x.sh of local bundle 'hookpkg' aside to " in text, text
+    assert "'apm install -g <bundle>'" in text, text
+    if layout == "linkhooks":
+        assert (dotfiles / "user-own-hooks.txt").read_text() == "mine\n"
+        assert (home / ".copilot" / "hooks").is_symlink()

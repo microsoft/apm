@@ -586,9 +586,14 @@ class ContextOptimizer:
             else set(inventory.files_under(self._scan_top_level_roots))
         )
         generated_markers_by_name = catalog_root_context_markers()
+        # Git-ignored, untracked paths differ per checkout; they never place (#7446).
+        ignored = inventory.git_ignored()
         for entry in inventory.directories:
             current_path = entry.path
-            if not self._is_placement_path(current_path, entry.relative_path):
+            parts = entry.relative_path.parts
+            if not self._is_placement_path(current_path, entry.relative_path) or (
+                ignored and ignored.covers_directory(parts)
+            ):
                 continue
 
             # Prior compile outputs are not authored content; counting them
@@ -597,6 +602,7 @@ class ContextOptimizer:
                 current_path / name
                 for name in entry.file_names
                 if not name.startswith(".")
+                and not (ignored and ignored.covers_file((*parts, name)))
                 and not _is_generated_context_output(
                     current_path / name,
                     generated_markers_by_name.get(name),
@@ -607,6 +613,7 @@ class ContextOptimizer:
                 current_path / name
                 for name in entry.child_names
                 if self._is_placement_path(current_path / name)
+                and not (ignored and ignored.covers_directory((*parts, name)))
             ]
             if not project_files:
                 continue
@@ -852,6 +859,12 @@ class ContextOptimizer:
 
         return placements
 
+    def _git_ignored_dir(self, name: str) -> bool:
+        """Whether the top-level folder *name* is git-ignored and untracked (#7446): an
+        applyTo folder that only some checkouts hold never receives the placement."""
+        inventory = self._inventory
+        return inventory is not None and inventory.git_ignored().covers_directory((name,))
+
     def _extract_intended_directory_from_pattern(self, pattern: str) -> Path | None:
         """Extract the intended directory from a pattern like 'docs/**/*.md' -> 'docs'.
 
@@ -884,6 +897,7 @@ class ContextOptimizer:
                     intended_dir.exists()
                     and intended_dir.is_dir()
                     and not self._should_exclude_subdir(intended_dir)
+                    and not self._git_ignored_dir(first_part)
                 ):
                     return intended_dir
 

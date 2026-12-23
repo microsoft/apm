@@ -35,7 +35,7 @@ def prepare_requested_entry(
     requested_entries,
     skill_subset,
     skill_subset_from_cli,
-    structured,
+    catalog_source,
     exact_releases,
     default_registry,
     auth_resolver,
@@ -46,6 +46,15 @@ def prepare_requested_entry(
     """Resolve source and ref before serializing the merged skill selection."""
     canonical = dep_ref.to_canonical()
     identity = dep_ref.get_identity()
+    if skill_subset and not catalog_source:
+        from apm_cli.install.skill_pin_identity import skill_pin_identity
+
+        identity = skill_pin_identity(
+            dep_ref,
+            current_deps,
+            default_registry,
+            dependency_reference_cls=DependencyReference,
+        )
     existing_source_is_registry = propagate_existing_registry_source(
         dep_ref,
         current_deps,
@@ -67,20 +76,49 @@ def prepare_requested_entry(
             scope,
         )
         canonical = dep_ref.to_canonical()
-    apply_cli_skill_pin(
+    kept_declaration = apply_cli_skill_pin(
         dep_ref,
         skill_subset,
         skill_subset_from_cli,
         current_deps,
         requested_entries,
         dependency_reference_cls=DependencyReference,
+        default_registry=None if catalog_source else default_registry,
         logger=logger,
     )
     if exact_releases is not None and (default_registry or dep_ref.alias):
-        requested_entries[canonical] = dependency_reference_to_yaml_entry(dep_ref)
-    if structured:
+        # A skill reset can already have written the explicit Git declaration.
+        # Only shorthand still needs conversion to keep it off the registry.
+        entry = requested_entries.get(canonical)
+        if not isinstance(entry, dict) or "git" not in entry:
+            requested_entries[canonical] = dependency_reference_to_yaml_entry(dep_ref)
+    return dep_ref, canonical, identity, existing_source_is_registry, kept_declaration
+
+
+def finalize_requested_identity(
+    dep_ref,
+    canonical,
+    identity,
+    skill_subset,
+    manifest_identities,
+    existing_identities,
+    explicit_source,
+    requested_entries,
+):
+    """Track routed registry identities and retain explicit source coordinates."""
+    if skill_subset and dep_ref.source == "registry":
+        # Routing can fold the casing; the install selects by this key.
+        canonical = dep_ref.to_canonical()
+        routed_identity = dep_ref.get_identity()
+        if identity in manifest_identities:
+            # A later request in this batch may use the routed identity.
+            manifest_identities.add(routed_identity)
+            existing_identities.add(routed_identity)
+        else:
+            identity = routed_identity
+    if explicit_source:
         requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
-    return dep_ref, canonical, identity, existing_source_is_registry
+    return canonical, identity
 
 
 def admit_requested_entry(
@@ -91,6 +129,7 @@ def admit_requested_entry(
     invalid_outcomes,
     allow_insecure,
     skill_subset,
+    kept_declaration,
     scope,
     logger,
 ):
@@ -105,7 +144,10 @@ def admit_requested_entry(
                 logger.error(reason)
             return False
         dep_ref.allow_insecure = True
-        requested_entries[canonical] = dep_ref.to_apm_yml_entry()
+        if kept_declaration:
+            requested_entries[canonical]["allow_insecure"] = True
+        else:
+            requested_entries[canonical] = dep_ref.to_apm_yml_entry()
 
     scope_reject = user_scope_rejection_reason(dep_ref, scope)
     if scope_reject:

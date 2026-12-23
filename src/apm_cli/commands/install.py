@@ -256,7 +256,11 @@ def _resolve_package_references(  # noqa: PLR0913
 
     Returns the validation outcomes, manifest entries, and change state.
     """
-    from ..install.positional import admit_requested_entry, prepare_requested_entry
+    from ..install.positional import (
+        admit_requested_entry,
+        finalize_requested_identity,
+        prepare_requested_entry,
+    )
     from ..install.registry_wiring import should_skip_github_probe_for_dep, validate_registry_ref
 
     valid_outcomes = []  # (canonical, already_present) tuples
@@ -360,19 +364,33 @@ def _resolve_package_references(  # noqa: PLR0913
                 logger=logger,
                 allow_insecure=allow_insecure,
             )
-            dep_ref, canonical, identity, existing_source_is_registry = prepare_requested_entry(
+            explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
+            catalog_source = explicit_source or marketplace_provenance is not None
+            dep_ref, canonical, identity, existing_source_is_registry, kept_declaration = (
+                prepare_requested_entry(
+                    dep_ref,
+                    current_deps,
+                    requested_entries,
+                    skill_subset,
+                    skill_subset_from_cli,
+                    catalog_source,
+                    exact_releases,
+                    default_registry,
+                    auth_resolver,
+                    protocol_pref,
+                    logger,
+                    scope,
+                )
+            )
+            canonical, identity = finalize_requested_identity(
                 dep_ref,
-                current_deps,
-                requested_entries,
+                canonical,
+                identity,
                 skill_subset,
-                skill_subset_from_cli,
-                marketplace_dep_ref is not None or direct_virtual_resolved,
-                exact_releases,
-                default_registry,
-                auth_resolver,
-                protocol_pref,
-                logger,
-                scope,
+                manifest_identities,
+                existing_identities,
+                explicit_source,
+                requested_entries,
             )
         except ValueError as e:
             reason = str(e)
@@ -387,6 +405,7 @@ def _resolve_package_references(  # noqa: PLR0913
             invalid_outcomes,
             allow_insecure,
             skill_subset,
+            kept_declaration,
             scope,
             logger,
         ):
@@ -443,8 +462,7 @@ def _resolve_package_references(  # noqa: PLR0913
                 # install <pkg>#<ref> alone changes only the entry's ref (#5154).
                 ref_only=bool(dep_ref.reference)
                 and not skill_subset_from_cli
-                and marketplace_dep_ref is None
-                and not dep_ref.is_insecure,
+                and marketplace_dep_ref is None,
             )
             if update_error:
                 _reject(invalid_outcomes, logger, package, update_error)
@@ -550,8 +568,18 @@ def _validate_and_add_packages_to_apm_yml(  # noqa: PLR0913
     # ``default_host:``, and new entries strip only that host (req-mf-019).
     with manifest_host, project_marketplaces:
         dep_section, current_deps, other_deps = dependency_sections(data, dev=dev)
+        declared_requests = packages
+        if skill_subset:
+            from apm_cli.install.skill_pin_identity import declared_skill_pin_requests
+
+            declared_requests = declared_skill_pin_requests(
+                packages,
+                other_deps,
+                _default_registry_for_cli,
+                dependency_reference_cls=DependencyReference,
+            )
         cross_section = borrow_cross_section_declarations(
-            packages, current_deps, other_deps, dev=dev
+            declared_requests, current_deps, other_deps, dev=dev
         )
         existing_identities = _check_package_conflicts(current_deps)
 

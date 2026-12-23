@@ -154,6 +154,11 @@ APM picks one transport per dependency and does not silently switch:
 An Azure DevOps Services shorthand (`dev.azure.com/<org>/<project>/_git/<repo>`)
 selected for SSH connects to `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>`.
 
+The three SSH spellings behave the same. Under SSH, APM checks that the
+repository exists over SSH (a private github.com repository installs with an
+SSH key and no token), and the `--update` access check of a non-GitHub host
+runs over SSH too.
+
 Same-host git `insteadOf` rewrites still apply; rewrites that add
 credentials, downgrade to `http://` or change host are refused. Use
 `--allow-protocol-fallback` for a migration window, no longer. `http://` sources

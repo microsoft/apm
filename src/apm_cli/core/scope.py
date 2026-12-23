@@ -29,7 +29,9 @@ deploy root.  Source helpers (:func:`get_source_root`,
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import functools
 import os
 from collections.abc import Mapping
 from enum import Enum
@@ -119,6 +121,53 @@ class InstallScope(Enum):
 def is_user_scope(scope: object) -> bool:
     """Return whether *scope* is the canonical user installation scope."""
     return scope is InstallScope.USER
+
+
+# The scope a running integration renders links for, and its link-path memo (#7410).
+_USER_SCOPE_LINKS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "apm_user_scope_links", default=False
+)
+_LINK_PATHS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "apm_link_paths", default=None
+)
+
+
+@contextlib.contextmanager
+def links_for_scope(user_scope: bool):
+    """Integrate with links rendered for *user_scope*, the install's authoritative scope;
+    real paths the link rule resolves are memoized for this integration only."""
+    scope_token = _USER_SCOPE_LINKS.set(bool(user_scope))
+    paths_token = _LINK_PATHS.set({})
+    try:
+        yield
+    finally:
+        _LINK_PATHS.reset(paths_token)
+        _USER_SCOPE_LINKS.reset(scope_token)
+
+
+def links_for_install_scope(integrate):
+    """Decorate an integration entry so it renders links for the scope it deploys at:
+    its ``scope`` keyword, or a user-scope replay (``native_claude_user_scope``)."""
+
+    @functools.wraps(integrate)
+    def integrate_at_scope(*args, **kwargs):
+        user_scope = is_user_scope(kwargs.get("scope")) or bool(
+            kwargs.get("native_claude_user_scope")
+        )
+        with links_for_scope(user_scope):
+            return integrate(*args, **kwargs)
+
+    return integrate_at_scope
+
+
+def links_at_user_scope() -> bool:
+    """The scope the running integration renders links for (project outside one)."""
+    return _USER_SCOPE_LINKS.get()
+
+
+def link_paths_cache() -> dict[str, Any] | None:
+    """The running integration's real-path memo for link text, or None outside one."""
+    return _LINK_PATHS.get()
 
 
 # ---------------------------------------------------------------------------

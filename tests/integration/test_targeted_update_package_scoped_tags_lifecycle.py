@@ -335,8 +335,11 @@ def test_save_exact_skill(tmp_path, apm_binary_path, prefix, user):
     assert [p.read_bytes() for p in paths] == before
 
 
-@pytest.mark.parametrize("alias", [None, "review-alias"])
-def test_save_exact_existing_git_default_registry(tmp_path, apm_binary_path, alias):
+@pytest.mark.parametrize(
+    ("alias", "reset"),
+    [(None, False), ("review-alias", False), pytest.param("review-alias", True, id="reset")],
+)
+def test_save_exact_existing_git_default_registry(tmp_path, apm_binary_path, alias, reset):
     world = _World(tmp_path, apm_binary_path)
     path = world.project / "apm.yml"
     data = load_yaml(path)
@@ -371,12 +374,16 @@ def test_save_exact_existing_git_default_registry(tmp_path, apm_binary_path, ali
             "---\nname: extra\ndescription: Extra skill.\n---\nExtra content\n", encoding="utf-8"
         )
         world.publish_review("1.2.0")
-    skills = ("--skill", "extra") if alias else ()
+    skills = ("--skill", "*" if reset else "extra") if alias else ()
     _ok(world.apm(*_INSTALL, selector + "#~1.2.0", "--save-exact", *skills))
     (saved,) = load_yaml(path)["dependencies"]["apm"]
     assert saved["ref"] == ("review-v1.2.0" if alias else "v1.2.0")
-    assert saved.get("alias") == alias
-    if alias:
+    if reset:
+        assert saved == {"git": _SKILLS, "path": "packages/review", "ref": "review-v1.2.0"}
+        assert (world.project / ".claude/skills/extra/SKILL.md").is_file()
+    else:
+        assert saved.get("alias") == alias
+    if alias and not reset:
         assert sorted(saved["skills"]) == ["extra", "review"]
         assert saved["path"] == "packages/review"
         assert (world.project / ".claude/skills/extra/SKILL.md").is_file()
