@@ -14,8 +14,8 @@ from typing import Any, NoReturn
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
-from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import hook_moved_entry, write_seam
+from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
 from apm_cli.integration.hook_config_ownership import (
     read_config_past_its_sidecar,
@@ -1863,7 +1863,7 @@ def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])
         reason = "APM has no record of writing this entry (it may be yours), and it can still run"
         lines.append(
-            hook_moved_entry.moved_line(event, entry, owner, shown)
+            hook_moved_entry.moved_line(event, entry, shown)
             or kept_note(subject, reason, "If you do not want it to run, remove it from that file.")
         )
     return list(dict.fromkeys(lines))

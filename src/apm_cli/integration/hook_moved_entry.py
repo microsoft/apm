@@ -6,7 +6,10 @@ that no entry in its own event matches (same content, marker aside) is free. A
 free record matches at most one unmarked entry with the same content under
 another event, and each entry matches at most one record. The match only names
 the entry: reinject and retirement stay event-exact, so a moved entry is never
-proven and never removed. The renderers ask :func:`moved_line` for its one line.
+proven and never removed. The renderers ask :func:`moved_line` for its one line,
+which names the matched record's own marker on every path. A withheld package's
+retire drops its records, so :func:`moved_lines_before_retire` names a moved
+entry first, reading only.
 """
 
 from __future__ import annotations
@@ -18,8 +21,10 @@ _MEMO = "hook-moved-entries"
 
 
 def _key(entry: dict) -> str:
+    from apm_cli.integration.hook_merge_keeps import _KEPT  # the kept-record tag's owner
+
     return json.dumps(
-        {k: v for k, v in entry.items() if k not in ("_apm_source", "_apm_kept")}, sort_keys=True
+        {k: v for k, v in entry.items() if k not in ("_apm_source", _KEPT)}, sort_keys=True
     )
 
 
@@ -73,7 +78,7 @@ def moved_entries(hooks: dict, records: list) -> list[tuple[str, dict]]:
     found = _matches(hooks, records)
     memo = invocation_memo(_MEMO)
     for _event, entry, record in found if memo is not None else ():
-        memo[id(entry)] = (entry, _recorded_event(records, record))
+        memo[id(entry)] = (entry, _recorded_event(records, record), record["_apm_source"])
     return [(event, entry) for event, entry, _record in found]
 
 
@@ -107,14 +112,13 @@ def _recorded_event(records: list, record: dict) -> str:
     return next(event for event, item in records if item is record)
 
 
-def moved_line(event: str, entry: dict, owner: str, shown: str) -> str | None:
+def moved_line(event: str, entry: dict, shown: str) -> str | None:
     """The one kept line for *entry* when it is a moved entry, else ``None`` (exit 0)."""
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.core.remediation import kept_note
+    from apm_cli.core.scope import invocation_user_scope
     from apm_cli.integration.hook_ownership import _commands_suffix
     from apm_cli.utils.diagnostics import printable_ascii_text
-
-    from apm_cli.core.scope import invocation_user_scope
 
     found = (invocation_memo(_MEMO) or {}).get(id(entry))
     if found is None or found[0] is not entry:
@@ -123,10 +127,43 @@ def moved_line(event: str, entry: dict, owner: str, shown: str) -> str | None:
         shown = f"~/{shown}"  # as shown_config_path names a -g config
     matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
     subject = f"a hook entry in {shown} under {printable_ascii_text(f'{event}/{matcher}')}"
-    recorded = printable_ascii_text(f"{owner}'s {found[1]}/{matcher}")
+    recorded = printable_ascii_text(f"{found[2]}'s {found[1]}/{matcher}")
     return kept_note(
         subject + _commands_suffix([(event, entry)]),
         f"it matches {recorded} entry, but APM has no record of writing it under "
         f"{printable_ascii_text(event)} (it may be yours), and it can still run",
         "If you do not want it to run, remove it from that file.",
     )
+
+
+def moved_lines_before_retire(package_info, project_root, targets) -> list[str]:
+    """The moved-entry lines of a withheld package, taken before its retire drops the records.
+
+    Reads only: no write and no removal. Each entry is named once per command
+    (:func:`~apm_cli.integration.hook_ownership.named_once`); a dry run names
+    none. A read error names nothing, so the retire runs and reports as before.
+    """
+    from apm_cli.integration import write_seam
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_ownership import _target_view, kept_unproven_entries, named_once
+
+    if write_seam.is_previewing() or write_seam._QUIET.get():
+        return []
+    found = []
+    try:
+        views = [v for v in (_target_view(project_root, t) for t in targets or ()) if v]
+        if views:
+            integrator = HookIntegrator()
+            name = integrator._get_package_name(package_info, project_root)
+            marker, legacy = integrator._get_hook_source_markers(package_info, project_root, name)
+        for _sidecar_path, sidecar, hooks, shown in views:
+            kept = kept_unproven_entries(hooks, sidecar, {marker, *legacy})
+            found += [(shown, event, entry) for event, entry in kept if is_moved(entry)]
+    except (OSError, ValueError):
+        return []
+    lines = [
+        moved_line(event, entry, shown)
+        for shown, event, entry in found
+        if not named_once(project_root / shown, event, entry, by="leaf")
+    ]
+    return list(dict.fromkeys(line for line in lines if line))

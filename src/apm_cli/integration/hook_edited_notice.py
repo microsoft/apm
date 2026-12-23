@@ -26,7 +26,7 @@ def _edited_notice(kept: list, owner: str, shown: str, *, refusing: bool = False
     pairs = (pair for pair in kept if refusing or not named_twin(shown, *pair))
     moved: list[str] = []  # a moved entry is named, never refused (G-H2)
     for event, entry in pairs:
-        if line := moved_line(event, entry, owner, shown):
+        if line := moved_line(event, entry, shown):
             moved.append(line)
             continue
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"

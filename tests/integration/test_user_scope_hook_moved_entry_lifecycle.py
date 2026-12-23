@@ -5,10 +5,13 @@ hook in ``~/.claude/settings.json`` from its recorded event to another one.
 APM cannot prove it wrote the moved copy (it never writes an entry under an
 event its record does not name), so it never removes it; but nothing APM
 leaves behind is left unnamed: every uninstall or install that keeps it names
-the file, the event it sits under and the package entry it matches, once per
-command, exit 0. A user's own identical copy under another event, next to the
-package entry still in place, is not called a moved entry.
-CELL: OP=uninstall|deny+install|install SRC=git PRIM=hook(merged, inline)
+the file, the event it sits under and the package entry it matches (by the
+package's full name on every path), once per command, exit 0. A denied
+install names it in the run that retires the package's hooks; a dry run and a
+run that fails first name nothing, and the next real run names it. A user's
+own identical copy under another event, next to the package entry still in
+place, is not called a moved entry.
+CELL: OP=uninstall|deny+install|install|dry-run SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
 
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -56,21 +60,25 @@ class MovedWorld:
     """One inline hook package installed at user scope."""
 
     def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+        tmp_path.mkdir(parents=True, exist_ok=True)
         self.world = ReplayWorld.create(tmp_path, apm_binary_path)
         self.home = self.world.isolated.home
         self.dep = self.world.publish("hookpkg", _inline_package)
+        self.manifest()
+        self.config = self.home / ".claude" / "settings.json"
+        self.sidecar = self.config.parent / _APM_HOOKS_SIDECAR
+
+    def manifest(self, *extra: str) -> None:
         dump_yaml(
             {
                 "name": "user",
                 "version": "1.0.0",
                 "targets": ["claude"],
-                "dependencies": {"apm": [self.dep]},
+                "dependencies": {"apm": [self.dep, *extra]},
                 "executables": {"allow": {self.dep: {"hooks": True}}},
             },
             self.world.isolated.config_root / "apm.yml",
         )
-        self.config = self.home / ".claude" / "settings.json"
-        self.sidecar = self.config.parent / _APM_HOOKS_SIDECAR
 
     def run(self, *args: str) -> tuple[int, str]:
         result = self.world.apm(*args, cwd=self.home, expect=None)
@@ -96,6 +104,10 @@ class MovedWorld:
         assert _FROM in json.loads(self.sidecar.read_text(encoding="utf-8"))  # still recorded
         return entry
 
+    def deny(self) -> None:
+        rc, out = self.run("deny", "-g", self.dep)
+        assert rc == 0, out
+
 
 def test_uninstall_names_the_entry_the_user_moved_to_another_event(
     tmp_path: Path, apm_binary_path: Path
@@ -114,46 +126,104 @@ def test_uninstall_names_the_entry_the_user_moved_to_another_event(
     assert out.count("Kept") == 1, out
 
 
-def test_deny_then_install_and_uninstall_each_name_the_moved_entry_once(
+def test_a_denied_install_names_the_moved_entry_once(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     moved = MovedWorld(tmp_path, apm_binary_path)
     moved.install()
     entry = moved.move()
-    rc, out = moved.run("deny", "-g", moved.dep)
-    assert rc == 0, out
+    moved.deny()
 
     rc, out = moved.run("install", "-g")
 
     assert rc == 0, out
-    assert moved.hooks().get(_TO) == [entry]
-    assert _FROM not in moved.hooks()  # the denied hook is not deployed again
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    assert settings["hooks"] == {_TO: [entry]}  # kept as is; the denied hook is not redeployed
+    assert settings["theme"] == "dark"
     assert out.count(_MOVED) == 1, out
 
-    before = moved.config.read_text(encoding="utf-8")
-    rc, out = moved.run("uninstall", "-g", moved.dep)
 
-    assert rc == 0, out
-    assert moved.config.read_text(encoding="utf-8") == before
-    assert out.count(_MOVED) == 1, out
-    assert out.count("Kept") == 1, out
+def test_merge_and_uninstall_name_the_moved_entry_by_the_same_owner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    owner = re.compile(r"it matches (\S+)'s PreToolUse/Bash entry")
+    merged = MovedWorld(tmp_path / "merge", apm_binary_path)
+    deployed = merged.install()
+    entry = merged.move()
+    removed = MovedWorld(tmp_path / "uninstall", apm_binary_path)
+    removed.install()
+    removed.move()
+
+    rc, merge_out = merged.run("install", "-g")
+    assert rc == 0, merge_out
+    rc, uninstall_out = removed.run("uninstall", "-g", removed.dep)
+    assert rc == 0, uninstall_out
+
+    hooks = json.loads(merged.config.read_text(encoding="utf-8"))["hooks"]
+    assert hooks[_TO] == [entry]
+    assert [e["hooks"] for e in hooks[_FROM]] == [deployed["hooks"]]  # redeployed in place
+    assert merge_out.count(_MOVED) == 1, merge_out
+    assert merge_out.count("Kept") == 1, merge_out  # the redeployed entry is APM's: not named
+    assert owner.findall(merge_out) == owner.findall(uninstall_out) == ["test/hookpkg"]
 
 
-def test_a_repeat_install_names_the_moved_entry_and_not_the_redeployed_one(
+def test_a_dry_run_after_a_deny_names_nothing_and_the_next_install_names_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     moved = MovedWorld(tmp_path, apm_binary_path)
-    deployed = moved.install()
-    entry = moved.move()
+    moved.install()
+    moved.move()
+    moved.deny()
+    config, sidecar = moved.config.read_bytes(), moved.sidecar.read_bytes()
+
+    rc, out = moved.run("install", "-g", "--dry-run")
+
+    assert rc == 0, out
+    assert (moved.config.read_bytes(), moved.sidecar.read_bytes()) == (config, sidecar)
+    assert "under PostToolUse" not in out, out
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    assert out.count(_MOVED) == 1, out
+
+
+def test_an_unreadable_record_file_does_not_change_a_denied_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    moved.move()
+    moved.deny()
+    write(moved.sidecar, '{"PreToolUse": [')
+    config, sidecar = moved.config.read_bytes(), moved.sidecar.read_bytes()
 
     rc, out = moved.run("install", "-g")
 
     assert rc == 0, out
-    hooks = moved.hooks()
-    assert hooks[_TO] == [entry]
-    assert [e["hooks"] for e in hooks[_FROM]] == [deployed["hooks"]]  # redeployed in place
+    assert (moved.config.read_bytes(), moved.sidecar.read_bytes()) == (config, sidecar)
+    assert "under PostToolUse" not in out, out
+    assert "Traceback" not in out, out
+
+
+def test_a_failed_denied_install_keeps_the_record_and_the_next_run_names_the_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    moved.move()
+    moved.deny()
+    broken = moved.world.publish("brokenpkg", lambda root, _name: write(root / "apm.yml", "a: [\n"))
+    moved.manifest(broken)
+    config, sidecar = moved.config.read_bytes(), moved.sidecar.read_bytes()
+
+    rc, out = moved.run("install", "-g")
+
+    assert rc != 0, out
+    assert (moved.config.read_bytes(), moved.sidecar.read_bytes()) == (config, sidecar)
+    assert "under PostToolUse" not in out, out
+    moved.manifest()
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
     assert out.count(_MOVED) == 1, out
-    assert out.count("Kept") == 1, out  # the redeployed entry is APM's: not named
 
 
 def test_the_users_own_copy_under_another_event_is_not_called_moved(
@@ -170,7 +240,8 @@ def test_the_users_own_copy_under_another_event_is_not_called_moved(
     rc, out = moved.run("uninstall", "-g", moved.dep)
 
     assert rc == 0, out
-    assert moved.hooks() == {_TO: [own]}  # the package entry went; the user's copy stayed
+    hooks = json.loads(moved.config.read_text(encoding="utf-8"))["hooks"]
+    assert hooks == {_TO: [own]}  # the package entry went; the user's copy stayed
     assert "under PostToolUse" not in out, out
     assert "no record of writing it under" not in out, out
 
@@ -189,6 +260,7 @@ def test_a_users_different_hook_under_another_event_is_never_named(
     rc, out = moved.run("uninstall", "-g", moved.dep)
 
     assert rc == 0, out
-    assert moved.hooks() == {_TO: [entry, own]}
+    hooks = json.loads(moved.config.read_text(encoding="utf-8"))["hooks"]
+    assert hooks == {_TO: [entry, own]}
     assert out.count(_MOVED) == 1, out
     assert "my-own-hook" not in out, out

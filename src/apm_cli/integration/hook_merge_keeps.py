@@ -260,7 +260,7 @@ def merge_edited_notice(
 
     lines = []
     for event, entry in kept:
-        if line := moved_line(event, entry, owner, shown):
+        if line := moved_line(event, entry, shown):
             lines.append(line)
             continue
         matcher = entry.get("matcher")
