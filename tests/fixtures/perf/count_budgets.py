@@ -94,6 +94,9 @@ OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
 # A codex project whose gitignored public/ holds generated HTML: apm compile asks git
 # for its ignored, untracked paths in one batched ls-files, never one per file (#7446).
 COMPILE_JOURNEYS = ("compile-gitignored-public",)
+# A converged project whose git package holds its own subfolder package (#7330): the
+# repeat install proves both lock rows from memory-only nesting, no extra reads.
+NESTED_JOURNEYS = ("install-noop-nested-package",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
@@ -107,6 +110,7 @@ JOURNEYS = (
     + ENTRYPOINT_JOURNEYS
     + OVERLAY_JOURNEYS
     + COMPILE_JOURNEYS
+    + NESTED_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",
