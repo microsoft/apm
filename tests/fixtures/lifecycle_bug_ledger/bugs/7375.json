@@ -2,7 +2,7 @@
   "issue": 7375,
   "pr": 7721,
   "fixed_in": "Unreleased",
-  "summary": "A repack of a declared local bundle records a new packing time in its packed apm.lock.yaml, so the bundle no longer matches its locked snapshot. apm install --frozen and apm audit --ci refused it, rightly, but with the generic 'content differs from its locked snapshot', so the user could not tell a repack from an edit. The shared local-content verdict (install/local_content_verdict.local_content_reasons) now re-hashes a directory bundle with the installed image's packed apm.lock.yaml in place; when that equals the lock row's hash it names the bundle as repacked with only its packed apm.lock.yaml changed. Frozen and audit print that one reason and the one 'apm install --no-frozen' remedy (-g at user scope), which converges when run as printed. Packing stays as it is: reproducible repacks are #5323.",
+  "summary": "A repack of a declared local bundle records a new packing time in its packed apm.lock.yaml, so the bundle no longer matches its locked snapshot. apm install --frozen and apm audit --ci refused it, rightly, but with the generic 'content differs from its locked snapshot', so the user could not tell a repack from an edit. The shared local-content verdict (install/local_content_verdict.local_content_reasons) now re-hashes a directory bundle with the installed image's packed apm.lock.yaml in place (the image under --root DIR when frozen is redirected); when that equals the lock row's hash it names the bundle as repacked with only its packed apm.lock.yaml changed. Frozen and audit print that one reason and the one 'apm install --no-frozen' remedy (-g at user scope), which converges when run as printed. Packing stays as it is: reproducible repacks are #5323.",
   "failure_modes": [
     "outcome"
   ],
@@ -12,8 +12,9 @@
   "regression_tests": [
     "tests/integration/test_repacked_bundle_frozen_lifecycle.py::test_a_repack_is_refused_by_name_and_the_remedy_converges[project]",
     "tests/integration/test_repacked_bundle_frozen_lifecycle.py::test_a_repack_is_refused_by_name_and_the_remedy_converges[user]",
+    "tests/integration/test_repacked_bundle_frozen_lifecycle.py::test_a_repack_under_a_redirected_root_is_refused_by_name",
     "tests/integration/test_repacked_bundle_frozen_lifecycle.py::test_control_a_real_content_change_is_reported_as_a_content_change"
   ],
   "why_missed": "The local-content cells changed a source file, so the generic content-differs reason was always the right one; no cell repacked an unchanged declared bundle and asked frozen and audit to say why it no longer matched.",
-  "negative_control": "At 9e2e36cb src (and v1.0.0) both scope cells fail: frozen and audit exit 1 with only the generic 'content differs from its locked snapshot'. The real-content-change control passes there and at the fix, and never names the packed lockfile."
+  "negative_control": "At 9e2e36cb src (and v1.0.0) both scope cells fail: frozen and audit exit 1 with only the generic 'content differs from its locked snapshot'; at 9e2e36cb src the --root cell fails the same way. The real-content-change control passes there and at the fix, and never names the packed lockfile."
 }
