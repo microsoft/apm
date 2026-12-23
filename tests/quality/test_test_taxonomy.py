@@ -18,6 +18,7 @@ from tests.quality.taxonomy import (
     candidate_promises,
     directory_conflict_message,
     directory_marker,
+    filesystem_or_cli_unit_message,
     load_promises,
     missing_promise_message,
     spawning_unit_message,
@@ -29,7 +30,7 @@ from tests.quality.taxonomy import (
 from tests.quality.taxonomy import (
     main as taxonomy_main,
 )
-from tests.quality.taxonomy_inventory_plugin import spawns_processes
+from tests.quality.taxonomy_inventory_plugin import spawns_processes, touches_filesystem_or_cli
 
 RATCHET_TEST_SCOPE = "repository"
 
@@ -50,7 +51,12 @@ PROMISE_CATALOG = REPO_ROOT / "tests" / "quality" / "promise-catalog.json"
 SPEC_REQUIREMENT_ID = re.compile(r"^req-[a-z]{2,3}-[0-9]{3}$")
 SPEC_FAMILY = "req"
 P_FAMILY_ID = re.compile(r"^(P-[A-Z]+)-([A-Za-z0-9][A-Za-z0-9_.-]*)$")
-BASELINE_LISTS = ("misplaced_modules", "promise_exempt_modules", "unclassified_modules")
+BASELINE_LISTS = (
+    "filesystem_or_cli_unit_modules",
+    "misplaced_modules",
+    "promise_exempt_modules",
+    "unclassified_modules",
+)
 AUTHORITY_PROSE = "Module-level `pytestmark` is the sole behavioral classification authority."
 
 
@@ -62,6 +68,7 @@ class TaxonomyInventory:
     nodes: dict[str, tuple[str, ...]]
     promises: dict[str, tuple[str, ...]] = field(default_factory=dict)
     spawning: frozenset[str] = frozenset()
+    filesystem_or_cli: frozenset[str] = frozenset()
 
 
 def _declared_markers() -> dict[str, str]:
@@ -136,13 +143,15 @@ def _collect_inventory(root: Path, output: Path) -> TaxonomyInventory:
     assert result.returncode == 0, result.stdout + result.stderr
     data = json.loads(output.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
-    assert set(data) == {"modules", "nodes", "promises", "spawning"}
+    assert set(data) == {"modules", "nodes", "promises", "spawning", "filesystem_or_cli"}
     assert isinstance(data["spawning"], list)
+    assert isinstance(data["filesystem_or_cli"], list)
     return TaxonomyInventory(
         modules=_string_tuple_map(data["modules"], "modules"),
         nodes=_string_tuple_map(data["nodes"], "nodes"),
         promises=_string_tuple_map(data["promises"], "promises"),
         spawning=frozenset(data["spawning"]),
+        filesystem_or_cli=frozenset(data["filesystem_or_cli"]),
     )
 
 
@@ -456,6 +465,7 @@ def _taxonomy_ratchet_findings(
     baseline = {key: entries | set(moves[key]) for key, entries in baseline.items()}
     unclassified: set[str] = set()
     misplaced: set[str] = set()
+    filesystem_or_cli: set[str] = set()
     for module, markers in sorted(inventory.modules.items()):
         behavioral = _behavioral(markers)
         implied = directory_marker(module)
@@ -474,6 +484,14 @@ def _taxonomy_ratchet_findings(
             misplaced.add(module)
             if module not in baseline["misplaced_modules"]:
                 failures.append(spawning_unit_message(module))
+        if (
+            module.startswith("tests/unit/")
+            and behavioral == ("unit",)
+            and module in inventory.filesystem_or_cli
+        ):
+            filesystem_or_cli.add(module)
+            if module not in baseline["filesystem_or_cli_unit_modules"]:
+                failures.append(filesystem_or_cli_unit_message(module))
         promises = inventory.promises.get(module, ())
         if not promises and module not in baseline["promise_exempt_modules"]:
             failures.append(missing_promise_message(module, root, described))
@@ -481,6 +499,7 @@ def _taxonomy_ratchet_findings(
         if unknown:
             failures.append(unknown_promise_message(module, unknown))
     observed = {
+        "filesystem_or_cli_unit_modules": filesystem_or_cli,
         "misplaced_modules": misplaced,
         "promise_exempt_modules": set(inventory.modules),
         "unclassified_modules": unclassified,
@@ -617,6 +636,10 @@ _SEEDED_MODULES = {
         'pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-seed")]\n\n'
         'def test_value():\n    subprocess.run(["true"], check=False)\n'
     ),
+    "tests/unit/test_new_tmp_path.py": (
+        'import pytest\n\npytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-seed")]\n\n'
+        "def test_value(tmp_path):\n    assert tmp_path.is_dir()\n"
+    ),
     "tests/unit/test_new_promiseless.py": (
         "import pytest\n\npytestmark = pytest.mark.unit\n\ndef test_value():\n    assert True\n"
     ),
@@ -644,6 +667,7 @@ def seeded_findings(
         path.write_text(source, encoding="utf-8")
     inventory = _collect_inventory(root, root / "inventory.json")
     baseline = {
+        "filesystem_or_cli_unit_modules": frozenset({"tests/unit/test_removed_cli.py"}),
         "misplaced_modules": frozenset({"tests/unit/test_removed_spawn.py"}),
         "promise_exempt_modules": frozenset(
             {"tests/unit/test_legacy.py", "tests/unit/test_moved.py"}
@@ -687,6 +711,83 @@ def test_tm008_process_spawning_unit_module_fails(
     assert "tests/unit module spawns processes. Fix: move it to tests/integration" in (failures[0])
 
 
+def test_tm019_unit_module_touching_the_filesystem_fails(
+    seeded_findings: tuple[list[str], list[str]],
+) -> None:
+    assert _failures_for(seeded_findings, "tests/unit/test_new_tmp_path.py") == [
+        filesystem_or_cli_unit_message("tests/unit/test_new_tmp_path.py")
+    ]
+
+
+def test_tm019_component_module_may_touch_the_filesystem() -> None:
+    module = "tests/unit/test_component_io.py"
+    failures, stale = _taxonomy_ratchet_findings(
+        TaxonomyInventory(
+            modules={module: ("component",)},
+            nodes={f"{module}::test_value": ("component",)},
+            promises={module: ("P-OWN-seed",)},
+            filesystem_or_cli=frozenset({module}),
+        ),
+        {key: frozenset() for key in BASELINE_LISTS},
+        frozenset({"P-OWN-seed"}),
+    )
+    assert (failures, stale) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("source", "touches"),
+    [
+        pytest.param("def test_a(tmp_path):\n    pass\n", True, id="tmp-path-fixture"),
+        pytest.param(
+            "import pytest\n\n@pytest.fixture\ndef home(tmpdir_factory):\n    return 1\n",
+            True,
+            id="tmpdir-factory-in-a-fixture",
+        ),
+        pytest.param(
+            "import tempfile\n\ndef test_a():\n    tempfile.mkdtemp()\n", True, id="tempfile"
+        ),
+        pytest.param(
+            "from tempfile import TemporaryDirectory\n\n"
+            "def test_a():\n    with TemporaryDirectory():\n        pass\n",
+            True,
+            id="tempfile-direct-import",
+        ),
+        pytest.param(
+            "from click.testing import CliRunner\n\ndef test_a():\n    CliRunner()\n",
+            True,
+            id="click-cli-runner",
+        ),
+        pytest.param(
+            "import click.testing\n\nRUNNER = click.testing.CliRunner()\n",
+            True,
+            id="click-cli-runner-qualified",
+        ),
+        pytest.param(
+            "from tests.utils.terminal_cli_runner import TerminalCliRunner\n\n"
+            "def test_a():\n    TerminalCliRunner()\n",
+            True,
+            id="terminal-cli-runner",
+        ),
+        pytest.param(
+            "def test_a():\n    from click.testing import CliRunner\n\n"
+            "def test_b():\n    CliRunner = object\n    CliRunner()\n",
+            False,
+            id="import-does-not-leak-across-tests",
+        ),
+        pytest.param(
+            "import tempfile\n\ndef test_a(path_like):\n    assert path_like\n",
+            False,
+            id="unused-import-and-other-fixtures",
+        ),
+        pytest.param(
+            "from click import echo\n\ndef test_a():\n    echo('x')\n", False, id="plain-click"
+        ),
+    ],
+)
+def test_tm019_filesystem_and_cli_detection(source: str, touches: bool) -> None:
+    assert touches_filesystem_or_cli(source) is touches
+
+
 def test_tm009_new_module_without_promise_fails(
     seeded_findings: tuple[list[str], list[str]],
 ) -> None:
@@ -714,12 +815,13 @@ def test_tm010_legacy_moved_compliant_and_removed_entries_do_not_fail(
     assert _failures_for(seeded_findings, "tests/unit/test_legacy.py") == []
     assert _failures_for(seeded_findings, "tests/unit/test_new_compliant.py") == []
     assert _failures_for(seeded_findings, "tests/integration/test_moved.py") == []
-    assert len(failures) == 5
+    assert len(failures) == 6
     assert stale == [
         "promise_exempt_modules tests/unit/test_moved.py moved to "
         "tests/integration/test_moved.py; replace the entry",
         "unclassified_modules tests/unit/test_moved.py moved to "
         "tests/integration/test_moved.py; replace the entry",
+        "filesystem_or_cli_unit_modules tests/unit/test_removed_cli.py",
         "misplaced_modules tests/unit/test_removed_spawn.py",
         "unclassified_modules tests/unit/test_removed.py",
     ]
@@ -933,6 +1035,27 @@ def test_tm017_changed_reports_only_changed_modules_with_the_gate_message(
     )
     assert taxonomy_main(["--changed", "--base-ref", "main", "--root", str(root)]) == 0
     assert "[+] tm006: 1 changed test module(s)" in capsys.readouterr().out
+
+
+def test_tm017_changed_reports_a_unit_module_that_uses_a_cli_runner(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _changed_repo(tmp_path)
+    (root / "tests" / "unit").mkdir()
+    module = root / "tests" / "unit" / "test_new_cli.py"
+    header = "import pytest\nfrom click.testing import CliRunner\n\n"
+    body = "\n\ndef test_value():\n    CliRunner()\n"
+    module.write_text(
+        header + 'pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I6")]' + body
+    )
+    assert taxonomy_main(["--changed", "--base-ref", "main", "--root", str(root)]) == 1
+    assert capsys.readouterr().err.startswith(
+        "[x] " + filesystem_or_cli_unit_message("tests/unit/test_new_cli.py")
+    )
+    module.write_text(
+        header + 'pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I6")]' + body
+    )
+    assert taxonomy_main(["--changed", "--base-ref", "main", "--root", str(root)]) == 0
 
 
 def test_tm018_lifecycle_family_directory_supplies_the_marker() -> None:

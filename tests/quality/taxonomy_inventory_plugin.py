@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,17 @@ SPAWN_SURFACES: dict[str, frozenset[str]] = {
     "asyncio.subprocess": frozenset({"create_subprocess_exec", "create_subprocess_shell"}),
     "pexpect": frozenset({"spawn", "run"}),
 }
+# Filesystem and CLI-runner surfaces that a ``unit`` module ("pure logic with no
+# filesystem and no CLI") should not reach directly.
+FILESYSTEM_FIXTURES = frozenset({"tmp_path", "tmp_path_factory", "tmpdir", "tmpdir_factory"})
+FILESYSTEM_MODULES = frozenset({"tempfile"})
+CLI_RUNNERS = frozenset(
+    {
+        "click.testing.CliRunner",
+        "typer.testing.CliRunner",
+        "tests.utils.terminal_cli_runner.TerminalCliRunner",
+    }
+)
 
 
 def _module_marks(item: pytest.Item) -> list[object]:
@@ -87,7 +99,11 @@ def _qualified(func: ast.expr, scope: dict[str, str]) -> str | None:
     return ".".join([scope[func.id], *reversed(parts)])
 
 
-def _scope_spawns(body: list[ast.stmt], outer: dict[str, str]) -> bool:
+def _scope_matches(
+    body: list[ast.stmt],
+    outer: dict[str, str],
+    matches: Callable[[ast.AST, dict[str, str]], bool],
+) -> bool:
     """Check one lexical scope; imports inside a function stay in that function."""
     scope = dict(outer)
     for statement in body:
@@ -98,7 +114,7 @@ def _scope_spawns(body: list[ast.stmt], outer: dict[str, str]) -> bool:
                 _bind_imports(node, scope)
     for statement in body:
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if _scope_spawns(statement.body, scope):
+            if matches(statement, scope) or _scope_matches(statement.body, scope, matches):
                 return True
             nested = [*statement.decorator_list]
             if not isinstance(statement, ast.ClassDef):
@@ -106,12 +122,28 @@ def _scope_spawns(body: list[ast.stmt], outer: dict[str, str]) -> bool:
             nodes = [child for item in nested if item is not None for child in ast.walk(item)]
         else:
             nodes = list(_walk_outside_scopes(statement))
-        for node in nodes:
-            if isinstance(node, ast.Call):
-                qualified = _qualified(node.func, scope)
-                if qualified is not None and _is_spawn_target(qualified):
-                    return True
+        if any(matches(node, scope) for node in nodes):
+            return True
     return False
+
+
+def _calls_spawn(node: ast.AST, scope: dict[str, str]) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    qualified = _qualified(node.func, scope)
+    return qualified is not None and _is_spawn_target(qualified)
+
+
+def _reaches_filesystem_or_cli(node: ast.AST, scope: dict[str, str]) -> bool:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        return any(argument.arg in FILESYSTEM_FIXTURES for argument in arguments)
+    if not isinstance(node, (ast.Name, ast.Attribute)):
+        return False
+    qualified = _qualified(node, scope)
+    if qualified is None:
+        return False
+    return qualified in CLI_RUNNERS or qualified.split(".", 1)[0] in FILESYSTEM_MODULES
 
 
 def _walk_outside_scopes(node: ast.AST):
@@ -125,7 +157,17 @@ def _walk_outside_scopes(node: ast.AST):
 
 def spawns_processes(source: str) -> bool:
     """Return whether module source calls a process-spawning API directly."""
-    return _scope_spawns(ast.parse(source).body, {})
+    return _scope_matches(ast.parse(source).body, {}, _calls_spawn)
+
+
+def touches_filesystem_or_cli(source: str) -> bool:
+    """Return whether module source reaches the filesystem or a CLI runner directly.
+
+    That is a test or fixture taking ``tmp_path``/``tmpdir`` (or their factories),
+    any use of ``tempfile``, or a click/typer ``CliRunner``. Files reached only
+    through a shared fixture or helper are not seen.
+    """
+    return _scope_matches(ast.parse(source).body, {}, _reaches_filesystem_or_cli)
 
 
 def pytest_collection_finish(session: pytest.Session) -> None:
@@ -142,10 +184,13 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     module_items = sorted({item.nodeid.split("::", 1)[0]: item for item in session.items}.items())
     modules = {module_path: _module_behavioral_markers(item) for module_path, item in module_items}
     promises = {module_path: _module_promises(item) for module_path, item in module_items}
-    spawning = [
-        module_path
+    sources = {
+        module_path: Path(item.path).read_text(encoding="utf-8")
         for module_path, item in module_items
-        if spawns_processes(Path(item.path).read_text(encoding="utf-8"))
+    }
+    spawning = [module_path for module_path, source in sources.items() if spawns_processes(source)]
+    filesystem_or_cli = [
+        module_path for module_path, source in sources.items() if touches_filesystem_or_cli(source)
     ]
     Path(output).write_text(
         json.dumps(
@@ -154,6 +199,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
                 "nodes": nodes,
                 "promises": promises,
                 "spawning": spawning,
+                "filesystem_or_cli": filesystem_or_cli,
             },
             indent=2,
             sort_keys=True,
