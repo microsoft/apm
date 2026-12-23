@@ -9,7 +9,9 @@ decides the run, this module records those withholds and names each once
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 
@@ -601,6 +603,83 @@ def note_withheld_hooks(ctx, harness: str, package: str, count: int) -> None:
     ctx.personal_withheld_hooks = {**counts, harness: counts.get(harness, 0) + count}
 
 
+def shared_settings_hook_warning(name: str, path: str) -> str:
+    """Warning for a personal harness whose hooks live in a shared settings file."""
+    return (
+        f"Not writing your {name} hooks: {path} is a shared settings file APM never "
+        f"edits for one developer. {share_remedy(name)}"
+    )
+
+
+_PERSONAL_BUNDLE_TARGETS: ContextVar[tuple[str, ...]] = ContextVar(
+    "personal_bundle_targets", default=()
+)
+
+
+@contextmanager
+def personal_bundle_scope(names: Sequence[str]):
+    """Scope personal target names for one local-bundle deploy call."""
+    token = _PERSONAL_BUNDLE_TARGETS.set(tuple(names))
+    try:
+        yield
+    finally:
+        _PERSONAL_BUNDLE_TARGETS.reset(token)
+
+
+def active_personal_bundle_targets() -> tuple[str, ...]:
+    """Personal target names active for the current local-bundle deploy call."""
+    return _PERSONAL_BUNDLE_TARGETS.get()
+
+
+def personal_bundle_targets(
+    project_root: Path, explicit: str | list[str] | None, *, user_scope: bool
+) -> tuple[str, ...]:
+    """Targets requested for a local bundle outside the project's team set."""
+    if user_scope:
+        return ()
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import APMPackage
+
+    manifest_path = manifest_file(project_root)
+    if not manifest_path.is_file():
+        return ()
+    # Fail closed: an unreadable manifest must not read as "no personal targets",
+    # which would merge personal hooks into shared settings files.
+    manifest = APMPackage.from_apm_yml(manifest_path)
+    split = manifest_split(project_root, manifest, explicit, user_scope=False)
+    if split.mode == "legacy":
+        return ()
+    return split.outside
+
+
+def filter_personal_merge_hook_targets(targets, personal_targets: Sequence[str], *, warn):
+    """Remove personal targets whose hooks merge into a shared settings file.
+
+    Emits :func:`shared_settings_hook_warning` once per withheld target in sorted
+    name order and returns the remaining non-withheld targets.
+    """
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    personal_set = set(personal_targets)
+    allowed = []
+    withheld = []
+    for target in targets:
+        if target.name in personal_set and target.name in _MERGE_HOOK_TARGETS:
+            withheld.append(target)
+        else:
+            allowed.append(target)
+    if warn is not None:
+        for target in sorted(withheld, key=lambda t: t.name):
+            config = _MERGE_HOOK_TARGETS[target.name]
+            warn(
+                shared_settings_hook_warning(
+                    target.name, f"{target.root_dir}/{config.config_filename}"
+                )
+            )
+    return allowed
+
+
 def _name_import_withholds(ctx) -> None:
     """Name each withheld imported hook once, only when the run integrated hooks."""
     clashes = getattr(ctx, "personal_hook_clash", None) or {}
@@ -619,10 +698,7 @@ def _name_import_withholds(ctx) -> None:
             record(name, path, "hooks-import" if team else "hooks-merged", count)
             continue
         if not team:
-            ctx.logger.warning(
-                f"Not writing your {name} hooks: {path} is a shared settings file APM never "
-                f"edits for one developer. {share_remedy(name)}"
-            )
+            ctx.logger.warning(shared_settings_hook_warning(name, path))
             continue
         ctx.logger.warning(
             f"Not writing your {name} hooks: the team's {team} hooks ({path}) also run "
