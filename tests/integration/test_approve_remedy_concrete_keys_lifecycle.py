@@ -91,6 +91,27 @@ def test_install_names_the_command_that_pins_a_content_blind_grant(
     assert "apm approve" not in output(after), output(after)
 
 
+def test_control_a_pinned_grant_install_prints_no_approve_remedy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control (green on main and here): the user approves the package by its concrete
+    key, so every grant is pinned to content; the next install prints no approve
+    remedy and no placeholder, and a second install changes no apm.yml byte."""
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _POLICY)
+    world.apm(consumer, "install", expect=None)
+    _run_twice(world, consumer, "apm approve git.example.invalid/acme/gitpkg")
+
+    installed = world.apm(consumer, "install")
+
+    text = output(installed)
+    assert not re.search(r"<\w+>", installed.stdout + installed.stderr), text
+    assert "not pinned to content" not in text, text
+    assert "apm approve" not in text, text
+    pinned = (consumer / "apm.yml").read_bytes()
+    world.apm(consumer, "install")
+    assert (consumer / "apm.yml").read_bytes() == pinned
+
+
 def test_audit_names_the_command_that_trusts_a_required_executable(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
