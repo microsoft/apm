@@ -16,7 +16,8 @@ remedy. With the row of a deployed skill folder, or of one of its files, missing
 all refuse, name the row and print one remedy; run verbatim, it records the row and
 all three pass (#7381). With the folder row missing and a file of the user's own
 in that folder, install keeps the folder as the user's and writes no row for it:
-all three pass and change nothing, as on v1.0.0. A local package dropped from apm.yml with its lock row kept
+all three pass and change nothing, as on v1.0.0. A plain install there keeps the
+skill's own lock-recorded files its package still ships, never stale (#7697). A local package dropped from apm.yml with its lock row kept
 still passes ``--frozen`` and fails ``audit --ci``: a strict known failure (#7670).
 
 CELL: OP={install --frozen, audit --ci} SRC=git PRIM=skill SCOPE=project
@@ -442,3 +443,30 @@ def test_a_complete_lock_passes_every_leg_and_stays_byte_equal(lifecycle_world) 
         assert result.returncode == 0, (name, said)
         assert "[x]" not in said, (name, said)
     assert law_c.capture(roots) == before
+
+
+def test_install_keeps_the_skill_whole_beside_a_file_of_your_own(lifecycle_world) -> None:
+    """#7697: with the folder row missing and a file of the user's own in the folder,
+    ``apm install --no-frozen`` keeps the files its package still ships (v1.0.0 and
+    1.0.1 removed them as stale), keeps the user's file out of the lock, and a second
+    install changes nothing; ``audit --ci`` passes."""
+    world = lifecycle_world
+    _folder_row_dropped_beside_an_extra_file(world)
+    skill = world.project / _FILE
+    shipped = skill.read_bytes()
+    roots = law_c.world_roots(world)
+
+    installed = driver.run(world, ("install", "--no-frozen"))
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, said
+    assert "stale deployed" not in said, said
+    assert skill.read_bytes() == shipped, said
+    assert (world.project / _EXTRA).read_text(encoding="ascii") == "my notes\n"
+    assert "notes.md" not in (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    settled = law_c.capture(roots)
+    again = driver.run(world, ("install", "--no-frozen"))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert law_c.capture(roots) == settled, "a second install changed the project"
+    audited = driver.run(world, ("audit", "--ci"))
+    assert audited.returncode == 0, audited.stdout + audited.stderr

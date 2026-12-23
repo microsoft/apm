@@ -1366,7 +1366,7 @@ class SkillIntegrator(BaseIntegrator):
                     )
                 )
                 if kept:
-                    self._skill_can_complete = False
+                    _winners.kept_folder(self, package_path, target_skill_dir, native_ignore, owned)
                     continue
                 copied = self._copy_skill_bundle(
                     package_path,
