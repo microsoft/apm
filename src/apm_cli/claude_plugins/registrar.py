@@ -1134,12 +1134,19 @@ def _report(
     if harnesses and (changed or settings_changed):
         # A settings write can also disable a plugin on an excluded harness.
         enabled = frozenset().union(*(harnesses if loading is None else loading).values())
-        files = " and ".join(
-            f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
-            for h in HARNESSES
-            if h in settings_changed
-        )
-        where = f" in {files}" if files else ""
+        files = {
+            on: " and ".join(
+                f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
+                for h in HARNESSES
+                if h in settings_changed and (h in enabled) == on
+            )
+            for on in (True, False)
+        }
+        # A file that only turns the plugins off is named as such, never as declaring them.
+        clauses = [f"declared in {files[True]}"] if files[True] else []
+        if files[False]:
+            clauses.append(f"turned off in {files[False]}")
+        status = " and ".join(clauses) or "declared"
         hint = ""
         if COPILOT in enabled and CLAUDE in enabled:
             hint = " Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
@@ -1148,7 +1155,7 @@ def _report(
         elif CLAUDE in enabled:
             hint = " Start a new session, or run /reload-plugins in Claude, to load them."
         logger.tree_item(
-            f"{len(harnesses)} native plugin(s) deployed to {root}/ and declared{where}.{hint}"
+            f"{len(harnesses)} native plugin(s) deployed to {root}/ and {status}.{hint}"
         )
 
 
