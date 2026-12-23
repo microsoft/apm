@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 PLUGIN_ROOT_NAMES = (
     "CLAUDE_PLUGIN_ROOT",
@@ -168,3 +170,69 @@ def hook_scripts_parent(target: str, root_dir: str) -> str:
     if target in SCRIPTS_SUBDIR_HOOK_TARGETS:
         return f"{root_dir}/hooks/scripts/"
     return f"{root_dir}/hooks/"
+
+
+def _is_command_word(command: str, start: int | None) -> tuple[bool, bool]:
+    """Return ``(is_command_word, has_call_operator)`` for a reference at *start*."""
+    if start is None:
+        return False, False
+    prefix = re.sub(r"[ \t]+$", "", command[:start])
+    if not prefix:
+        return True, False
+    if prefix.endswith(("&&", "||")):
+        return True, False
+    if prefix[-1] == "&":
+        return True, True
+    return prefix[-1] in ";|\r\n(", False
+
+
+def _is_powershell_command(command: str, source_key: str | None, target_rel: str) -> bool:
+    """Return whether the rewritten command executes in PowerShell."""
+    if source_key == "powershell":
+        return True
+    if re.match(r"\s*(?:powershell|pwsh)(?:\.exe)?(?:\s|$)", command, re.IGNORECASE):
+        return True
+    return os.name == "nt" and target_rel.lower().endswith(".ps1")
+
+
+def _needs_user_scope_quoting(rendered: str, *, powershell: bool) -> bool:
+    """Return whether an unquoted user-scope path needs shell quoting."""
+    if any(char.isspace() for char in rendered):
+        return True
+    if rendered.startswith("$HOME/"):
+        try:
+            home_str = str(Path.home().resolve())
+        except RuntimeError:
+            return False
+        return any(char.isspace() for char in home_str)
+    return powershell and any(char in rendered for char in "()&;$`")
+
+
+def quote_user_scope_command_path(
+    rendered: str,
+    *,
+    command: str,
+    target_rel: str,
+    source_key: str | None,
+    path_quote: str,
+    match_start: int | None,
+) -> str:
+    """Quote an unquoted user-scope hook path so spaces stay one shell word."""
+    if path_quote:
+        return rendered
+    powershell = _is_powershell_command(command, source_key, target_rel)
+    if not _needs_user_scope_quoting(rendered, powershell=powershell):
+        return rendered
+    if powershell:
+        is_cmd_word, has_call_op = _is_command_word(command, match_start)
+        if rendered.startswith("$HOME/"):
+            quoted = f'"{rendered}"'
+        else:
+            escaped = rendered.replace("'", "''")
+            quoted = f"'{escaped}'"
+        if is_cmd_word and not has_call_op:
+            return f"& {quoted}"
+        return quoted
+    if '"' not in rendered:
+        return f'"{rendered}"'
+    return rendered

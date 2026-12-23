@@ -58,6 +58,7 @@ from apm_cli.integration.hook_command_paths import (
     iter_relative_script_paths,
     normalize_quoted_plugin_root,
     plugin_root_relative_path,
+    quote_user_scope_command_path,
     shell_literal_path,
     splice_references,
     unresolved_plugin_root_references,
@@ -611,14 +612,25 @@ class HookIntegrator(BaseIntegrator):
         source_key: str | None = None,
         path_quote: str = "",
         home_reference: "UserHookHomeReference | None" = None,
+        match_start: int | None = None,
     ) -> str:
         """Return a target-native script reference without sacrificing portability."""
         if deploy_root is not None:
             path = deploy_root / target_rel
             path = user_link_logical_path(path) or path.resolve()
-            if home_reference is None:
-                return str(path)
-            return home_reference.anchor(path, source_key, quote=path_quote)
+            rendered = (
+                str(path)
+                if home_reference is None
+                else home_reference.anchor(path, source_key, quote=path_quote)
+            )
+            return quote_user_scope_command_path(
+                rendered,
+                command=command,
+                target_rel=target_rel,
+                source_key=source_key,
+                path_quote=path_quote,
+                match_start=match_start,
+            )
         if target != "claude":  # Antigravity runs hooks from the .agents/hooks.json folder (#5551).
             rel = f"./{target_rel.partition('/')[2]}" if target == "antigravity" else target_rel
             return rel if path_quote else shell_literal_path(rel)
@@ -657,9 +669,18 @@ class HookIntegrator(BaseIntegrator):
             default_root = f".{target}" if target in _DOT_NAMED_HOOK_ROOTS else ".claude"
         scripts_base = hook_scripts_parent(target, root_dir or default_root) + package_name
 
-        def scoped(target_rel: str, quote: str) -> str:
+        def scoped(
+            target_rel: str, quote: str, cmd_text: str = command, match_start: int | None = None
+        ) -> str:
             return self._project_scoped_command_path(
-                command, target, target_rel, deploy_root, source_key, quote, home_reference
+                cmd_text,
+                target,
+                target_rel,
+                deploy_root,
+                source_key,
+                quote,
+                home_reference,
+                match_start=match_start,
             )
 
         handled_plugin_root_refs: set[str] = set()
@@ -677,7 +698,9 @@ class HookIntegrator(BaseIntegrator):
             if source_file.exists() and source_file.is_file():
                 target_rel = f"{scripts_base}/{rel_path}"
                 scripts_to_copy.append((source_file, target_rel))
-                resolved_cmd = scoped(target_rel, wrapping_quote(command, match))
+                resolved_cmd = scoped(
+                    target_rel, wrapping_quote(command, match), command, match.start()
+                )
                 edits.append((match.start(), match.end(), resolved_cmd))
             else:
                 # File absent: always warn so a misconfigured hook is never
@@ -722,7 +745,9 @@ class HookIntegrator(BaseIntegrator):
             if source_file.exists() and source_file.is_file():
                 target_rel = f"{scripts_base}/{rel_path}"
                 scripts_to_copy.append((source_file, target_rel))
-                resolved_cmd = scoped(target_rel, wrapping_quote(new_command, match))
+                resolved_cmd = scoped(
+                    target_rel, wrapping_quote(new_command, match), new_command, match.start()
+                )
                 edits.append((*match.span(1), resolved_cmd))
             else:
                 # File absent: always warn (see ${PLUGIN_ROOT} branch above
