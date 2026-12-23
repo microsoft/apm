@@ -79,11 +79,15 @@ def _unread_config(config: Path, include: str | None) -> UnreadGitConfigError:
             f"from {config} (copy the settings the included files set into that file first), "
             "then rerun",
         )
+    from apm_cli.policy._remote import command_path_argument
+
+    quoted = command_path_argument(str(config))
+    rejects = f"`git config --file {quoted} --list`" if quoted else "Git's config parser"
     return UnreadGitConfigError(
         f"the Git config {config} is over 64 KiB or has a line APM cannot read, so APM "
         f"cannot tell whether its Git directory is this checkout's; {_PERSONAL_OFF}",
         f"to use personal settings here, keep {config} under 64 KiB with no line "
-        f"`git config --file {config} --list` rejects, then rerun",
+        f"{rejects} rejects, then rerun",
     )
 
 

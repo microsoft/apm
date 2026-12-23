@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -900,7 +901,7 @@ def _refused_line(project: Path, named: Path, target: str) -> str:
         f"{head}the Git config {config} is over 64 KiB or has a line APM cannot read, so APM "
         f"cannot tell whether its Git directory is this checkout's; {off}): {tail}to use "
         f"personal settings here, keep {config} under 64 KiB with no line "
-        f"`git config --file {config} --list` rejects, then rerun."
+        f"`git config --file {shlex.quote(str(config))} --list` rejects, then rerun."
     )
 
 

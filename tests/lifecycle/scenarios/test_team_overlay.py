@@ -2633,7 +2633,7 @@ def test_a_separate_git_dir_checkout_deploys_personal_targets_as_any_checkout(
 
 
 _PERSONAL_OFF_LINE = (
-    r"\[!\] Ignoring this clone's personal harness record \S+ \(the Git config (\S+) {cause}, "
+    r"\[!\] Ignoring this clone's personal harness record \S+ \(the Git config (.+?) {cause}, "
     r"so APM cannot tell whether its Git directory is this checkout's; only personal "
     r"settings are off for this checkout; the team install is complete\): APM writes no "
     r"personal file until it can read it; to use personal settings here, {step}, then rerun\."
@@ -2641,14 +2641,14 @@ _PERSONAL_OFF_LINE = (
 _INCLUDED_STEP = re.compile(
     _PERSONAL_OFF_LINE.format(
         cause=r"includes other files \((\[include[^\n]*?\])\)",
-        step=r"remove every \[include\] and \[includeIf\] section from (\S+) \(copy the "
+        step=r"remove every \[include\] and \[includeIf\] section from (.+?) \(copy the "
         r"settings the included files set into that file first\)",
     )
 )
 _UNREAD_STEP = re.compile(
     _PERSONAL_OFF_LINE.format(
         cause=r"is over 64 KiB or has a line APM cannot read",
-        step=r"keep (\S+) under 64 KiB with no line `git config --file (\S+) --list` rejects",
+        step=r"keep (.+?) under 64 KiB with no line `(git config --file .+? --list)` rejects",
     )
 )
 _INCLUDED = "[user]\n\tname = included\n"
@@ -2674,9 +2674,16 @@ def _apply_printed_step(bob, said: str, config: Path, shape: str) -> None:
         bob.git_in(config.parent, "config", "--file", step_config, "--remove-section", name)
         return
     (found,) = _UNREAD_STEP.findall(said)
-    named, step_config, listed_config = found
-    assert named == step_config == listed_config and Path(named).resolve() == config.resolve()
-    listed = bob.git_in(config.parent, "config", "--file", listed_config, "--list", check=False)
+    named, step_config, command = found
+    assert named == step_config and Path(named).resolve() == config.resolve()
+    assert shlex.split(command)[3] == named, command
+
+    def run_as_printed() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            command, shell=True, cwd=config.parent, env=bob.env, capture_output=True, text=True
+        )
+
+    listed = run_as_printed()
     lines = config.read_text("utf-8").splitlines(keepends=True)
     if listed.returncode != 0:
         # "fatal: bad config line N in file <config>": remove that line.
@@ -2687,11 +2694,11 @@ def _apply_printed_step(bob, said: str, config: Path, shape: str) -> None:
         lines = [line for line in lines if not line.startswith("# ")]
     config.write_text("".join(lines), encoding="utf-8")
     assert config.stat().st_size <= 64 * 1024
-    assert bob.git_in(config.parent, "config", "--file", step_config, "--list").returncode == 0
+    assert run_as_printed().returncode == 0
 
 
 @pytest.mark.parametrize("shape", sorted(_UNREAD_SHAPES))
-@pytest.mark.parametrize("layout", ["separate-git-dir", "submodule"])
+@pytest.mark.parametrize("layout", ["separate-git-dir", "spaced-separate-git-dir", "submodule"])
 def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step(
     tmp_path: Path, layout: str, shape: str
 ) -> None:
@@ -2699,13 +2706,14 @@ def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed
     # other files, is over the size limit or has a line Git rejects) turns off only the
     # personal layer, with one safe step. Run as printed, that step turns personal
     # settings back on and leaves the team files, the lock, the settings the included
-    # file set and (for a submodule) the parent's index as they were.
+    # file set and (for a submodule) the parent's index as they were. A Git directory
+    # path with a space proves the printed command runs as printed in a shell.
     world = TeamWorld(tmp_path / "team")
     _team_project(world)
     bob = world.dev("bob", harness="claude")
     parent = tmp_path / "parent"
-    if layout == "separate-git-dir":
-        git_dir = tmp_path / "bob-git"
+    if layout.endswith("separate-git-dir"):
+        git_dir = tmp_path / ("bob git" if layout.startswith("spaced") else "bob-git")
         bob.git("init", "--quiet", f"--separate-git-dir={git_dir}")
     else:
         bob.git_in(tmp_path, "init", "--quiet", str(parent))
