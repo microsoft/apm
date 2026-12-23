@@ -106,11 +106,13 @@ def local_content_reasons(
     apm_package: APMPackage,
     lockfile: LockFile,
     manifest_deps: list[DependencyReference],
+    modules_dir: Path | None = None,
 ) -> list[str]:
     """Name selected local dependencies whose content differs from the lock.
 
     The one local-content verdict that ``install --frozen`` and the ``apm
-    audit --ci`` replay apply (#4447).
+    audit --ci`` replay apply (#4447). *modules_dir* is the installed image
+    (``install --root DIR`` keeps sources in $PWD and the image under DIR).
     """
     from collections import deque
     from dataclasses import replace
@@ -136,6 +138,7 @@ def local_content_reasons(
         return []
     package_root = Path(apm_package.package_path).resolve()
     consumer_root = apm_package.source_path or package_root
+    modules = modules_dir or package_root / "apm_modules"
     rules = build_replacement_index(apm_package.replace_rules or [])
     root_local_dirs = collect_root_local_dirs(manifest_deps, consumer_root)
     parent_index = build_local_parent_index(lockfile)
@@ -187,9 +190,7 @@ def local_content_reasons(
                     first, *rest = refusal.splitlines()
                     reasons.extend((f"  - {first}", *(f"    {line}" for line in rest)))
                     continue
-                if _only_packed_lockfile_changed(
-                    dependency, selected_source, package_root / "apm_modules"
-                ):
+                if _only_packed_lockfile_changed(dependency, selected_source, modules):
                     reasons.append(
                         f"  - local bundle {declared.local_path!r} was repacked: its packed "
                         "apm.lock.yaml changed and the rest matches its locked snapshot"
@@ -213,7 +214,7 @@ def local_content_reasons(
                     child = rules.bind(
                         child,
                         consumer_root=consumer_root,
-                        modules_dir=package_root / "apm_modules",
+                        modules_dir=modules,
                         parent=key,
                         is_dev=dependency.is_dev,
                     )

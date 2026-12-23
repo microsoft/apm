@@ -187,3 +187,22 @@ def test_control_a_real_content_change_is_reported_as_a_content_change(
         assert result.returncode == 1, _evidence(result)
         assert "content differs from its locked snapshot" in _text(result), _evidence(result)
         assert "packed apm.lock.yaml" not in _text(result), _evidence(result)
+
+
+def test_a_repack_under_a_redirected_root_is_refused_by_name(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    source = _source(world)
+    out = world.root / "dist"
+    _declare(world, _pack(world, source, out), "project")
+    target = world.root / "target"
+    _ok(world, "install", "--root", str(target))
+    assert not (world.project / "apm_modules").exists()
+
+    _repack(world, source, out)
+    before = _state(target)
+    frozen = _apm(world, "install", "--root", str(target), "--frozen")
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert _state(target) == before, "I7: a refused --frozen changed durable state"
+    assert "packed apm.lock.yaml changed" in _text(frozen), _evidence(frozen)
