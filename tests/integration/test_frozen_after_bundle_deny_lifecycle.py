@@ -163,6 +163,8 @@ def test_frozen_after_a_bundle_deny_agrees_with_audit(
     printed = shlex.split(remedy.group(1))
     # The driver adds --global at user scope; the printed remedy must carry it itself.
     assert ("-g" in printed or "--global" in printed) == (scope == "user"), _evidence(frozen)
+    # Refusing leaves the denied hooks live; the refusal says so, in the same scoped form.
+    assert f"stay deployed and active until you run '{remedy.group(1)}'" in text, _evidence(frozen)
 
     # The printed remedy, run exactly as printed, converges.
     _ok(world, *printed[1:], scope=scope)

@@ -702,10 +702,14 @@ def test_revoked_bundle_grant_retires_its_hooks(
     assert "approval no longer granted" in output(result), output(result)
     if frozen:
         # Retiring drops lock rows only a plain install writes: --frozen refuses,
-        # writes nothing, and names that install as the remedy (#7605).
-        assert _target_hooks_deployed(project, target), output(result)
-        assert (project / "apm.lock.yaml").read_bytes() == locked, output(result)
-        assert "run 'apm install' to retire" in output(result), output(result)
+        # writes nothing, says the hooks stay live, and names that install (#7605).
+        text = output(result)
+        assert _target_hooks_deployed(project, target), text
+        assert (project / "apm.lock.yaml").read_bytes() == locked, text
+        assert "stay deployed and active until you run 'apm install'" in text, text
+        # The printed remedy, at this project-scope cell's scope: no -g.
+        remedy = re.search(r"run '(apm install[^'<]*)' to retire", text)
+        assert remedy and remedy.group(1) == "apm install", text
         result = run_step(runner, ("install", "--no-policy"), cwd=project, env=env, step="remedy")
     assert not _target_hooks_deployed(project, target), output(result)
     lock = load_yaml(project / "apm.lock.yaml")

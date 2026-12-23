@@ -26,5 +26,6 @@
     "tests/integration/test_trust_integrity_consistency_lifecycle.py::test_unpack_refuses_executable_content",
     "tests/integration/test_trust_integrity_consistency_lifecycle.py::test_update_accepts_new_content_for_a_moved_commit",
     "tests/integration/test_trust_integrity_consistency_lifecycle.py::test_update_refuses_a_modified_cache_copy_it_cannot_rebuild"
-  ]
+  ],
+  "negative_control": "Oracle change (#7605, QL v7 23:06): test_revoked_bundle_grant_retires_its_hooks[frozen-*] asserted --frozen exits 0 after a revoked bundle grant, while it deleted the hook files and kept their lock rows, so the cell skipped the lock and audit checks. It now asserts --frozen refuses (rc 1), keeps the lock bytes and the deployed hooks, prints that the hooks stay deployed and active until 'apm install', and that the printed 'apm install' retires them with the lock and audit checks. At 9e2e36cb src frozen-claude and frozen-copilot fail ('-> 0 (expected (1,))'); at the fix all 8 params pass."
 }
