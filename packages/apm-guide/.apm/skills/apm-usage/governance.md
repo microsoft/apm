@@ -581,6 +581,7 @@ These checks run without a policy file:
 - `lockfile-exists` -- apm.lock.yaml present when APM, MCP or LSP dependencies are declared
 - `ref-consistency` -- dependency refs match lockfile
 - `deployment-ledger-owners` -- every canonical deployment owner and active owner resolves to a current dependency, `.`, or `local-bundle`
+- `lockfile-records-deployments` (only when reported) -- `deployed_files` records every file and skill folder a dependency deploys; a missing row is not reported for the project's own `.apm` content (`apm install --frozen` still refuses it, as in v1.0.0) or for a local bundle (neither command reports it, #7684)
 - `deployed-files-present` -- all deployed files exist
 - `no-orphaned-packages` -- no packages in lockfile absent from manifest
 - `lockfile-targets-current` -- no lockfile-recorded files of a target `apm.yml` no longer declares; `apm install --frozen` refuses the same state without writing

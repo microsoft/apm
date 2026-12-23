@@ -21,7 +21,7 @@ import os
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.invocation_memo import memoized_per_invocation
@@ -51,6 +51,28 @@ def dircmp_equal(dcmp) -> bool:
     if mismatches or errors:
         return False
     return all(dircmp_equal(sub_dcmp) for sub_dcmp in dcmp.subdirs.values())
+
+
+def tree_differs_from_rows(top: Path, folder: str, rows: frozenset[str]) -> bool:
+    """Whether ``dircmp_equal`` would find the skill tree *top* (lock row *folder*)
+    unequal to the tree the lock *rows* describe: a name no row records, or a
+    folder no row lies under. Names only, with dircmp's default ignores; without
+    the source tree, bytes are the drift check's (``apm audit --ci``, #7381)."""
+    parents = frozenset(str(a) for row in rows for a in PurePosixPath(row).parents)
+    for dirpath, dirs, files in os.walk(top):
+        sub = Path(dirpath).relative_to(top).as_posix()
+        rel = folder if sub == "." else f"{folder}/{sub}"
+        if rel != folder and rel in rows:
+            dirs.clear()
+            continue
+        if rel != folder and rel not in parents:
+            return True
+        links = [d for d in dirs if os.path.islink(os.path.join(dirpath, d))]
+        dirs[:] = [d for d in dirs if d not in filecmp.DEFAULT_IGNORES and d not in links]
+        names = [*(f for f in files if f not in filecmp.DEFAULT_IGNORES), *links]
+        if any(f"{rel}/{name}" not in rows for name in names):
+            return True
+    return False
 
 
 def render_skill_markdown(
