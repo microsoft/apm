@@ -25,6 +25,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-OWN-claude-native-plugin-registration"),
 ]
 
 _SKILL = "---\nname: probe-skill\ndescription: probe\n---\nPROBE SKILL BODY\n"
