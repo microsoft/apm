@@ -4810,6 +4810,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Portable AgentPluginComponents field set drifts from the v1 contract.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-agent-plugin-package-reader",
+        rule_id="marketplace-integrations-agent-plugin-package-reader",
+        path="src/apm_cli/deps/reachability.py",
+        old="        package = agent_plugin_package(manifest_dir)",
+        new="        package = APMPackage.from_apm_yml(manifest_file(manifest_dir))",
+        intent="Reachability reads an Agent Plugin's config-only apm.yml as its manifest again.",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-authoring-source",
         rule_id="marketplace-integrations-authoring-source",
         path="src/apm_cli/marketplace/authoring_source.py",
