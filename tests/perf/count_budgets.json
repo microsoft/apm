@@ -2417,9 +2417,9 @@
         "pr": "#7478"
       },
       "git.ls-files": {
-        "budget": 1,
-        "measured": 1,
-        "reason": "#7446: one batched ls-files per compile answers both the ignored, untracked paths placement skips and the tracked harness paths personal detection asks (main's one tracked-path ls-files, merged)",
+        "budget": 2,
+        "measured": 2,
+        "reason": "#7446 (#7478 review): placement leaves a path out only when git's own ignored listing names it, so it asks one batched ls-files -c -o -i; personal detection keeps main's one tracked-path ls-files (shared). Measured 2 on Linux PR CI Lifecycle Smoke Shard 9 at 30f3e904 (job 158169948852) and traced on a case-sensitive disk; back to one call is a 1.0.2 card",
         "pr": "#7478"
       },
       "git.remote": {

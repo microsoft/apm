@@ -1758,7 +1758,7 @@ def compile(  # noqa: PLR0913 -- Click handler
     logger = CommandLogger("compile", verbose=verbose, dry_run=dry_run)
     from ...install.checkout_listing import share_checkout_listing
 
-    share_checkout_listing()  # one git ls-files per compile (#7446)
+    share_checkout_listing()  # each git ls-files question asked once per compile (#7446)
 
     if check:
         from .check import refused_with_check, run_check

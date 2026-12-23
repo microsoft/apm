@@ -14,8 +14,9 @@ for the invocation, so :func:`apm_cli.install.overlay_state.tracked_paths` answe
 from it instead of spawning its own. Without that opt-in (install) nothing changes.
 ``--watch`` calls :func:`forget_checkout_listing` before each rebuild.
 
-cost: one spawn per question asked, at most two per compile; a plain compile asks
-only which files git ignores.
+cost: one spawn per question asked, at most two per compile: placement's ignored
+listing, and the tracked listing personal detection (or, on a case-insensitive disk,
+the case check in :mod:`apm_cli.compilation.git_ignored`) asks.
 """
 
 from __future__ import annotations
