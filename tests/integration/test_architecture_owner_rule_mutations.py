@@ -2500,26 +2500,26 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/kiro_hook_integrator.py",
-            "                if integrator.keeps_edited_output(\n"
-            "                    target_path,\n"
-            "                    hook_file,\n"
-            "                    rel_path,\n"
-            "                    force,\n"
-            "                    diagnostics,\n"
-            "                    target_paths,\n"
-            "                    expected_content=rendered,\n"
-            "                ):\n"
-            "                    files_skipped += 1\n"
-            "                    continue\n",
-            "                integrator.keeps_edited_output(\n"
-            "                    target_path,\n"
-            "                    hook_file,\n"
-            "                    rel_path,\n"
-            "                    force,\n"
-            "                    diagnostics,\n"
-            "                    target_paths,\n"
-            "                    expected_content=rendered,\n"
-            "                )\n",
+            "        if integrator.keeps_edited_output(\n"
+            "            target_path,\n"
+            "            hook_file,\n"
+            "            rel_path,\n"
+            "            force,\n"
+            "            diagnostics,\n"
+            "            target_paths,\n"
+            "            expected_content=rendered,\n"
+            "        ):\n"
+            "            files_skipped += 1\n"
+            "            continue\n",
+            "        integrator.keeps_edited_output(\n"
+            "            target_path,\n"
+            "            hook_file,\n"
+            "            rel_path,\n"
+            "            force,\n"
+            "            diagnostics,\n"
+            "            target_paths,\n"
+            "            expected_content=rendered,\n"
+            "        )\n",
             id="gate-result-ignored",
         ),
         pytest.param(
@@ -2562,8 +2562,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/kiro_hook_integrator.py",
-            "                    target_path,\n                    hook_file,\n                    rel_path,",
-            "                    hook_file,\n                    hook_file,\n                    rel_path,",
+            "            target_path,\n            hook_file,\n            rel_path,",
+            "            hook_file,\n            hook_file,\n            rel_path,",
             id="gate-asks-about-another-path",
         ),
         pytest.param(
@@ -2587,11 +2587,11 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/kiro_hook_integrator.py",
-            "                atomic_write_text(target_path, rendered, new_file_mode=0o600)\n",
-            "                deferred = lambda: atomic_write_text(  # noqa: E731\n"
-            "                    target_path, rendered, new_file_mode=0o600\n"
-            "                )\n"
-            "                deferred()\n",
+            "        atomic_write_text(target_path, rendered, new_file_mode=0o600)\n",
+            "        deferred = lambda: atomic_write_text(  # noqa: E731\n"
+            "            target_path, rendered, new_file_mode=0o600\n"
+            "        )\n"
+            "        deferred()\n",
             id="write-deferred-in-a-lambda",
         ),
     ],
@@ -3351,7 +3351,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="hooks-integrations-sidecar-rebuild-owner",
         rule_id="mutation_writes.sidecar_rebuild_owner",
         path="src/apm_cli/integration/hook_source_cleanup.py",
-        old="sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))",
+        old="sidecar_out = rebuilt(hooks, kept)",
         new="sidecar_out = extract_apm_source_sidecar(hooks)",
         intent="Cleanup rebuilds the sidecar itself and drops another owner's kept record (R179).",
     ),
@@ -10569,9 +10569,16 @@ def test_every_stale_deleter_consumes_the_skip_set(
         pytest.param(
             "install-deployment-local-bundle-hook-trust",
             "src/apm_cli/install/local_bundle_hook_trust.py",
-            "        hook_file = contained_bundle_path(project_root, value, prefixes)\n",
+            "        hook_file = bundle_config_path(project_root, value, targets)\n",
             "        hook_file = Path(project_root) / value\n",
             id="bundle-hook-retire-uncontained",
+        ),
+        pytest.param(
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_hook_configs.py",
+            "    path = contained_bundle_path(project_root, value, prefixes)\n",
+            "    path = Path(project_root) / value\n",
+            id="bundle-config-resolve-uncontained",
         ),
         pytest.param(
             "install-deployment-executable-trust-context",

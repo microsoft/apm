@@ -518,8 +518,13 @@ _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
         "            retired = retire_bundle_hooks(",
         # The scope re-check retires bundle canvas through the same pass.
         "    retire_unadmitted_bundle_canvas(",
-        # Committed records and rows are acted on only inside a target root.
-        "hook_file = contained_bundle_path(project_root, value, prefixes)",
+        # Committed records and rows are acted on only inside a target root, through
+        # the one config row resolver the edit check also reads (#7229).
+        "hook_file = bundle_config_path(project_root, value, targets)",
+        "    path = contained_bundle_path(project_root, value, prefixes)",
+    ),
+    "src/apm_cli/install/local_bundle_hook_configs.py": (
+        "lambda value: bundle_config_path(project_root, value, targets),",
         "    path = contained_bundle_path(project_root, value, prefixes)",
     ),
     "src/apm_cli/install/local_bundle_canvas.py": (
