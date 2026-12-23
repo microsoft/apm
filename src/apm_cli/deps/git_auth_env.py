@@ -161,7 +161,7 @@ class GitAuthEnvBuilder:
         if suppress_credential_helpers:
             GitAuthEnvBuilder._apply_credential_suppression_fence(env)
         else:
-            clear_git_auth_env(env, remove_helpers=True)
+            clear_git_auth_env(env, remove_helpers=True, keep_url_rewrites=True)
             drop_git_helper_fence_intent(env)
 
         return env

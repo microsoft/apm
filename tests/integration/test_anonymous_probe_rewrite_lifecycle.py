@@ -2,7 +2,7 @@
 
 With no token set, a public GitHub repository and an SSH-to-HTTPS rewrite
 configured through ``GIT_CONFIG_COUNT`` / ``GIT_CONFIG_KEY_0`` /
-``GIT_CONFIG_VALUE_0``, ``apm install --ssh`` must follow the rewrite just as
+``GIT_CONFIG_VALUE_0`` or through ``GIT_CONFIG_PARAMETERS``, ``apm install --ssh`` must follow the rewrite just as
 it does when the same rewrite lives in ``~/.gitconfig``. Without a rewrite, the
 SSH probe keeps failing with ``git ls-remote over SSH failed``.
 """
@@ -111,7 +111,7 @@ def _base_child_env(proxy, env: dict[str, str]) -> dict[str, str]:
     return child
 
 
-@pytest.mark.parametrize("source", ["env-rewrite", "gitconfig-rewrite"])
+@pytest.mark.parametrize("source", ["env-rewrite", "params-rewrite", "gitconfig-rewrite"])
 def test_public_ssh_rewrite_succeeds_without_token(
     tmp_path: Path, apm_binary_path: Path, source: str
 ) -> None:
@@ -124,6 +124,8 @@ def test_public_ssh_rewrite_succeeds_without_token(
             child["GIT_CONFIG_COUNT"] = "1"
             child["GIT_CONFIG_KEY_0"] = "url.https://github.com/.insteadOf"
             child["GIT_CONFIG_VALUE_0"] = "git@github.com:"
+        elif source == "params-rewrite":
+            child["GIT_CONFIG_PARAMETERS"] = "'url.https://github.com/.insteadOf'='git@github.com:'"
         else:
             gitconfig = isolated.home / ".gitconfig"
             gitconfig.write_text(
