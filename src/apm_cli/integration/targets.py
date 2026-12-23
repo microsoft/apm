@@ -1964,7 +1964,11 @@ def resolve_audit_targets(
     recorded = (
         DeploymentLedgerCodec.recorded_target_names(
             lock,
-            scope="user" if user_scope else "project",
+            # The user lockfile holds user rows only, but LockFile.read hands
+            # them back under the scope legacy_scope infers ("project" outside
+            # .copilot/), so a "user" filter dropped every other target and
+            # audit fell back to detection (#7709).
+            scope=None if user_scope else "project",
             supported_targets=KNOWN_TARGETS,
         )
         if lock is not None
