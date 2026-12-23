@@ -1800,9 +1800,9 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
     not kept for a user's byte-identical twin: that would make the twin
     look proven, and the next run would remove it.
     """
-    on_disk = Counter(
-        _content_key(entry)
-        for entries in hooks.values()
+    on_disk = Counter(  # per event: a copy under another event never stands in for it
+        (event, _content_key(entry))
+        for event, entries in hooks.items()
         if isinstance(entries, list)
         for entry in entries
         if _owned_entry(entry) and entry["_apm_source"] in markers
@@ -1818,8 +1818,8 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
             if (event, key) in seen:
                 continue
             seen.add((event, key))
-            if on_disk[key]:
-                on_disk[key] -= 1
+            if on_disk[(event, key)]:
+                on_disk[(event, key)] -= 1
             elif id(record) in moved or any(
                 e == event and _same_slot(record, entry, event) for e, entry in kept
             ):

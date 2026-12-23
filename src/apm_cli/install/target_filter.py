@@ -119,6 +119,7 @@ def announced_reconcile(hook_integrator: Any, logger: Any, package_name: str, sc
     user_scope = scope is InstallScope.USER
 
     def run(*args: Any, **kwargs: Any) -> Any:
+        claims = _kept_claims(args, kwargs)
         if logger is not None and len(args) >= 3 and not kwargs.get("dry_run"):
             # Before the retire drops the records, as every retire path reaches here.
             from apm_cli.integration.hook_moved_entry import moved_lines_before_retire
@@ -126,6 +127,7 @@ def announced_reconcile(hook_integrator: Any, logger: Any, package_name: str, sc
             for line in moved_lines_before_retire(*args[:3]):
                 logger.warning(line, symbol="warning")
         stats = reconcile(*args, **kwargs)
+        _restore_claims(claims, stats)
         run.retired += _announce_retired(logger, package_name, stats, args, kwargs, scope)
         deleted = stats.get("deleted_paths") if isinstance(stats, dict) else None
         if logger is not None and deleted:
@@ -135,6 +137,46 @@ def announced_reconcile(hook_integrator: Any, logger: Any, package_name: str, sc
 
     run.retired = 0  # entries retired by direct reconciles, for the package's change count
     return run
+
+
+def _kept_claims(args: tuple, kwargs: dict) -> list:
+    """Per target, the records of a package's kept entries, taken before a retire (R134).
+
+    The same keep step every other retire path takes: an edited or moved entry
+    the retire leaves in place stays recorded, so the next run names it again.
+    A read error keeps nothing, and the retire runs and reports as before.
+    """
+    from apm_cli.integration import write_seam
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_ownership import kept_entry_claims
+
+    if len(args) < 3 or kwargs.get("dry_run") or write_seam.is_previewing():
+        return []
+    package_info, project_root, targets = args[:3]
+    try:
+        integrator = HookIntegrator()
+        name = integrator._get_package_name(package_info, project_root)
+        marker, legacy = integrator._get_hook_source_markers(package_info, project_root, name)
+        claims = [
+            (
+                getattr(target, "name", None),
+                kept_entry_claims(project_root, target, {marker, *legacy}),
+            )
+            for target in targets or ()
+        ]
+    except (OSError, ValueError, TypeError):
+        return []
+    return [(target, claim) for target, claim in claims if claim]
+
+
+def _restore_claims(claims: list, stats: Any) -> None:
+    """Put *claims* back once the retire rewrote each sidecar; a failed target kept its own."""
+    from apm_cli.integration.hook_ownership import restore_records
+
+    failed = set(stats.get("failed_targets", ())) if isinstance(stats, dict) else set()
+    for target, claim in claims:
+        if target not in failed:
+            restore_records(*claim)
 
 
 def retired_hook_lines(entries: Any, project_root: Path, scope: Any) -> list[tuple[str, str, str]]:

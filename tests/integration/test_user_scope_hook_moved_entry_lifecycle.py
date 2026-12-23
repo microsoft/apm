@@ -1,4 +1,4 @@
-"""A package hook entry the user moved to another event stays and is named once.
+"""A package hook entry the user moved to another event stays and is named in every run.
 
 PROMISE: P-LAW-ownership.preserve_unowned -- the user moved an inline package
 hook in ``~/.claude/settings.json`` from its recorded event to another one.
@@ -6,13 +6,17 @@ APM cannot prove it wrote the moved copy (it never writes an entry under an
 event its record does not name), so it never removes it; but nothing APM
 leaves behind is left unnamed: every uninstall or install that keeps it names
 the file, the event it sits under and the package entry it matches (by the
-package's full name on every path), once per command, exit 0. Every install
+package's full name on every path), once per command, exit 0. The record
+stays through every retire, so each later uninstall or install names it again
+rather than going silent. Every install
 that retires the package's hooks names it in that run: a denied install, one
 that narrows the package away from claude, one that drops the package, and one
 where the package turns Codex native. A dry run and a run that fails first
 name nothing, and the next real run names it. A user's
 own identical copy under another event, next to the package entry still in
-place, is not called a moved entry.
+place, is not called a moved entry. When one package deploys the same entry
+under two events and the user edits one copy, that copy is named as edited
+whichever event it sits under.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -61,11 +65,11 @@ def _flat(text: str) -> str:
 class MovedWorld:
     """One inline hook package installed at user scope."""
 
-    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, package=_inline_package) -> None:
         tmp_path.mkdir(parents=True, exist_ok=True)
         self.world = ReplayWorld.create(tmp_path, apm_binary_path)
         self.home = self.world.isolated.home
-        self.dep = self.world.publish("hookpkg", _inline_package)
+        self.dep = self.world.publish("hookpkg", package)
         self.manifest()
         self.config = self.home / ".claude" / "settings.json"
         self.sidecar = self.config.parent / _APM_HOOKS_SIDECAR
@@ -141,6 +145,76 @@ def test_a_denied_install_names_the_moved_entry_once(tmp_path: Path, apm_binary_
     assert settings["hooks"] == {_TO: [entry]}  # kept as is; the denied hook is not redeployed
     assert settings["theme"] == "dark"
     assert out.count(_MOVED) == 1, out
+
+
+def test_an_uninstall_after_a_denied_install_names_the_moved_entry_again(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    entry = moved.move()
+    moved.deny()
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    assert out.count(_MOVED) == 1, out
+    before = moved.config.read_bytes()
+
+    rc, out = moved.run("uninstall", "-g", moved.dep)
+
+    assert rc == 0, out
+    assert moved.config.read_bytes() == before
+    assert json.loads(moved.config.read_text(encoding="utf-8"))["hooks"] == {_TO: [entry]}
+    assert out.count(_MOVED) == 1, out
+
+
+def test_a_repeated_denied_install_names_the_moved_entry_again(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    entry = moved.move()
+    moved.deny()
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    assert out.count(_MOVED) == 1, out
+    before = moved.config.read_bytes()
+
+    rc, out = moved.run("install", "-g")
+
+    assert rc == 0, out
+    assert moved.config.read_bytes() == before
+    assert json.loads(moved.config.read_text(encoding="utf-8"))["hooks"] == {_TO: [entry]}
+    assert out.count(_MOVED) == 1, out
+
+
+def _two_event_package(root: Path, name: str) -> None:
+    """The same hook entry, deployed under two events."""
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": _COMMAND}]}
+    hooks = {"hooks": {_FROM: [entry], _TO: [copy.deepcopy(entry)]}}
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps(hooks))
+
+
+def test_an_edited_copy_is_named_under_either_event_of_a_two_event_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The copy whose record the sidecar lists first is edited: it is named, not dropped."""
+    world = MovedWorld(tmp_path, apm_binary_path, package=_two_event_package)
+    world.install()
+    first = next(iter(json.loads(world.sidecar.read_text(encoding="utf-8"))))
+    settings = json.loads(world.config.read_text(encoding="utf-8"))
+    (edited,) = settings["hooks"][first]
+    edited["hooks"][0]["command"] = "echo moved-hook --edited"
+    write(world.config, json.dumps(settings, indent=2) + "\n")
+
+    rc, out = world.run("install", "-g")
+
+    assert rc == 0, out
+    hooks = json.loads(world.config.read_text(encoding="utf-8"))["hooks"]
+    assert edited in hooks[first]  # the user's edit is kept
+    named = re.findall(r"an edited hook entry in \S+ that matches \S+'s (\w+)/Bash entry", out)
+    assert named == [first], out
+    assert "it differs from what APM deployed" in out, out
 
 
 def test_merge_and_uninstall_name_the_moved_entry_by_the_same_owner(
