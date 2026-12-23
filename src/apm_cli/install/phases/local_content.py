@@ -509,9 +509,9 @@ def _copy_owner_writable(src: Path, dst: Path, copy: Callable[[Path, Path], obje
     a copy APM can replace and remove (#5544); the other mode bits, such as a
     script's execute bit, are kept. The source is never modified.
     """
-    refuse_special_file(src)  # never opened: a named pipe, socket or device (#7554)
+    info = src.stat()  # one stat, no open: refuses a special file; dst gets this mode (#7554)
+    refuse_special_file(src, mode=info.st_mode)
     copy(src, dst)
-    info = dst.stat()
     wanted = stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IRUSR | stat.S_IWUSR
     mode = stat.S_IMODE(info.st_mode)
     if mode & wanted != wanted:

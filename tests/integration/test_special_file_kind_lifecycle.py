@@ -183,9 +183,15 @@ def test_a_special_file_in_a_package_source_is_named_with_a_remedy_that_converge
 ) -> None:
     installed = _installed(tmp_path, apm_binary_path, scope)
     source = installed.package / ".apm/skills/s/data.txt"
+    deployed = installed.base / _SKILL
+    assert (deployed / "data.txt").read_text(encoding="utf-8") == "data\n"
     _plant(source, kind, monkeypatch)
 
     _refused_then_converges(installed, source, kind)
+
+    # The rerun deploys the package as it now is: the moved file is gone, the skill stays.
+    assert not (deployed / "data.txt").exists()
+    assert (deployed / "SKILL.md").is_file()
 
 
 def test_a_directory_at_a_deployed_skill_file_keeps_its_wording(

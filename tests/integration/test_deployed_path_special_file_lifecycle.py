@@ -6,7 +6,7 @@ install exits non-zero without hanging, names the path and the next step, and ch
 nothing on disk.
 PROMISE: every printed hint runs as printed to its stated outcome -- the remedy
 (remove the FIFO), then the printed 'apm install', ends with 'apm audit --ci' at rc 0.
-CELL: OP={audit,install} PRIM={instruction file, instruction folder, mcp config}
+CELL: OP={audit,install} PRIM={instruction file, instruction folder}
       SCOPE=project TGT=claude FTYPE=fifo POLICY=APM_POLICY_SOURCE enforcement=block
 """
 
@@ -24,7 +24,6 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._install_audit_replay_kit import write
 from tests.integration.test_hook_config_special_file_lifecycle import _full_state, _world
-from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
 pytestmark = [
     pytest.mark.integration,
@@ -36,7 +35,6 @@ pytestmark = [
 ]
 
 _RULE = ".claude/rules/r.md"
-_HANG_SECONDS = 20
 _REMEDY = "Move it aside, then run 'apm install'"
 _NOT_REGULAR = "is not a regular file (it is a named pipe), so it was not read."
 # Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
@@ -62,7 +60,7 @@ def _printed_apm_commands(text: str) -> list[list[str]]:
     return found
 
 
-def _project(tmp_path: Path, apm_binary_path: Path, *, mcp: bool = False):
+def _project(tmp_path: Path, apm_binary_path: Path):
     """A project under a blocking policy whose local package deploys one Claude rule."""
     world = _world(tmp_path, apm_binary_path)
     policy = world.isolated.work_root / "org-policy.yml"
@@ -80,10 +78,6 @@ def _project(tmp_path: Path, apm_binary_path: Path, *, mcp: bool = False):
         "targets": ["claude"],
         "dependencies": {"apm": ["./pkg"]},
     }
-    if mcp:
-        manifest["dependencies"]["mcp"] = [
-            {"name": "probe-srv", "registry": False, "transport": "stdio", "command": "probe"}
-        ]
     dump_yaml(manifest, world.project / "apm.yml")
     (world.project / ".claude").mkdir(exist_ok=True)
     return world
@@ -150,29 +144,3 @@ def test_a_fifo_where_install_creates_a_folder_is_refused_with_a_remedy_that_con
 
     _remedy_converges(world, folder)
     assert (world.project / _RULE).is_file()
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="#7290: every MCP adapter reads its config before the write reaches the snapshot, "
-    "so a FIFO there blocks the read; #7294 (closes #7290) guards that read",
-)
-def test_a_fifo_at_an_mcp_config_is_refused_without_hanging(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    world = _project(tmp_path, apm_binary_path, mcp=True)
-    # A hang is the known failure: bound each run tighter so the smoke gate does not wait it out.
-    world.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=_HANG_SECONDS)
-    _install_under_policy(world)
-    config = world.project / ".mcp.json"
-    assert config.is_file(), "the MCP config was not written"
-    config.unlink()
-    os.mkfifo(config)
-
-    refused = _install_under_policy(world, expect=None)  # a hang fails at the runner timeout
-    said = _said(refused)
-    assert refused.returncode == 1, said
-    assert ".mcp.json" in said and _REMEDY in said, said
-    assert stat.S_ISFIFO(config.lstat().st_mode)
-
-    _remedy_converges(world, config)

@@ -7424,3 +7424,69 @@ journeys:
     files: []
     oracles:
     - O3
+- id: J39
+  persona: consumer
+  title: Special file at a deployed path
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/install.md
+  fixtures:
+  - a local package with one skill; a named pipe (POSIX only)
+  steps:
+  - n: 1
+    cmd: apm install ./team-pkg
+    argv:
+    - - apm
+      - install
+      - ./team-pkg
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: a named pipe replaces the deployed SKILL.md; apm install (refused)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 3
+    cmd: mv .claude/skills/team-review/SKILL.md ../moved-aside
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 4
+    cmd: apm install (step 2's printed remedy); apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O8a
+    - O9

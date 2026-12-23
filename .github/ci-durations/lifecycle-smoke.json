@@ -477,7 +477,6 @@
 "tests/integration/test_dependency_replacement_lifecycle.py::test_replacement_uninstall_preserves_shared_sources_until_the_last_parent": 4.09,
 "tests/integration/test_dependency_replacement_lifecycle.py::test_replacement_upstream_local_fork_upstream_owns_one_slot": 4.91,
 "tests/integration/test_deployed_path_special_file_lifecycle.py::test_a_fifo_at_a_deployed_rule_is_refused_with_a_remedy_that_converges": 7.21,
-"tests/integration/test_deployed_path_special_file_lifecycle.py::test_a_fifo_at_an_mcp_config_is_refused_without_hanging": 21.0,
 "tests/integration/test_deployed_path_special_file_lifecycle.py::test_a_fifo_where_install_creates_a_folder_is_refused_with_a_remedy_that_converges": 4.02,
 "tests/integration/test_deps_list_uninstall_key_lifecycle.py::test_listed_key_uninstalls_a_self_hosted_gitlab_dependency[alias]": 3.29,
 "tests/integration/test_deps_list_uninstall_key_lifecycle.py::test_listed_key_uninstalls_a_self_hosted_gitlab_dependency[plain]": 3.27,

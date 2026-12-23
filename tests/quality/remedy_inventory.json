@@ -6934,7 +6934,9 @@
       "placeholders": [],
       "catalog": [
         "deployed-path-not-regular"
-      ]
+      ],
+      "step": "J39:4",
+      "outcome": "the skill file is deployed again where the named pipe was, and apm audit --ci exits 0"
     },
     {
       "id": "src/apm_cli/utils/github_host.py::format_github_gitlab_host_conflict_error | apm install <package>",

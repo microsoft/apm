@@ -152,8 +152,13 @@ def _shown_to_user(path: Path) -> str:
     return path.as_posix()
 
 
-def refuse_special_file(path: Path) -> None:
-    """Raise install's refusal when *path* is a named pipe, socket or device (#7554)."""
+def refuse_special_file(path: Path, *, mode: int | None = None) -> None:
+    """Raise install's refusal when *path* is a named pipe, socket or device (#7554).
+
+    *mode* is the ``st_mode`` a caller already read, so a regular file costs no second ``stat``.
+    """
+    if mode is not None and (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+        return
     message = special_file_message(path)
     if message is not None:
         from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError

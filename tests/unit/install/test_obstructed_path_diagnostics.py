@@ -218,6 +218,7 @@ def test_a_special_file_is_named_by_its_real_kind(
 
     assert describe_path_obstruction(as_file, tmp_path) == expected
     assert describe_path_obstruction(as_folder, tmp_path) == expected
+    assert special.exists()  # naming it never removes it
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="/dev/null is POSIX")
@@ -231,3 +232,4 @@ def test_only_a_special_file_is_refused_as_one(tmp_path: Path) -> None:
     assert special_file_message(regular) is None
     assert special_file_message(tmp_path) is None
     assert special_file_message(tmp_path / "missing") is None
+    assert regular.read_text(encoding="ascii") == "x"
