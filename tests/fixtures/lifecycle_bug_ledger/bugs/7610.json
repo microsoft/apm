@@ -13,7 +13,10 @@
   "why_missed": "Existing unit tests only placed credential.helper='' in GIT_CONFIG_KEY_0, never a non-auth url.*.insteadOf rewrite alongside helpers or auth headers, and the #7517 rewrite lifecycle cell exercised only the private-repo/token path.",
   "regression_tests": [
     "tests/integration/test_anonymous_probe_rewrite_lifecycle.py::test_public_ssh_rewrite_succeeds_without_token",
-    "tests/integration/test_anonymous_probe_rewrite_lifecycle.py::test_public_no_rewrite_control_preserves_ssh_behavior"
+    "tests/integration/test_anonymous_probe_rewrite_lifecycle.py::test_public_no_rewrite_control_preserves_ssh_behavior",
+    "tests/unit/deps/test_git_auth_env.py::TestNoninteractiveEnv::test_default_preserves_git_config_url_rewrite",
+    "tests/unit/deps/test_git_auth_env.py::TestNoninteractiveEnv::test_default_strips_helpers_and_auth_while_reindexing_rewrites",
+    "tests/unit/deps/test_git_auth_env.py::TestNoninteractiveEnv::test_default_url_rewrite_is_effective_in_real_git"
   ],
   "negative_control": "On origin/main (66fd590384, which includes #7517) without the git_auth_env.py change, all three new unit/real-git tests in tests/unit/deps/test_git_auth_env.py fail: test_default_preserves_git_config_url_rewrite and test_default_strips_helpers_and_auth_while_reindexing_rewrites raise KeyError: 'GIT_CONFIG_COUNT', and test_default_url_rewrite_is_effective_in_real_git fails with git config --get returning 1. On that same 66fd590384 head, test_anonymous_probe_rewrite_lifecycle.py already passes because #7517 computes the transport plan with the insteadOf rewrite before calling noninteractive_env(); the e2e module locks in parity between GIT_CONFIG_COUNT, ~/.gitconfig, and the no-rewrite control."
 }
