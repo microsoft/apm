@@ -38,6 +38,7 @@ first failure to skip expensive I/O.
 | `ref-consistency` | block | `ci_checks.py` | yes |
 | `deployment-ledger-owners` | block | `ci_checks.py` | yes |
 | `lockfile-mirror-consistent` | block | `lock_mirror_check.py` | yes |
+| `lockfile-records-deployments` | block | `lock_completeness_check.py` | only when it fails |
 | `deployed-files-present` | block | `ci_checks.py` | yes |
 | `exec-status-current` | block | `ci_checks.py` | yes |
 | `no-orphaned-packages` | block | `ci_checks.py` | yes |
@@ -160,6 +161,40 @@ the [policy schema](../policy-schema/).
   - User scope with `CI` set (the user lockfile is not committed):
     `Run 'apm install --global --no-frozen' to rewrite the lockfile mirror.`
 
+### `lockfile-records-deployments`
+
+- **What it verifies.** That `deployed_files` records every row `apm install`
+  writes for a dependency: each file a dependency hashes, and the folder of each
+  hashed `SKILL.md` a dependency deploys under a skills folder of a target. A
+  prompt, agent, rule or hook file named `SKILL.md` is a file, not a skill
+  folder. `apm install --frozen` refuses such a lockfile too, except for the
+  limits below. A recorded folder row `X/` counts as `X`. The check is listed
+  only when it fails, so a passing audit prints the same table as before.
+- **Fails when.** A dependency's file or skill-folder row is missing, for
+  example after a hand edit or a bad merge of `apm.lock.yaml`. Each finding
+  names the path. A missing folder row is not reported when the folder holds an
+  entry the lockfile does not record (`__pycache__` and other `filecmp`
+  defaults aside); install treats such a folder as yours.
+- **Remediation.** `Run 'apm install --no-frozen' to record what this install
+  deployed in apm.lock.yaml (keeping --root DIR or --global if specified), then
+  commit the deployed files and apm.lock.yaml. If these paths are still
+  reported after that, move them aside (for a skill, its whole folder) and run
+  that install again.` That install is `apm install --no-frozen`, with the
+  same `-g` or `--root` you used. The reinstall keeps files you edited or
+  added, but may remove APM's own files in that folder, and
+  `apm audit --ci` can still fail until you move the paths aside and reinstall.
+- **Limits.** If install rewrote a skill's links and that skill's folder row
+  is missing from `apm.lock.yaml`, `apm audit --ci` can fail while
+  `apm install --frozen` still accepts the lockfile. On 1.0.0, `apm audit --ci`
+  passed when only the folder row was missing, and `apm audit --ci --no-drift`
+  passed even when the skill's file rows were missing too. The steps above
+  clear it. With `--no-drift`, do the move-aside step even if the audit passes
+  after the first install: that install may have removed APM's own files in
+  the folder, and this audit does not report it.
+  This check does not report a missing row for the project's own `.apm`
+  content, which `apm install --frozen` still refuses as on 1.0.0, or for files
+  from a local bundle, which neither command reports (#7684).
+
 ### `deployed-files-present`
 
 - **What it verifies.** That every path in each lockfile entry's `deployed_files` exists on disk under the project root. Gitignored paths are considered expected-absent and do not cause a failure.
@@ -276,7 +311,7 @@ your own changes in a separate hook entry.
 
 ## Run order and fail-fast
 
-The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `removed-mcp-placeholders` (only when reported), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `lockfile-mirror-consistent`, `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `native-mcp-ownership`, `native-mcp-drift` (only when reported), `kept-mcp-entries` (only when reported), `shared-mcp-entries` (only when reported), `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
+The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `removed-mcp-placeholders` (only when reported), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `lockfile-mirror-consistent`, `lockfile-records-deployments` (only when reported), `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `native-mcp-ownership`, `native-mcp-drift` (only when reported), `kept-mcp-entries` (only when reported), `shared-mcp-entries` (only when reported), `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
 
 With fail-fast on (the default), the runner stops at the first failing check, except `lockfile-mirror-consistent`, which reports and lets the run continue. `apm audit --ci --no-fail-fast` evaluates every check so the report lists every problem at once.
 

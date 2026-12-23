@@ -2243,6 +2243,54 @@ journeys:
     - O3
     - O6
     - O9
+  - n: 13
+    cmd: 'drop the lock''s deployed_files rows under CI; apm audit --ci (fails, names --no-frozen)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 14
+    cmd: 'apm install --no-frozen (step 13''s printed remedy) under CI; apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 15
+    cmd: 'apm audit --ci under CI, after the remedy (step 13''s caveat has nothing left)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J13
   persona: consumer
   title: Run scripts (experimental)

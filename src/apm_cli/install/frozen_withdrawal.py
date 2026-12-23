@@ -338,7 +338,8 @@ def refusal_tip(
         done = f"{done}, {', '.join(stayed)} {'stays' if len(stayed) == 1 else 'stay'} as it was"
     return (
         f"Tip: {done} and apm.lock.yaml is unchanged. "
-        f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
+        f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()} "
+        f"{remediation.FROZEN_LOCKFILE_STILL_REPORTED}"
     )
 
 
