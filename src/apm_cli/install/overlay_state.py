@@ -187,8 +187,7 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
     from apm_cli.personal.store import ProfileError, checkout_state_file
 
     checkout = _checkout(project_root)
-    moved = None if checkout is not None else _moved_worktree(project_root)
-    if moved is not None:
+    if checkout is None and (moved := _moved_worktree(project_root)) is not None:
         from apm_cli.utils.paths import nearest_git_entry
 
         found = nearest_git_entry(Path(project_root).resolve()) or Path(project_root)
@@ -231,9 +230,8 @@ def _checkout(project_root: Path):
 
 
 def _moved_worktree(project_root: Path) -> MovedWorktreeError | None:
-    """Why *project_root* is a linked worktree moved without git, or a ``.git`` file naming
-    another Git directory: a checkout whose tracking is unknown, never "no git" (#6608
-    C3i S2). No exclude edit, no receipt. ``None`` for any other checkout."""
+    """Why *project_root* is a worktree moved without git or a ``.git`` file naming another Git
+    dir: tracking unknown, never "no git" (#6608 C3i S2); ``None`` otherwise. No exclude edit."""
     from apm_cli.core.git_checkout import MovedWorktreeError
     from apm_cli.personal.store import ProfileError, find_checkout
 
