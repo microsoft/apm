@@ -1,0 +1,23 @@
+{
+  "issue": 7643,
+  "pr": 7727,
+  "fixed_in": "Unreleased",
+  "summary": "A registry dependency with path: deployed every primitive in the package, and a path: naming a missing file exited 0. Only the selected directory or file is now installed, as for a git: entry, and a missing one fails. A lock row that recorded the whole package replays it until apm update narrows it.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "upgrade.previous_release_state_accepted"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_path_selection_lifecycle.py::test_path_installs_only_the_selection",
+    "tests/integration/test_registry_path_selection_lifecycle.py::test_a_path_the_package_does_not_hold_fails",
+    "tests/integration/test_registry_path_selection_lifecycle.py::test_a_lock_that_recorded_the_whole_package_replays_until_updated",
+    "tests/integration/test_registry_path_selection_lifecycle.py::test_an_older_lock_replays_a_path_that_cannot_be_selected",
+    "tests/integration/test_registry_path_selection_lifecycle.py::test_a_selection_that_depends_on_its_own_subfolder_replays",
+    "tests/unit/registry/test_resolver.py::TestPathSelection::test_fresh_download_and_replay_place_the_same_selection"
+  ],
+  "why_missed": "The virtual-package lifecycle matrix covers Git sources only; registry cells installed whole packages, and the resolver tests asserted that a selected directory exists, not which files reach the project.",
+  "negative_control": "On main 9e2e36cb (APM 1.0.1) six of the lifecycle cells fail: both selections and the nested one deploy the whole package, a missing file exits 0, and update never narrows an older row. The missing-directory cell and the no-path control pass on both. The older-lock replay cells pass on main; they fail when _replay_selection does not try the whole package after a refused selection. The nested cell also fails when the replay hashes the nested row's folder with the outer package: update then reports a change on every run."
+}
