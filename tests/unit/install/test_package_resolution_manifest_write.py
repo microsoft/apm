@@ -608,9 +608,8 @@ def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
 ) -> None:
     """#7632 class matrix: under a default registry, ``--skill`` (named or '*') never
     turns a declared ``git:`` entry or a host-named request into a registry entry, and
-    the declared entry stays one ``git:`` entry. Exception, a known defect (#7688):
-    under ``GITHUB_HOST``, '*' in another owner or repo casing (r5-reset) still adds
-    a second, plain entry next to the declared one, as on v1.0.0."""
+    the declared entry stays one ``git:`` entry. Under ``GITHUB_HOST``, '*' in another
+    owner or repo casing (r5-reset) resets that one entry (#7688)."""
     if ghes:
         monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
     manifest = tmp_path / "apm.yml"
@@ -622,24 +621,18 @@ def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
     data = load_yaml(manifest)
     package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
     loaded = package.get_apm_dependencies()
-    if ghes and declared and not skills:
-        # '*' in another casing writes the request's own shorthand, which follows the
-        # plain-install routing as on v1.0.0; the declared entry itself stays on Git.
-        assert loaded[0].source != "registry", text
-    else:
-        assert all(dep.source != "registry" for dep in loaded), text
+    assert all(dep.source != "registry" for dep in loaded), text
     if not declared:
         # R7 parity guard: a host-named request writes v1.0.0's git: entry bytes.
         assert entries == [{"git": "github.com/acme/c", "ref": "1.0.0", "skills": ["beta"]}], text
-    if ghes and declared:
-        # The host keeps casing: the declared entry stays as written and the request
-        # keeps its own casing. Named (r5-named): the install refuses the pair as two
-        # packages, as on v1.0.0. '*' (r5-reset): the install exits 0 with two entries;
-        # that is the known wrong result (#7688, same on v1.0.0) and this expected
-        # value must change when #7688 is fixed.
-        request = {"git": "Acme/C", "ref": "1.0.0", "skills": ["beta"]} if skills else _MIXED
+    if ghes and declared and skills:
+        # Named (r5-named): the request keeps its own casing and the install refuses
+        # the pair as two packages, as on v1.0.0.
+        request = {"git": "Acme/C", "ref": "1.0.0", "skills": ["beta"]}
         assert entries == [declared[0], request], text
     elif declared:
+        if ghes:  # r5-reset: '*' takes the declared spelling and resets its bundle
+            assert entries == [{"git": "acme/c", "ref": "1.0.0"}], text
         assert len(entries) == 1 and isinstance(entries[0], dict), text
         assert "git" in entries[0], text
         if not skills and request_.endswith("#2.0.0"):
