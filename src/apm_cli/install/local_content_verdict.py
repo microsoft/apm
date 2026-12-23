@@ -81,6 +81,7 @@ def _only_packed_lockfile_changed(
     the locked ``apm.lock.yaml`` bytes; the lock row's hash stays the oracle.
     """
     from apm_cli.bundle.local_bundle import looks_like_local_bundle
+    from apm_cli.deps.lockfile_regular import read_lockfile_bytes
     from apm_cli.install.phases.local_content import compute_local_package_hash
 
     packed = source / "apm.lock.yaml"
@@ -94,7 +95,7 @@ def _only_packed_lockfile_changed(
         observed = compute_local_package_hash(
             source,
             framed=dependency.content_hash_framed,
-            overlay={"apm.lock.yaml": locked.read_bytes()},
+            overlay={"apm.lock.yaml": read_lockfile_bytes(locked)},
         )
     except (OSError, ValueError):
         return False

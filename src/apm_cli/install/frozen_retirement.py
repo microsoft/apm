@@ -213,10 +213,10 @@ def refuse_withdrawn_bundle_lsp(
         raise _stale_decisions_error(withdrawn)
 
 
-def refuse_unadmitted_bundle_hooks(
+def unadmitted_bundle_hooks_error(
     request: InstallRequest, committed: LockFile, lockfile_dir: Path
-) -> None:
-    """Refuse ``--frozen`` before any write when a deny withdrew a deployed bundle's hooks.
+) -> Exception | None:
+    """The ``--frozen`` refusal when a deny withdrew a deployed bundle's hooks, or None.
 
     Retiring them drops lock rows only a plain install may write (#7605), so
     ``--frozen`` refuses with the verdict and remedy ``apm audit --ci`` prints.
@@ -234,12 +234,13 @@ def refuse_unadmitted_bundle_hooks(
         no_policy=bool(request.no_policy),
         ownership=False,
     )
-    if not result.passed:
-        raise FrozenInstallError(
-            f"--frozen: {result.message}.",
-            reasons=[f"  - {detail}" for detail in result.details],
-            tip="",  # the verdict names its own remedy, as audit's does
-        )
+    if result.passed:
+        return None
+    return FrozenInstallError(
+        f"--frozen: {result.message}.",
+        reasons=[f"  - {detail}" for detail in result.details],
+        tip="",  # the verdict names its own remedy, as audit's does
+    )
 
 
 def deployed_vcs_metadata_error(
@@ -294,7 +295,8 @@ def refuse_frozen_retirements(
 ) -> None:
     """Every ``--frozen`` refusal of a retirement only a plain install may perform."""
     refuse_withdrawn_bundle_lsp(request, committed, lockfile_dir)
-    refuse_unadmitted_bundle_hooks(request, committed, lockfile_dir)
+    if (error := unadmitted_bundle_hooks_error(request, committed, lockfile_dir)) is not None:
+        raise error
     if (error := deployed_vcs_metadata_error(committed, request.scope)) is not None:
         raise error
 
