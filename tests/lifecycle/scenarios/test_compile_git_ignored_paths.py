@@ -462,18 +462,18 @@ def test_an_ignored_case_twin_folder_never_hides_unignored_sources(lifecycle_wor
 
 
 def test_a_rule_for_an_ignored_case_twin_folder_keeps_the_1_0_0_output(lifecycle_world):
-    """The accepted limit (option C), with its control. Case-sensitive checkout, a rule
-    for 'Lib/**' and an ignored, untracked Lib/. Without a tracked lib/, git's ignored
-    Lib/ is left out: no context file under Lib/ (v1.0.0 writes Lib/AGENTS.md there).
-    Once lib/app.py is tracked, a tracked file could be Lib/ under another case, so Lib/
-    counts as in 1.0.0: Lib/AGENTS.md carries v1.0.0's exact bytes (probed with the
-    v1.0.0 binary); the only other difference from v1.0.0 is the #7446 fix itself, no
-    AGENTS.md in the ignored public/."""
+    """The accepted limit (option C), with its control. Case-sensitive checkout without
+    the world's public/, a rule for 'Lib/**' and an ignored, untracked Lib/. Without a
+    tracked lib/, git's ignored Lib/ is left out: no context file under Lib/ (v1.0.0
+    writes Lib/AGENTS.md there). Once lib/app.py is tracked, a tracked file could be Lib/
+    under another case, so Lib/ counts as in 1.0.0: the paths and bytes are exactly what
+    the v1.0.0 binary writes for that tree (probed)."""
     if _case_insensitive(lifecycle_world.project):
         pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
     scenario, project = _tracked_rule(
         lifecycle_world, "twin.instructions.md", "Lib/**", "src/app.py"
     )
+    shutil.rmtree(project / "public")
     (project / ".gitignore").write_text("public/\nLib/\n", encoding="ascii")
     (project / "Lib").mkdir()
     (project / "Lib" / "gen.py").write_text("g = 4\n", encoding="ascii")
@@ -493,9 +493,9 @@ def test_a_rule_for_an_ignored_case_twin_folder_keeps_the_1_0_0_output(lifecycle
 
     compiled = _context_files(project)
     assert sorted(compiled) == ["AGENTS.md", "Lib/AGENTS.md"], sorted(compiled)
+    assert _sha(compiled["AGENTS.md"]) == "fb9615f2c3"  # v1.0.0's bytes for this tree
     assert _sha(compiled["Lib/AGENTS.md"]) == "e7ec0fa3d0"  # v1.0.0's bytes for this tree
     assert "Class rule." in (project / "Lib" / "AGENTS.md").read_text(encoding="utf-8")
-    assert not (project / "public" / "AGENTS.md").exists()
     assert (project / "lib" / "app.py").read_bytes() == b"x = 1\n"
     assert (project / "Lib" / "gen.py").read_bytes() == b"g = 4\n"
     scenario.finish()
