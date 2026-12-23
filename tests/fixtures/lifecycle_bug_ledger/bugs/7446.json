@@ -29,7 +29,7 @@
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_project_opened_through_a_linked_folder_places_as_before",
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_tracked_file_wins_over_an_ignored_twin_differing_in_case",
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_an_ignored_case_twin_folder_never_hides_unignored_sources",
-    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_rule_for_an_ignored_case_twin_folder_writes_nothing_there",
+    "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_rule_for_an_ignored_case_twin_folder_keeps_the_1_0_0_output",
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_real_case_twin_names_never_turn_case_folding_on",
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_unicode_twin_folders_stay_apart",
     "tests/integration/test_compile_inventory_git_ignored.py::test_an_ignored_twin_folder_never_hides_its_unignored_twin[unicode]",

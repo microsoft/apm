@@ -17,6 +17,7 @@ GIT=repo|none.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -99,6 +100,10 @@ def _context_files(root: Path) -> dict[str, bytes]:
         for path in sorted(root.rglob(name))
         if ".git" not in path.relative_to(root).parts
     }
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:10]
 
 
 def _row(output: str, name: str) -> dict | None:
@@ -390,9 +395,12 @@ def test_a_project_opened_through_a_linked_folder_places_as_before(lifecycle_wor
 
 
 def test_a_tracked_file_wins_over_an_ignored_twin_differing_in_case(lifecycle_world):
-    """Case-sensitive checkout: a tracked lib/page.html and an untracked Lib/ holding an
-    ignored page.html fold to one path; the tracked file still counts, so the compiled
-    bytes do not depend on Lib/ (731c41b0 excluded the tracked file)."""
+    """The accepted limit (option C): a case-sensitive checkout with a tracked
+    lib/page.html and an untracked Lib/ holding an ignored Lib/page.html. A tracked file
+    could be Lib/page.html under another case, so the twin counts as in 1.0.0 and the
+    output is exactly what v1.0.0 writes for that tree: AGENTS.md alone, the class rule
+    at the root (probed with the v1.0.0 binary). Without Lib/, the tracked page.html
+    places the rule in lib/AGENTS.md (public/ is ignored)."""
     if _case_insensitive(lifecycle_world.project):
         pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
     scenario, project = _tracked_rule(
@@ -409,12 +417,16 @@ def test_a_tracked_file_wins_over_an_ignored_twin_differing_in_case(lifecycle_wo
 
     scenario.run("compile")
     with_twin = _context_files(project)
+    assert sorted(with_twin) == ["AGENTS.md"], sorted(with_twin)
+    assert _sha(with_twin["AGENTS.md"]) == "eb4e21c46c"  # v1.0.0's bytes for this tree
+    assert "Class rule." in (project / "AGENTS.md").read_text(encoding="utf-8")
+
     shutil.rmtree(project / "Lib")
     scenario.source_moved()
     scenario.run("compile")
 
+    assert sorted(_context_files(project)) == ["AGENTS.md", "lib/AGENTS.md"]
     assert "Class rule." in (project / "lib" / "AGENTS.md").read_text(encoding="utf-8")
-    assert _context_files(project) == with_twin
     scenario.finish()
 
 
@@ -449,14 +461,18 @@ def test_an_ignored_case_twin_folder_never_hides_unignored_sources(lifecycle_wor
     scenario.finish()
 
 
-def test_a_rule_for_an_ignored_case_twin_folder_writes_nothing_there(lifecycle_world):
-    """Case-sensitive checkout, tracked lib/ and an ignored, untracked Lib/: a rule for
-    'Lib/**' never writes AGENTS.md into Lib/ (62246488 folded Lib/ onto lib/ and wrote
-    it there)."""
+def test_a_rule_for_an_ignored_case_twin_folder_keeps_the_1_0_0_output(lifecycle_world):
+    """The accepted limit (option C), with its control. Case-sensitive checkout, a rule
+    for 'Lib/**' and an ignored, untracked Lib/. Without a tracked lib/, git's ignored
+    Lib/ is left out: no context file under Lib/ (v1.0.0 writes Lib/AGENTS.md there).
+    Once lib/app.py is tracked, a tracked file could be Lib/ under another case, so Lib/
+    counts as in 1.0.0: Lib/AGENTS.md carries v1.0.0's exact bytes (probed with the
+    v1.0.0 binary); the only other difference from v1.0.0 is the #7446 fix itself, no
+    AGENTS.md in the ignored public/."""
     if _case_insensitive(lifecycle_world.project):
         pytest.skip("Lib/ and lib/ are one folder on a case-insensitive file system")
     scenario, project = _tracked_rule(
-        lifecycle_world, "twin.instructions.md", "Lib/**", "lib/app.py"
+        lifecycle_world, "twin.instructions.md", "Lib/**", "src/app.py"
     )
     (project / ".gitignore").write_text("public/\nLib/\n", encoding="ascii")
     (project / "Lib").mkdir()
@@ -465,8 +481,23 @@ def test_a_rule_for_an_ignored_case_twin_folder_writes_nothing_there(lifecycle_w
 
     scenario.run("compile")
 
+    assert sorted(_context_files(project)) == ["AGENTS.md"], sorted(_context_files(project))
     assert not (project / "Lib" / "AGENTS.md").exists()
-    assert not [path for path in _context_files(project) if path.startswith("Lib/")]
+
+    (project / "lib").mkdir()
+    (project / "lib" / "app.py").write_text("x = 1\n", encoding="ascii")
+    _git(lifecycle_world, "add", "-A")
+    _git(lifecycle_world, "commit", "-q", "-m", "lib")
+    scenario.source_moved()
+    scenario.run("compile")
+
+    compiled = _context_files(project)
+    assert sorted(compiled) == ["AGENTS.md", "Lib/AGENTS.md"], sorted(compiled)
+    assert _sha(compiled["Lib/AGENTS.md"]) == "e7ec0fa3d0"  # v1.0.0's bytes for this tree
+    assert "Class rule." in (project / "Lib" / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (project / "public" / "AGENTS.md").exists()
+    assert (project / "lib" / "app.py").read_bytes() == b"x = 1\n"
+    assert (project / "Lib" / "gen.py").read_bytes() == b"g = 4\n"
     scenario.finish()
 
 
