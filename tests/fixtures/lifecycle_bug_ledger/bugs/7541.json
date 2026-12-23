@@ -14,5 +14,5 @@
     "tests/integration/test_approve_remedy_concrete_keys_lifecycle.py::test_audit_names_the_command_that_trusts_a_required_executable"
   ],
   "why_missed": "The remedy-runs-verbatim oracle covered apm approve's own output (#7371) and the catalog proofs substituted <package> before running, so no cell ran install's pin hint or audit's trust hint exactly as printed.",
-  "negative_control": "With security/trust.py and policy/policy_checks.py from 27411ca9 (main's text for these sites) both cells fail: the install warning prints '<package>', and audit's remedy has no concrete 'apm approve <key>'."
+  "negative_control": "With security/trust.py and policy/policy_checks.py from 27411ca9 (main's text for these sites) both cells fail: the install warning prints '<package>', and audit's remedy has no concrete 'apm approve <key>'. On the v1.0.0 release (pip apm-cli==1.0.0 in a fresh venv, run through APM_BINARY_PATH with the head tests) tests/integration/test_approve_remedy_concrete_keys_lifecycle.py is red: 10 failed, 1 passed, the same as on 9e2e36cb (v1.0.1): 10 failed, 1 passed; the install and audit cells still print the '<package>' template. test_control_a_pinned_grant_install_prints_no_approve_remedy passes on 1.0.0, 9e2e36cb and the head; the head is green, 11 passed."
 }
