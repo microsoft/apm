@@ -1,5 +1,6 @@
 {
   "issue": 7680,
+  "pr": 7722,
   "fixed_in": "Unreleased",
   "summary": "On Windows, a relocated harness root (CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME) that is a directory junction into a package was not refused by apm uninstall -g: the #7355 package-root gate and the hook cleanup root asked Path.is_symlink(), which is false for a junction, so uninstall exited 0 and removed the hook files APM had placed inside the package. One owner, path_security.is_user_link (a symlink or a name-surrogate reparse point), now answers whether a root is a link at every -g link gate (uninstall/local_bundle._configured_root_into_package, hook_bundle._linked_root and _users_link_to, local_bundle_hook_configs), so a junction root into a package is refused with the package-root steps, and a junction the user made to a regular folder still uninstalls as a plain root.",
   "failure_modes": [
