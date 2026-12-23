@@ -218,9 +218,13 @@ class GitSemverResolver:
         ref_resolver: RefResolver,
         *,
         include_prerelease: bool = False,
+        stable_only: bool = False,
+        literal_tag: str | None = None,
     ) -> None:
         self._ref_resolver = ref_resolver
         self._include_prerelease = include_prerelease
+        self._stable_only = stable_only
+        self._literal_tag = literal_tag
 
     @property
     def include_prerelease(self) -> bool:
@@ -353,6 +357,12 @@ class GitSemverResolver:
         filtered: list[tuple[SemVer, str, str, str]] = []
         for cand in candidates:
             version = cand[0]
+            if self._stable_only and version.prerelease:
+                continue
+            if self._literal_tag is not None:
+                if cand[1] == self._literal_tag:
+                    return cand
+                continue
             if not (self._include_prerelease or prerelease_allowed(version, constraint)):
                 continue
             if not satisfies_range(version, constraint):

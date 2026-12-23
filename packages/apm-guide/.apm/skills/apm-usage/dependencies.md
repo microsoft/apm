@@ -1,5 +1,21 @@
 # Dependency Reference
 
+### Save a Git release tag
+
+```bash
+apm install 'vercel-labs/skills#>=1.5.12' --skill find-skills --save-exact
+```
+
+The range selects the release. Here `>=1.5.12` permits a new major version.
+Use `^1.5.12` to stay on 1.x. For each explicitly named direct Git dependency,
+`--save-exact` saves the selected stable tag in `apm.yml` and locks its commit
+in `apm.lock.yaml`. Without the flag, the manifest keeps the range.
+An explicit release tag stays pinned. Supply a range again to select afresh.
+
+Use `--dry-run` to preview or `-g` for user scope. Registry and marketplace
+packages, branches and commit IDs are unsupported. Selection fails if the
+source is unavailable or no stable release matches.
+
 ## String forms (in apm.yml `dependencies.apm`)
 
 `dependencies.apm` and `dependencies.mcp` (and their `devDependencies` twins) are lists. A single value such as `apm: ./pkg` (or a mapping) is refused with the fix, write `apm: ["./pkg"]`; the [manifest reference](https://microsoft.github.io/apm/reference/manifest-schema/#4-dependencies) lists the commands that refuse it.

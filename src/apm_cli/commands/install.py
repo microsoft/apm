@@ -72,9 +72,7 @@ from apm_cli.install.insecure_policy import (
     _allow_insecure_host_callback,
     _check_insecure_dependencies,
     _collect_insecure_dependency_infos,  # noqa: F401 -- re-exported; test_architecture_invariants checks importability
-    _format_insecure_dependency_requirements,
     _format_insecure_dependency_warning,  # noqa: F401 -- re-exported; test_architecture_invariants checks importability
-    _get_insecure_dependency_url,
     _guard_transitive_insecure_dependencies,  # noqa: F401 -- re-exported; test_architecture_invariants checks importability
     _InsecureDependencyInfo,  # noqa: F401 -- re-exported; test_architecture_invariants checks importability
 )
@@ -97,17 +95,13 @@ from apm_cli.install.mcp.entry import _build_mcp_entry  # noqa: F401
 from apm_cli.install.mcp.writer import _add_mcp_to_apm_yml  # noqa: F401
 from apm_cli.install.outcome import frozen_verified_line
 from apm_cli.install.package_resolution import (
-    apply_cli_skill_pin,
     borrow_cross_section_declarations,
     cli_skill_subset,
-    dependency_reference_to_yaml_entry,
     dependency_sections,
     persist_dependency_list_if_changed,
-    propagate_existing_registry_source,
     resolve_parsed_dependency_reference,
     settle_cross_section_declarations,
     try_update_existing_dependency_entry,
-    user_scope_rejection_reason,
 )
 from apm_cli.install.package_selection import (
     existing_dependency_identities as _check_package_conflicts,
@@ -233,7 +227,7 @@ except ImportError as e:
     _ScopedInstallDependencyResolver = None  # type: ignore[misc,assignment]
 
 
-def _resolve_package_references(
+def _resolve_package_references(  # noqa: PLR0913
     packages,
     current_deps,
     existing_identities,
@@ -250,6 +244,7 @@ def _resolve_package_references(
     protocol_pref=None,
     allow_protocol_fallback: bool | None = None,
     existing_lockfile=None,
+    exact_releases=None,
 ):
     """Validate, canonicalize, and resolve package references.
 
@@ -261,6 +256,11 @@ def _resolve_package_references(
 
     Returns the validation outcomes, manifest entries, and change state.
     """
+    from ..install.positional import (
+        admit_requested_entry,
+        finalize_requested_identity,
+        prepare_requested_entry,
+    )
     from ..install.registry_wiring import should_skip_github_probe_for_dep, validate_registry_ref
 
     valid_outcomes = []  # (canonical, already_present) tuples
@@ -364,78 +364,52 @@ def _resolve_package_references(
                 logger=logger,
                 allow_insecure=allow_insecure,
             )
-            canonical = dep_ref.to_canonical()
-            identity = dep_ref.get_identity()
             explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
-            # A catalog names its own source, structured or not: never the default registry.
             catalog_source = explicit_source or marketplace_provenance is not None
-            if skill_subset and not catalog_source:
-                from apm_cli.install.skill_pin_identity import skill_pin_identity
-
-                identity = skill_pin_identity(
+            dep_ref, canonical, identity, existing_source_is_registry, kept_declaration = (
+                prepare_requested_entry(
                     dep_ref,
                     current_deps,
+                    requested_entries,
+                    skill_subset,
+                    skill_subset_from_cli,
+                    catalog_source,
+                    exact_releases,
                     default_registry,
-                    dependency_reference_cls=DependencyReference,
+                    auth_resolver,
+                    protocol_pref,
+                    logger,
+                    scope,
                 )
-            existing_source_is_registry = propagate_existing_registry_source(
+            )
+            canonical, identity = finalize_requested_identity(
                 dep_ref,
-                current_deps,
+                canonical,
                 identity,
-                dependency_reference_cls=DependencyReference,
-                logger=logger,
-            )
-            kept_declaration = apply_cli_skill_pin(
-                dep_ref,
                 skill_subset,
-                skill_subset_from_cli,
-                current_deps,
+                manifest_identities,
+                existing_identities,
+                explicit_source,
                 requested_entries,
-                dependency_reference_cls=DependencyReference,
-                default_registry=None if catalog_source else default_registry,
-                logger=logger,
             )
-            if skill_subset and dep_ref.source == "registry":
-                # Routing can fold the casing; the install selects by this key.
-                canonical = dep_ref.to_canonical()
-                routed_identity = dep_ref.get_identity()
-                if identity in manifest_identities:
-                    # A later request in this batch may use the routed identity.
-                    manifest_identities.add(routed_identity)
-                    existing_identities.add(routed_identity)
-                else:
-                    identity = routed_identity
-            if explicit_source:
-                requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
         except ValueError as e:
             reason = str(e)
             _reject(invalid_outcomes, logger, package, reason)
             continue
 
-        if dep_ref.is_insecure:
-            if not allow_insecure:
-                # The reason embeds the full URL; logger.error avoids the URL
-                # rendering twice via logger.validation_fail's "{package} -- ".
-                reason = _format_insecure_dependency_requirements(
-                    _get_insecure_dependency_url(dep_ref)
-                )
-                invalid_outcomes.append((package, reason))
-                if logger:
-                    logger.error(reason)
-                continue
-            dep_ref.allow_insecure = True
-            if kept_declaration:  # a named --skill keeps the declared entry (#7664)
-                requested_entries[canonical]["allow_insecure"] = True
-            else:
-                requested_entries[canonical] = dep_ref.to_apm_yml_entry()
-
-        scope_reject = user_scope_rejection_reason(dep_ref, scope)
-        if scope_reject:
-            _reject(invalid_outcomes, logger, package, scope_reject)
+        if not admit_requested_entry(
+            dep_ref,
+            package,
+            canonical,
+            requested_entries,
+            invalid_outcomes,
+            allow_insecure,
+            skill_subset,
+            kept_declaration,
+            scope,
+            logger,
+        ):
             continue
-
-        if skill_subset and canonical not in requested_entries:
-            requested_entries[canonical] = dep_ref.to_apm_yml_entry()
 
         # Check if package is already in dependencies (by identity)
         already_in_deps = identity in existing_identities
@@ -535,7 +509,7 @@ def _validate_and_add_under_identity_policy(no_policy, *args, **kwargs):
         return _validate_and_add_packages_to_apm_yml(*args, **kwargs)
 
 
-def _validate_and_add_packages_to_apm_yml(
+def _validate_and_add_packages_to_apm_yml(  # noqa: PLR0913
     packages,
     dry_run=False,
     dev=False,
@@ -551,6 +525,7 @@ def _validate_and_add_packages_to_apm_yml(
     create_config=True,
     manifest_display=None,
     source_root=None,
+    exact_releases=None,
 ):
     """Validate packages exist and can be accessed, then add to apm.yml dependencies section.
 
@@ -628,6 +603,7 @@ def _validate_and_add_packages_to_apm_yml(
             skill_subset=skill_subset,
             skill_subset_from_cli=skill_subset_from_cli,
             default_registry=_default_registry_for_cli,
+            exact_releases=exact_releases,
             dry_run=dry_run,
             updated_packages_out=updated_packages,
             protocol_pref=protocol_pref,
@@ -637,6 +613,8 @@ def _validate_and_add_packages_to_apm_yml(
             cross_section, current_deps, other_deps, dry_run=dry_run, logger=logger
         )
 
+    if exact_releases is not None and invalid_outcomes:
+        raise click.UsageError(f"--save-exact: {invalid_outcomes[0][1]}")
     prospective_package = None
     if dry_run and valid_outcomes:
         prospective_package = _build_prospective_package(
@@ -875,6 +853,11 @@ def _handle_mcp_install(  # noqa: PLR0913
     short_help="Install APM, MCP, and LSP dependencies",
 )
 @click.argument("packages", nargs=-1)
+@click.option(
+    "--save-exact",
+    is_flag=True,
+    help="Save the stable release tag selected by each explicit Git range in apm.yml. Keeps exact tags and never widens the range. Supports -g.",
+)
 @install_runtime_option
 @click.option("--exclude", help="Exclude one runtime from the resolved MCP/LSP target set")
 @click.option(
@@ -1075,6 +1058,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 @keeps_generated_marking(defer_to_frozen=True)
 def install(  # noqa: PLR0913
     ctx,
+    save_exact,
     packages,
     runtime,
     exclude,
@@ -1143,9 +1127,14 @@ def install(  # noqa: PLR0913
                         off in CI), always (force on -- never set in CI),
                         never (disable; also implied for non-TTY stdout).
     """
+    from ..install.positional import exact_release_request
+
     # C1 #856: defaults BEFORE try so the finally clause never sees an
     # UnboundLocalError if InstallLogger(...) raises during construction.
     _apm_verbose_prev = os.environ.get("APM_VERBOSE")
+    exact_releases = exact_release_request(
+        save_exact, packages, update or refresh or frozen or mcp_name or only == "mcp"
+    )
     # F5 (#1116): elapsed wall time covers EVERY exit path. Captured
     # before logger construction so `finally` can render a timing line
     # even if logger init itself raised.
@@ -1542,6 +1531,7 @@ def install(  # noqa: PLR0913
                 create_config=create_user_config,
                 manifest_display=manifest_display,
                 source_root=manifest_dir,
+                exact_releases=exact_releases,
             )
             transaction.record_validation(outcome)
             command_result = transaction.validation_result()
@@ -1552,6 +1542,7 @@ def install(  # noqa: PLR0913
 
         if command_result is None:
             install_ctx = InstallContext(
+                exact_releases=exact_releases or {},
                 scope=scope,
                 manifest_path=manifest_path,
                 manifest_display=manifest_display,

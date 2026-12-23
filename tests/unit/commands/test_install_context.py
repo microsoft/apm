@@ -72,6 +72,7 @@ class TestInstallContextFields:
         # issue #1395: --skill filter persisted to apm.yml
         "skill_subset",
         "skill_subset_from_cli",
+        "exact_releases",
         "audit_override",
         "install_result",
         "target_decision",

@@ -62,7 +62,7 @@ def _run_validate(apm_yml: Path, skill_subset=None) -> MagicMock:
             return_value=(mock_dep_ref, False),
         ),
         patch(
-            "apm_cli.commands.install.user_scope_rejection_reason",
+            "apm_cli.install.positional.user_scope_rejection_reason",
             return_value=None,
         ),
     ):

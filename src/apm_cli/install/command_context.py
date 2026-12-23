@@ -60,6 +60,7 @@ class InstallContext:
     plan_callback: "Callable[[UpdatePlan], bool] | None" = None
     skill_subset: "builtins.tuple[str, ...] | None" = None
     skill_subset_from_cli: bool = False
+    exact_releases: dict[str, Any] = dataclasses.field(default_factory=dict)
     audit_override: str | None = None
     install_result: InstallResult | None = None
     target_decision: "EffectiveTargetDecision | None" = None

@@ -9,6 +9,10 @@ Usage: apm install [OPTIONS] [PACKAGES]...
   --allow-insecure for http:// packages)
 
 Options:
+  --save-exact                    Save the stable release tag selected by each
+                                  explicit Git range in apm.yml. Keeps exact
+                                  tags and never widens the range. Supports
+                                  -g.
   --runtime TEXT                  Target a specific runtime only. Legacy alias
                                   for --target (single value only; prefer
                                   --target). Values: agent-skills, agy, all,

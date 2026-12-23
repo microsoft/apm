@@ -233,6 +233,56 @@ def test_an_unverified_locked_replay_fails_closed_and_keeps_the_lockfile(
 
 
 @pytest.mark.req("req-rs-002")
+def test_save_exact_selects_highest_matching_stable_git_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.package_resolution import dependency_reference_to_yaml_entry
+    from apm_cli.install.save_exact import bind_release, select_release
+    from apm_cli.marketplace.ref_resolver import RemoteRef as GitRemoteRef
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml_str
+
+    refs = [
+        GitRemoteRef(name=f"refs/tags/{tag}", sha=digit * 40)
+        for tag, digit in [
+            ("v1.5.12", "a"),
+            ("v1.6.0", "b"),
+            ("v1.7.0-beta.1", "c"),
+            ("v2.0.0", "d"),
+        ]
+    ]
+    resolver = Mock()
+    resolver.list_remote_refs.return_value = refs
+    monkeypatch.setattr(
+        "apm_cli.install.helpers.ref_reuse.get_shared_ref_resolver", Mock(return_value=resolver)
+    )
+    dep = DependencyReference.parse("acme/widget#^1.5.12")
+    releases = {}
+    saved = select_release(dep, [], releases, None, None, None, Mock(), None)
+    manifest = tmp_path / "apm.yml"
+    entry = dependency_reference_to_yaml_entry(saved)
+    dump_yaml({"dependencies": {"apm": [entry]}}, manifest)
+
+    resolution = bind_release(saved, releases)
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency.from_dependency_ref(
+            saved, saved.fetch_commit, depth=1, resolved_by=None, git_semver_resolution=resolution
+        )
+    )
+    lock_path = tmp_path / "apm.lock.yaml"
+    lock.write(lock_path)
+
+    (declared,) = load_yaml_str(manifest.read_text(encoding="utf-8"))["dependencies"]["apm"]
+    (locked,) = load_yaml_str(lock_path.read_text(encoding="utf-8"))["dependencies"]
+    assert declared["ref"] == "v1.6.0"
+    assert locked["resolved_ref"] == declared["ref"]
+    assert locked["resolved_commit"] == "b" * 40
+
+
+@pytest.mark.req("req-rs-002")
 def test_resolver_emits_lockfile_after_successful_resolution():
     assert_spec_contains(
         "MUST emit",

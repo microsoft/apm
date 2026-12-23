@@ -407,6 +407,7 @@ class InstallService:
             audit_override=request.audit_override,
             skill_subset=request.skill_subset,
             skill_subset_from_cli=request.skill_subset_from_cli,
+            exact_releases=request.exact_releases,
             legacy_skill_paths=request.legacy_skill_paths,
             plan_callback=request.plan_callback,
             refresh=request.refresh,

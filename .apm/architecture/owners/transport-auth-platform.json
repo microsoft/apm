@@ -253,7 +253,10 @@
       "id": "git-semver-preflight-resolution",
       "decision": "Git semver preflight eligibility and resolution",
       "owner": "install/helpers/ref_reuse.py (is_git_semver_resolution_eligible / maybe_resolve_git_semver)",
-      "selectors": ["src/apm_cli/install/helpers/ref_reuse.py"],
+      "selectors": [
+        "src/apm_cli/install/helpers/ref_reuse.py",
+        "src/apm_cli/install/save_exact.py"
+      ],
       "guards": [
         "transport-platform-git-semver-preflight",
         "transport-platform-git-semver-remote-auth"

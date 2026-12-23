@@ -829,7 +829,9 @@ def run(ctx: InstallContext) -> None:
     # headers: print them before the refusal surfaces (#3994).
     try:
         from apm_cli.install.phases.policy_gate import enforce_content_types
+        from apm_cli.install.save_exact import verify_releases
 
+        verify_releases(ctx)
         enforce_content_types(ctx, materialized)
         preflight_agent_plugin_materializations(materialized)
         _fail_explicit_target_without_deploy(ctx)

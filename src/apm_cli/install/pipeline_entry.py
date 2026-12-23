@@ -282,6 +282,7 @@ def install_pipeline_options(
         plan_callback=ctx.plan_callback,
         skill_subset=ctx.skill_subset,
         skill_subset_from_cli=ctx.skill_subset_from_cli,
+        **({"exact_releases": ctx.exact_releases} if getattr(ctx, "exact_releases", None) else {}),
         refresh=ctx.refresh,
         trust_bin=ctx.trust_bin,
         transaction=ctx.transaction,

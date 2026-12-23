@@ -2430,18 +2430,20 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[False]",
-        "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[True]"
+        "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_save_exact_selects_highest_matching_stable_git_tag"
       ],
       "conformance_class": "consumer",
       "id": "req-rs-002",
       "keyword": "MUST",
       "section": "7.3",
       "status": "active",
-      "test_count": 3,
+      "test_count": 4,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[True]",
-        "tests/spec_conformance/test_resolution_reqs.py::test_resolver_emits_lockfile_after_successful_resolution"
+        "tests/spec_conformance/test_resolution_reqs.py::test_resolver_emits_lockfile_after_successful_resolution",
+        "tests/spec_conformance/test_resolution_reqs.py::test_save_exact_selects_highest_matching_stable_git_tag"
       ]
     },
     {
