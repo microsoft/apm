@@ -53,14 +53,87 @@ def skill_pin_identity(
     return identity
 
 
+def adopt_declared_version(
+    dep_ref: Any,
+    current_deps: builtins.list,
+    identity: str,
+    default_registry: str | None,
+    *,
+    catalog_source: bool,
+    selecting: bool,
+    dependency_reference_cls: Any,
+) -> Any | None:
+    """Return the entry that supplies the version a bare *dep_ref* leaves out (#7646).
+
+    A registry needs a version, and apm.yml already names one for a declared
+    package. An explicit ``git:`` entry keeps *dep_ref* on Git. *selecting* marks
+    a ``--skill`` request, which rewrites the entry and so must carry its version.
+    ``None`` when the request names a version, a catalog names its source, no
+    registry would serve it, or apm.yml does not declare it.
+    """
+    if catalog_source or dep_ref.reference:
+        return None
+    if not (
+        dep_ref.source == "registry"
+        or registry_wiring.should_skip_github_probe_for_dep(dep_ref, default_registry)
+    ):
+        return None
+    declared = get_existing_dep_ref_for_identity(
+        current_deps, identity, dependency_reference_cls=dependency_reference_cls
+    )
+    if declared is None:
+        return None
+    if declared.source == "git":
+        dep_ref.source = "git"
+    if selecting:
+        dep_ref.reference = declared.reference
+    return declared
+
+
+def install_selector(dep_ref: Any, declared_ref: Any | None, canonical: str) -> str:
+    """Return the name that selects a bare *dep_ref* in the resolved graph (#7646).
+
+    A registry folds the casing of a declared shorthand, which *canonical* keeps on
+    an enterprise host, so *canonical* would select nothing.
+    """
+    if declared_ref is None or declared_ref.source == "git":
+        return canonical
+    routed = copy.copy(dep_ref)
+    routed.source = "registry"
+    return routed.to_canonical()
+
+
+def refuse_unrouted_skill_pin(dep_ref: Any, declared_ref: Any | None) -> None:
+    """Refuse a bare ``--skill`` pin that would move a registry package to Git (#7646).
+
+    ``route_skill_pin_to_default_registry`` leaves a shorthand on another host
+    unrouted, because an ``id:`` entry cannot name that host.
+    """
+    if (
+        declared_ref is not None
+        and dep_ref.skill_subset
+        and declared_ref.source not in {"git", "registry"}
+        and dep_ref.source != "registry"
+    ):
+        raise ValueError(
+            f"cannot add skills to '{dep_ref.to_canonical()}': the default registry serves it, "
+            "but a skill selection cannot keep its host. Declare it in apm.yml with "
+            "'- id:' and 'skills:' for the registry, or '- git:' for Git"
+        )
+
+
 def declared_skill_pin_requests(
     packages: Iterable[str],
     other_deps: builtins.list,
     default_registry: str | None,
     *,
+    selecting: bool,
     dependency_reference_cls: Any,
 ) -> builtins.list:
     """Replace each request *other_deps* declares in another casing by that entry.
+
+    Applies to a ``--skill`` request (*selecting*) and to one without a version,
+    which takes it from the declaration (#7646).
 
     The other section is searched by plain identity, which misses a
     registry-served declaration whose casing the enterprise host keeps.
@@ -69,6 +142,8 @@ def declared_skill_pin_requests(
     for package in packages:
         declared: Any = package
         for dep_ref in parsed_dependency_entries([package], dependency_reference_cls):
+            if dep_ref.reference and not selecting:
+                continue
             identity = skill_pin_identity(
                 dep_ref,
                 other_deps,
