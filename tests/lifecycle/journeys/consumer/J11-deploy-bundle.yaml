@@ -118,3 +118,23 @@ steps:
     files: ["*"]
     key_lines: ["Removed hooks from local bundle 'nb-inst'"]
 known_cells:
+  - id: bundle-hook-sidecar-unannounced-install
+    law: O6
+    tracking: "#7726"
+    step: 9
+    match: '^\.github/apm-hooks\.json changed but no output line announces it$'
+  - id: bundle-hook-sidecar-unannounced-uninstall
+    law: O6
+    tracking: "#7726"
+    step: 11
+    match: '^\.github/apm-hooks\.json changed but no output line announces it$'
+  - id: bundle-hook-sidecar-unannounced-reinstall
+    law: O6
+    tracking: "#7726"
+    step: 12
+    match: '^\.github/apm-hooks\.json changed but no output line announces it$'
+  - id: bundle-hook-sidecar-unannounced-uninstall-by-name
+    law: O6
+    tracking: "#7726"
+    step: 15
+    match: '^\.github/apm-hooks\.json changed but no output line announces it$'
