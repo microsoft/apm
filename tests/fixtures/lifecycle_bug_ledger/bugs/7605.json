@@ -1,5 +1,6 @@
 {
   "issue": 7605,
+  "pr": 7721,
   "fixed_in": "Unreleased",
   "summary": "After a local bundle installed by path was denied by its content key, apm install --frozen run before any plain install disagreed with apm audit --ci: at project scope it exited 0 and kept the denied bundle's hooks; at user scope it exited 1 but first retired the hooks, writing under ~/.apm and ~/.copilot. The frozen precheck now asks the audit owner's question (policy/ci_checks._check_local_bundle_hooks, admission verdict only) from install/frozen_retirement.refuse_frozen_retirements, so --frozen refuses before any write with audit's verdict, detail and remedy, and the plain apm install it names converges.",
   "failure_modes": [
