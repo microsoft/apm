@@ -11,7 +11,8 @@
   ],
   "why_missed": "The explicit-source refusal cells only selected the source with --policy, so no cell read the refusal for a source chosen by APM_POLICY_SOURCE or the policy-source config key.",
   "regression_tests": [
-    "tests/integration/test_policy_source_refusal_names_selection_lifecycle.py"
+    "tests/integration/test_policy_source_refusal_names_selection_lifecycle.py::test_an_unloadable_policy_source_is_refused_by_the_way_it_was_chosen",
+    "tests/integration/test_policy_source_refusal_names_selection_lifecycle.py::test_a_credentialed_policy_url_is_refused_without_echoing_the_credential"
   ],
   "negative_control": "mutation: make source_selection return 'a named --policy source' for every source -> the APM_POLICY_SOURCE, config-key and credentialed-URL cells fail on the follow-on clause, while the --policy control stays green."
 }
