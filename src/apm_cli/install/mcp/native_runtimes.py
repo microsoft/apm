@@ -16,6 +16,15 @@ def native_runtimes_of(dep: Any) -> frozenset[str]:
     return frozenset(runtimes) if isinstance(runtimes, (set, frozenset)) else frozenset()
 
 
+def loaded_from_plugin(dep: Any, runtimes: Any) -> bool:
+    """Whether every one of *runtimes* loads self-defined *dep* from its plugin.
+
+    The self-defined writer's decision: such a server gets no APM-written copy.
+    A registry-resolved server is always written and checked, so never.
+    """
+    return bool(getattr(dep, "is_self_defined", False)) and set(runtimes) <= native_runtimes_of(dep)
+
+
 def retire_runtime_claim(
     client: Any,
     runtime: str,

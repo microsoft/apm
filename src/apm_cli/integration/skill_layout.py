@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.integration import targets as _targets
+from apm_cli.integration.copilot_cowork_paths import COWORK_LOCKFILE_PREFIX
 
 _log = logging.getLogger(__name__)
 
@@ -95,6 +96,16 @@ def legacy_skill_roots(*, user_scope: bool) -> tuple[tuple[str, str], ...]:
         legacy = _targets.apply_legacy_skill_paths([scoped])[0].skills_rel_root
         pairs.add((legacy, scoped.skills_rel_root))
     return tuple(sorted((old, new) for old, new in pairs if old not in current))
+
+
+def every_skill_root_prefix() -> tuple[str, ...]:
+    """Every lockfile prefix some target writes skills under (#7381), ``/``-terminated.
+
+    Current and ``--legacy-skill-paths`` roots at project and user scope, and Cowork's URI.
+    """
+    legacy = (old for user in (False, True) for old, _ in legacy_skill_roots(user_scope=user))
+    roots = sorted({*_targets.skills_root_prefixes(), *legacy})
+    return (COWORK_LOCKFILE_PREFIX, *(f"{root}/" for root in roots))
 
 
 def legacy_skill_split(rel_path: str, roots: Iterable[tuple[str, str]]) -> tuple[str, str] | None:

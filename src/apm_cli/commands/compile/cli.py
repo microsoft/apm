@@ -21,6 +21,8 @@ from apm_cli.core.remediation import (
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ...core.target_detection import CompileTargetType
     from ...integration.targets import TargetProfile
 
@@ -37,6 +39,7 @@ from ...core.target_catalog import (
     target_help_fragment,
 )
 from ...core.target_detection import (
+    CONFIG_TARGET_SOURCE,
     TargetParamType,
     merge_repeated_target_option,
     should_compile_agents_md,
@@ -384,6 +387,19 @@ def _resolve_effective_target(
         inferred = _inferred_compile_target(_root)
         if inferred is not None:
             return (*inferred, config_target)
+        from .target_policy import saved_target_selection
+
+        saved = saved_target_selection(_root)
+        if saved is not None:
+            # Outside git, install's decision owner picks the saved target (#7468).
+            compile_target = _resolve_compile_target(saved)
+            if isinstance(compile_target, frozenset):
+                return compile_target, CONFIG_TARGET_SOURCE, config_target
+            return (
+                detect_target(project_root=_root, explicit_target=compile_target)[0],
+                CONFIG_TARGET_SOURCE,
+                config_target,
+            )
 
     if isinstance(compile_target, frozenset):
         return compile_target, "explicit --target flag", config_target
@@ -676,6 +692,11 @@ def _fire_pre_compile(logger: CommandLogger, verbose: bool, source_root: Path) -
             "pre-compile", dependencies, scope="project", working_directory=project_root
         ),
     )
+    if runner.scripts_for_event("pre-compile"):
+        from ...models.apm_package import invalidate_apm_yml_cache_entry
+
+        # A script may have edited apm.yml: the recheck and the render read it again (#7468).
+        invalidate_apm_yml_cache_entry(manifest)
 
 
 def _pre_compile_then_validate(
@@ -689,24 +710,43 @@ def _pre_compile_then_validate(
     """
     if run and source_root is not None:
         _fire_pre_compile(logger, verbose, source_root)
-        _validate_project(logger, False, source_root, allow_empty=clean)
+        _validate_project(logger, source_root, allow_empty=clean)
     _enforce_dependency_policy(logger, [source_root or Path.cwd(), Path.cwd()])
+    from .target_policy import recheck_target_policy
+
+    if not recheck_target_policy(logger, source_root or Path.cwd()):
+        sys.exit(1)  # compilation.target, judged again right before this render (#7468)
+
+
+def _pre_compile_would_run(logger: CommandLogger, verbose: bool, source_root: Path) -> bool:
+    """Whether the real compile would run a pre-compile script here: one the trust
+    owner admits (trusted, not policy-suppressed); a dry run fires none (#7428)."""
+    from ...core.lifecycle_scripts import build_runner_from_context
+
+    if not manifest_file(source_root).exists():
+        return False
+    runner = build_runner_from_context(
+        logger=logger, verbose=verbose, project_root=str(source_root), events=("pre-compile",)
+    )
+    return bool(runner.scripts_for_event("pre-compile"))
 
 
 def _validate_project(
     logger: CommandLogger,
-    dry_run: bool,
     source_root: Path,
     *,
     allow_empty: bool = False,
+    previewed_scripts: Callable[[], bool] | None = None,
 ) -> None:
     """Check APM project exists and has content.
 
-    Calls ``sys.exit(1)`` on fatal errors.  In dry-run mode the function
-    emits diagnostic messages but does *not* exit so callers can test the
-    full compile path even without real content.  ``allow_empty`` lets
+    Calls ``sys.exit(1)`` on fatal errors, under ``--dry-run`` too: a preview
+    exits as the real compile would.  ``allow_empty`` lets
     ``compile --clean`` reach the compiler's APM-owned orphan cleanup;
     callers must keep validation and watch modes on the content-required path.
+    *previewed_scripts* (a dry run of a compile that would fire pre-compile) says
+    whether a trusted script would run first: then the content may come from it,
+    so the preview prints that once and does not fail where the compile succeeds.
     """
     from ...compilation.constitution import find_constitution
     from ...core.scope import InstallScope, get_modules_dir
@@ -733,6 +773,12 @@ def _validate_project(
     if not apm_modules_exists and not local_apm_has_content and not constitution_exists:
         if allow_empty:
             return
+        if previewed_scripts is not None and previewed_scripts():
+            logger.info(
+                "No APM content yet: a trusted pre-compile script may generate it when "
+                "compile runs (a dry run runs no scripts)."
+            )
+            return
 
         # Check if .apm directories exist but are empty
         has_empty_apm = (
@@ -758,8 +804,7 @@ def _validate_project(
             )
             logger.progress(" To find local packages you can declare: apm init --discover")
 
-        if not dry_run:  # Don't exit on dry-run to allow testing
-            sys.exit(1)
+        sys.exit(1)
 
 
 def _rendered_dependencies(root: Path, *, user_scope: bool) -> list[tuple[str, Any]]:
@@ -831,10 +876,8 @@ def _dependency_policy_allows(
     A warning already reported to *logger* (this command) is not repeated.
     """
     from ...core.remediation import COMPILE_DEPENDENCY_DENIED
-    from ...core.scope import manifest_root
-    from ...install.errors import PolicyViolationError
     from ...install.exec_gate import policy_denied_dependencies
-    from ...policy.outcome_routing import resolve_trust_policy
+    from .target_policy import compile_policy
 
     unique_roots = list(dict.fromkeys(root.resolve() for root in roots))
     subjects = _policy_subjects(unique_roots, user_scope=user_scope)
@@ -842,18 +885,9 @@ def _dependency_policy_allows(
         return True
     # One resolution per command: the recheck under the lock re-reads the
     # inventory, not the policy (resolving reports its outcome once).
-    resolved = getattr(logger, "_apm_compile_policy", None)
-    if not isinstance(resolved, tuple):
-        try:
-            resolved = (
-                resolve_trust_policy(
-                    manifest_root(unique_roots[0], user_scope=user_scope), logger=logger
-                ),
-            )
-        except PolicyViolationError as exc:
-            logger.error(str(exc))
-            return False
-        logger._apm_compile_policy = resolved
+    resolved = compile_policy(logger, unique_roots[0], user_scope=user_scope)
+    if resolved is None:
+        return False
     policy = resolved[0]
     denied = policy_denied_dependencies(subjects.items(), policy) if policy is not None else {}
     enforcement = getattr(policy, "enforcement", "block")
@@ -964,6 +998,7 @@ def _run_watch_mode(
         target_label_user=target,
         target_label_config=config_target,
         cli_target=target,
+        entry_logger=logger,
     )
 
 
@@ -1110,6 +1145,20 @@ def _manifest_target(root: Path):
     )
 
 
+def _split_before_scripts(target, source_root: Path | None, logger) -> tuple[str, ...] | None:
+    """The personal harnesses apm.yml selects before the pre-compile scripts run, less
+    those the command's entry policy check withheld, or ``None`` without a manifest yet
+    (#7520): a later recheck that no longer sees one as personal never clears it."""
+    from ...compilation.personal_instructions import personal_harnesses
+    from .target_policy import withheld_personal
+
+    root = (source_root or Path(".")).resolve()
+    if not manifest_file(root).exists():
+        return None
+    withheld = withheld_personal(logger)
+    return tuple(name for name in personal_harnesses(root, target) if name not in withheld)
+
+
 def _team_compile_target(target, root: Path) -> tuple[object, bool]:
     """``(target for the shared compiler, personal only)``: where compile has personal
     harnesses, a ``--target`` beyond the team's ``targets:`` is deployed for you only,
@@ -1137,11 +1186,16 @@ def _compile_personal_instructions(
     no_links: bool = False,
     with_constitution: bool = True,
     prepare=None,
+    logger: CommandLogger | None = None,
+    personal_before_scripts: tuple[str, ...] | None = None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
 
     *prepare* runs first under the same lock: the pre-compile scripts and project
-    check, when no team compile ran them (a personal-only ``--target``).
+    check, when no team compile ran them (a personal-only ``--target``). *personal_before_scripts* is the
+    personal harnesses taken before those scripts ran: a script that edits ``targets:``
+    does not change them, as on main (#7520); the policy still judges the edited apm.yml
+    before this render.
     """
     from ...compilation.personal_instructions import compile_personal_instructions
 
@@ -1150,10 +1204,13 @@ def _compile_personal_instructions(
     root = (source_root or Path(".")).resolve()
     if not manifest_file(root).exists():
         return
+    from .target_policy import recheck_target_policy, withheld_personal
+
+    if logger is not None and not recheck_target_policy(logger, root):
+        sys.exit(1)  # compilation.target, judged again right before this render (#7468)
     config = CompilationConfig.from_apm_yml(root)
     compile_personal_instructions(
         root,
-        _manifest_target(root),
         target,
         dry_run=dry_run,
         info=lambda message: _rich_info(message, symbol="info"),
@@ -1163,7 +1220,40 @@ def _compile_personal_instructions(
         exclude=config.exclude or (),
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
+        withheld=withheld_personal(logger),
+        harnesses=personal_before_scripts,
     )
+
+
+def _compile_provenance(
+    detection_reason: str, target, config_target, effective_target, root: Path
+) -> tuple[list[str], str]:
+    """The targets and source the ``[i] Targets:`` line names, as the user wrote them."""
+    if detection_reason == "explicit --target flag":
+        _provenance_targets = _coerce_provenance_targets(target)
+        _provenance_source = "--target flag"
+    elif detection_reason == "apm.yml target":
+        _provenance_targets = _coerce_provenance_targets(config_target)
+        _provenance_source = "apm.yml"
+    elif detection_reason == CONFIG_TARGET_SOURCE:
+        from .target_policy import saved_target_selection
+
+        _provenance_targets = _coerce_provenance_targets(saved_target_selection(root))
+        _provenance_source = CONFIG_TARGET_SOURCE
+    elif detection_reason in (INFERRED_TEAM_REASON, UNKNOWN_TEAM_REASON):
+        from ...compilation.root_context_protection import team_target_names
+
+        _provenance_targets = list(team_target_names(root) or ["agents"])
+        _provenance_source = detection_reason
+    else:
+        if isinstance(effective_target, frozenset):
+            _provenance_targets = sorted(effective_target)
+        elif isinstance(effective_target, str):
+            _provenance_targets = [effective_target]
+        else:
+            _provenance_targets = []
+        _provenance_source = f"auto-detect ({detection_reason})"
+    return _provenance_targets, _provenance_source
 
 
 @serialized_lifecycle_unless("dry_run")
@@ -1227,25 +1317,9 @@ def _run_compilation(
     # the user wrote (e.g. "copilot"), so compile must too, otherwise
     # parity drifts (compile would print "agents, vscode" for the
     # same input).
-    if detection_reason == "explicit --target flag":
-        _provenance_targets = _coerce_provenance_targets(target)
-        _provenance_source = "--target flag"
-    elif detection_reason == "apm.yml target":
-        _provenance_targets = _coerce_provenance_targets(config_target)
-        _provenance_source = "apm.yml"
-    elif detection_reason in (INFERRED_TEAM_REASON, UNKNOWN_TEAM_REASON):
-        from ...compilation.root_context_protection import team_target_names
-
-        _provenance_targets = list(team_target_names(_src) or ["agents"])
-        _provenance_source = detection_reason
-    else:
-        if isinstance(effective_target, frozenset):
-            _provenance_targets = sorted(effective_target)
-        elif isinstance(effective_target, str):
-            _provenance_targets = [effective_target]
-        else:
-            _provenance_targets = []
-        _provenance_source = f"auto-detect ({detection_reason})"
+    _provenance_targets, _provenance_source = _compile_provenance(
+        detection_reason, target, config_target, effective_target, _src
+    )
 
     if _provenance_targets:
         _rich_info(
@@ -1756,6 +1830,9 @@ def compile(  # noqa: PLR0913 -- Click handler
       by matching user rules is removed; edited roots are retained.
     """
     logger = CommandLogger("compile", verbose=verbose, dry_run=dry_run)
+    from ...install.checkout_listing import share_checkout_listing
+
+    share_checkout_listing()  # each git ls-files question asked once per compile (#7446)
 
     if check:
         from .check import refused_with_check, run_check
@@ -1868,9 +1945,14 @@ def compile(  # noqa: PLR0913 -- Click handler
         if not run_scripts:
             _validate_project(
                 logger,
-                dry_run,
                 source_root,
                 allow_empty=clean and not validate and not watch,
+                # The compile this previews fires pre-compile first (#7428).
+                previewed_scripts=(
+                    (lambda: _pre_compile_would_run(logger, verbose, source_root))
+                    if dry_run and not validate and not watch and not root
+                    else None
+                ),
             )
 
         if validate:
@@ -1879,6 +1961,10 @@ def compile(  # noqa: PLR0913 -- Click handler
 
         # --root installs under the redirected cwd; judge both roots.
         _enforce_dependency_policy(logger, [source_root, Path.cwd()])
+        from .target_policy import compile_target_policy_allows
+
+        if not compile_target_policy_allows(logger, target, source_root):
+            sys.exit(1)  # compilation.target, judged as install judges it (#7438)
 
         if watch:
             if _team_compile_target(target, source_root) != (target, False):
@@ -1903,6 +1989,7 @@ def compile(  # noqa: PLR0913 -- Click handler
         # re-enter it), so a concurrent `targets` change cannot land between them.
         with nullcontext() if dry_run else lifecycle_operation():
             team_target, personal_only = _team_compile_target(target, source_root)
+            personal_before_scripts = _split_before_scripts(target, source_root, logger)
             if not personal_only:
                 _run_compilation(
                     logger,
@@ -1939,6 +2026,8 @@ def compile(  # noqa: PLR0913 -- Click handler
                 no_links=no_links,
                 with_constitution=with_constitution,
                 prepare=prepare,
+                logger=logger,
+                personal_before_scripts=personal_before_scripts,
             )
 
     except ImportError as e:

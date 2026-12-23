@@ -4178,3 +4178,89 @@ def test_an_abandoned_bundle_install_puts_a_raising_deploy_back_once(
     assert skill.read_text(encoding="utf-8") == "v1\n"
     assert "Could not put" not in again.out + again.err, again
     assert "Could not put" not in restored.out + restored.err, restored
+
+
+def test_a_linked_apm_home_is_followed_and_a_deeper_link_is_kept_with_its_cause(
+    tmp_path: Path,
+) -> None:
+    """#7473: at -g, APM home (~/.apm) sits inside the deploy root (HOME). A user's
+    dotfiles link at ~/.apm is followed, so the receipt written through it is restored;
+    a link deeper in the deploy root (~/.agents) still keeps its path, and the headline
+    names that cause with one step, which, run as printed, leaves no retained copies."""
+    import shlex
+    import shutil
+
+    from apm_cli.install.deploy_replay_state import restore_headline
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON, DeployJournal
+
+    home, dotfiles = tmp_path / "home", tmp_path / "dotfiles"
+    for name in ("apm/deployment-receipts", "agents/skills/s"):
+        (dotfiles / name).mkdir(parents=True)
+    home.mkdir()
+    try:
+        (home / ".apm").symlink_to(dotfiles / "apm", target_is_directory=True)
+        (home / ".agents").symlink_to(dotfiles / "agents", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account cannot create symbolic links")
+    receipt = home / ".apm" / "deployment-receipts" / "r.json"
+    skill = home / ".agents" / "skills" / "s" / "SKILL.md"
+    for path in (receipt, skill):
+        path.write_bytes(b"before\n")
+    journal = DeployJournal(home / ".apm" / "install-snapshots")
+    journal.contain = home
+    for path in (receipt, skill):
+        journal.record(path)
+        path.write_bytes(b"after\n")
+
+    issues = journal.restore()
+
+    assert receipt.read_bytes() == b"before\n"
+    assert [why for path, why in issues if path == receipt] == []
+    retained = [path for path, why in issues if why == RETAINED_COPIES_REASON]
+    assert (skill, "kept: a parent directory is a symbolic link") in issues, issues
+    assert len(retained) == 1, issues
+    headline = restore_headline(issues)
+    assert headline.startswith("Some deployed files were kept as they are: a symbolic link"), (
+        headline
+    )
+    assert "Close programs" not in headline and headline.isascii(), headline
+    # The step as printed: POSIX rm -r, or PowerShell Remove-Item with '' escaping.
+    posix = re.search(r'run "rm -r ([^"]+)"', headline)
+    windows = re.search(r"run \"Remove-Item -Recurse -LiteralPath '((?:[^']|'')*)'\"", headline)
+    step = (posix or windows) if os.name != "nt" else windows
+    assert step is not None, headline
+    named = shlex.split(step.group(1))[0] if step is posix else step.group(1).replace("''", "'")
+    assert Path(named) == retained[0], headline
+    shutil.rmtree(named)
+    assert not list((home / ".apm" / "install-snapshots").iterdir())
+
+
+@pytest.mark.parametrize(
+    ("reasons", "linked"),
+    [
+        (["kept: a parent directory is a symbolic link"], True),
+        (["kept: a link on this path now points elsewhere"], True),
+        (["kept: a parent directory is a symbolic link", "could not restore: busy"], False),
+        (["could not restore: busy"], False),
+        ([], False),
+    ],
+    ids=["link-parent", "link-repointed", "link-and-io", "io", "retained-only"],
+)
+def test_the_restore_headline_names_a_link_only_when_a_link_kept_a_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], reasons: list[str], linked: bool
+) -> None:
+    """#7473: the link headline and its kept-journal step need at least one path a
+    link kept, and nothing else; any other cause keeps the I/O headline."""
+    from apm_cli.core.command_logger import InstallLogger
+    from apm_cli.install.deploy_replay_state import report_deploy_restore
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+
+    issues = [(tmp_path / f"f{n}", why) for n, why in enumerate(reasons)]
+    retained = tmp_path / "retained-x"
+    logger = InstallLogger(verbose=False, dry_run=False, partial=False)
+    report_deploy_restore(logger, [*issues, (retained, RETAINED_COPIES_REASON)])
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert ("Some deployed files were kept as they are" in said) is linked, said
+    assert ("Close programs using them" in said) is not linked, said
+    assert said.count(str(retained)) == (3 if linked else 1), said  # step + detail

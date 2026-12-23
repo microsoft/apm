@@ -210,8 +210,11 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
         ),
         pytest.param(
             "src/apm_cli/install/audit_target_roots.py",
-            "return get_modules_dir(scope), (scratch_root, get_deploy_root(scope))",
-            'return scratch_root / ".apm" / APM_MODULES_DIR, (scratch_root, scratch_root)',
+            "        live = get_deploy_root(scope)\n"
+            "        return get_modules_dir(scope), deployment_frame(scratch_root, live, targets)",
+            "        live = scratch_root\n"
+            '        return scratch_root / ".apm" / APM_MODULES_DIR, '
+            "deployment_frame(scratch_root, live, targets)",
             id="user-scope-live-frame",
         ),
         pytest.param(
@@ -222,8 +225,8 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
         ),
         pytest.param(
             "src/apm_cli/compilation/link_resolver.py",
-            "target_location = live_root / target_location.relative_to(replay_root)",
-            "target_location = target_location",
+            "return _to_live(ctx.deployment_frame, target_location) or target_location",
+            "return target_location",
             id="resolver-live-link-frame",
         ),
         pytest.param(
@@ -2329,12 +2332,12 @@ def test_raw_manifest_target_readers_pass_the_manifest_path() -> None:
     [
         (
             "src/apm_cli/install/audit_replay.py",
-            "        if locked_copy_is_stale(dep, path):",
+            "        if locked_copy_is_stale(dep, path, lockfile):",
             "        if False:",
         ),
         (
             "src/apm_cli/install/drift.py",
-            "        if not locked_copy_holds_commit(lock_dep, candidate):",
+            "        if not locked_copy_holds_commit(lock_dep, candidate, lockfile):",
             "        if not verify_marker(candidate, lock_dep.resolved_commit):",
         ),
         (
@@ -2497,26 +2500,26 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/kiro_hook_integrator.py",
-            "                if integrator.keeps_edited_output(\n"
-            "                    target_path,\n"
-            "                    hook_file,\n"
-            "                    rel_path,\n"
-            "                    force,\n"
-            "                    diagnostics,\n"
-            "                    target_paths,\n"
-            "                    expected_content=rendered,\n"
-            "                ):\n"
-            "                    files_skipped += 1\n"
-            "                    continue\n",
-            "                integrator.keeps_edited_output(\n"
-            "                    target_path,\n"
-            "                    hook_file,\n"
-            "                    rel_path,\n"
-            "                    force,\n"
-            "                    diagnostics,\n"
-            "                    target_paths,\n"
-            "                    expected_content=rendered,\n"
-            "                )\n",
+            "        if integrator.keeps_edited_output(\n"
+            "            target_path,\n"
+            "            hook_file,\n"
+            "            rel_path,\n"
+            "            force,\n"
+            "            diagnostics,\n"
+            "            target_paths,\n"
+            "            expected_content=rendered,\n"
+            "        ):\n"
+            "            files_skipped += 1\n"
+            "            continue\n",
+            "        integrator.keeps_edited_output(\n"
+            "            target_path,\n"
+            "            hook_file,\n"
+            "            rel_path,\n"
+            "            force,\n"
+            "            diagnostics,\n"
+            "            target_paths,\n"
+            "            expected_content=rendered,\n"
+            "        )\n",
             id="gate-result-ignored",
         ),
         pytest.param(
@@ -2559,8 +2562,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/kiro_hook_integrator.py",
-            "                    target_path,\n                    hook_file,\n                    rel_path,",
-            "                    hook_file,\n                    hook_file,\n                    rel_path,",
+            "            target_path,\n            hook_file,\n            rel_path,",
+            "            hook_file,\n            hook_file,\n            rel_path,",
             id="gate-asks-about-another-path",
         ),
         pytest.param(
@@ -2584,11 +2587,11 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/kiro_hook_integrator.py",
-            "                atomic_write_text(target_path, rendered, new_file_mode=0o600)\n",
-            "                deferred = lambda: atomic_write_text(  # noqa: E731\n"
-            "                    target_path, rendered, new_file_mode=0o600\n"
-            "                )\n"
-            "                deferred()\n",
+            "        atomic_write_text(target_path, rendered, new_file_mode=0o600)\n",
+            "        deferred = lambda: atomic_write_text(  # noqa: E731\n"
+            "            target_path, rendered, new_file_mode=0o600\n"
+            "        )\n"
+            "        deferred()\n",
             id="write-deferred-in-a-lambda",
         ),
     ],
@@ -3382,7 +3385,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="hooks-integrations-sidecar-rebuild-owner",
         rule_id="mutation_writes.sidecar_rebuild_owner",
         path="src/apm_cli/integration/hook_source_cleanup.py",
-        old="sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))",
+        old="sidecar_out = rebuilt(hooks, kept)",
         new="sidecar_out = extract_apm_source_sidecar(hooks)",
         intent="Cleanup rebuilds the sidecar itself and drops another owner's kept record (R179).",
     ),
@@ -3414,8 +3417,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-approval-store-identity",
         rule_id="install-deployment-approval-store-identity",
         path="src/apm_cli/commands/approve.py",
-        old="    packages = _canonical_specs(manifest, packages)\n    allow, deny = _load_store(manifest, user_scope)",
-        new="    allow, deny = _load_store(manifest, user_scope)",
+        old=(
+            "    packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))\n"
+            "    allow, deny = _load_store(manifest, user_scope)"
+        ),
+        new=(
+            "    packages = _bundle_paths_as_keys(manifest, packages, user_scope)\n"
+            "    allow, deny = _load_store(manifest, user_scope)"
+        ),
         intent="apm deny keys the store by the raw install spec instead of the package identity.",
     ),
     MutationCase(
@@ -3849,7 +3858,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-locked-copy-validity",
         rule_id="install-deployment-locked-copy-validity",
         path="src/apm_cli/install/phases/integrate.py",
-        old="else locked_copy_proof(locked_dep, install_path)",
+        old="else locked_copy_proof(locked_dep, install_path, lockfile=ctx.existing_lockfile)",
         new="else _should_skip_redownload(locked_dep, install_path) or None",
         intent="Integrate re-derives apm_modules copy validity outside drift.locked_copy_proof.",
     ),
@@ -3972,6 +3981,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='                verify=owner("cursor", cursor_client),\n',
         new="",
         intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-nested-package-hash",
+        rule_id="install-deployment-nested-package-hash",
+        path="src/apm_cli/policy/required_graph.py",
+        old="return matches_locked_hash(path, row, self._lock)",
+        new="return verify_package_hash(path, row.content_hash or '', framed=True)",
+        intent="The require check verifies a locked copy without nested rows or old locks.",
     ),
     MutationCase(
         guard_id="install-deployment-orphan-selection",
@@ -4825,6 +4842,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    mcp_servers: tuple[AgentPluginMcpServer, ...]",
         new="    mcp_server_list: tuple[AgentPluginMcpServer, ...]",
         intent="Portable AgentPluginComponents field set drifts from the v1 contract.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-agent-plugin-package-reader",
+        rule_id="marketplace-integrations-agent-plugin-package-reader",
+        path="src/apm_cli/deps/reachability.py",
+        old="        package = agent_plugin_package(manifest_dir)",
+        new="        package = APMPackage.from_apm_yml(manifest_file(manifest_dir))",
+        intent="Reachability reads an Agent Plugin's config-only apm.yml as its manifest again.",
     ),
     MutationCase(
         guard_id="marketplace-integrations-authoring-source",
@@ -6528,7 +6553,10 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-executable-item-admission",
         rule_id="install-deployment-executable-item-admission",
         path="src/apm_cli/commands/approve.py",
-        old="                declaration = native_declaration(declaration, package_dir)\n",
+        old=(
+            "                declaration = native_declaration(declaration, package_dir, "
+            "skill_hooks=True)\n"
+        ),
         new="                pass\n",
         intent="apm approve no longer sees a native plugin's root mcp.json types (#4042).",
     ),
@@ -10328,10 +10356,10 @@ def test_drift_reads_bundle_hashes_through_the_deployed_hash_verifier(old: str, 
     ("path", "old", "new"),
     [
         pytest.param(
-            "src/apm_cli/install/phases/integrate.py",
-            "framed=_dep_locked_chk.content_hash_framed",
+            "src/apm_cli/install/nested_packages.py",
+            'framed=getattr(locked_dep, "content_hash_framed", True)',
             "framed=True",
-            id="integrate-row-stream",
+            id="locked-row-stream",
         ),
         pytest.param(
             "src/apm_cli/install/sources.py",
@@ -10575,9 +10603,16 @@ def test_every_stale_deleter_consumes_the_skip_set(
         pytest.param(
             "install-deployment-local-bundle-hook-trust",
             "src/apm_cli/install/local_bundle_hook_trust.py",
-            "        hook_file = contained_bundle_path(project_root, value, prefixes)\n",
+            "        hook_file = bundle_config_path(project_root, value, targets)\n",
             "        hook_file = Path(project_root) / value\n",
             id="bundle-hook-retire-uncontained",
+        ),
+        pytest.param(
+            "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/install/local_bundle_hook_configs.py",
+            "    path = contained_bundle_path(project_root, value, prefixes)\n",
+            "    path = Path(project_root) / value\n",
+            id="bundle-config-resolve-uncontained",
         ),
         pytest.param(
             "install-deployment-executable-trust-context",
