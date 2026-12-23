@@ -6486,11 +6486,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve --recommended",
-      "command": "apm approve --recommended",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/policy/policy_checks.py::_check_required_packages_deployed | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -6587,6 +6582,11 @@
       "catalog": [
         "llm-tls-bootstrap-missing"
       ]
+    },
+    {
+      "id": "src/apm_cli/security/approve_remedy.py::untrusted_remedy | apm approve --recommended",
+      "command": "apm approve --recommended",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/security/audit_report.py::findings_to_markdown | apm audit --strip",

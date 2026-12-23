@@ -74,6 +74,9 @@ _TRUST_OWNER_CALLERS = frozenset(
         # ``apm install <bundle>`` reads grants from the scope manifest, never
         # the working directory's apm.yml under -g (#3989 M2).
         (_LOCAL_BUNDLE, "effective_bundle_allow_map"),
+        # A printed approve remedy names only the keys approving can lift, read
+        # from the running command's scope manifest (#7541).
+        ("src/apm_cli/security/approve_remedy.py", "unliftable_layers"),
     }
 )
 # The root-taking convenience wrapper names the manifest from a root and a

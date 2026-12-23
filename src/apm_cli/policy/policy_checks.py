@@ -540,28 +540,10 @@ def _check_required_executable_untrusted(
             message="All required executables are trusted",
         )
     messages: list[str] = []
-    # The concrete command for the keys an approval can pin, through the one
-    # liftability predicate approve and install use: a deny in any layer it cannot
-    # lift leaves the key out (#7541).
-    from ..security.approve_remedy import deny_cause, remedy_user_scope, unliftable_layers
-    from ..security.trust import approve_keys_command
+    from ..security.approve_remedy import untrusted_remedy
 
-    layers = unliftable_layers(untrusted, exec_policy)
-    liftable = [pkg for pkg in untrusted if layers.get(pkg) is None]
+    remedy, reasons = untrusted_remedy(untrusted, exec_policy)
     if untrusted:
-        recommend = set(exec_policy.recommend or ())
-        command = approve_keys_command(liftable, user_scope=remedy_user_scope())
-        remedy = (
-            f"Trust them to deploy: `{command}`."
-            if command
-            else "Approving cannot lift their denies: "
-            + "; ".join(f"{pkg}: {deny_cause(layers[pkg])}" for pkg in untrusted)
-            + "."
-        )
-        if any(pkg in recommend for pkg in untrusted):
-            remedy += (
-                " Org-recommended packages can be bulk-trusted with `apm approve --recommended`."
-            )
         messages.append(f"{len(untrusted)} required executable(s) present but untrusted. {remedy}")
     if misnamed:
         messages.append(
@@ -570,12 +552,7 @@ def _check_required_executable_untrusted(
         )
     subjects = [
         PolicySubject(
-            pkg,
-            f"required executable present but untrusted -- trust it with "
-            f"`{approve_keys_command([pkg], user_scope=remedy_user_scope())}`"
-            if pkg in liftable
-            else f"required executable present but untrusted -- {deny_cause(layers[pkg])}",
-            remedy=None,
+            pkg, f"required executable present but untrusted -- {reasons[pkg]}", remedy=None
         )
         for pkg in untrusted
     ] + misnamed
