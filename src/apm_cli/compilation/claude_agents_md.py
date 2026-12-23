@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 from ..utils.path_security import PathTraversalError, ensure_path_within
@@ -181,9 +182,8 @@ def _agents_md_managed_section(project_root: Path) -> bool:
     return isinstance(agents_md, dict) and agents_md.get("mode") == "managed_section"
 
 
-def _managed_section_markers(project_root: Path) -> tuple[str, str]:
+def _managed_section_markers(agents_md: object) -> tuple[str, str]:
     """The managed-section markers compile uses (``apm.yml`` overrides the defaults)."""
-    agents_md = _compilation_config(project_root).get("agents_md")
     agents_md = agents_md if isinstance(agents_md, dict) else {}
     start = agents_md.get("start_marker")
     end = agents_md.get("end_marker")
@@ -197,7 +197,7 @@ def _managed_section_blocker(content: str, label: str, project_root: Path) -> st
     """Why compile cannot write the managed section of a hand-authored file, or None."""
     from .managed_section import ManagedSectionError, validate_managed_section
 
-    start, end = _managed_section_markers(project_root)
+    start, end = _managed_section_markers(_compilation_config(project_root).get("agents_md"))
     try:
         validate_managed_section(content, start, end)
     except ManagedSectionError:
@@ -669,6 +669,26 @@ class CompiledCoverage:
             return self._destination_carrier(apply_to, body)
         return None
 
+    @cached_property
+    def _markers(self) -> tuple[str, str] | None:
+        settings = _compilation_config(self.project_root).get("agents_md")
+        if isinstance(settings, dict) and settings.get("mode") == "managed_section":
+            return _managed_section_markers(settings)
+        return None
+
+    def _destination_text(self, directory: Path) -> str | None:
+        from .managed_section import ManagedSectionError, validate_managed_section
+
+        compiled = _read_text(directory / "AGENTS.md", self.project_root)
+        if compiled is None or self._markers is None:
+            return compiled
+        start, end = self._markers
+        try:
+            validate_managed_section(compiled, start, end)
+        except ManagedSectionError:
+            return None
+        return compiled.split(start, 1)[1].split(end, 1)[0]
+
     def _destination_carrier(self, apply_to: object, body: str) -> Path | None:
         """With no record for this root (a fresh clone), read the destination (#5344).
 
@@ -683,7 +703,7 @@ class CompiledCoverage:
             return None
         directory = self.project_root / prefix if prefix else self.project_root
         if directory not in self._texts:
-            self._texts[directory] = _read_text(directory / "AGENTS.md", self.project_root)
+            self._texts[directory] = self._destination_text(directory)
         compiled = self._texts[directory]
         carries = (
             compiled is not None
