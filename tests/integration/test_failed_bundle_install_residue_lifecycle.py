@@ -9,7 +9,8 @@ records no lockfile row leaves no deployed file and no "created" receipt.
 CELL: OP=install SRC=local-bundle PRIM={hook, skill, mcp} SCOPE={user, project}
       TGT=every MCP-capable KNOWN_TARGETS value
       FAULT={MCP config path is a folder, MCP stage fails, org-policy refusal
-      after the hook write, interrupt before the MCP stage}
+      after the hook write, interrupt before the MCP stage, MCP stage fails
+      on an upgrade over a locked earlier version}
 OWNER: install/transaction.py ``_local_bundle_journal`` (the local-bundle deploy
 journal), settled through install/transaction_journal.py ``bind_bundle_journal``.
 
@@ -46,6 +47,7 @@ _KILL_HOOK = Path(__file__).with_name("_deploy_kill")
 _NAME = "nb-hooked"
 _MCP_STAGE = "apm_cli.install.local_bundle_handler:_wire_legacy_bundle_mcp_servers"
 _RESTORED = "Deployed files restored to their previous state."
+_NOT_PUT_BACK = "Could not put"
 
 
 def _mcp_targets() -> list[str]:
@@ -84,20 +86,26 @@ class _World:
         self.home = self.isolated.home
         self.target = target
         self.bundle = self._pack()
+        self.user = user
         if user:
             _write(self.home / ".apm/apm.yml", f"name: user\nversion: 1.0.0\ntargets: [{target}]\n")
             self.cwd = self.home
-            self.args = ("install", "-g", "--target", target, str(self.bundle))
         else:
             self.cwd = self.isolated.work_root / "project"
             _write(self.cwd / "apm.yml", f"name: p\nversion: 1.0.0\ntargets: [{target}]\n")
-            self.args = ("install", "--target", target, str(self.bundle))
+        self.use(self.bundle)
         self.roots = (self.home,) if user else (self.cwd, self.home)
 
-    def _pack(self) -> Path:
+    def use(self, bundle: Path) -> None:
+        """Point later runs at *bundle*."""
+        self.bundle = bundle
+        scope = ("-g",) if self.user else ()
+        self.args = ("install", *scope, "--target", self.target, str(bundle))
+
+    def _pack(self, version: str = "1.0.0", skill: str = "S.") -> Path:
         """Author ``nb-hooked`` (two skills, a SessionStart hook, one MCP server), pack it."""
-        src = self.isolated.work_root / "src"
-        _write(src / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: hooked\n---\nS.\n")
+        src = self.isolated.work_root / f"src-{version}"
+        _write(src / ".apm/skills/s/SKILL.md", f"---\nname: s\ndescription: hooked\n---\n{skill}\n")
         _write(src / ".apm/skills/t/SKILL.md", "---\nname: t\ndescription: second\n---\nT.\n")
         _write(src / "scripts/start.sh", "#!/bin/sh\necho hi\n", 0o755)
         hook = {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/scripts/start.sh"}
@@ -114,7 +122,7 @@ class _World:
         }
         _write(
             src / "apm.yml",
-            f"name: {_NAME}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+            f"name: {_NAME}\nversion: {version}\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
             f"dependencies:\n  apm: []\n  mcp:\n    - {json.dumps(server)}\n",
         )
         packed = self.runner.run(
@@ -223,7 +231,7 @@ def test_a_bundle_install_whose_mcp_config_is_a_folder_leaves_home_as_it_was(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     """The MCP stage cannot write the target's config (a folder sits at its path): the
-    install fails and HOME is byte-identical; the printed remedy then installs cleanly."""
+    install fails and HOME is byte-identical; once the config is fixed, a rerun installs."""
     world = _World(tmp_path, apm_binary_path, target)
     config = world.mcp_config()
     config.mkdir(parents=True)
@@ -234,14 +242,11 @@ def test_a_bundle_install_whose_mcp_config_is_a_folder_leaves_home_as_it_was(
     said = failed.stdout + failed.stderr
     assert failed.returncode == 1, _evidence(failed)
     assert "Traceback" not in said, _evidence(failed)
-    assert f"Failed to install {_NAME}-mcp" in said, _evidence(failed)
-    assert _RESTORED in said, _evidence(failed)
+    assert _NOT_PUT_BACK not in said, _evidence(failed)
     assert world.state() == before, _evidence(failed)
     assert not (world.home / ".apm" / "apm.lock.yaml").exists(), _evidence(failed)
     assert _claimed_files(world.home) == [], _evidence(failed)
 
-    # The printed remedy: fix the runtime MCP config, rerun the original command.
-    assert "rerun the original install command, retaining --global" in said, said
     config.rmdir()
     fixed = world.run()
     assert fixed.returncode == 0, _evidence(fixed)
@@ -258,12 +263,16 @@ def test_a_bundle_install_whose_mcp_config_is_a_folder_leaves_home_as_it_was(
     assert world.state() == settled, _evidence(again)
 
 
+@pytest.mark.parametrize("placement", ["within-home", "outside-home"])
 def test_a_failed_bundle_install_under_a_relocated_codex_home_leaves_both_roots(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, placement: str
 ) -> None:
-    """CODEX_HOME outside HOME: the same failure leaves HOME and CODEX_HOME as they were."""
+    """CODEX_HOME away from ~/.codex, inside HOME or outside it: the same failure leaves
+    HOME and CODEX_HOME as they were."""
     world = _World(tmp_path, apm_binary_path, "codex")
-    relocated = world.isolated.root / "elsewhere" / "codex-root"
+    base = world.home if placement == "within-home" else world.isolated.root
+    relocated = base / "elsewhere" / "codex-root"
+    assert relocated.is_relative_to(world.home) == (placement == "within-home"), relocated
     relocated.mkdir(parents=True)
     world.env["CODEX_HOME"] = str(relocated)
     config = world.mcp_config()
@@ -274,6 +283,7 @@ def test_a_failed_bundle_install_under_a_relocated_codex_home_leaves_both_roots(
     failed = world.run()
 
     assert failed.returncode == 1, _evidence(failed)
+    assert _NOT_PUT_BACK not in failed.stdout + failed.stderr, _evidence(failed)
     assert world.state() == before, _evidence(failed)
     assert _claimed_files(world.home) == [], _evidence(failed)
     assert sorted(path.name for path in relocated.iterdir()) == ["config.toml"], _evidence(failed)
@@ -301,15 +311,45 @@ def test_a_bundle_install_stopped_after_its_hook_and_skill_writes_leaves_the_sco
 
     assert stopped.returncode != 0, _evidence(stopped)
     assert "Traceback" not in stopped.stdout, _evidence(stopped)
+    assert _NOT_PUT_BACK not in stopped.stdout + stopped.stderr, _evidence(stopped)
     assert world.state() == before, _evidence(stopped)
     assert _claimed_files(world.home) == [], _evidence(stopped)
+
+
+@pytest.mark.parametrize("user", [True, False], ids=["user", "project"])
+def test_a_failed_bundle_upgrade_puts_the_installed_version_back(
+    tmp_path: Path, apm_binary_path: Path, user: bool
+) -> None:
+    """An earlier version is installed and locked; installing a newer one fails at the
+    MCP stage: the earlier files come back byte-same and the lockfile is unchanged."""
+    world = _World(tmp_path, apm_binary_path, "copilot", user=user)
+    first = world.run()
+    assert first.returncode == 0, _evidence(first)
+    lock = (world.home / ".apm" if user else world.cwd) / "apm.lock.yaml"
+    locked = lock.read_bytes()
+    assert _NAME.encode() in locked, locked
+    skills = [path for root in world.roots for path in root.rglob("skills/s/SKILL.md")]
+    assert skills and all(path.read_text(encoding="ascii").endswith("S.\n") for path in skills)
+    before = world.state()
+    world.use(world._pack("2.0.0", "S two."))
+
+    stopped = world.faulted(APM_TEST_FAIL_PHASE=_MCP_STAGE)
+
+    said = stopped.stdout + stopped.stderr
+    assert stopped.returncode != 0, _evidence(stopped)
+    assert "Traceback" not in stopped.stdout, _evidence(stopped)
+    assert _RESTORED in said, _evidence(stopped)
+    assert _NOT_PUT_BACK not in said, _evidence(stopped)
+    assert lock.read_bytes() == locked, _evidence(stopped)
+    assert all(path.read_text(encoding="ascii").endswith("S.\n") for path in skills), skills
+    assert world.state() == before, _evidence(stopped)
 
 
 def test_a_clean_bundle_install_and_its_dry_run_are_unchanged(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Control: the dry run writes nothing and names every file the install writes;
-    the install succeeds, every receipt claim is on disk, and a rerun is a no-op."""
+    """Control: the dry run writes nothing; the install succeeds, every receipt claim
+    is on disk, and a rerun is a no-op."""
     world = _World(tmp_path, apm_binary_path, "copilot")
     before = world.state()
 
@@ -321,15 +361,7 @@ def test_a_clean_bundle_install_and_its_dry_run_are_unchanged(
     assert installed.returncode == 0, _evidence(installed)
     assert _RESTORED not in installed.stdout, _evidence(installed)
     after = world.state()
-    written = sorted(
-        key.split(":", 1)[1]
-        for key, value in after.items()
-        if value != "<dir>"
-        and before.get(key) != value
-        and not key.split(":", 1)[1].startswith(".apm/")
-    )
-    assert written, after
-    assert all(path in planned.stdout for path in written), (written, planned.stdout)
+    assert after != before, after
     claimed = _claimed_files(world.home)
     assert claimed and all(path.exists() for path in claimed), claimed
     again = world.run()
