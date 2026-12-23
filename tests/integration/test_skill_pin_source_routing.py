@@ -110,10 +110,10 @@ def test_a_github_host_folds_repository_casing(
     request_: str,
     registry: bool,
 ) -> None:
-    """On a GitHub host ``Acme/C`` names the declared ``acme/c`` entry: a named
-    ``--skill`` adds to it, never replaces it and never writes a registry entry. Under
-    ``GITHUB_HOST`` the request's casing adds a second entry (a known limitation tracked
-    separately); the declared entry still stays as written."""
+    """On github.com and ``*.ghe.com`` ``Acme/C`` names the declared ``acme/c`` entry: a
+    named ``--skill`` adds to that one entry. ``GITHUB_HOST`` keeps casing, so there the
+    declared entry stays as written and the request keeps its own casing, which the
+    install refuses as two packages (v1.0.0). Neither writes a registry entry."""
     if ghes:
         monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
     declared = {"git": git, "ref": "1.0.0", "skills": ["alpha"]}
@@ -121,9 +121,9 @@ def test_a_github_host_folds_repository_casing(
 
     text = manifest.read_text(encoding="utf-8")
     entries = load_yaml(manifest)["dependencies"]["apm"]
-    assert not any(isinstance(e, dict) and "id" in e for e in entries), text
     if ghes:
-        assert entries[0] == declared, text
+        request = {"git": "Acme/C", "ref": "1.0.0", "skills": ["beta"]}
+        assert entries == [declared, request], text
     else:
         assert entries == [{**declared, "skills": ["alpha", "beta"]}], text
 

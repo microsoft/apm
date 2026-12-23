@@ -186,7 +186,11 @@ def declared_registry_entry(
 def explicit_git_entry(
     current_deps: builtins.list, dep_ref: Any, dependency_reference_cls: Any
 ) -> dict | None:
-    """The declared ``git:`` object entry for *dep_ref*'s package, or None."""
+    """The declared ``git:`` object entry with *dep_ref*'s exact identity, or None.
+
+    Exact, not case-folded: a request in another casing that a host keeps distinct
+    stays its own declaration, so the install refuses the pair as v1.0.0 does.
+    """
     for entry in current_deps:
         if not isinstance(entry, builtins.dict) or "git" not in entry:
             continue
@@ -194,7 +198,7 @@ def explicit_git_entry(
             parsed = dependency_reference_cls.parse_from_dict(entry)
         except (ValueError, TypeError, AttributeError, KeyError):
             continue
-        if same_declared_package(parsed, dep_ref):
+        if parsed.get_identity() == dep_ref.get_identity():
             return entry
     return None
 

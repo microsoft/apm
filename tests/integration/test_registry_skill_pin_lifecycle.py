@@ -26,6 +26,7 @@ from tests.integration.test_registry_redirect_origin_lifecycle import (
     REGISTRY_HOST,
     RegistryGateway,
 )
+from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -83,13 +84,14 @@ class _World:
         )
 
     @contextlib.contextmanager
-    def serve(self, **extra_env: str) -> Iterator[ScriptedHttpsProxy]:
+    def serve(self, *, registries: bool = True, **extra_env: str) -> Iterator[ScriptedHttpsProxy]:
         with local_scripted_https_proxy(
             self.isolated.root / "tls", {REGISTRY_HOST: self.gateway.handle}
         ) as proxy:
             self.env = proxy.child_environment(self.isolated.subprocess_env())
             self.env.update(APM_NON_INTERACTIVE="1", **extra_env)
-            self.run("experimental", "enable", "registries")
+            if registries:
+                self.run("experimental", "enable", "registries")
             proxy.clear()  # that first command ran APM's daily version check
             yield proxy
 
@@ -300,19 +302,40 @@ def test_skill_requests_keep_an_explicit_git_entry_on_git(
     assert world.deployed() == (every if expected is None else {"alpha", "beta"})
 
 
-def _git_source(world: _World, owner: str, name: str) -> str:
-    """Serve ``https://github.com/<owner>/<name>`` tag 1.0.0 from a local Git origin."""
+def _git_skill(name: str, tag: str = "1.0.0") -> str:
+    body = name if tag == "1.0.0" else f"{name} {tag}"
+    return f"---\nname: {name}\ndescription: git\n---\n{body}\n"
+
+
+def _git_source(
+    world: _World,
+    owner: str,
+    name: str,
+    *,
+    remotes: tuple[str, ...] = (),
+    tags: tuple[str, ...] = ("1.0.0",),
+    skills: tuple[str, ...] = ("alpha", "beta", "gamma"),
+) -> str:
+    """Serve ``https://github.com/<owner>/<name>`` from a local Git origin, one commit
+    per tag (each later tag rewrites every SKILL.md); *remotes* routes further URLs to
+    the same origin. Returns the first tag's commit."""
     sources = LocalPackageFactory(world.isolated.package_root)
     repos = LocalGitRepositoryFactory(
         world.isolated.repository_root, env=world.isolated.subprocess_env()
     )
     package = sources.create(name, version="1.0.0")
-    for skill in ("alpha", "beta", "gamma"):
-        sources.add_skill(package, skill, f"---\nname: {skill}\ndescription: git\n---\n{skill}\n")
+    for skill in skills:
+        sources.add_skill(package, skill, _git_skill(skill))
     repo = repos.create(name, source_tree=package.root)
     commit = repos.commit(repo, message="seed")
-    repos.tag(repo, "1.0.0", commit)
-    repos.install_url_rewrite(repo, f"https://github.com/{owner}/{name}")
+    repos.tag(repo, tags[0], commit)
+    for tag in tags[1:]:
+        for skill in skills:
+            path = repo.worktree / "skills" / skill / "SKILL.md"
+            path.write_text(_git_skill(skill, tag), encoding="utf-8")
+        repos.tag(repo, tag, repos.commit(repo, message=tag))
+    for remote in (f"https://github.com/{owner}/{name}", *remotes):
+        repos.install_url_rewrite(repo, remote)
     return commit.sha
 
 
@@ -497,3 +520,394 @@ def test_user_scope_skill_pin_keeps_the_declared_git_fields(
     (locked,) = LockFile.read(lock).get_all_dependencies()
     assert (locked.source, locked.resolved_commit) == (None, sha)
     assert fetched == (), fetched
+
+
+_GHES = "ghes.corp.test"
+_CASINGS = ("acme/skills", "Acme/skills", "acme/Skills", "Acme/Skills")
+_ALL = frozenset({"alpha", "beta", "gamma"})
+
+
+def _share_git_rewrites(world: _World) -> None:
+    """Auth-bearing Git calls replace GIT_CONFIG_GLOBAL; HOME's config keeps the rewrites."""
+    fixture = Path(world.isolated.process_environment["GIT_CONFIG_GLOBAL"])
+    home = world.isolated.home / ".gitconfig"
+    home.write_text(
+        home.read_text(encoding="utf-8") + fixture.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+
+def _casing_world(tmp_path: Path, binary: Path, *, registries: bool, sections: dict) -> _World:
+    """A registry and a Git origin (tags 1.0.0 and 2.0.0) that serve acme/skills under
+    every owner/repo casing, on github.com and on the enterprise host, in any host case."""
+    world = _World(tmp_path, binary, "acme/skills")
+    for name in _CASINGS[1:]:  # the fixture registry matches names exactly
+        world.gateway.registry.seed(name, "1.0.0", world.archive)
+    hosts = ("github.com", "GITHUB.COM", _GHES, _GHES.upper())
+    remotes = tuple(f"https://{host}/{repo}" for host in hosts for repo in _CASINGS)
+    _git_source(world, "acme", "skills", remotes=remotes, tags=("1.0.0", "2.0.0"))
+    _share_git_rewrites(world)
+    manifest = load_yaml(world.project / "apm.yml")
+    if not registries:
+        del manifest["registries"]
+    manifest.update(sections)
+    dump_yaml(manifest, world.project / "apm.yml")
+    return world
+
+
+def _state(world: _World) -> dict:
+    """apm.yml entries, lock rows with their key fields, deployed SKILL.md text, bytes."""
+    manifest_path = world.project / "apm.yml"
+    lock_path = world.project / "apm.lock.yaml"
+    manifest = load_yaml(manifest_path)
+    lock = LockFile.read(lock_path) if lock_path.exists() else None
+    skills_root = world.project / ".claude" / "skills"
+    return {
+        "entries": {
+            section: (manifest.get(section) or {}).get("apm", [])
+            for section in ("dependencies", "devDependencies")
+        },
+        "lock": [
+            {
+                "key": key,
+                "repo_url": row.repo_url,
+                "host": row.host,
+                "source": row.source,
+                "resolved_ref": row.resolved_ref,
+                "skill_subset": row.skill_subset,
+            }
+            for key, row in (lock.dependencies.items() if lock else ())
+        ],
+        "deployed": {
+            path.parent.name: path.read_text(encoding="utf-8")
+            for path in sorted(skills_root.glob("*/SKILL.md"))
+        },
+        "apm_yml": manifest_path.read_bytes(),
+        "lock_bytes": lock_path.read_bytes() if lock_path.exists() else b"",
+    }
+
+
+def _drive(
+    world: _World, request: tuple[str, ...], *, registries: bool, github_host: str | None
+) -> list[tuple[CommandResult, dict]]:
+    """Converge the declared state, run *request*, then a plain install; snapshot each."""
+    env = {"GITHUB_HOST": github_host} if github_host else {}
+    steps = []
+    with world.serve(registries=registries, **env):
+        for args in ((), request, ()):
+            result = world.attempt("install", "--policy", str(world.policy), *args)
+            steps.append((result, _state(world)))
+    return steps
+
+
+def _summary(row: str, steps: list[tuple[CommandResult, dict]]) -> str:
+    """Print and return one JSON line per row, comparable across drivers."""
+    line = "SKILL-PIN-CASING " + json.dumps(
+        {
+            "row": row,
+            "binary": steps[0][0].command[0] if steps else "",
+            "rc": [result.returncode for result, _ in steps],
+            "steps": [
+                {
+                    "args": list(result.command[1:]),
+                    "rc": result.returncode,
+                    "notes": [
+                        line.strip()
+                        for line in f"{result.stdout}\n{result.stderr}".splitlines()
+                        if line.strip().startswith(("[!]", "[x]", "[i]"))
+                    ],
+                    **{k: v for k, v in state.items() if k not in ("apm_yml", "lock_bytes")},
+                }
+                for result, state in steps
+            ],
+        },
+        sort_keys=True,
+    )
+    print(line)
+    return line
+
+
+def _carries(row: dict, wanted: frozenset[str]) -> bool:
+    """Whether a lock row deploys *wanted*: a reset row has no subset."""
+    subset = set(row["skill_subset"] or ())
+    return not subset if wanted == _ALL else wanted <= subset
+
+
+_DECLARED_GIT = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
+# Every command exits 0, yet the invariant fails: the reset lands in a second entry.
+_GHES_RESET_IN_ANOTHER_CASING = KnownFailure(
+    "#7688",
+    "'*' on a GHES request in another casing exits 0 with a second entry and the skills "
+    "only installed by the next plain install; same on v1.0.0",
+    r'"rc": \[0, 0, 0\]',
+)
+
+
+@pytest.mark.parametrize(
+    ("request_", "registries", "section", "outcome"),
+    [
+        (("Acme/Skills#1.0.0", "--skill", "beta"), True, "dependencies", "refused"),
+        (("Acme/Skills#1.0.0", "--skill", "beta"), False, "dependencies", "invariant"),
+        pytest.param(
+            ("Acme/Skills#1.0.0", "--skill", "*"),
+            True,
+            "dependencies",
+            "invariant",
+            marks=_GHES_RESET_IN_ANOTHER_CASING.mark(),
+        ),
+        (("Acme/Skills", "--skill", "beta"), True, "dependencies", "invariant"),
+        (("Acme/Skills#2.0.0", "--skill", "beta"), True, "dependencies", "invariant"),
+        ((f"{_GHES}/Acme/Skills#1.0.0", "--skill", "beta"), True, "dependencies", "invariant"),
+        (("Acme/Skills#1.0.0", "--skill", "beta", "--dev"), True, "devDependencies", "invariant"),
+        (("acme/skills#1.0.0", "--skill", "beta"), True, "dependencies", "merged"),
+    ],
+    ids=[
+        "mixed-case-named",
+        "mixed-case-named-registries-off",
+        "mixed-case-reset",
+        "mixed-case-no-ref",
+        "mixed-case-new-ref",
+        "mixed-case-explicit-host",
+        "mixed-case-dev",
+        "control-same-casing",
+    ],
+)
+def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    apm_binary_path: Path,
+    request_: tuple[str, ...],
+    registries: bool,
+    section: str,
+    outcome: str,
+) -> None:
+    """Under ``GITHUB_HOST`` a ``--skill`` request in another casing than a declared
+    ``git: acme/skills`` is refused as v1.0.0 refuses it: rc 1, apm.yml, the lock and
+    the deployed skills unchanged. Every variant keeps the invariant: exit 0 means the
+    requested skill is on disk, in the lock and in exactly one apm.yml entry; any other
+    exit leaves apm.yml and the lock byte-equal. The same casing merges."""
+    world = _casing_world(
+        tmp_path,
+        apm_binary_path,
+        registries=registries,
+        sections={section: {"apm": [dict(_DECLARED_GIT)]}},
+    )
+
+    steps = _drive(world, request_, registries=registries, github_host=_GHES)
+
+    summary = _summary(request.node.callspec.id, steps)
+    (converge, declared), (result, after), (plain, final) = steps
+    wanted = _ALL if "*" in request_ else frozenset({"beta"})
+    assert converge.returncode == 0, summary
+    if outcome == "refused":
+        assert result.returncode != 0, summary
+        assert (after["apm_yml"], after["lock_bytes"], after["deployed"]) == (
+            declared["apm_yml"],
+            declared["lock_bytes"],
+            declared["deployed"],
+        ), summary
+    elif outcome == "merged":
+        assert result.returncode == 0, summary
+        assert after["entries"]["dependencies"] == [
+            {**_DECLARED_GIT, "skills": ["alpha", "beta"]}
+        ], summary
+        assert [(row["repo_url"], row["skill_subset"]) for row in after["lock"]] == [
+            ("acme/skills", ["alpha", "beta"])
+        ], summary
+        assert after["lock"][0]["source"] != "registry", summary
+        assert after["deployed"] == {name: _git_skill(name) for name in ("alpha", "beta")}
+    elif result.returncode == 0:
+        assert wanted <= set(after["deployed"]), summary
+        assert sum(len(entries) for entries in after["entries"].values()) == 1, summary
+        assert any(_carries(row, wanted) for row in after["lock"]), summary
+    else:
+        assert (after["apm_yml"], after["lock_bytes"]) == (
+            declared["apm_yml"],
+            declared["lock_bytes"],
+        ), summary
+    if plain.returncode == 0:
+        assert sum(len(entries) for entries in final["entries"].values()) == 1, summary
+        if result.returncode == 0:
+            assert wanted <= set(final["deployed"]), summary
+    else:
+        assert (final["apm_yml"], final["lock_bytes"]) == (
+            after["apm_yml"],
+            after["lock_bytes"],
+        ), summary
+
+
+def _class_rows() -> list:
+    """Entry form x request casing x GITHUB_HOST x registries x skill, plus single rows.
+    Pruned: an ``id:`` entry without registries (it names no other source)."""
+    rows = []
+    for form in ("git-url", "git-short", "id", "string"):
+        for registries in (True, False):
+            if form == "id" and not registries:
+                continue
+            for github_host in (_GHES, None):
+                host = github_host or "github.com"
+                declared: object = {
+                    "git-url": {"git": f"https://{host}/acme/skills", "ref": "1.0.0"},
+                    "git-short": {"git": "acme/skills", "ref": "1.0.0"},
+                    "id": {"id": "acme/skills", "version": "1.0.0"},
+                    "string": "acme/skills#1.0.0",
+                }[form]
+                if isinstance(declared, dict):
+                    declared = {**declared, "skills": ["alpha"]}
+                prefix = f"{host}/" if form == "git-url" else ""
+                for casing, spelled in (
+                    ("same", f"{prefix}acme/skills"),
+                    ("owner", f"{prefix}Acme/skills"),
+                    ("repo", f"{prefix}acme/Skills"),
+                    ("host", f"{host.upper()}/acme/skills"),
+                ):
+                    for skill in ("beta", "*"):
+                        rows.append(
+                            pytest.param(
+                                "dependencies",
+                                declared,
+                                (f"{spelled}#1.0.0", "--skill", skill),
+                                registries,
+                                github_host,
+                                id=(
+                                    f"{form}-{'reg' if registries else 'noreg'}-"
+                                    f"{'ghes' if github_host else 'github'}-{casing}-"
+                                    f"{'named' if skill == 'beta' else 'reset'}"
+                                ),
+                                marks=(
+                                    _GHES_RESET_IN_ANOTHER_CASING.mark()
+                                    if registries
+                                    and github_host
+                                    and casing in ("owner", "repo")
+                                    and skill == "*"
+                                    else ()
+                                ),
+                            )
+                        )
+    for github_host in (_GHES, None):
+        where = "ghes" if github_host else "github"
+        for kind, section, request_ in (
+            ("no-ref", "dependencies", ("Acme/skills", "--skill", "beta")),
+            ("new-ref", "dependencies", ("Acme/skills#2.0.0", "--skill", "beta")),
+            ("dev", "devDependencies", ("Acme/skills#1.0.0", "--skill", "beta", "--dev")),
+        ):
+            rows.append(
+                pytest.param(
+                    section,
+                    dict(_DECLARED_GIT),
+                    request_,
+                    True,
+                    github_host,
+                    id=f"single-{kind}-{where}",
+                )
+            )
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("section", "declared", "request_", "registries", "github_host"), _class_rows()
+)
+def test_skill_pin_casing_class_table_keeps_the_invariant(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    apm_binary_path: Path,
+    section: str,
+    declared: object,
+    request_: tuple[str, ...],
+    registries: bool,
+    github_host: str | None,
+) -> None:
+    """Class table: exit 0 means the requested skills are on disk, in the lock and in
+    exactly one apm.yml entry, after the request and after a plain install; any other
+    exit leaves apm.yml and the lock byte-equal. Each row prints its JSON summary
+    (lock keys included) to compare the head engine with v1.0.0."""
+    world = _casing_world(
+        tmp_path, apm_binary_path, registries=registries, sections={section: {"apm": [declared]}}
+    )
+
+    steps = _drive(world, request_, registries=registries, github_host=github_host)
+
+    summary = _summary(request.node.callspec.id, steps)
+    (_, declared_state), (result, after), (plain, final) = steps
+    wanted = _ALL if "*" in request_ else frozenset({"beta"})
+    # rc 0 => on disk, in the lock, one entry; any other rc => byte-equal.
+    unchanged = (after["apm_yml"], after["lock_bytes"]) == (
+        declared_state["apm_yml"],
+        declared_state["lock_bytes"],
+    )
+    assert result.returncode != 0 or wanted <= set(after["deployed"]), summary
+    assert result.returncode != 0 or sum(map(len, after["entries"].values())) == 1, summary
+    assert result.returncode != 0 or any(_carries(r, wanted) for r in after["lock"]), summary
+    assert result.returncode == 0 or unchanged, summary
+    kept = (final["apm_yml"], final["lock_bytes"]) == (after["apm_yml"], after["lock_bytes"])
+    assert plain.returncode != 0 or sum(map(len, final["entries"].values())) == 1, summary
+    kept_skills = wanted <= set(final["deployed"])
+    assert plain.returncode != 0 or result.returncode != 0 or kept_skills, summary
+    assert plain.returncode == 0 or kept, summary
+
+
+@pytest.mark.parametrize(
+    ("registries", "alias"),
+    [
+        pytest.param(True, False, id="reg"),
+        pytest.param(False, False, id="noreg"),
+        pytest.param(True, True, id="reg-alias"),
+        pytest.param(False, True, id="noreg-alias"),
+    ],
+)
+def test_two_repositories_differing_only_in_case_on_another_host_stay_two(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    apm_binary_path: Path,
+    registries: bool,
+    alias: bool,
+) -> None:
+    """On a non-GitHub host ``Acme/Skills`` and ``acme/skills`` are two packages: a
+    ``--skill`` request on one keeps two entries and leaves the other as declared;
+    any other exit leaves apm.yml and the lock byte-equal."""
+    world = _World(tmp_path, apm_binary_path, "acme/skills")
+    _git_source(world, "acme", "skills", remotes=("https://gitlab.corp.test/acme/skills",))
+    _git_source(
+        world,
+        "acme",
+        "skills-upper",
+        skills=("delta", "epsilon"),
+        remotes=("https://gitlab.corp.test/Acme/Skills",),
+    )
+    _share_git_rewrites(world)
+    upper = {"git": "https://gitlab.corp.test/Acme/Skills", "ref": "1.0.0", "skills": ["delta"]}
+    if alias:  # both would install to apm_modules/acme/skills otherwise
+        upper["alias"] = "acme-skills-upper"
+    lower = {"git": "https://gitlab.corp.test/acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
+    manifest = load_yaml(world.project / "apm.yml")
+    if not registries:
+        del manifest["registries"]
+    manifest["dependencies"]["apm"] = [dict(upper), dict(lower)]
+    dump_yaml(manifest, world.project / "apm.yml")
+
+    steps = _drive(
+        world,
+        ("gitlab.corp.test/acme/skills#1.0.0", "--skill", "beta"),
+        registries=registries,
+        github_host=None,
+    )
+
+    summary = _summary(request.node.callspec.id, steps)
+    (setup, declared_state), (result, after), (plain, final) = steps
+    entries = after["entries"]["dependencies"]
+    beta = frozenset({"beta"})
+    unchanged = (after["apm_yml"], after["lock_bytes"]) == (
+        declared_state["apm_yml"],
+        declared_state["lock_bytes"],
+    )
+    # With an alias the two packages install side by side, so --skill is reached.
+    assert not alias or setup.returncode == 0, summary
+    assert not alias or [e for e in entries if e == upper] == [upper], summary
+    lowers = [e for e in entries if e != upper]
+    assert not alias or result.returncode != 0 or len(lowers) == 1, summary
+    assert result.returncode != 0 or (len(entries) == 2 and upper in entries), summary
+    assert result.returncode != 0 or "beta" in after["deployed"], summary
+    assert result.returncode != 0 or any(_carries(r, beta) for r in after["lock"]), summary
+    assert result.returncode == 0 or unchanged, summary
+    kept = (final["apm_yml"], final["lock_bytes"]) == (after["apm_yml"], after["lock_bytes"])
+    assert plain.returncode != 0 or len(final["entries"]["dependencies"]) == 2, summary
+    assert plain.returncode == 0 or kept, summary
