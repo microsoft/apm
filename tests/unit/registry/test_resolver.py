@@ -739,6 +739,11 @@ class TestPathSelection:
 
         assert info.package.name == "whole"
 
+    def test_a_folder_of_loose_files_is_refused_by_name(self, tmp_path: Path) -> None:
+        fake, _digest = self._client("zip")
+        with pytest.raises(RegistryResolutionError, match=r"path '\.apm/instructions' in the"):
+            _make_resolver(fake).download_package(_path_dep(".apm/instructions"), tmp_path / "pkg")
+
     def test_missing_file_is_refused(self, tmp_path: Path) -> None:
         fake, _digest = self._client("zip")
         with pytest.raises(RegistryResolutionError, match=r"virtual sub-path .* not found"):

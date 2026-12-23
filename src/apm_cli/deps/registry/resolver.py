@@ -158,8 +158,9 @@ def _install_archive(
     )
     if not validation_result.is_valid:
         errs = "\n  - ".join(validation_result.errors)
+        selected = f"path {subpath!r} in the " if subpath else ""
         raise RegistryResolutionError(
-            f"registry archive for {dep_ref.repo_url!r} did not validate "
+            f"{selected}registry archive for {dep_ref.repo_url!r} did not validate "
             f"as an APM package:\n  - {errs}"
         )
     package = validation_result.package
