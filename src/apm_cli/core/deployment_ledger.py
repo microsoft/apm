@@ -1056,6 +1056,19 @@ class DeploymentLedgerCodec(RowProjection):
         return frozenset(paths)
 
     @staticmethod
+    def implied_deployed_rows(lockfile: LockFile) -> frozenset[str]:
+        """The rows *lockfile*'s hashes say an install wrote (#7381): each hashed file, and
+        the folder of each dependency's hashed ``SKILL.md`` no recorded folder contains."""
+        hashed = DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile)
+        rows = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
+        deps = [d.deployed_file_hashes for o, d in lockfile.dependencies.items() if o != "."]
+        skills = {p.rpartition("/")[0] for h in deps for p in h if p.endswith("/SKILL.md")}
+        held = {
+            s for s in skills for n in range(1, s.count("/") + 1) if s.rsplit("/", n)[0] in rows
+        }
+        return hashed | (skills - held)
+
+    @staticmethod
     def cleanup_snapshot(
         lockfile: LockFile,
         dependency_keys: Collection[str],

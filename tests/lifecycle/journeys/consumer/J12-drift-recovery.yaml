@@ -175,4 +175,33 @@ steps:
     files: [apm.lock.yaml]
     key_lines: ["check(s) passed"]
     forbidden_lines: ["[x]"]
+  # Step 13: the lock loses the deployed_files rows install wrote, under CI. The
+  # gate refuses as install --frozen does and names --no-frozen (#7381).
+  - n: 13
+    edit:
+      - lockfile: apm.lock.yaml
+        dependencies: {deployed_files: []}
+    env: {CI: "true"}
+    run: [apm audit --ci]
+    exit: 1
+    drift: true
+    files: []
+    key_lines:
+      - "lockfile-records-deployments"
+      - "Run 'apm install --no-frozen' to record what this install deployed in apm.lock.yaml"
+  # Step 14 runs step 13's install as printed, still under CI: the lock records
+  # the skill folder again and the gate passes.
+  - n: 14
+    hint:
+      from: 13
+      advice: apm install --no-frozen
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: ["- .agents/skills/p-skill"]}
+    env: {CI: "true"}
+    run: [apm install --no-frozen, apm audit --ci]
+    exit: 0
+    files: [apm.lock.yaml]
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]"]
 known_cells:

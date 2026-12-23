@@ -29,6 +29,7 @@ from ..deps.lockfile import _SELF_KEY
 from ..security.trust_fingerprint import read_only_plugin_pass
 from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
+from .lock_completeness_check import check_lock_records_deployments
 from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import DRIFT_REPLAY_SKIPPED, CheckResult, CIAuditResult, NotRun
@@ -1923,8 +1924,12 @@ def run_baseline_checks(
         project_root, lock, user_scope=user_scope, targets=resolved_targets
     )
 
-    # Check 4: Deployed files present
-    if _run(_check_deployed_files_present(deployment_root, lock, claim_targets)):
+    # Check 4: Deployed files recorded, as --frozen refuses (#7381; a row only when
+    # it fails, so a passing audit keeps v1.0.0's table), and present
+    records = check_lock_records_deployments(lock, deployment_root, claim_targets)
+    if (not records.passed and _run(records)) or _run(
+        _check_deployed_files_present(deployment_root, lock, claim_targets)
+    ):
         return result
 
     # Check 5: No orphaned packages
