@@ -34,6 +34,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-INV-I3"),
     pytest.mark.promise("P-INV-I7"),
 ]
@@ -160,8 +161,12 @@ def test_a_repack_is_refused_by_name_and_the_remedy_converges(
     remedy = _remedy(frozen)
     assert remedy == _remedy(audit), _evidence(audit)
 
+    printed = shlex.split(remedy)
+    # The driver adds --global at user scope; the printed remedy must carry it itself.
+    assert ("-g" in printed or "--global" in printed) == (scope == "user"), _evidence(frozen)
+
     # The remedy, run exactly as printed, converges.
-    _ok(world, *shlex.split(remedy)[1:], scope=scope)
+    _ok(world, *printed[1:], scope=scope)
     _ok(world, "install", "--frozen", scope=scope)
     _ok(world, "audit", "--ci", scope=_audit_scope(scope))
     settled = _state(root)

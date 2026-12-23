@@ -32,6 +32,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-INV-I3"),
     pytest.mark.promise("P-INV-I7"),
 ]
@@ -159,8 +160,12 @@ def test_frozen_after_a_bundle_deny_agrees_with_audit(
     remedy = re.search(r"run '(apm install[^'<]*)' to retire", _text(frozen))
     assert remedy, _evidence(frozen)
 
+    printed = shlex.split(remedy.group(1))
+    # The driver adds --global at user scope; the printed remedy must carry it itself.
+    assert ("-g" in printed or "--global" in printed) == (scope == "user"), _evidence(frozen)
+
     # The printed remedy, run exactly as printed, converges.
-    _ok(world, *shlex.split(remedy.group(1))[1:], scope=scope)
+    _ok(world, *printed[1:], scope=scope)
     _ok(world, "install", "--frozen", scope=scope)
     _ok(world, "audit", "--ci", scope=_audit_scope(scope))
     settled = _state(*roots)
