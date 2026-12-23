@@ -722,6 +722,8 @@
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selected_cleanup_never_releases_a_path_a_safety_gate_rejected",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selecting_unclaimed_files_costs_no_syscall_per_claimed_file",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_uninstall_waives_a_consent_kept_dot_segment_claim",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_an_edited_entry_under_a_spaced_home_keeps_its_script_claimed[escaped-absolute]",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_an_edited_entry_under_a_spaced_home_keeps_its_script_claimed[home-anchored]",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_cowork_spellings_as_one_file",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_spellings_as_one_file"
       ],
@@ -730,7 +732,7 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 62,
+      "test_count": 65,
       "tests": [
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_claim_spelled_through_a_linked_folder_keeps_the_file",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_lockless_leftover_with_a_control_character_is_named_escaped",
@@ -792,6 +794,9 @@
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_spec_states_receipt_bound_deletion_of_unclaimed_files",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_spec_states_the_per_invocation_consent_exception",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_uninstall_waives_a_consent_kept_dot_segment_claim",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_an_edited_entry_under_a_spaced_home_keeps_its_script_claimed[escaped-absolute]",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_an_edited_entry_under_a_spaced_home_keeps_its_script_claimed[home-anchored]",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_spec_names_a_referenced_file_as_claimed",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_cowork_spellings_as_one_file",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_spellings_as_one_file"
       ]
