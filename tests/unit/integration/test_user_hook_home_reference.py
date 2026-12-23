@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +18,9 @@ from apm_cli.models.apm_package import APMPackage, PackageInfo
 pytestmark = pytest.mark.component
 
 _SCRIPT = "run.sh"
+# A Windows temp path forced through the POSIX shell host is a home no POSIX
+# host has: its backslashes and drive colon are not one shell word (#7711).
+_POSIX_HOME = pytest.mark.skipif(os.name == "nt", reason="needs a POSIX-shaped home path")
 
 
 @pytest.fixture
@@ -105,6 +109,7 @@ def _rewrite(home: Path, command: str, reference=None, **kwargs) -> str:
 
 
 class TestRewrite:
+    @_POSIX_HOME
     def test_plugin_root_and_relative_references_anchor_to_home(self, home: Path) -> None:
         assert _rewrite(home, "sh ${CLAUDE_PLUGIN_ROOT}/hooks/run.sh") == (
             "sh $HOME/.claude/hooks/my-pkg/hooks/run.sh"
@@ -113,6 +118,7 @@ class TestRewrite:
             'sh "$HOME/.claude/hooks/my-pkg/run.sh"'
         )
 
+    @_POSIX_HOME
     def test_repeated_reference_keeps_each_quote_policy(self, home: Path) -> None:
         absolute = (home / ".claude/hooks/my-pkg/hooks/run.sh").resolve()
         assert (
@@ -144,12 +150,14 @@ class TestRewrite:
         absolute = (home / ".claude/hooks/my-pkg/hooks/run.sh").resolve()
         assert _rewrite(home, "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh") == str(absolute)
 
+    @_POSIX_HOME
     def test_custom_root_outside_home_stays_absolute(self, home: Path) -> None:
         custom = home.parent / "claude-config"
         assert _rewrite(home, "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh", root_dir=str(custom)) == str(
             custom / "hooks/my-pkg/hooks/run.sh"
         )
 
+    @_POSIX_HOME
     def test_deploy_root_other_than_home_stays_absolute(self, home: Path) -> None:
         other = home.parent / "other"
         assert _rewrite(home, "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh", deploy_root=other) == str(
@@ -165,7 +173,7 @@ _UNVERIFIED_DOCUMENTS = {
     "cursor": _flat({"command": "sh ./run.sh"}, event="preToolUse"),
 }
 _UNVERIFIED_ROWS = [
-    (name, _UNVERIFIED_DOCUMENTS[name])
+    pytest.param(name, _UNVERIFIED_DOCUMENTS[name], id=f"{name}-unverified", marks=_POSIX_HOME)
     for name, profile in sorted(KNOWN_TARGETS.items())
     if profile.supports_at_user_scope("hooks")
     and getattr(profile.user_hook_home_reference, "reference", None) is None
@@ -190,6 +198,7 @@ class TestUserScopeInstall:
         ],
         ids=["claude", "gemini", "kiro", "copilot-bash", "copilot-command", "copilot-powershell"],
     )
+    @_POSIX_HOME
     def test_verified_harness_writes_home_reference(
         self, home: Path, tmp_path: Path, target_name: str, document: dict, expected: str
     ) -> None:
@@ -207,7 +216,7 @@ class TestUserScopeInstall:
         ids=[
             "claude-exec-form",
             "claude-powershell",
-            *[f"{name}-unverified" for name, _ in _UNVERIFIED_ROWS],
+            *[row.id for row in _UNVERIFIED_ROWS],
         ],
     )
     def test_unverified_or_non_shell_handlers_keep_absolute_paths(
@@ -219,6 +228,7 @@ class TestUserScopeInstall:
         assert all("$HOME" not in command for command in commands)
         assert all(str(home.resolve()) in command for command in commands)
 
+    @_POSIX_HOME
     def test_reinstall_over_absolute_install_migrates_in_place(
         self, home: Path, tmp_path: Path
     ) -> None:

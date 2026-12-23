@@ -308,6 +308,7 @@ def test_a_plain_folder_install_is_byte_equal_to_the_1_0_1_render(
     assert _entries(world, root) == []
     _run(world, "install", str(package))
     assert _bytes(world, root) == earlier
+    assert [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
 
 
 def _edit_entry(world: World, root: Path) -> str:
@@ -396,6 +397,7 @@ def test_an_edited_entry_keeps_its_script_when_the_package_drops_its_hook(
     _run(world, "install", str(package))
 
     assert [command for *_, command in _entries(world, root)] == [edited]
+    assert [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
     assert _runs(world, edited, tmp_path) == (0, "ran\n"), edited
 
 

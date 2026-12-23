@@ -20,7 +20,7 @@ from apm_cli.integration.hook_merge_keeps import kept_script_claims
 from apm_cli.integration.targets import KNOWN_TARGETS, posix_shell_word
 from tests.spec_conformance._helpers import assert_spec_contains
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
 _SCRIPT = ".claude/hooks/p/scripts/start.sh"
 
