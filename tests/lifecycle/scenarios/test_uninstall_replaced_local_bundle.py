@@ -264,3 +264,51 @@ def test_an_older_record_refuses_a_replaced_path_by_the_installed_name(
     assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
     assert not (world.project / _HOOKS).exists()
     _assert_lock_matches_disk(world)
+
+
+def test_a_deny_by_path_of_an_older_record_still_matches_by_content_key(lifecycle_world):
+    """A record with no source path (as 1.0.0 wrote it) still takes deny's content-key
+    match: ``apm deny <B>`` exits 0 naming B's key and the next install retires B's
+    hooks, while ``apm uninstall <A>`` keeps refusing through the key fallback."""
+    world = lifecycle_world
+    typed_a, typed_b = _replaced(world, "keyed")
+    _strip_sources(world, drop_keyless=True)
+    assert list((world.project / _HOOKS).rglob("*.json")), "B's hooks must be deployed"
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", typed_a)
+    assert refused.returncode == 1 and "now holds a different bundle" in said, said
+    assert _state(world) == before
+
+    denied, denied_said = _run(world, "deny", typed_b)
+
+    assert denied.returncode == 0, denied_said
+    key_b = _key(world.project / typed_b)
+    assert f"Denied {key_b}" in denied_said, denied_said
+    retired, retired_said = _run(world, "install")
+    assert retired.returncode == 0, retired_said
+    assert not list((world.project / _HOOKS).rglob("*.json")), retired_said
+    _assert_lock_matches_disk(world)
+
+
+def test_a_keyless_install_records_its_source_and_leaves_the_approve_listing_alone(
+    lifecycle_world,
+):
+    """A bundle installed with no executables policy records no key, yet its entry
+    keeps ``source`` (the resolved path) and ``source_typed`` (as typed) for uninstall;
+    ``apm approve --list`` reads the same with or without that entry."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    _consumer(world, "keyless", a)
+    typed_a = _typed(world, a)
+    installed, said = _run(world, "install", typed_a)
+    assert installed.returncode == 0, said
+
+    entry = json.loads((world.project / _RECORD).read_text(encoding="utf-8"))["bundles"][_SLOT]
+    assert "approval_key" not in entry, entry
+    assert (entry["source"], entry["source_typed"]) == (os.path.realpath(a), typed_a), entry
+    listed, listed_said = _run(world, "approve", "--list")
+    assert listed.returncode == 0, listed_said
+    _strip_sources(world, drop_keyless=True)
+    unlisted, unlisted_said = _run(world, "approve", "--list")
+    assert (unlisted.returncode, unlisted_said) == (0, listed_said)
