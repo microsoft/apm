@@ -857,10 +857,10 @@
         "pr": "#6970"
       },
       "fs.lockfile_reads": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 14,
+        "measured": 13,
+        "reason": "uninstall names hook files APM cannot prove before it removes their package (defer_unrecorded_hook_keeps, commands/uninstall/hook_keeps.py, called from uninstall/cli.py _defer_hook_keeps): it reads the lock's deployment ledger once more and checks each removed package's hook paths and merged hook configs; rehearsal 5184a448 11 -> 13 against budget 12, measured on the composed candidate tree. cost: one extra lockfile read per uninstall, paid even when no removed package has hooks; faster design: a skip gate that runs the step only when a removed package has or had hooks (a hook path in its lock row, exec_status, a hook sidecar owner or a live marker), decided from the lock and sidecars the command already read, deferred to the next patch release as its first perf item.",
+        "pr": "#7657"
       },
       "fs.lstat_calls": {
         "budget": 8169,
@@ -869,10 +869,10 @@
         "pr": "#5720"
       },
       "fs.open_reads": {
-        "budget": 346,
-        "measured": 329,
-        "reason": "329 -> 329 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
-        "pr": "#5847"
+        "budget": 366,
+        "measured": 348,
+        "reason": "uninstall names hook files APM cannot prove before it removes their package (defer_unrecorded_hook_keeps, commands/uninstall/hook_keeps.py, called from uninstall/cli.py _defer_hook_keeps): it opens the removed package's manifest and hook sources to compute its hook paths; rehearsal 5184a448 348 against budget 346, measured on the composed candidate tree. cost: about 2 extra opens per uninstall at 50 skills, paid even when no removed package has hooks; faster design: a skip gate that runs the step only when a removed package has or had hooks (a hook path in its lock row, exec_status, a hook sidecar owner or a live marker), decided from the lock and sidecars the command already read, deferred to the next patch release as its first perf item.",
+        "pr": "#7657"
       },
       "fs.realpath_calls": {
         "budget": 987,
@@ -887,10 +887,10 @@
         "pr": "#5847"
       },
       "fs.stat_calls": {
-        "budget": 3141,
-        "measured": 2991,
-        "reason": "R-198u QL bar: <= main 100d05d0's project uninstall stat (3141), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 3328,
+        "measured": 3169,
+        "reason": "uninstall names hook files APM cannot prove before it removes their package (defer_unrecorded_hook_keeps, commands/uninstall/hook_keeps.py, called from uninstall/cli.py _defer_hook_keeps): it stats the removed package's hook source folders and each hook destination path; rehearsal 5184a448 3169 against budget 3141, measured on the composed candidate tree. cost: about 28 extra stats per uninstall at 50 skills, paid even when no removed package has hooks; faster design: a skip gate that runs the step only when a removed package has or had hooks (a hook path in its lock row, exec_status, a hook sidecar owner or a live marker), decided from the lock and sidecars the command already read, deferred to the next patch release as its first perf item; replaces the bar of 3141, set on main 100d05d0 below v0.39.2 7c7f7993 x 1.05.",
+        "pr": "#7657"
       },
       "git.remote": {
         "budget": 3,
@@ -937,10 +937,10 @@
         "pr": "#6970"
       },
       "fs.lstat_calls": {
-        "budget": 7218,
-        "measured": 6874,
-        "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g lstat (6874) x 1.05, same-run CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 7663,
+        "measured": 7298,
+        "reason": "uninstall -g names hook files APM cannot prove before it removes their package (defer_unrecorded_hook_keeps, commands/uninstall/hook_keeps.py, called from uninstall/cli.py _defer_hook_keeps): it checks the removed package's hook paths under the user-scope harness folders, each path proven link-free; rehearsal 5184a448 7298 against budget 7218, measured on the composed candidate tree. cost: about 80 extra lstats per user-scope uninstall at 50 skills, paid even when no removed package has hooks; faster design: a skip gate that runs the step only when a removed package has or had hooks (a hook path in its lock row, exec_status, a hook sidecar owner or a live marker), decided from the lock and sidecars the command already read, deferred to the next patch release as its first perf item; replaces the bar v0.39.2 7c7f7993 (6874) x 1.05 = 7218; 7298 is 6.2% over v0.39.2, exceeded on purpose until the 1.0.2 skip gate.",
+        "pr": "#7657"
       },
       "fs.open_reads": {
         "budget": 363,

@@ -61,6 +61,21 @@ class UnseamedPreviewWriteError(BaseException):
     """
 
 
+_QUIET: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hook-leaf-kept-quiet", default=False
+)  # a dry run names none
+
+
+@contextmanager
+def leaf_names_quiet() -> Iterator[None]:
+    """A read-only command names no kept -g plain-name entry: the real run does."""
+    token = _QUIET.set(True)
+    try:
+        yield
+    finally:
+        _QUIET.reset(token)
+
+
 @contextmanager
 def previewing() -> Iterator[None]:
     """Run integrators to preview what install would change, writing nothing (#5541).

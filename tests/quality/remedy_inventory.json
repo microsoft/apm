@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 869,
+  "unmapped_ceiling": 868,
   "ceiling_history": [
     {
       "from": 848,
@@ -4791,8 +4791,15 @@
       "placeholders": [],
       "catalog": [
         "withheld-hook-entry-unrecorded",
-        "withheld-hook-file-unrecorded",
         "withheld-hook-paths-unchecked"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/_hook_dropped_targets.py::_name_kept_unreadable | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "hook-config-unreadable"
       ]
     },
     {
@@ -4801,14 +4808,6 @@
       "placeholders": [],
       "catalog": [
         "hook-sidecar-unreadable"
-      ]
-    },
-    {
-      "id": "src/apm_cli/integration/_hook_dropped_targets.py::reconcile_dropped_targets | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "hook-config-unreadable"
       ]
     },
     {
@@ -4936,11 +4935,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall",
       "command": "apm uninstall",
       "placeholders": [],
@@ -4949,15 +4943,20 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall -g",
-      "command": "apm uninstall -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall -g {packages} --trust-lockfile",
       "command": "apm uninstall -g {packages} --trust-lockfile",
       "placeholders": [
         "{packages}"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall {packages}",
+      "command": "apm uninstall {packages}",
+      "placeholders": [
+        "{packages}"
+      ],
+      "catalog": [
+        "uninstall-evidence-denied-hook"
       ]
     },
     {
