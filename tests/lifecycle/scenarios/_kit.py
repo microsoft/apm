@@ -1285,6 +1285,12 @@ EXPECTED_REFUSALS: Mapping[str, ExpectedRefusal] = {
         "P-LAW-ownership.preserve_unowned",
         "install/phases/integrate.py skill collision refusal (#4101)",
     ),
+    "pair|OP=pack|DEPLOYED=present-provenance-unknown": ExpectedRefusal(
+        1,
+        r"apm\.lock\.yaml not found -- run 'apm install' to resolve dependencies",
+        "P-INV-I7",
+        "#7443 bundle/pack_lock.py: declared dependencies and no lock refuse unwritten",
+    ),
     "pair|OP=pack|DEPLOYED=edited": ExpectedRefusal(
         1,
         r"does not match the hash recorded in apm\.lock\.yaml",
