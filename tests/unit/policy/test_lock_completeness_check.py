@@ -250,7 +250,7 @@ def test_only_a_row_a_dependency_hashes_is_judged(
     assert result.details == [
         f"{path} is deployed by apm install but not recorded in apm.lock.yaml" for path in reported
     ]
-    assert result.passed is not reported
+    assert result.passed is (not reported)
 
 
 @pytest.mark.parametrize(
