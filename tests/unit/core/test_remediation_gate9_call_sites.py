@@ -110,7 +110,7 @@ def test_update_undeclared_package_and_lock_path_remedies_render() -> None:
 def test_executables_unapproved_names_known_keys_else_the_template() -> None:
     """#7541: given keys the remedy names them, shell-quoted; with none, the template."""
     from apm_cli.core.remediation import EXECUTABLES_UNAPPROVED
-    from apm_cli.security.trust import approve_keys_command
+    from apm_cli.security.approve_remedy import approve_keys_command
 
     command = approve_keys_command(["acme/a", "acme/b c"], user_scope=False)
     rendered = EXECUTABLES_UNAPPROVED.with_command(command).sentence()

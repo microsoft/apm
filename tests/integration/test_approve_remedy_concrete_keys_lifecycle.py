@@ -7,7 +7,7 @@ template: run verbatim it pins (rc 0) and a rerun changes no byte (source: recor
 https://github.com/microsoft/apm/issues/7541#issuecomment-7918177671).
 CELL: OP=install, audit --ci, approve SRC=git PRIM=hooks SCOPE=project GATE=on,
 policy enforcement on.
-OWNER: security/trust.approve_keys_command (shared with apm approve's _approve_line).
+OWNER: security/approve_remedy.approve_keys_command (shared with apm approve's _approve_line).
 """
 
 from __future__ import annotations

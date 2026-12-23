@@ -657,7 +657,7 @@ def _approve_line(
     Keys shell-quoted, ``-g`` at user scope; a package org policy denies is left out,
     since approving cannot lift it, so the command runs verbatim (#7371).
     """
-    from ..security.trust import approve_keys_command
+    from ..security.approve_remedy import approve_keys_command
 
     keys = [_identity(d) for d in _approvable(manifest, declarations, logger=logger)[0]]
     return approve_keys_command(keys, user_scope=_install_command(manifest).endswith("-g"))
@@ -1693,8 +1693,8 @@ def _unliftable_denies(
     """
     from dataclasses import replace
 
+    from ..security.approve_remedy import unliftable_deny
     from ..security.executables import _deny_types
-    from ..security.trust import unliftable_deny
 
     if not declarations:
         return []

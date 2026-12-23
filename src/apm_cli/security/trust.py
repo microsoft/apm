@@ -24,7 +24,6 @@ from typing import Any
 
 from apm_cli.core.scope import manifest_file
 
-from .approve_remedy import approve_keys_command, unliftable_deny
 from .executables import (
     EXEC_TYPE_BIN,
     EXEC_TYPE_HOOKS,
@@ -1616,6 +1615,8 @@ def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) ->
     if not grants:
         return
     _CONTENT_BLIND_WARNED = True
+    from .approve_remedy import approve_keys_command, unliftable_deny
+
     pin = approve_keys_command(p for p, t in grants if not unliftable_deny(ctx, (p,), (t,)))
     shown = ", ".join(f"{package} ({exec_type})" for package, exec_type in grants[:3])
     more = f" and {len(grants) - 3} more" if len(grants) > 3 else ""
