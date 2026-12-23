@@ -3599,17 +3599,17 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
-      "command": "apm pack",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/install/bundle_admission.py::plugin_bundle_integrity.check | apm pack",
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_integrity_outcome | apm pack",
       "command": "apm pack",
       "placeholders": [],
       "catalog": [
         "bundle-integrity-failed"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
+      "command": "apm pack",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/cache_pin.py::sync_markers_for_lockfile | apm install",
@@ -3788,6 +3788,15 @@
       "catalog": [
         "frozen-lockfile-withheld"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/harness_overlay.py::withhold_symlinked_personal | apm targets remove {name} --local",
+      "command": "apm targets remove {name} --local",
+      "placeholders": [
+        "{name}"
+      ],
+      "step": "E08:16",
+      "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) no longer lists claude"
     },
     {
       "id": "src/apm_cli/install/helpers/absence_observation.py::verified_absent_dependency_values | apm install",
@@ -4677,7 +4686,8 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "content-hash-lock-restore"
+        "content-hash-lock-restore",
+        "content-hash-nested-copy"
       ]
     },
     {
@@ -6282,12 +6292,18 @@
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_ref_consistency | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "ref-mismatch-install"
+      ]
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_ref_consistency | apm update",
       "command": "apm update",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "ref-mismatch-update"
+      ]
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_skill_subset_consistency | apm install",
@@ -6337,6 +6353,27 @@
       "outcome": "apm.yml targets: gains cursor"
     },
     {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target <harness>",
+      "command": "apm compile --target <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "compile-targets-allowed"
+      ],
+      "step": "J10:28",
+      "outcome": "an auto-detected compile outside git, refused by allow, compiles the allowed harnesses ($HOME/allowed/AGENTS.md holds the instruction; no CLAUDE.md or GEMINI.md)"
+    },
+    {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target {names}",
+      "command": "apm compile --target {names}",
+      "placeholders": [
+        "{names}"
+      ],
+      "step": "J10:27",
+      "outcome": "claude compiles outside git ($HOME/standalone/CLAUDE.md imports @AGENTS.md)"
+    },
+    {
       "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm install -g --target <harness>",
       "command": "apm install -g --target <harness>",
       "placeholders": [
@@ -6378,6 +6415,16 @@
       "catalog": [
         "mcp-row-unclaimed"
       ]
+    },
+    {
+      "id": "src/apm_cli/policy/lock_completeness_check.py::check_lock_records_deployments | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-withheld"
+      ],
+      "step": "J12:14",
+      "outcome": "under CI the printed install --no-frozen records the skill folder in apm.lock.yaml again and apm audit --ci passes"
     },
     {
       "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install",

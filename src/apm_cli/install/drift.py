@@ -225,7 +225,7 @@ def _verify_remote_cache_candidate(
         from apm_cli.drift import locked_copy_holds_commit
 
         # One copy-validity owner for install and audit (#3964).
-        if not locked_copy_holds_commit(lock_dep, candidate):
+        if not locked_copy_holds_commit(lock_dep, candidate, lockfile):
             raise CacheMissError(
                 f"{candidate} does not hold the locked commit {lock_dep.resolved_commit}; "
                 f"{_advice.REPLAY_CACHE_STALE.clause()}"
@@ -574,9 +574,6 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         else project_root / "apm_modules"
     )
     live_modules_dir = project_root / "apm_modules"
-    deployment_modules_dir, deployment_frame = replay_deployment_frame(
-        scratch_root, project_root, user_scope=config.user_scope
-    )
     codex_records = None
 
     converged_targets = _filter_targets(
@@ -590,6 +587,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         config.targets,
     )
     targets = replay_targets(converged_targets, lock=lock)
+    deployment_modules_dir, deployment_frame = replay_deployment_frame(
+        scratch_root, project_root, user_scope=config.user_scope, targets=converged_targets
+    )
     from apm_cli.install.replay_transport import replay_sources
 
     downloader, registry_resolver, registries, declared_transports = replay_sources(
@@ -603,8 +603,8 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     diagnostics = DiagnosticCollector(verbose=logger.verbose)
     integrators = _make_integrators()
     if config.user_scope:
-        # Scratch writes, but hook commands name the live user root install -g wrote.
-        integrators["hook"].replay_command_root = deployment_frame[1]
+        # Scratch writes; hook commands name the live roots install -g wrote (#7543).
+        integrators["hook"].replay_command_root = deployment_frame
 
     # Pre-create target root dirs in scratch so integrators with
     # auto_create=False do not skip non-skill primitives during replay.
@@ -762,10 +762,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         verify_native_plugin_cache(
                             lock_dep,
                             install_path,
-                            # The materialized replay image, not the link frame (#3901).
-                            replay_path=install_path,
+                            replay_path=install_path,  # the replay image, not the link (#3901)
                             live_modules=live_modules_dir,
                             scratch_root=scratch_root,
+                            lockfile=lock,
                         )
                         if identity := result.get("codex_source_identity"):
                             from apm_cli.codex_plugins.registrar import verify_codex_source_identity

@@ -633,6 +633,73 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     return True
 
 
+def _deploy_roots(name: str, *, legacy_skill_paths: bool = False) -> tuple[str, ...]:
+    """The project folders harness *name* deploys into: its root and each primitive's,
+    in the effective skill layout (``--legacy-skill-paths`` moves skills home)."""
+    from apm_cli.install.overlay_cross_read import _primitive_folder
+    from apm_cli.integration.skill_layout import resolve_skill_layout
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    target = KNOWN_TARGETS.get(name)
+    if target is None:
+        return ()
+    (target,) = resolve_skill_layout([target], legacy_skill_paths=legacy_skill_paths)
+    roots = {target.root_dir.rstrip("/")} if target.root_dir else set()
+    roots.update(_primitive_folder(target, prim) for prim in target.primitives)
+    return tuple(sorted(root for root in roots if root and root != "."))
+
+
+def withhold_symlinked_personal(ctx) -> tuple[str, ...]:
+    """Withhold a detected personal harness whose deploy root is a symlink (#7633):
+    deployment refuses to write through a link, and a personal harness never
+    fails the team install, so it is skipped under one [!] naming the link and
+    the remedy. A root the team also deploys into stays the team's refusal; a
+    ``--target`` harness is judged with the team, and with no team beside it
+    the refusal stands, as with policy."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    split = getattr(ctx, "target_split", None)
+    team = tuple(getattr(split, "team", ()) or ())
+    if not personal or not team or ctx.personal_source == SOURCE_FLAG:
+        return ()
+    from apm_cli.utils.path_security import first_symlink_component
+
+    legacy = bool(getattr(ctx, "legacy_skill_paths", False))
+    team_roots = {root for name in team for root in _deploy_roots(name, legacy_skill_paths=legacy)}
+    withheld: dict[str, str] = {}
+    for name in personal:
+        for root in _deploy_roots(name, legacy_skill_paths=legacy):
+            try:
+                linked = first_symlink_component(ctx.project_root, ctx.project_root / root)
+            except (OSError, ValueError):
+                linked = None  # uninspectable: the deploy's own refusal names it
+            if linked is None:
+                continue
+            linked_rel = linked.relative_to(ctx.project_root).as_posix()
+            # Exempt only a link the team itself deploys through: the link is a
+            # verified team path or an ancestor of one. A personal root merely
+            # sharing a team root's prefix is not the team's refusal.
+            if any(
+                team_root == linked_rel or team_root.startswith(linked_rel + "/")
+                for team_root in team_roots
+            ):
+                continue
+            withheld[name] = linked_rel
+            break
+    if not withheld:
+        return ()
+    ctx.personal_targets = tuple(name for name in personal if name not in withheld)
+    ctx.personal_source = ctx.personal_source if ctx.personal_targets else ""
+    ctx.targets = [t for t in getattr(ctx, "targets", []) if t.name not in withheld]
+    if ctx.logger:
+        for name, linked in withheld.items():
+            ctx.logger.warning(
+                f"Not deploying personal harness {name}: {linked} is a symlink, so APM "
+                f"cannot write through it. Replace it with a regular directory, or run "
+                f"`apm targets remove {name} --local`."
+            )
+    return tuple(withheld)
+
+
 def keep_edited_promoted(ctx, conflicts) -> list:
     """Keep, and name once, a promoted harness's personal file the developer edited (#6608 F4).
 

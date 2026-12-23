@@ -283,7 +283,7 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
                 # marker; the full run's cache-pin sync does (cache_pin.py).
                 raise Decline("cache pin marker")
             # A present copy must already prove its locked content: decline before any write.
-            if locked_copy_is_stale(dep, install_path) or locked_content_mismatch(
+            if locked_copy_is_stale(dep, install_path, lock) or locked_content_mismatch(
                 key, dep, install_path, lockfile=lock
             ):
                 raise Decline("stale package copy")
@@ -338,15 +338,16 @@ def _discard_staging(staging: Path) -> None:
 
 
 def _refuse_unrecorded_files(lock: Any) -> None:
-    """Decline when the lock hashes a deployed file it does not record (#7388).
+    """Decline when the lock hashes a deployed file it does not record (#7388), or the
+    folder of a hashed skill (#7381).
 
-    The full run's unrecorded-set decision on the files a replay deploys (the
+    The full run's unrecorded-set decision on the rows a replay deploys (the
     package records equal the lock's hashes): it refuses under ``--frozen`` and
     records them otherwise. In memory, on the lock already read.
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec as codec
 
-    if codec.unrecorded_claims(lock, codec.legacy_deployed_file_hash_paths(lock)):
+    if codec.unrecorded_claims(lock, codec.implied_deployed_rows(lock)):
         raise Decline("deployed file not recorded")
 
 

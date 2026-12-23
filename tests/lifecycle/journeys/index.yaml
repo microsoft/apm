@@ -1945,6 +1945,32 @@ journeys:
     - O6
     - O8a
     - O9
+  - n: 27
+    cmd: outside git, policy enforces claude; apm compile -t codex; follow 'apm compile --target codex,claude'
+    kind: edit
+    exit: 1
+    key_lines:
+    - Run 'apm compile --target codex,claude' to select the enforced harness.
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
+  - n: 28
+    cmd: outside git, policy allows cursor and codex; apm compile (auto-detect); follow 'apm compile --target codex,cursor'
+    kind: edit
+    exit: 1
+    key_lines:
+    - Run 'apm compile --target codex,cursor' to compile only the targets the policy allows.
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
 - id: J11
   persona: consumer
   title: Deploy a bundle
@@ -2205,6 +2231,54 @@ journeys:
     - - apm
       - install
       - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 13
+    cmd: 'drop the lock''s deployed_files rows under CI; apm audit --ci (fails, names --no-frozen)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 14
+    cmd: 'apm install --no-frozen (step 13''s printed remedy) under CI; apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 15
+    cmd: 'apm audit --ci under CI, after the remedy (step 13''s caveat has nothing left)'
+    argv:
     - - apm
       - audit
       - --ci
@@ -7058,6 +7132,40 @@ journeys:
       - policy
       - explain
       - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 15
+    cmd: link .claude/skills to the team's skills folder; apm targets add claude --local; apm install withholds claude under one [!]
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 16
+    cmd: apm targets remove claude --local (step 15's remedy, as printed); apm install without the warning
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+      - --local
+    - - apm
+      - install
     kind: apm
     exit: 0
     key_lines: []

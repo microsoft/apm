@@ -170,6 +170,7 @@ class _ProxyServer(ThreadingHTTPServer):
     repositories: Mapping[str, LocalGitRepository]
     private_repositories: frozenset[str]
     accepted_tokens: frozenset[str]
+    rejected_tokens: frozenset[str]
     real_git: str
     observations: list[GitHubHttpObservation]
     observations_lock: threading.Lock
@@ -207,6 +208,10 @@ class _GitHubHandler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization") or ""
         scheme, _, credential = header.partition(" ")
         return scheme.lower() in ("token", "bearer") and credential in self.server.accepted_tokens
+
+    def _rejected(self) -> bool:
+        header = self.headers.get("Authorization") or ""
+        return header.partition(" ")[2] in self.server.rejected_tokens
 
     def _visible(self, slug: str) -> bool:
         return slug not in self.server.private_repositories or self._authenticated()
@@ -247,6 +252,8 @@ class _GitHubHandler(BaseHTTPRequestHandler):
         if len(parts) < 3 or parts[0] != "repos":
             return self._not_found()
         slug = f"{parts[1]}/{parts[2]}"
+        if self._rejected():
+            return 401, b'{"message": "Bad credentials"}', "application/json"
         if slug not in self.server.repositories or not self._visible(slug):
             return self._not_found()
         if len(parts) == 3:
@@ -387,8 +394,12 @@ def local_github_https_fixture(
     *,
     private: tuple[str, ...] = (),
     tokens: tuple[str, ...] = (),
+    rejected_tokens: tuple[str, ...] = (),
 ) -> Iterator[LocalGitHubHttpsFixture]:
-    """Serve ``owner/repo`` slugs from owned bare repositories over a MITM proxy."""
+    """Serve ``owner/repo`` slugs from owned bare repositories over a MITM proxy.
+
+    The REST API answers 401 (bad credentials) to any of *rejected_tokens*.
+    """
     real_git = shutil.which("git")
     if real_git is None:
         raise RuntimeError("git executable is required")
@@ -405,6 +416,7 @@ def local_github_https_fixture(
     server.repositories = dict(repositories)
     server.private_repositories = frozenset(private)
     server.accepted_tokens = frozenset(tokens)
+    server.rejected_tokens = frozenset(rejected_tokens)
     server.real_git = real_git
     server.observations = []
     server.observations_lock = threading.Lock()

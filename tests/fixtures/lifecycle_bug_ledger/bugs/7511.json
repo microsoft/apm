@@ -1,0 +1,33 @@
+{
+  "issue": 7511,
+  "pr": 7552,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci failed skill-subset-consistency ('recorded skill subset path(s) not found in package tree') for every Agent Plugin dependency with a skills: selection, whether targets: skipped it or deployed it, while install and install --frozen exited 0; the printed 'apm install' remedy never cleared it. Two causes. policy/ci_checks_support read the plugin's skills through SkillIntegrator.available_skill_names with a package_info that had no package, so the Agent Plugin deployment boundary raised (canonical IR missing) and the except swallowed it as an empty skill set. Then deps/reachability._read_node treated an Agent Plugin without apm.yml as an unverifiable node, so the declared selection read as 'selection unverified'. Audit now loads the plugin read-only through validate_apm_package and reads its skills with admission off (the IR check stays); a read error is reported as that error. The declared-graph walk reads an Agent Plugin node through its canonical IR, as install does.",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_install_frozen_and_audit_agree_on_a_skills_selected_agent_plugin",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_audit_still_reports_a_really_missing_skill_and_its_remedy_converges",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_an_unreadable_plugin_is_reported_as_that_error_not_as_missing_skills",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_a_plugin_without_a_skills_selection_audits_clean",
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_audit_agrees_with_the_install_that_skipped_a_skills_selected_plugin",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_a_config_only_apm_yml_beside_the_plugin_is_read_through_its_ir",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_an_unreadable_skills_folder_is_reported_as_that_error_not_as_missing",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_a_parked_codex_bundle_never_makes_a_target_skip_install_succeed",
+    "tests/lifecycle/scenarios/test_agent_plugin_skill_subset_git_source.py::test_a_git_hosted_skills_selected_plugin_installs_freezes_and_audits_alike",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_an_unreadable_selected_skill_file_is_reported_as_that_error",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_a_symlinked_skills_folder_is_reported_not_passed",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_a_plugin_copy_linked_outside_apm_modules_is_reported_not_aborted",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_a_root_skill_md_beside_the_skills_folder_keeps_the_selection",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_a_case_ambiguous_skills_folder_is_reported_not_passed",
+    "tests/integration/test_agent_plugin_skill_subset_audit_lifecycle.py::test_a_skill_bundle_with_a_recorded_subset_audits_clean"
+  ],
+  "why_missed": "The Agent Plugin skill-subset cells asserted install and --frozen only; no cell ran apm audit --ci after a skills: selection on an Agent Plugin, and the audit helper's broad except turned the boundary error into an empty set instead of a failure, so no oracle saw the read fail.",
+  "negative_control": "On 20014ced (main 6f0a7b47 plus #7527) every bar cell is red: audit --ci exits 1 with 'recorded skill subset path(s) not found in package tree: two' in the three shapes ([claude] skipped beside a plain skill, [copilot], [claude, copilot]); the really-missing remedy never converges; an unreadable plugin.json is reported as missing skills. #7527's two KnownFailure audit legs are red there and pass here, so the KF is removed. The no-skills controls pass on both. The A/B of a dependency without skills: is byte-equal to 20014ced in lock, audit --ci and --frozen output, for both shapes. Every cell runs under a block-mode org policy (enforcement=block asserted). Review folds (QL 19:39), each red at d4e25b47: a PermissionError on skills/ is reported as that read error, never as missing; an Agent Plugin with a config-only apm.yml sidecar audits clean; and a parked Codex bundle never makes a target-skip install succeed (passes on main too). Refresh on main 66fd5903 (QL 18:04 bar): with main's src the cells are red in every shape, local path ([claude] and [codex] skipped, [copilot], [claude, copilot]) and git-hosted (same four shapes), including the full frozen leg after apm_modules is removed; green at the head. The installed_count change in install/outcome.py was reverted (QL 19:12): with only outcome.py from main every #7511 cell and the #7512 family stay green; the one case it changed (a freshly fetched sibling that deploys nothing makes install exit 0) is #2796 install-success semantics, unchanged from main, tracked for 1.0.2. Review fold at 0e896bae: an unreadable selected skills/two/SKILL.md (a loader error diagnostic, not a validation error) passed audit silently there; test_an_unreadable_selected_skill_file_is_reported_as_that_error is red at 0e896bae and green after the fold. Review folds at 42886fd0 (QL v5, Copilot): a skills/ folder replaced by a symlink after install, and a skills/ beside Skills/ (case-sensitive filesystems), passed audit there and are reported as read errors now; apm_modules/_local/kit linked outside apm_modules aborted audit at 0e896bae and is a read error now; a root SKILL.md beside skills/two read as no skills there and keeps the selection now. Healthy controls stay at audit 0: a recorded subset (test_install_frozen_and_audit_agree_on_a_skills_selected_agent_plugin), no subset (test_a_plugin_without_a_skills_selection_audits_clean) and no skills/ folder (test_a_plugin_without_a_skills_folder_audits_clean). Regent rows at 42f019be, each install 0 and audit 0: a root SKILL.md beside skills/ with and without a recorded subset (test_a_root_skill_md_beside_the_skills_folder_keeps_the_selection[subset|no-subset]) and a non-plugin skill bundle with skills: [two] (test_a_skill_bundle_with_a_recorded_subset_audits_clean)."
+}

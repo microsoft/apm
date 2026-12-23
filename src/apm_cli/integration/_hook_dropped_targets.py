@@ -70,6 +70,9 @@ def reconcile_dropped_targets(
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
+    # Two APM_HOMEs can share one HOME harness folder; a project has one installation,
+    # so the ownership guards below apply at user scope only (#7497).
+    own: list[frozenset[str] | None] = []  # read once, only when a hook file exists
     for name in dropped_target_names:
         config = retirement_hook_config(name)
         if config is None:
@@ -83,6 +86,22 @@ def reconcile_dropped_targets(
         target_dir = scoped.deploy_path(project_root)
         json_path = target_dir / config.config_filename
         sidecar_path = target_dir / _hi._APM_HOOKS_SIDECAR
+        if not json_path.exists() and not sidecar_path.exists():
+            continue  # nothing of this target's on disk, as on main
+        guarded = user_scope and not retired_hook_target(name)
+        if guarded and not own:
+            own.append(_own_markers(project_root, user_scope))
+        own_markers = own[0] if guarded else None
+        if guarded and not _wrote_here(json_path, sidecar_path):
+            # Another APM_HOME's hooks in a harness folder both homes reach (#7497).
+            _keep_shape(stats, json_path)
+            continue
+        if guarded and own_markers is None:
+            # No readable lockfile proves which entries are this home's: retire none.
+            shown = json_path if json_path.exists() else sidecar_path
+            _note_unproven(shown, project_root, user_scope)
+            _keep_shape(stats, json_path)
+            continue
 
         if not json_path.exists():
             if sidecar_path.exists():
@@ -93,6 +112,7 @@ def reconcile_dropped_targets(
             continue
         errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
         before = {path: _bytes_or_none(path) for path in (json_path, sidecar_path)}
+        unrecorded: set[str] = set()
         try:
             if retired_hook_target(name):
                 _retire_claimed_bundles(project_root, scoped, sidecar_path, stats)
@@ -104,8 +124,18 @@ def reconcile_dropped_targets(
                 defaults=config.top_level_defaults,
                 root=project_root,
                 user_scope=target_user_scope(scoped),
-                shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+                shared=_only_own_entries(
+                    other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+                    own_markers,
+                    unrecorded,
+                ),
             )
+            if unrecorded:
+                _note_unrecorded(json_path, sorted(unrecorded), project_root, user_scope)
+                if stats["errors"] == errors_before and _retired_all_own(
+                    before[sidecar_path], own_markers
+                ):
+                    _forget_written(json_path, sidecar_path)
         except PathTraversalError as exc:
             if not retired_hook_target(name):
                 raise
@@ -135,6 +165,121 @@ def reconcile_dropped_targets(
                 json_path,
             )
     return stats
+
+
+def _wrote_here(json_path: Path, sidecar_path: Path) -> bool:
+    """Whether this APM_HOME's config-file receipts record writing either hook file."""
+    from .config_file_provenance import config_file_origin
+
+    return any(config_file_origin(path) is not None for path in (json_path, sidecar_path))
+
+
+def _own_markers(project_root: Path, user_scope: bool) -> frozenset[str] | None:
+    """The hook markers this installation's lockfile records (``None`` when unknown)."""
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+
+    from .hook_shared_scope import own_hook_markers
+
+    return own_hook_markers(get_apm_dir(InstallScope.USER) if user_scope else project_root)
+
+
+def _keep_shape(stats: dict, json_path: Path) -> None:
+    """A config this pass leaves in place reports no change, as one it read and kept."""
+    if json_path.exists():
+        stats.setdefault("changed_paths", [])
+
+
+def _note_unproven(path: Path, project_root: Path, user_scope: bool) -> None:
+    from apm_cli.core.remediation import kept_note
+
+    from .hook_config_io import shown_config_path
+
+    _rich_warning(
+        kept_note(
+            f"APM's hooks in {shown_config_path(path, project_root, user_scope=user_scope)}",
+            "no readable apm.lock.yaml proves which of them this installation wrote",
+            "Restore apm.lock.yaml, then run the install again.",
+        )
+    )
+
+
+def _retired_all_own(sidecar_bytes: bytes | None, own_markers: frozenset[str] | None) -> bool:
+    """Whether this pass retired every entry of this home's in the config (#7497).
+
+    True only when the sidecar held one this home's lockfile records (all of which a
+    clean pass retires) and no local-bundle record, which this pass never retires.
+    """
+    from .hook_ownership import is_local_bundle_hook_source
+
+    if not own_markers or sidecar_bytes is None:
+        return False
+    try:
+        sidecar = json.loads(sidecar_bytes)
+    except ValueError:
+        return False
+    markers = {
+        entry.get("_apm_source")
+        for entries in (sidecar.values() if isinstance(sidecar, dict) else ())
+        for entry in (entries if isinstance(entries, list) else ())
+        if isinstance(entry, dict)
+    }
+    if any(is_local_bundle_hook_source(marker) for marker in markers if marker):
+        return False
+    return bool(markers & own_markers)
+
+
+def _forget_written(json_path: Path, sidecar_path: Path) -> None:
+    """This home holds nothing in the config any more: forget having written it, so the
+    next install leaves the other home's entries there without naming them again."""
+    from .config_file_provenance import forget_config_file
+
+    for path in (json_path, sidecar_path):
+        forget_config_file(path)
+
+
+def _note_unrecorded(path: Path, markers: list[str], project_root: Path, user_scope: bool) -> None:
+    from apm_cli.core.remediation import kept_note
+
+    from .hook_config_io import shown_config_path
+
+    _rich_warning(
+        kept_note(
+            f"APM's hooks of {', '.join(markers)} in "
+            f"{shown_config_path(path, project_root, user_scope=user_scope)}",
+            "this installation's apm.lock.yaml records none of those packages, so APM "
+            "cannot prove they are this installation's",
+            "Remove those entries from that file yourself if no other APM_HOME installs "
+            "those packages.",
+        )
+    )
+
+
+def _only_own_entries(
+    shared, own_markers: frozenset[str] | None, unrecorded: set[str] | None = None
+):
+    """*shared* that also keeps every entry whose marker this lockfile does not record.
+
+    Two APM_HOMEs can write one harness folder; dropping a target in one of them
+    retires only that home's entries (#7497). Only a retired hook target (#6694)
+    reaches here without a readable lockfile; it keeps its own rule.
+    """
+    from dataclasses import replace
+
+    if own_markers is None:
+        return shared
+    other_keep = shared.root_keep
+
+    def keep(entry: object) -> bool:
+        if other_keep is not None and other_keep(entry):
+            return True
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        if not isinstance(marker, str) or marker in own_markers:
+            return False
+        if unrecorded is not None:
+            unrecorded.add(marker)
+        return True
+
+    return replace(shared, root_keep=keep)
 
 
 def _bytes_or_none(path: Path) -> bytes | None:

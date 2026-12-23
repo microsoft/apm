@@ -2360,6 +2360,420 @@
         "reason": "#7128: the repeat no-op replays the verified-state record (the attested replay, no full install); measured on the tree it lands on, T2 a8fe1e7e + #7128 87d838b2: CI Lifecycle Smoke Shard 4 job 155694177580 (run 50459060123), Linux; 0.42.0 has no comparable replay (its counted third install runs the full no-op: 792 modules on the Linux release PyPI lane, run 50363613551), so no excess; re-adding the eager discovery_support import in policy/admin_source.py raises it by 30 (290 -> 320, macOS harness), past this budget",
         "pr": "#7128"
       }
+    },
+    "install-g-50-linking-skills": {
+      "fs.files_written": {
+        "budget": 349,
+        "measured": 332,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.hash_objects": {
+        "budget": 560,
+        "measured": 533,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.hashed_bytes": {
+        "budget": 230352,
+        "measured": 219382,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.lockfile_reads": {
+        "budget": 7,
+        "measured": 6,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.lstat_calls": {
+        "budget": 3879,
+        "measured": 3694,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.open_reads": {
+        "budget": 838,
+        "measured": 798,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.realpath_calls": {
+        "budget": 276,
+        "measured": 262,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.scandir_calls": {
+        "budget": 624,
+        "measured": 594,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "fs.stat_calls": {
+        "budget": 10234,
+        "measured": 9746,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 9782, lstat 4644, realpath 361",
+        "pr": "#7449"
+      }
+    },
+    "audit-g-50-linking-skills": {
+      "fs.files_written": {
+        "budget": 217,
+        "measured": 206,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.hash_objects": {
+        "budget": 272,
+        "measured": 259,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.hashed_bytes": {
+        "budget": 33984,
+        "measured": 32365,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.lockfile_reads": {
+        "budget": 14,
+        "measured": 13,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.lstat_calls": {
+        "budget": 6550,
+        "measured": 6238,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.open_reads": {
+        "budget": 942,
+        "measured": 942,
+        "reason": "composed T8 tree main 66fd5903 + #7449, Linux CI job 157555780144: 942 (was measured 892 on #7449's base 1477b953). main 66fd5903 already costs +50 opens over 1477b953 on these journeys (+1 per skill, 50 skills); main 66fd5903 src alone reads the same as the composed tree; responsible change not yet identified (candidates #7514, #7517, #7585). v1.0.0 0bed940a = 885. Tracked in #7653",
+        "pr": "#7449"
+      },
+      "fs.realpath_calls": {
+        "budget": 596,
+        "measured": 567,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.scandir_calls": {
+        "budget": 781,
+        "measured": 743,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "fs.stat_calls": {
+        "budget": 11594,
+        "measured": 11041,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 11077, lstat 7188, realpath 666",
+        "pr": "#7449"
+      }
+    },
+    "install-g-50-linking-skills-frozen": {
+      "fs.files_written": {
+        "budget": 282,
+        "measured": 268,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.hash_objects": {
+        "budget": 982,
+        "measured": 935,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.hashed_bytes": {
+        "budget": 399780,
+        "measured": 380742,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.lockfile_reads": {
+        "budget": 34,
+        "measured": 32,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.lstat_calls": {
+        "budget": 9746,
+        "measured": 9281,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.open_reads": {
+        "budget": 1699,
+        "measured": 1699,
+        "reason": "composed T8 tree main 66fd5903 + #7449, Linux CI job 157555780144: 1699 (was measured 1599 on #7449's base 1477b953). main 66fd5903 already costs +100 opens over 1477b953 on these journeys (+2 per skill, 50 skills); main 66fd5903 src alone reads the same as the composed tree; responsible change not yet identified (candidates #7514, #7517, #7585). v1.0.0 0bed940a = 1595. Tracked in #7653",
+        "pr": "#7449"
+      },
+      "fs.realpath_calls": {
+        "budget": 911,
+        "measured": 867,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.scandir_calls": {
+        "budget": 956,
+        "measured": 910,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "fs.stat_calls": {
+        "budget": 13956,
+        "measured": 13291,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd (13441 less the 3 per-skill member checks the fold dropped, 50 skills); 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope skills each linking out of their folder, link paths resolved once per integration (#7410); Linux Cloud F at 64875ddd; 509b5259 src: stat 14877, lstat 12776, realpath 1215, open 1699",
+        "pr": "#7449"
+      }
+    },
+    "install-g-50-linking-skills-shared-root-frozen": {
+      "fs.files_written": {
+        "budget": 439,
+        "measured": 418,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.hash_objects": {
+        "budget": 1770,
+        "measured": 1685,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.hashed_bytes": {
+        "budget": 823225,
+        "measured": 784023,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.lockfile_reads": {
+        "budget": 34,
+        "measured": 32,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.lstat_calls": {
+        "budget": 23538,
+        "measured": 23534,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); CI Lifecycle Smoke Shard 4 job 156995959042 at e3423cb0 (on main 3b47f627; Cloud F measured 23522); jitter + 1: guards the retired_renders _locked_key memo, whose revert adds +450 lstat (QL 17:58)",
+        "pr": "#7449"
+      },
+      "fs.open_reads": {
+        "budget": 2548,
+        "measured": 2548,
+        "reason": "shared root INSIDE HOME (CLAUDE_CONFIG_DIR == COPILOT_HOME under HOME); a shared root outside HOME is refused since #7620 (#7543). Linux CI job 157555780144 on composed T8 (main 66fd5903 + #7449): 2548 (was measured 2348 on #7449's base 1477b953); in-HOME and outside-HOME worlds read the same on main 66fd5903 (macOS 2547 each). main 66fd5903 already costs +200 opens over 1477b953 on this journey (+4 per skill, 50 skills); responsible change not yet identified (candidates #7514, #7517, #7585). In-HOME world, macOS, rc 0: v1.0.0 0bed940a = 2344, main 66fd5903 = 2547, TF pre-build 66591ff8 = 2544. Tracked in #7653",
+        "pr": "#7449"
+      },
+      "fs.realpath_calls": {
+        "budget": 2772,
+        "measured": 2771,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627; exact (+1): guards the retired_renders _locked_key memo, whose revert adds +50 realpath and +450 lstat (QL 17:58); CI Lifecycle Smoke Shard 4 job 156995959042 at e3423cb0 passed it exactly",
+        "pr": "#7449"
+      },
+      "fs.scandir_calls": {
+        "budget": 1285,
+        "measured": 1223,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "fs.stat_calls": {
+        "budget": 24708,
+        "measured": 23531,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
+        "pr": "#7449"
+      }
+    },
+    "compile-gitignored-public": {
+      "fs.files_written": {
+        "budget": 12,
+        "measured": 11,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.hash_objects": {
+        "budget": 61,
+        "measured": 58,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.hashed_bytes": {
+        "budget": 3183,
+        "measured": 3031,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.lockfile_reads": {
+        "budget": 10,
+        "measured": 9,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.lstat_calls": {
+        "budget": 739,
+        "measured": 703,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.open_reads": {
+        "budget": 161,
+        "measured": 153,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.realpath_calls": {
+        "budget": 90,
+        "measured": 85,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.scandir_calls": {
+        "budget": 291,
+        "measured": 277,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.stat_calls": {
+        "budget": 1621,
+        "measured": 1543,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "git.ls-files": {
+        "budget": 2,
+        "measured": 2,
+        "reason": "#7446 (#7478 review): placement leaves a path out only when git's own ignored listing names it, so it asks one batched ls-files -c -o -i; personal detection keeps main's one tracked-path ls-files (shared). Measured 2 on Linux PR CI Lifecycle Smoke Shard 9 at 30f3e904 (job 158169948852) and traced on a case-sensitive disk; composed 2 on candidate 1cef8c88; back to one call is a 1.0.2 card",
+        "pr": "#7478"
+      },
+      "git.remote": {
+        "budget": 2,
+        "measured": 2,
+        "reason": "#7446: org policy discovery reads the project's git remote (main's cost, unchanged by this PR)",
+        "pr": "#7478"
+      }
+    },
+    "install-noop-nested-package": {
+      "fs.files_written": {
+        "budget": 11,
+        "measured": 10,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.hash_objects": {
+        "budget": 793,
+        "measured": 755,
+        "reason": "#7384: hash counters from Linux PR CI Lifecycle Smoke on the composed merge dd66b4f (main 6f0a7b47 + 89aa5414, job 156419814031), the shipped-wheel environment the other rows are measured in; a separate Linux run of the same tree hashed 539 objects / 94675 bytes. fs.hashed_bytes moves 2 bytes between fresh worlds (root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.hashed_bytes": {
+        "budget": 139680,
+        "measured": 133028,
+        "reason": "#7384: hash counters from Linux PR CI Lifecycle Smoke on the composed merge dd66b4f (main 6f0a7b47 + 89aa5414, job 156419814031), the shipped-wheel environment the other rows are measured in; a separate Linux run of the same tree hashed 539 objects / 94675 bytes. fs.hashed_bytes moves 2 bytes between fresh worlds (root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.lockfile_reads": {
+        "budget": 18,
+        "measured": 17,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.lstat_calls": {
+        "budget": 839,
+        "measured": 799,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.open_reads": {
+        "budget": 198,
+        "measured": 188,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.realpath_calls": {
+        "budget": 105,
+        "measured": 100,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.scandir_calls": {
+        "budget": 114,
+        "measured": 108,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "fs.stat_calls": {
+        "budget": 332,
+        "measured": 316,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "http.connects": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      },
+      "http.requests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "#7384: a converged project whose git package holds its own subfolder package; the repeat install is the attested no-op, nesting judged in memory; composed tree (main 6f0a7b47 + #7384 bfc8d28d), Linux, two runs (fs.hashed_bytes 94673-94675: fresh-world root identity and ns stamps in the verdict inputs)",
+        "pr": "#7384"
+      }
     }
   },
   "imports": {

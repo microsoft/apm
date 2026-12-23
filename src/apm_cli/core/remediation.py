@@ -431,6 +431,10 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# apm audit's ref-consistency: a newly declared dependency locks on install; a
+# rewritten identity re-resolves everything (#7471).
+REF_MISMATCH_INSTALL = _entry("ref-mismatch-install", "apm install", "update lockfile")
+REF_MISMATCH_UPDATE = _entry("ref-mismatch-update", "apm update", "update lockfile")
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
 )
@@ -445,6 +449,12 @@ TEAM_HARNESS_SHARE = _entry(
 # User scope has no team to declare: the run's own selection must hold the enforced one.
 USER_TARGETS_SELECT = _entry(
     "user-targets-select", "apm install -g --target <harness>", "select the enforced harness"
+)
+# Outside git, an auto-detected compile renders more than the policy allows (#7520).
+COMPILE_TARGETS_ALLOWED = _entry(
+    "compile-targets-allowed",
+    "apm compile --target <harness>",
+    "compile only the targets the policy allows",
 )
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
 # With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
@@ -1685,8 +1695,7 @@ CLAUDE_PLUGIN_BINDING_MOVED = _entry(
     "claude-plugin-binding-moved",
     "apm install --global",
     "declare the native plugins under this scope's marketplace",
-    before="remove the old entries from the harness settings and {plugins_dir}, "
-    "move apm.lock.yaml aside",
+    before="{cleanup}move {lockfile} aside to {kept} (its pins re-resolve)",
 )
 NATIVE_PLUGIN_CARRIED_DISALLOWED = _entry(
     "native-plugin-carried-disallowed",
@@ -1914,6 +1923,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     CONTENT_HASH_CACHE_CLEAN,
     CONTENT_HASH_LOCK_RESTORE,
     CONTENT_HASH_LOCK_RESTORE_GLOBAL,
+    CONTENT_HASH_NESTED_COPY,
     CONTENT_HASH_UNVERIFIED,
     CONTENT_HASHES_MISSING,
     COWORK_PERSONAL_PACKAGE,
@@ -1932,6 +1942,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     FROZEN_KEPT_UNREMOVABLE,
     FROZEN_LOCAL_CONTENT_CHANGED,
     FROZEN_LOCK_STATE_DRIFT,
+    FROZEN_LOCKFILE_STILL_REPORTED,
     FROZEN_LOCKFILE_WITHHELD,
     FROZEN_OPERATION_REJECTED,
     FROZEN_RENDERING_CHANGED,

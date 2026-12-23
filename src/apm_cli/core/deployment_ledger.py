@@ -1056,6 +1056,19 @@ class DeploymentLedgerCodec(RowProjection):
         return frozenset(paths)
 
     @staticmethod
+    def implied_deployed_rows(lockfile: LockFile) -> frozenset[str]:
+        """The rows *lockfile*'s hashes say an install wrote (#7381): each hashed file, and the
+        folder of each dependency SKILL.md under a skills root that no recorded folder holds."""
+        from apm_cli.integration.skill_layout import every_skill_root_prefix
+
+        roots = every_skill_root_prefix()
+        rows = {r.rstrip("/") for r in DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)}
+        deps = [d.deployed_file_hashes for o, d in lockfile.dependencies.items() if o != "."]
+        dirs = {p[:-9] for h in deps for p in h if p.endswith("/SKILL.md") and p.startswith(roots)}
+        held = {s for s in dirs for n in range(1, s.count("/") + 1) if s.rsplit("/", n)[0] in rows}
+        return DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile) | (dirs - held)
+
+    @staticmethod
     def cleanup_snapshot(
         lockfile: LockFile,
         dependency_keys: Collection[str],
