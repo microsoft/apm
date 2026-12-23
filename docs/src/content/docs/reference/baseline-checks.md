@@ -173,9 +173,9 @@ the [policy schema](../policy-schema/).
   path. A missing folder row is not reported when the folder holds an entry the
   lockfile does not record (`__pycache__` and other `filecmp` defaults aside);
   install treats such a folder as yours.
-- **Limit.** Skills from the project's own `.apm/skills` and from local bundles
-  imply no folder row, so a missing one there is not reported, and
-  `apm install --frozen` refuses it, as in v1.0.0.
+- **Limit.** A missing folder row for a skill from the project's own
+  `.apm/skills` is not reported, though `apm install --frozen` refuses it, as in
+  v1.0.0. Local bundle skills never have a folder row; both commands accept that.
 - **Remediation.** `Run 'apm install --no-frozen' to record what this install
   deployed in apm.lock.yaml (keeping --root DIR or --global if specified), then
   commit the deployed files and apm.lock.yaml.`

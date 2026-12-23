@@ -8,9 +8,9 @@ same remedy. The decision is the owner's: ``DeploymentLedgerCodec.unrecorded_cla
 over the rows the lockfile's hashes imply, the set the install fast path declines on.
 A recorded folder row ``X/`` counts as ``X``. The row is reported only when it fails.
 
-Limit: the project's own ``.apm/skills`` and local bundles imply no folder row, so
-audit does not catch a missing one there, and ``--frozen`` refuses it, both as on
-v1.0.0.
+Limit: a missing folder row for a skill from the project's own ``.apm/skills`` is
+not reported, though ``--frozen`` refuses it, as on v1.0.0. Local bundle skills
+never have a folder row; both commands accept that.
 
 A skill folder whose tree differs from the rows the lockfile records is the user's
 (``skill_adoption.tree_differs_from_rows``, install's ``dircmp`` decision): install
