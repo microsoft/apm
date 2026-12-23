@@ -24,7 +24,7 @@ def _edited_notice(kept: list, owner: str, shown: str, *, refusing: bool = False
     # distinct entries print alike, and each must still be removed (#6263 F5).
     shown_as: dict[tuple[str, str], set[int]] = {}
     pairs = (pair for pair in kept if refusing or not named_twin(shown, *pair))
-    moved: list[str] = []  # a moved entry is named, never refused (G-H2)
+    moved: list[str] = []  # a moved entry is named, never refused (#7744)
     for event, entry in pairs:
         if line := moved_line(event, entry, shown):
             moved.append(line)

@@ -702,7 +702,7 @@ def shared_edited_entry_lines(
                 if isinstance(record, dict) and record.get("_apm_source") in markers
             }
         )
-        # A moved entry is named by the cleanup's own notice, never called edited (G-H2).
+        # A moved entry is named by the cleanup's own notice, never called edited (#7744).
         unproven = kept_unproven_entries(hooks, sidecar, set(markers))
         kept = [pair for pair in unproven if not is_moved(pair[1])]
         if named := invocation_memo("hook-former-twins"):  # the twin owner named these (I9)

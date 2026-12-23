@@ -239,7 +239,7 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
         (event, entry)
         for event, entry in candidates
         if (_content_key(entry) not in proving and _edited_copy(event, entry, retained, markers))
-        or is_moved(entry)  # a moved entry is named only: it keeps no record here (G-H2)
+        or is_moved(entry)  # a moved entry is named only: it keeps no record here (#7744)
     ]
     return MergeKeeps(kept, retained, hooks, frozenset(markers))
 
