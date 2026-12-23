@@ -1804,10 +1804,10 @@ def _policy_denials(
     bundles: Sequence[PendingBundle] = (),
 ) -> dict[str, str]:
     """``{identity: reason}`` for each of *declarations* and *bundles* a blocking org
-    dependency policy denies (:func:`~apm_cli.install.exec_gate.approval_policy_denials`)."""
+    dependency policy denies (:func:`~apm_cli.security.approve_remedy.approval_policy_denials`)."""
     if not declarations and not bundles:
         return {}
-    from ..install.exec_gate import approval_policy_denials
+    from ..security.approve_remedy import approval_policy_denials
 
     policy = _load_org_policy(manifest.parent, logger=logger)
     return approval_policy_denials(manifest, declarations, policy, bundles=bundles)
