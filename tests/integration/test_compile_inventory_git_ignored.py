@@ -400,6 +400,30 @@ def test_a_path_is_left_out_only_when_git_names_it_ignored(
 _NFC_NAME, _NFD_NAME = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
 
 
+# A tracked file renamed only in case, then named by an ignore rule for its new
+# spelling: (rename (old, new), .gitignore, tracked paths, path on disk).
+_RENAMED_THEN_NAMED = {
+    "tracked-file-renamed-in-case-a-file-rule-names": (
+        ("docs/Gen.md", "docs/gen.md"),
+        "gen.md\n",
+        ("docs/Gen.md",),
+        "docs/gen.md",
+    ),
+    "tracked-folder-renamed-in-case-a-glob-names": (
+        ("Lib", "lib"),
+        "lib/*\n",
+        ("Lib/p.md",),
+        "lib/p.md",
+    ),
+    "tracked-files-in-a-folder-renamed-in-case-a-file-rule-names": (
+        ("Lib", "lib"),
+        "p.md\n",
+        ("Lib/p.md", "Lib/k.txt"),
+        "lib/p.md",
+    ),
+}
+
+
 def _extra_world(root: Path, row: str, ignorecase: str) -> str:
     _git(root, "init", "-q")
     _git(root, "config", "core.ignorecase", ignorecase)
@@ -422,6 +446,18 @@ def _extra_world(root: Path, row: str, ignorecase: str) -> str:
             pytest.skip("NFC and NFD names are one entry on this file system")
         _write(root, f"{_NFD_NAME}/gen/y.go")
         path = f"{_NFD_NAME}/gen/y.go"
+    elif row in _RENAMED_THEN_NAMED:
+        renamed, ignore, tracked, path = _RENAMED_THEN_NAMED[row]
+        _write(root, ".gitignore", ignore)
+        for name in tracked:
+            _write(root, name)
+        _git(root, "add", "-f", *tracked)
+        _git(root, "add", ".gitignore", "src/a.py")
+        _git(root, "commit", "-q", "-m", "seed")
+        old, new = renamed
+        (root / old).rename(root / "renaming")
+        (root / "renaming").rename(root / new)
+        return path
     elif row == "tracked-file-in-a-folder-renamed-in-case-then-ignored":
         _write(root, ".gitignore", "lib/\n")
         _write(root, "Lib/p.md")
@@ -450,6 +486,7 @@ def _extra_world(root: Path, row: str, ignorecase: str) -> str:
         "unignored-nfd-twin-of-an-ignored-nfc-folder",
         "nfd-name-on-disk-of-an-ignored-folder",
         "tracked-file-in-a-folder-renamed-in-case-then-ignored",
+        *_RENAMED_THEN_NAMED,
     ],
 )
 @pytest.mark.parametrize("ignorecase", ["true", "false"])
@@ -468,4 +505,5 @@ def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str, ignoreca
         "untracked-file-beside-it",
         "nfd-name-on-disk-of-an-ignored-folder",
         "tracked-file-in-a-folder-renamed-in-case-then-ignored",
+        *_RENAMED_THEN_NAMED,
     }

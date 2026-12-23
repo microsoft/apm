@@ -15,9 +15,11 @@ git (or when git cannot answer) nothing is ignored, so a project that is not a g
 repository compiles as before.
 
 cost: one batched ``git ls-files`` per compile
-(:func:`apm_cli.install.checkout_listing.ignored_listing`); a path whose name is
-not in Unicode NFC costs two ``lstat`` calls to prove it is the entry git lists
-precomposed (macOS).
+(:func:`apm_cli.install.checkout_listing.ignored_listing`); on a case-insensitive
+disk, when an ignored path is found under its swapped case too, a second batched
+call (the shared tracked listing) so a file tracked under another case still
+counts; a path whose name is not in Unicode NFC costs two ``lstat`` calls to prove
+it is the entry git lists precomposed (macOS).
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ class GitIgnored:
         if parts in self.tracked:
             return False  # tracked wins, even when an ignore rule matches it
         if parts in self.ignored_files:
-            return True
+            return not self._holds_tracked(parts)
         return self._under_ignored_dir(parts, len(parts) - 1) and not self._holds_tracked(parts)
 
     def _holds_tracked(self, parts: tuple[str, ...]) -> bool:
@@ -90,7 +92,8 @@ class GitIgnored:
 
     def covers_directory(self, parts: tuple[str, ...]) -> bool:
         """Whether git names the directory at *parts* (or one holding it) as ignored
-        and untracked; git never reports a folder that holds a tracked file that way."""
+        and untracked, and it holds no file the index tracks under another spelling
+        (git can call such a folder ignored when ``core.ignorecase`` is off)."""
         if not self or not parts:
             return False
         if self._under_ignored_dir(parts, len(parts)):
@@ -150,7 +153,7 @@ def git_ignored(root: Path) -> GitIgnored:
     if () in dirs:
         return NOTHING_IGNORED  # the project folder itself is ignored
     try:
-        elsewhere = _tracked_elsewhere(root, listing.dirs)
+        elsewhere = _tracked_elsewhere(root, listing.dirs | listing.files)
     except ListingUnknownError:
         return NOTHING_IGNORED
     return GitIgnored(
@@ -162,30 +165,32 @@ def git_ignored(root: Path) -> GitIgnored:
     )
 
 
-def _tracked_elsewhere(root: Path, dirs: frozenset[str]) -> dict[tuple[str, ...], tuple[str, ...]]:
-    """Tracked files inside a folder git calls ignored, keyed case-folded (#7478 review).
+def _tracked_elsewhere(
+    root: Path, ignored: frozenset[str]
+) -> dict[tuple[str, ...], tuple[str, ...]]:
+    """Tracked files at or inside a path git calls ignored, keyed case-folded (#7478 review).
 
     On a case-insensitive disk with ``core.ignorecase`` off, git names a folder renamed
     only in case (``lib/``) as ignored while the index still holds ``Lib/p.md``: the
-    folder must not cover it. Asked only when an ignored folder is found under its
+    folder must not cover it. Asked only when an ignored path is found under its
     swapped case too (the same entry), so never on a case-sensitive disk. cost: two
     ``lstat``; on a case-insensitive disk one more batched ``git ls-files``, the
     tracked listing personal detection shares.
     """
     from apm_cli.install.checkout_listing import checkout_listing
 
-    cased = min((path for path in dirs if path.swapcase() != path), default=None)
+    cased = min((path for path in ignored if path.swapcase() != path), default=None)
     if cased is None:
         return {}
     here = _identity(root / cased)
     if here is None or here != _identity(root / cased.swapcase()):
         return {}
     listing = checkout_listing(root)  # ListingUnknownError: the caller keeps every file
-    folded_dirs = {tuple(part.casefold() for part in _parts(path)) for path in dirs}
+    folded_ignored = {tuple(part.casefold() for part in _parts(path)) for path in ignored}
     found: dict[tuple[str, ...], tuple[str, ...]] = {}
     for path in listing.tracked if listing is not None else ():
         parts = _parts(path)
         folded = tuple(part.casefold() for part in parts)
-        if any(folded[:depth] in folded_dirs for depth in range(1, len(folded))):
+        if any(folded[:depth] in folded_ignored for depth in range(1, len(folded) + 1)):
             found[folded] = parts
     return found
