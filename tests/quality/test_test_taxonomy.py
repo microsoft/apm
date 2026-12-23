@@ -828,6 +828,22 @@ def test_tm015_appending_an_allowance_fails_against_base(tmp_path: Path) -> None
     ) in result.stderr
 
 
+def test_tm015_a_list_new_at_this_revision_seeds_its_baseline(tmp_path: Path) -> None:
+    lists = {
+        "misplaced_modules": [],
+        "promise_exempt_modules": ["tests/unit/test_old.py"],
+        "unclassified_modules": [],
+    }
+    baseline = _allowance_repo(tmp_path, lists)
+    seeded = {**lists, "filesystem_or_cli_unit_modules": ["tests/unit/test_old.py"]}
+    baseline.write_text(json.dumps({"doc": "x", "schema_version": 1, **seeded}), encoding="utf-8")
+
+    result = _run_allowances(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert "[+] taxonomy allowances did not grow" in result.stdout
+
+
 def test_tm015_validated_move_rekey_passes(tmp_path: Path) -> None:
     lists = {
         "misplaced_modules": [],
