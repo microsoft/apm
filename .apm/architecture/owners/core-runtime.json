@@ -124,7 +124,11 @@
       "id": "compile-nested-git-boundary",
       "decision": "Compile traversal and nested Git repository boundary",
       "owner": "compilation/inventory.py (CompileInventory)",
-      "selectors": ["src/apm_cli/compilation/inventory.py"],
+      "selectors": [
+        "src/apm_cli/compilation/inventory.py",
+        "src/apm_cli/compilation/git_ignored.py",
+        "src/apm_cli/install/checkout_listing.py"
+      ],
       "guards": ["contracts-tooling-compile-inventory"]
     },
     {

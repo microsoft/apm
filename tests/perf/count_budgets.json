@@ -2632,6 +2632,74 @@
         "reason": "new row: 50 user-scope linking skills, Claude and Copilot sharing one root (CLAUDE_CONFIG_DIR == COPILOT_HOME), install -g --frozen (#7410); Linux Cloud F at 34ce703b on main 3b47f627",
         "pr": "#7449"
       }
+    },
+    "compile-gitignored-public": {
+      "fs.files_written": {
+        "budget": 12,
+        "measured": 11,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.hash_objects": {
+        "budget": 61,
+        "measured": 58,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.hashed_bytes": {
+        "budget": 3183,
+        "measured": 3031,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.lockfile_reads": {
+        "budget": 10,
+        "measured": 9,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.lstat_calls": {
+        "budget": 739,
+        "measured": 703,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.open_reads": {
+        "budget": 161,
+        "measured": 153,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.realpath_calls": {
+        "budget": 90,
+        "measured": 85,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.scandir_calls": {
+        "budget": 291,
+        "measured": 277,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "fs.stat_calls": {
+        "budget": 1621,
+        "measured": 1543,
+        "reason": "#7446: first measurement of apm compile on a codex project with 50 gitignored public/ folders (Linux PR CI Lifecycle Smoke run 50796496036)",
+        "pr": "#7478"
+      },
+      "git.ls-files": {
+        "budget": 1,
+        "measured": 1,
+        "reason": "#7446: one batched ls-files per compile answers both the ignored, untracked paths placement skips and the tracked harness paths personal detection asks (main's one tracked-path ls-files, merged)",
+        "pr": "#7478"
+      },
+      "git.remote": {
+        "budget": 2,
+        "measured": 2,
+        "reason": "#7446: org policy discovery reads the project's git remote (main's cost, unchanged by this PR)",
+        "pr": "#7478"
+      }
     }
   },
   "imports": {
