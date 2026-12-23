@@ -1136,6 +1136,7 @@ def _compile_personal_instructions(
     local_only: bool,
     no_links: bool = False,
     with_constitution: bool = True,
+    single_agents: bool = False,
     prepare=None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
@@ -1160,6 +1161,7 @@ def _compile_personal_instructions(
         warn=lambda message: _rich_warning(message, symbol="warning"),
         redirected=redirected,
         local_only=local_only,
+        single_agents=single_agents,
         exclude=config.exclude or (),
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
@@ -1938,6 +1940,7 @@ def compile(  # noqa: PLR0913 -- Click handler
                 local_only=local_only,
                 no_links=no_links,
                 with_constitution=with_constitution,
+                single_agents=single_agents,
                 prepare=prepare,
             )
 

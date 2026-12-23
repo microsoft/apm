@@ -64,6 +64,7 @@ def compile_personal_instructions(
     dry_run: bool,
     info,
     warn,
+    single_agents: bool = False,
     redirected: bool = False,
     local_only: bool = False,
     exclude: Iterable[str] = (),
@@ -84,7 +85,7 @@ def compile_personal_instructions(
     if (unreadable := unreadable_state(project_root)) is not None:
         name_unreadable(unreadable, warn)  # nothing personal is written until it reads
         return []
-    personal = _personal_harnesses(project_root, explicit_target)
+    personal = _personal_harnesses(project_root, explicit_target, single_agents)
     if not personal:
         return []
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -225,13 +226,23 @@ def compile_team_split(project_root: Path, explicit_target):
     return manifest_split(project_root, APMPackage.from_apm_yml(manifest), explicit_target)
 
 
-def _personal_harnesses(project_root: Path, explicit_target) -> tuple[str, ...]:
+def _personal_harnesses(
+    project_root: Path, explicit_target, single_agents: bool
+) -> tuple[str, ...]:
     from apm_cli.install.harness_overlay import personal_choice, personal_targets
 
     split = compile_team_split(project_root, explicit_target)
     if split is None or split.mode == "legacy":
         return ()
-    return personal_targets(split, personal_choice(project_root)).harnesses
+    harnesses = personal_targets(split, personal_choice(project_root)).harnesses
+    if (
+        single_agents
+        and explicit_target is None
+        and split.mode == "inferred"
+        and not split.declared
+    ):
+        return tuple(name for name in harnesses if name != "claude")
+    return harnesses
 
 
 def _render(
