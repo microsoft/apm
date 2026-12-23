@@ -1,5 +1,6 @@
 {
   "issue": 7712,
+  "pr": 7755,
   "fixed_in": "Unreleased",
   "summary": "With targets: [] and a personal --target opencode deploy whose record (.git/apm/harness-overlay.json) was lost, a changed package made apm install --target opencode --refresh keep the deployed files, correctly, but the one [!] line only offered 'apm targets add opencode', which edits the team's declared targets, and read '<a>, <b> already exists' for several files. The notice now names the kept files (five, then a count; --verbose lists every one) and the way past them for that harness alone: move them aside, then run 'apm install --target opencode', which replaces them with the package's copy and never edits apm.yml or apm.lock.yaml; sharing the harness with the team stays the other choice. A file APM cannot prove it wrote is still kept and named, whether its record was lost or it is the developer's own.",
   "failure_modes": [
