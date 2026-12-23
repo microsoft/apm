@@ -40,7 +40,7 @@
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_folder_renamed_in_case_beside_an_untracked_sibling_still_places",
     "tests/lifecycle/scenarios/test_compile_git_ignored_paths.py::test_a_case_renamed_rule_compiles_when_another_tracked_file_is_deleted",
     "tests/integration/test_compile_inventory_git_ignored.py::test_a_shared_compile_asks_each_listing_once",
-    "tests/integration/test_compile_inventory_git_ignored.py::test_a_compile_with_an_untracked_folder_asks_git_once",
+    "tests/integration/test_compile_inventory_git_ignored.py::test_a_compile_with_an_untracked_folder_asks_each_listing_once",
     "tests/unit/compilation/test_git_ignored_case.py::test_only_the_exact_spelling_git_names_is_covered",
     "tests/unit/compilation/test_git_ignored_case.py::test_an_ignored_name_a_tracked_file_could_be_never_covers_it",
     "tests/unit/compilation/test_git_ignored_case.py::test_an_untracked_file_beside_a_tracked_one_in_an_ignored_folder_stays_out",

@@ -183,13 +183,13 @@ def test_an_ignored_subtree_under_an_untracked_folder_is_skipped(tmp_path) -> No
 @pytest.mark.parametrize(
     "folder", ["newsrc", ".codex"], ids=["untracked-source-folder", "apm-output-folder"]
 )
-def test_a_compile_with_an_untracked_folder_asks_git_once(
+def test_a_compile_with_an_untracked_folder_asks_each_listing_once(
     tmp_path, monkeypatch, folder: str
 ) -> None:
     """A committed checkout with one untracked folder, a source folder (newsrc/) or
-    APM's own output (.codex/): one batched ignored listing names its ignored public/
-    (the Linux perf row stays at one). A case-insensitive disk adds the tracked
-    listing once, so an ignored folder never covers a file tracked in another case."""
+    APM's own output (.codex/): one batched ignored listing names its ignored public/,
+    and the tracked listing is read once because git names something ignored (no
+    tracked file may be that path under another spelling): two listings in all."""
     root = tmp_path
     _git(root, "init", "-q")
     _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
@@ -215,16 +215,15 @@ def test_a_compile_with_an_untracked_folder_asks_git_once(
         share_checkout_listing()
         _compile(root)
 
-    folding = (root / folder.swapcase()).exists()
-    assert len([argv for argv in spawns if "ls-files" in argv]) == (2 if folding else 1), spawns
+    assert len([argv for argv in spawns if "ls-files" in argv]) == 2, spawns
     assert not (root / folder / "public" / "AGENTS.md").exists()
 
 
 def test_an_ignored_primitive_still_compiles_as_on_v1(tmp_path, monkeypatch) -> None:
     """A fresh project before its first commit: .apm/ is untracked and git ignores one
     instruction in it. Sources are discovered as on v1.0.0 (only placement reads git's
-    ignored listing), so both instructions compile, from one listing (two on a
-    case-insensitive disk)."""
+    ignored listing), so both instructions compile; git names the ignored one, so the
+    tracked listing is read too: two listings."""
     root = tmp_path
     _git(root, "init", "-q")
     _write(root, "apm.yml", "name: p\nversion: 1.0.0\ntargets: [codex]\n")
@@ -252,8 +251,7 @@ def test_an_ignored_primitive_still_compiles_as_on_v1(tmp_path, monkeypatch) -> 
     agents = (root / "AGENTS.md").read_text(encoding="utf-8")
     assert "Team rule." in agents
     assert "Private rule." in agents
-    folding = (root / ".APM").exists()  # a case-insensitive disk adds the tracked listing
-    assert len([argv for argv in spawns if "ls-files" in argv]) == (2 if folding else 1), spawns
+    assert len([argv for argv in spawns if "ls-files" in argv]) == 2, spawns
 
 
 _NFC, _NFD = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
@@ -347,6 +345,15 @@ def _git_says_ignored(root: Path, path: str) -> bool:
         for spelled in listed.split("\0")
         if spelled
     )
+
+
+def _tracked_under_another_case(root: Path, path: str) -> bool:
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "-c", "--", f":(icase){path}"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return bool(listed)
 
 
 def _renamed_world(
@@ -505,7 +512,10 @@ def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str, ignoreca
 
     if row == "nfd-name-on-disk-of-an-ignored-folder":
         expected = False  # only git's exact spelling is left out: counts, as in 1.0.0
-    assert actual == expected, f"expected={expected} actual={actual}"
+    if expected and not actual:  # the accepted limit: a tracked file may be this path
+        assert _tracked_under_another_case(tmp_path, path), path
+    else:
+        assert actual == expected, f"expected={expected} actual={actual}"
     assert not expected or row in {
         "untracked-file-beside-it",
         "nfd-name-on-disk-of-an-ignored-folder",
