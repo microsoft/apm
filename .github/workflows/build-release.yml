@@ -193,7 +193,7 @@ jobs:
               --shard-durations "shard-plan/$1.json" --shard-plan-out "shard-plan/plan-$1.json" \
               --shard-target-seconds 480 --shard-workers 4 --shard-max "$3" > "shard-plan/collect-$1.log"
           }
-          plan linux-x86_64 "$HERMETIC_MARK_EXPR" 8 & x86=$!
+          plan linux-x86_64 "$HERMETIC_MARK_EXPR" 16 & x86=$!
           plan linux-arm64 "$ARM_MARK_EXPR" 6 & arm=$!
           wait "$x86" && wait "$arm"
           for lane in linux-x86_64 linux-arm64; do tail -n 1 "shard-plan/collect-$lane.log"; cat "shard-plan/plan-$lane.json"; done
