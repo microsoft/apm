@@ -1,0 +1,21 @@
+{
+  "issue": 7482,
+  "pr": 7546,
+  "fixed_in": "Unreleased",
+  "summary": "apm install ssh://git@github.com/<owner>/<repo>.git (or git@host:owner/repo.git) without --ssh was fetched over HTTPS first: apm.yml records the req-mf-009 shorthand and the install read it back without the explicit scheme. The command-line source is now noted for the run (core/ssh_origins.note_ssh_source) and the transport owner keeps its SSH scheme, so validation, resolution, cache and clone start over SSH, and with --allow-protocol-fallback the order is SSH then HTTPS. apm.yml still records the shorthand.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.transport_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_explicit_ssh_cli_argument_installs_over_ssh_first",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_explicit_ssh_cli_argument_for_a_private_repository_installs_over_ssh",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_explicit_ssh_cli_argument_with_protocol_fallback_tries_ssh_then_https",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_hand_declared_ssh_url_stays_on_ssh",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_shorthand_cli_argument_without_preference_stays_on_https"
+  ],
+  "why_missed": "Explicit ssh:// cells declared the URL in apm.yml, which keeps the scheme; no cell passed an ssh:// URL as a command-line argument, where the manifest write normalises it to shorthand before the install reads it.",
+  "negative_control": "Red on #7546 8cfd1193 (before this commit): the github-ssh-url and gitlab-scp CLI-argument cells run git ls-remote https://<host>/acme/tools.git first; the hand-declared and no-preference controls pass on both heads."
+}

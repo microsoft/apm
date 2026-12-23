@@ -514,8 +514,17 @@ def ssh_port_reference(dep_ref, *, prefer_ssh: bool):
 
 def noted_ssh_reference(dep_ref):
     """A transport-unknown lock row on a (host, port) an ``ssh://`` source of this run
-    declared is that SSH dependency: its plan is SSH alone (#7253 G3-b)."""
-    if dep_ref is None or getattr(dep_ref, "transport_unknown", False) is not True:
+    declared is that SSH dependency: its plan is SSH alone (#7253 G3-b). A scheme-free
+    reference to a repository an SSH command-line source named this run is that
+    source: its explicit scheme is SSH (#7482)."""
+    if dep_ref is None:
+        return dep_ref
+    from ..core.ssh_origins import noted_ssh_source
+
+    noted = noted_ssh_source(dep_ref)
+    if noted is not None:
+        return noted
+    if getattr(dep_ref, "transport_unknown", False) is not True:
         return dep_ref
     from ..core.ssh_origins import is_ssh_host_port
 

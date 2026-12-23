@@ -253,11 +253,14 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
 
     modules = project_root / APM_MODULES_DIR
     cache = GitCache(get_cache_root(), read_only=True)
+    from apm_cli.config import get_apm_protocol_pref
     from apm_cli.deps.cache_remote import CacheRemotes
-    from apm_cli.deps.transport_selection import protocol_pref_from_env
+    from apm_cli.deps.transport_selection import ProtocolPreference
 
-    # Replay never runs with --ssh (not a neutral option); APM_GIT_PROTOCOL keys alike.
-    cache_remote = CacheRemotes(cli_pref=protocol_pref_from_env())
+    # Replay never runs with --ssh (not a neutral option); the effective preference
+    # (APM_GIT_PROTOCOL, then prefer-ssh) keys alike, as the writer's did (#7483).
+    pref = ProtocolPreference.from_str(get_apm_protocol_pref(create_config=False))
+    cache_remote = CacheRemotes(cli_pref=pref)
     plan: list[tuple[Path, Path, str]] = []
     for key, dep in lock.dependencies.items():
         if key == "." or getattr(dep, "source", None) is not None:

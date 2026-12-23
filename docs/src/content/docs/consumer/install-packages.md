@@ -142,6 +142,7 @@ The three SSH spellings behave the same. Under SSH, APM checks that the
 repository exists over SSH (a private github.com repository installs with an
 SSH key and no token), and the `--update` access check of a non-GitHub host
 runs over SSH too.
+The persistent cache is filled over the same transport.
 
 Same-host git `insteadOf` rewrites still apply; rewrites that add
 credentials, downgrade to `http://` or change host are refused. Use

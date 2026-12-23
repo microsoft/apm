@@ -376,7 +376,14 @@ class GitHubPackageDownloader:
         from .git_auth_env import GitAuthEnvBuilder
 
         cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
-        if (
+        from .cache_remote import contact_checkout
+
+        checkout = contact_checkout(
+            self, cache, dep_ref, cache_remote, ref, locked_sha, sparse_paths
+        )
+        if checkout is not None:
+            pass  # filled over this run's SSH contact (#7483)
+        elif (
             self.auth_resolver.uses_public_github_anonymous_first(
                 dep_ref.host or default_host(),
                 port=dep_ref.port,
