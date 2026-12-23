@@ -294,6 +294,7 @@
         "src/apm_cli/install/package_resolution.py",
         "src/apm_cli/install/reference_support.py",
         "src/apm_cli/install/scoped_resolver.py",
+        "src/apm_cli/install/skill_pin_identity.py",
         "src/apm_cli/install/skill_winners.py",
         "src/apm_cli/integration/same_name_winners.py",
         "src/apm_cli/integration/skill_selection.py"
