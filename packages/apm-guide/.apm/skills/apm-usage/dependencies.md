@@ -207,7 +207,10 @@ Cross-protocol retry remains off unless `--allow-protocol-fallback`,
 `APM_ALLOW_PROTOCOL_FALLBACK=1`, or
 `apm config set allow-protocol-fallback true` enables it.
 The selected protocol also governs remote tag enumeration when APM resolves a
-Git-source semver range.
+Git-source semver range. It also governs the install checks: under SSH, APM checks that the
+repository exists over SSH (a private github.com repository installs with an
+SSH key and no token), and the `--update` access check of a non-GitHub host
+runs over SSH too.
 
 Match local `git clone` behavior by configuring `insteadOf` once:
 
@@ -621,6 +624,7 @@ Object-form fields:
 | `registry` | no | Name from the merged registry map; defaults to the effective default |
 | `path` | no | Sub-path to a file or directory within the published package |
 | `alias` | no | Install-directory name (`^[a-zA-Z0-9._-]+$`), excluding exactly `.` and `..`. Dotted names such as `my-skill.v2` are valid. |
+| `skills` | no | Skills to install from the package; omit for all. `apm install owner/repo#<version> --skill <name>` writes this form when a default registry is active and the package's host is `GITHUB_HOST` (or `github.com` if that is unset); for any other host, including one that comes only from `default_host:`, the pin stays on Git, even where a plain install uses the registry |
 
 Routing rules when a default registry is active:
 
@@ -689,8 +693,10 @@ package-content validation still apply. The actual package shape -- APM package
 time. See [install validation](commands.md#install-validation-chain-virtual-subdirectory-packages).
 
 Compatibility-only `.codex-plugin/plugin.json` uses the same local or pinned
-Git dependency syntax, not a new reference format. Use `-g --target codex`
-with the entire bundle and its executable types approved. See the
+Git dependency syntax, not a new reference format. Use `-g --target codex`;
+with the executables gate on, approve the entire bundle first (with the gate
+off, the default, it registers without an approval; a bundle that ships `bin/`
+also needs `--trust-bin` in a non-interactive run). See the
 [native Codex contract](https://microsoft.github.io/apm/consumer/installing-from-marketplaces/#codex-compatibility-bundles-through-apm)
 for exact version, scope, and measured-platform limits. Do not select a skill subset. Native
 transport generations never replace the original dependency pin or publisher

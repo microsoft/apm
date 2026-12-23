@@ -734,7 +734,7 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
     )
     materialization_body = _awk_body(
         materialization, re.compile(r"^def build_materialization_path\("), re.compile(r"^def ")
-    )
+    ) + _awk_body(materialization, re.compile(r"^def _remote_parts\("), re.compile(r"^def "))
     if (
         not _body_has(unique_key_body, "normalize_package_repo_url(")
         or not _present_re(materialization, re.compile(r"^def prepare_materialization_path\("))

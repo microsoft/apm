@@ -14,6 +14,7 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.audit_ci_schema import expected_not_run
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import (
@@ -223,6 +224,7 @@ def _assert_clean_audit(project: Path) -> None:
         "passed": len(report["checks"]),
         "failed": 0,
         "warned": 0,
+        "not_run": expected_not_run(project / "apm.lock.yaml"),
     }
 
 

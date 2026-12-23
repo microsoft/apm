@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import click
 import pytest
 from click.testing import CliRunner
@@ -160,6 +162,16 @@ def test_the_frozen_repair_tip_is_rendered_in_the_refusals_scope() -> None:
 
     assert "'apm install -g --no-frozen'" in _rendered_at_user_scope(_frozen_repair_tip)
     assert "'apm install --no-frozen'" in _frozen_repair_tip()
+
+
+def test_the_unrecorded_deployment_tip_names_g_in_every_install() -> None:
+    """The --frozen refusal tip for an unrecorded deployment names only -g installs at
+    user scope (#7678 had regressed its second sentence to the project form)."""
+    from apm_cli.install.frozen_withdrawal import refusal_tip
+
+    installs = re.findall(r"'(apm install[^']*)'", _rendered_at_user_scope(lambda: refusal_tip({})))
+    assert installs and all(c.split()[2:3] == ["-g"] for c in installs), installs
+    assert re.findall(r"'(apm install[^']*)'", refusal_tip({})) == ["apm install --no-frozen"]
 
 
 def test_the_deps_update_deprecation_and_lock_export_name_their_scope() -> None:
