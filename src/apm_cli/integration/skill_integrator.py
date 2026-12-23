@@ -809,9 +809,9 @@ class SkillIntegrator(BaseIntegrator):
         return {name: source / name for name in SkillIntegrator._skill_names_in_directory(source)}
 
     @staticmethod
-    def available_skill_names(package_info) -> frozenset[str] | None:
-        """Return names selectable through ``--skill`` for one package."""
-        enforce_agent_plugin_deployment_boundary(package_info)
+    def available_skill_names(package_info, *, admission: bool = True) -> frozenset[str] | None:
+        """Return names selectable through ``--skill`` (audit reads them without admission)."""
+        enforce_agent_plugin_deployment_boundary(package_info, admission=admission)
 
         package_path = package_info.install_path
         if (package_path / "SKILL.md").is_file():

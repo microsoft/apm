@@ -809,6 +809,7 @@ install-deployment-update-registry-integrity
 install-deployment-update-marketplace-provenance
 install-deployment-update-plan-ref-annotation
 marketplace-integrations-agent-plugin-contract
+marketplace-integrations-agent-plugin-package-reader
 marketplace-integrations-authoring-source
 marketplace-integrations-bundle-format-authority
 marketplace-integrations-catalog-freshness

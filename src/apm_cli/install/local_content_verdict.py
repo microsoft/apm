@@ -166,7 +166,11 @@ def local_content_reasons(
             # local declarations. Do not inspect orphan lock entries or
             # expand local paths declared by untrusted remote packages.
             if manifest_file(source).is_file():
-                package = APMPackage.from_apm_yml(manifest_file(source), source_path=source)
+                from apm_cli.models.validation import agent_plugin_package
+
+                package = agent_plugin_package(source) or APMPackage.from_apm_yml(
+                    manifest_file(source), source_path=source
+                )
                 for child in package.get_apm_dependencies():
                     child = rules.bind(
                         child,
