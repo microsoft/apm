@@ -53,16 +53,20 @@ _HOOK_TARGETS = sorted(
 _MOVED_TARGETS = sorted(name for name in _HOOK_TARGETS if name in USER_ROOT_VARIABLES)
 
 
-def _package(world: World, events: tuple[str, ...] = ("SessionStart", "PreToolUse")) -> Path:
+def _package(
+    world: World,
+    events: tuple[str, ...] = ("SessionStart", "PreToolUse"),
+    command: str = f"./scripts/{_SCRIPT}",
+) -> Path:
     """A local package with a skill and one hook per *events* entry that runs
-    ``./scripts/start.sh``; the script appends one line to the marker file."""
+    *command*; the script appends one line to the marker file."""
     src = world.root / "authored-7711" / _LEAF
     (src / ".apm" / "hooks").mkdir(parents=True)
     (src / ".apm" / "skills" / "s").mkdir(parents=True)
     (src / ".apm" / "skills" / "s" / "SKILL.md").write_text(
         "---\nname: s\ndescription: marker\n---\nHi.\n", encoding="ascii"
     )
-    run = [{"hooks": [{"type": "command", "command": f"./scripts/{_SCRIPT}"}]}]
+    run = [{"hooks": [{"type": "command", "command": command}]}]
     hooks = {"hooks": dict.fromkeys(events, run)}
     (src / ".apm" / "hooks" / "start.json").write_text(json.dumps(hooks), encoding="ascii")
     (src / "scripts").mkdir()
@@ -201,6 +205,27 @@ def test_a_user_hook_under_a_spaced_folder_runs_its_script(
     converged = {path: path.read_bytes() for path in _hook_files(world, root)}
     _run(world, "install")
     assert {path: path.read_bytes() for path in _hook_files(world, root)} == converged
+
+
+# The author's own spelling of the script path: wrapped in double quotes, or run as an
+# argument of ``sh``. Each stays one word under a spaced folder.
+_AUTHORED = {"author-quoted": f'"./scripts/{_SCRIPT}"', "sh-argument": f"sh ./scripts/{_SCRIPT}"}
+
+
+@pytest.mark.parametrize("form", sorted(_AUTHORED))
+@pytest.mark.parametrize(("target", "layout"), _SPACED)
+def test_an_authored_spelling_under_a_spaced_folder_runs_its_script(
+    lifecycle_world: World, tmp_path: Path, target: str, layout: str, form: str
+) -> None:
+    world = _layout(lifecycle_world, target, layout)
+    use_policy(world, "allow")
+    world.apm_home.mkdir(parents=True, exist_ok=True)
+    (world.apm_home / "apm.yml").write_text(
+        f"name: user\nversion: 1.0.0\ntargets: [{target}]\n", encoding="ascii"
+    )
+    _run(world, "install", str(_package(world, command=_AUTHORED[form])))
+
+    _assert_every_hook_runs(world, _root(world, target), tmp_path)
 
 
 @pytest.mark.parametrize(
