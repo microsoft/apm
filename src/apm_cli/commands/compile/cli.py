@@ -2022,12 +2022,6 @@ def compile(  # noqa: PLR0913 -- Click handler
                 # targets: []: a plain compile writes the team's AGENTS.md only; your
                 # personal file is `apm compile --target <harness>`'s (#6981 part 2).
                 return
-            if personal_before_scripts is None and single_agents:
-                from ...compilation.personal_instructions import personal_harnesses
-
-                personal_before_scripts = personal_harnesses(
-                    source_root, target, single_agents=True
-                )
             _compile_personal_instructions(
                 target,
                 dry_run,
