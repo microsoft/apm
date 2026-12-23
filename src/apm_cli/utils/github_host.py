@@ -834,6 +834,24 @@ _SSH_FAILURE_CAUSES = (
 )
 
 
+# OpenSSH's own authentication refusals. A bare "permission denied" can be a
+# server's message after a successful key authentication; it is not one of them.
+_OPENSSH_AUTH_REFUSALS = (
+    "permission denied (",
+    "no more authentication methods to try",
+    "no supported authentication methods",
+    "too many authentication failures",
+    "agent refused operation",
+)
+
+
+def is_openssh_auth_refusal(text: str | None) -> bool:
+    """Whether SSH *text* is OpenSSH refusing authentication (``Permission denied (...)``
+    and its exhausted-methods forms), never a server's own permission message."""
+    lowered = (text or "").lower()
+    return any(signal in lowered for signal in _OPENSSH_AUTH_REFUSALS)
+
+
 def is_ssh_key_failure_signal(text: str | None, *, strict: bool = False) -> bool:
     """Whether SSH *text* reports a key failure (passphrase or public key refused).
 

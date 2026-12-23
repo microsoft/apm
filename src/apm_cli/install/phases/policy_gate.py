@@ -423,9 +423,16 @@ def _prefetch_policy_refusal(ctx: InstallContext):
     dependency is never contacted, cloned or cached; it is recorded on
     ``ctx.prefetch_policy_denials`` and the policy gate reports it.
     """
-    from apm_cli.policy.install_preflight import identity_policy_denial, prefetch_identity_policy
+    from apm_cli.install.bundle_admission import use_run_policy
+    from apm_cli.policy.install_preflight import (
+        enforced_entry_policy,
+        identity_policy_denial,
+        prefetch_identity_policy,
+    )
 
     state: dict = {}
+    # A declared local bundle meets the path route's integrity decision under this policy.
+    use_run_policy(lambda: enforced_entry_policy(_policy_root(ctx), no_policy=ctx.no_policy))
 
     from apm_cli.marketplace.catalog_policy import locked_catalog_denied
 

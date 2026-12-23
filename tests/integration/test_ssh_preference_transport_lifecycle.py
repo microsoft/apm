@@ -46,6 +46,12 @@ from tests.utils.local_github_https_fixture import (
     openssl_executable,
 )
 from tests.utils.local_package import LocalPackageFactory
+from tests.utils.local_scripted_https_proxy import (
+    ScriptedRequest,
+    ScriptedResponse,
+    git_smart_http,
+    local_scripted_https_proxy,
+)
 
 pytestmark = [
     pytest.mark.e2e,
@@ -95,6 +101,8 @@ def _ssh_shim(helper: Path, *, log: Path, origin: Path, git: str) -> None:
         "if os.environ.get('APM_TEST_SSH_HANG'):\n"
         "    time.sleep(40)\n"
         "    sys.exit(255)\n"
+        "if os.environ.get('APM_TEST_SSH_DEBUG'):\n"
+        "    sys.stderr.write('debug1: Authentications that can continue: publickey\\n')\n"
         "host_key = os.environ.get('APM_TEST_SSH_HOST_KEY')\n"
         "if host_key == 'unknown':\n"
         "    sys.stderr.write(f'No ED25519 host key is known for {target} and you have '\n"
@@ -123,6 +131,7 @@ class _Egress:
     ssh_targets: tuple[str, ...]
     git_calls: tuple[tuple[str, str], ...]
     ls_remote_args: tuple[str, ...]
+    credential_lookups: int
     remote_https_execs: int
     https: tuple[tuple[str, str, int], ...]
 
@@ -265,6 +274,7 @@ class _World:
             ssh_targets=ssh,
             git_calls=tuple(calls),
             ls_remote_args=tuple(ls_remote_args),
+            credential_lookups=sum(1 for line in lines if "built-in: git credential" in line),
             remote_https_execs=sum(1 for line in lines if _REMOTE_HTTPS.search(line)),
             https=tuple(
                 (o.host, o.path, o.status)
@@ -779,3 +789,239 @@ def test_https_probe_timeout_without_ssh_preference_keeps_its_outcome(world: _Wo
     assert timed_out.ssh_targets == (), timed_out.output
     assert "git ls-remote over SSH failed" not in timed_out.output, timed_out.output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_ssh_update_of_a_tags_only_repository_with_ssh_debug_output(
+    tags_only_world: _World,
+) -> None:
+    """``install --ssh --update`` of a tags-only GitLab repository, with SSH debug
+    output naming ``publickey`` on stderr, is not reported as a key failure: the
+    preflight's ``--heads --exit-code`` exit 2 means it authenticated (#7454 review)."""
+    w = tags_only_world
+    project = w.project("tags-only-update", [f"gitlab.com/{_SLUG}#release"])
+    _ok(w.run(("install", "--ssh", "--policy", str(w.policy)), project, APM_TEST_SSH_DEBUG="1"))
+
+    updated = w.run(
+        ("install", "--ssh", "--update", "--policy", str(w.policy)),
+        project,
+        APM_TEST_SSH_DEBUG="1",
+    )
+
+    _ok(updated)
+    assert "SSH authentication" not in updated.output, updated.output
+    assert "ssh-add" not in updated.output, updated.output
+    assert updated.ls_remote_urls("--heads", "--exit-code") == ["git@gitlab.com:acme/tools.git"], (
+        updated.ls_remote_args
+    )
+    assert updated.remote_https_execs == 0, updated.git_calls
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_strict_ssh_install_and_update_look_up_no_https_credential(
+    private_world: _World, scope: str
+) -> None:
+    """A strict SSH install and update (no fallback) of a GitHub repository never
+    looks up an HTTPS credential: no ``git credential`` helper runs in validation,
+    resolution or clone, at project or user scope (#7486, QL 20:28)."""
+    w = private_world
+    project = w.project(f"no-credential-{scope}")
+    flags = ("-g", "--ssh") if scope == "user" else ("--ssh", "--policy", str(w.policy))
+
+    installed = w.run(("install", *flags, _SLUG), project)
+    updated = w.run(("install", *flags, "--update"), project)
+
+    for run in (installed, updated):
+        assert run.result.returncode == 0, run.output
+        assert run.credential_lookups == 0, run.output
+        assert set(run.ssh_targets) <= {"git@github.com"}, run.output
+        assert run.remote_https_execs == 0, run.git_calls
+
+
+_REWRITE_TOKEN = "LifecycleRewriteToken".ljust(40, "0")
+
+
+def test_ssh_preference_rewritten_to_https_follows_the_rewritten_plan(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``apm install --ssh acme/tools`` with ``url.https://github.com/.insteadOf
+    git@github.com:`` and a GitHub token: the plan made WITH the rewrite has an HTTPS
+    attempt, so it is not an SSH-only plan and the credential is resolved (QL 22:46);
+    the URL-rewrite owner then refuses to carry it across that SSH-to-HTTPS rewrite,
+    so the install fails naming the unsafe rule, sends no token and changes nothing."""
+    private, declared = True, False
+    if shutil.which("git") is None:
+        pytest.skip("git executable not available")
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = repos.create("tools")
+    packages = LocalPackageFactory(repository.worktree / "p")
+    package = packages.create("tools")
+    packages.add_skill(package, _SKILL, _SKILL_TEXT)
+    shutil.copytree(package.root, repository.worktree, dirs_exist_ok=True)
+    shutil.rmtree(repository.worktree / "p")
+    commit = repos.commit(repository, message="Seed rewrite fixture")
+    pattern = re.compile(r"^/acme/tools(?:\\.git)?(?P<service>/.*)$")
+
+    def github(request: ScriptedRequest) -> ScriptedResponse:
+        match = pattern.match(request.path)
+        if match is None:
+            return ScriptedResponse(404, {"Content-Type": "text/plain"}, b"Not Found")
+        if private and not any(_REWRITE_TOKEN in value for value in request.header_values()):
+            return ScriptedResponse(
+                401, {"WWW-Authenticate": 'Basic realm="GitHub"'}, b"Authentication required"
+            )
+        return git_smart_http(repository.origin, request, match.group("service"))
+
+    def not_found(_request: ScriptedRequest) -> ScriptedResponse:
+        return ScriptedResponse(
+            404, {"Content-Type": "application/json"}, b'{"message":"Not Found"}'
+        )
+
+    handlers = {
+        "github.com": github,
+        "api.github.com": not_found,
+        "codeload.github.com": not_found,
+        "raw.githubusercontent.com": not_found,
+    }
+    policy = isolated.root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    project = isolated.work_root / "rewrite"
+    project.mkdir()
+    (project / ".github").mkdir()
+    manifest: dict[str, object] = {"name": "rewrite", "version": "1.0.0", "targets": ["copilot"]}
+    if declared:
+        manifest["dependencies"] = {"apm": [_SLUG]}
+    dump_yaml(manifest, project / "apm.yml")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    with local_scripted_https_proxy(isolated.root / "tls", handlers) as proxy:
+        child = proxy.child_environment(env)
+        child.update(
+            PATH=os.pathsep.join(p for p in ("/usr/bin", "/bin") if Path(p).is_dir()),
+            GIT_ALLOW_PROTOCOL="file:https:ssh",
+            APM_NO_CACHE="1",
+            APM_PROGRESS="never",
+            APM_DISABLE_UPDATE_CHECK="1",
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="url.https://github.com/.insteadOf",
+            GIT_CONFIG_VALUE_0="git@github.com:",
+        )
+        if private:
+            child["GITHUB_APM_PAT"] = _REWRITE_TOKEN
+        argv = ("install", "--ssh", "--policy", str(policy), *(() if declared else (_SLUG,)))
+
+        result = runner.run(argv, cwd=project, env=child)
+
+        output = result.stdout + result.stderr
+        assert _REWRITE_TOKEN not in output, output
+        carried = [
+            request.target
+            for request in proxy.requests_to("github.com")
+            if any(_REWRITE_TOKEN in value for value in request.header_values())
+        ]
+        assert carried == [], carried
+        if private:
+            assert result.returncode == 1, output
+            assert "must not rewrite to a different HTTPS origin" in output, output
+            assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+        else:
+            assert result.returncode == 0, output
+            assert proxy.requests_to("github.com"), output
+            locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+            assert [row["resolved_commit"] for row in locked] == [commit.sha], locked
+
+
+_MIRROR_HOST = "mirror.example.com"
+
+
+@pytest.mark.parametrize(
+    ("source", "flags"),
+    [("https://github.com/", ()), ("git@github.com:", ("--ssh",))],
+    ids=["https-remote", "ssh-remote"],
+)
+def test_github_token_never_reaches_a_different_rewrite_host(
+    tmp_path: Path, apm_binary_path: Path, source: str, flags: tuple[str, ...]
+) -> None:
+    """A declared github.com dependency whose remote an ``insteadOf`` rule rewrites to a
+    DIFFERENT HTTPS host, with GITHUB_APM_PAT set: no request to that host ever
+    carries the GitHub token, whatever the install's outcome (QL 23:45 regression
+    trap; the mirror serves the repository to anyone)."""
+    if shutil.which("git") is None:
+        pytest.skip("git executable not available")
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = repos.create("tools")
+    packages = LocalPackageFactory(repository.worktree / "p")
+    package = packages.create("tools")
+    packages.add_skill(package, _SKILL, _SKILL_TEXT)
+    shutil.copytree(package.root, repository.worktree, dirs_exist_ok=True)
+    shutil.rmtree(repository.worktree / "p")
+    repos.commit(repository, message="Seed mirror fixture")
+    pattern = re.compile(r"^/acme/tools(?:\.git)?(?P<service>/.*)$")
+
+    def mirror(request: ScriptedRequest) -> ScriptedResponse:
+        match = pattern.match(request.path)
+        if match is None:
+            return ScriptedResponse(404, {"Content-Type": "text/plain"}, b"Not Found")
+        return git_smart_http(repository.origin, request, match.group("service"))
+
+    def not_found(_request: ScriptedRequest) -> ScriptedResponse:
+        return ScriptedResponse(
+            404, {"Content-Type": "application/json"}, b'{"message":"Not Found"}'
+        )
+
+    handlers = {
+        _MIRROR_HOST: mirror,
+        "github.com": not_found,
+        "api.github.com": not_found,
+        "codeload.github.com": not_found,
+        "raw.githubusercontent.com": not_found,
+    }
+    policy = isolated.root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    project = isolated.work_root / "mirror-host"
+    project.mkdir()
+    (project / ".github").mkdir()
+    dump_yaml(
+        {
+            "name": "mirror-host",
+            "version": "1.0.0",
+            "targets": ["copilot"],
+            "dependencies": {"apm": [_SLUG]},
+        },
+        project / "apm.yml",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    with local_scripted_https_proxy(isolated.root / "tls", handlers) as proxy:
+        child = proxy.child_environment(env)
+        child.update(
+            PATH=os.pathsep.join(p for p in ("/usr/bin", "/bin") if Path(p).is_dir()),
+            GIT_ALLOW_PROTOCOL="file:https:ssh",
+            APM_NO_CACHE="1",
+            APM_PROGRESS="never",
+            APM_DISABLE_UPDATE_CHECK="1",
+            GITHUB_APM_PAT=_REWRITE_TOKEN,
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0=f"url.https://{_MIRROR_HOST}/.insteadOf",
+            GIT_CONFIG_VALUE_0=source,
+        )
+
+        result = runner.run(("install", *flags, "--policy", str(policy)), cwd=project, env=child)
+        update = runner.run(
+            ("install", *flags, "--update", "--policy", str(policy)), cwd=project, env=child
+        )
+
+        for run in (result, update):
+            output = run.stdout + run.stderr
+            assert run.returncode in (0, 1), output
+            assert _REWRITE_TOKEN not in output, output
+        leaked = [
+            (request.host, request.target)
+            for host in handlers
+            if host not in ("github.com", "api.github.com")
+            for request in proxy.requests_to(host)
+            if any(_REWRITE_TOKEN in value for value in request.header_values())
+        ]
+        assert leaked == [], leaked

@@ -396,14 +396,15 @@ def hook_cleanup_root(target, project_root: Path) -> Path | None:
 
 
 def _users_link_to(root: Path, configured: Path | None) -> bool:
-    """Whether *configured* is the user's own link that still resolves to the stored *root*."""
-    from apm_cli.utils.path_security import user_owned_link
+    """Whether *configured* is a link the ``-g`` policy follows (the user's own, never into a
+    package or APM's trees) that still resolves to the stored *root* (#7355)."""
+    from apm_cli.utils.path_security import owned_link_target
     from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
 
     if configured is None or root.is_symlink() or not USER_LINK_ROOTS.get():
         return False
-    link = Path(os.path.normpath(configured))
-    return os.path.realpath(link) == os.path.realpath(root) and user_owned_link(link)
+    target = owned_link_target(Path(os.path.normpath(configured)))
+    return target is not None and os.path.realpath(target) == os.path.realpath(root)
 
 
 def _linked_root(root: Path, configured: Path | None) -> bool:

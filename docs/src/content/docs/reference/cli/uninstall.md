@@ -131,7 +131,9 @@ What gets removed, in order:
    `.claude/`, `.grok/`, and `.agents/`.
 5. Hook entries inside `.claude/settings.json`, `.cursor/hooks.json`,
    `.gemini/settings.json`, and `.kiro/hooks/` that the removed packages
-   contributed. Remaining packages -- including transitive dependencies still
+   contributed. Unless uninstall refuses first (see below), an unedited hook APM
+   finds but cannot prove it wrote stays and still runs: uninstall names it and
+   gives the step to remove it. Remaining packages -- including transitive dependencies still
    required by another package -- have their hook entries rebuilt from the
    post-removal lockfile. Remaining packages are rebuilt only into targets
    `apm.lock.yaml` records: when `apm.yml` now declares a target the project
@@ -267,10 +269,19 @@ reports the same refusal. Replace the link with a regular file, then run
 the removed package (`.cursor/mcp.json`, `.codex/config.toml`, `.mcp.json`) is
 refused the same way when it is a link.
 
+When APM cannot prove it wrote a hook, uninstall either refuses and changes
+nothing, as described below, or completes and names the hook it kept, with the
+step to remove it. Uninstall does not name two kinds of hook it leaves: one you
+edited or moved so that APM no longer recognizes it, and one for a tool you have
+since removed from `targets`. Such a hook can still run. Remove it from the
+tool's config yourself.
+
 Uninstall also refuses, the same way and before any change, when a hook entry or
 hook script of the package it removes is one APM cannot prove it wrote: you
 edited it, or its `apm-hooks.json` record is missing. It names each one; restore
-or delete it, then run `apm uninstall <package>` again. Earlier releases removed
+or delete it, then run `apm uninstall <package>` again. An edited entry that
+still has an `_apm_source` key is the exception: uninstall can remove it without
+refusing. Earlier releases removed
 the package and left such an edited hook file behind. A hook entry or script
 you already deleted is no reason to stop, and neither is your own exact copy of
 the package's hook entry: uninstall removes APM's copy and keeps yours. At user
@@ -351,6 +362,16 @@ the way that now resolves nowhere (a loop, or a missing target) is refused befor
 change and named: point it back at its directory, then retry. The same holds for a
 linked hook config holding APM's entries (such as `~/.gemini/settings.json`): point it
 back at its file, then retry.
+
+When a relocated user root (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`) links into
+a package, uninstalling a local bundle is refused before any change and prints the steps
+to take its files out by hand. A Windows junction is not detected yet, so this refusal
+does not apply to it. While any hook there may run a bundle file and APM cannot
+prove whose it is, every file the bundle placed there stays and is named once. A hook
+that reaches a bundle script only through your own wrapper, an encoded PowerShell command
+(`pwsh -EncodedCommand`), a `cmd` variable (`cmd /c %VAR%`) or a Python module
+(`python3 -m`) is not detected, so review the
+printed delete list.
 
 Uninstalling a package that is not installed exits 1, names it, and changes nothing.
 

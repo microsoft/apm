@@ -201,6 +201,8 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
 )
 from ._helpers import (
     explicit_policy_option,
+    mcp_options,
+    transport_options,
     trust_transitive_mcp_option,
 )
 
@@ -364,6 +366,18 @@ def _resolve_package_references(
             )
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()
+            explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
+            # A catalog names its own source, structured or not: never the default registry.
+            catalog_source = explicit_source or marketplace_provenance is not None
+            if skill_subset and not catalog_source:
+                from apm_cli.install.skill_pin_identity import skill_pin_identity
+
+                identity = skill_pin_identity(
+                    dep_ref,
+                    current_deps,
+                    default_registry,
+                    dependency_reference_cls=DependencyReference,
+                )
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
                 current_deps,
@@ -371,16 +385,27 @@ def _resolve_package_references(
                 dependency_reference_cls=DependencyReference,
                 logger=logger,
             )
-            apply_cli_skill_pin(
+            kept_declaration = apply_cli_skill_pin(
                 dep_ref,
                 skill_subset,
                 skill_subset_from_cli,
                 current_deps,
                 requested_entries,
                 dependency_reference_cls=DependencyReference,
+                default_registry=None if catalog_source else default_registry,
                 logger=logger,
             )
-            if marketplace_dep_ref is not None or direct_virtual_resolved:
+            if skill_subset and dep_ref.source == "registry":
+                # Routing can fold the casing; the install selects by this key.
+                canonical = dep_ref.to_canonical()
+                routed_identity = dep_ref.get_identity()
+                if identity in manifest_identities:
+                    # A later request in this batch may use the routed identity.
+                    manifest_identities.add(routed_identity)
+                    existing_identities.add(routed_identity)
+                else:
+                    identity = routed_identity
+            if explicit_source:
                 requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
         except ValueError as e:
             reason = str(e)
@@ -399,7 +424,10 @@ def _resolve_package_references(
                     logger.error(reason)
                 continue
             dep_ref.allow_insecure = True
-            requested_entries[canonical] = dep_ref.to_apm_yml_entry()
+            if kept_declaration:  # a named --skill keeps the declared entry (#7664)
+                requested_entries[canonical]["allow_insecure"] = True
+            else:
+                requested_entries[canonical] = dep_ref.to_apm_yml_entry()
 
         scope_reject = user_scope_rejection_reason(dep_ref, scope)
         if scope_reject:
@@ -460,8 +488,7 @@ def _resolve_package_references(
                 # install <pkg>#<ref> alone changes only the entry's ref (#5154).
                 ref_only=bool(dep_ref.reference)
                 and not skill_subset_from_cli
-                and marketplace_dep_ref is None
-                and not dep_ref.is_insecure,
+                and marketplace_dep_ref is None,
             )
             if update_error:
                 _reject(invalid_outcomes, logger, package, update_error)
@@ -566,8 +593,18 @@ def _validate_and_add_packages_to_apm_yml(
     # ``default_host:``, and new entries strip only that host (req-mf-019).
     with manifest_host, project_marketplaces:
         dep_section, current_deps, other_deps = dependency_sections(data, dev=dev)
+        declared_requests = packages
+        if skill_subset:
+            from apm_cli.install.skill_pin_identity import declared_skill_pin_requests
+
+            declared_requests = declared_skill_pin_requests(
+                packages,
+                other_deps,
+                _default_registry_for_cli,
+                dependency_reference_cls=DependencyReference,
+            )
         cross_section = borrow_cross_section_declarations(
-            packages, current_deps, other_deps, dev=dev
+            declared_requests, current_deps, other_deps, dev=dev
         )
         existing_identities = _check_package_conflicts(current_deps)
 
@@ -924,34 +961,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     default=False,
     help="Install to the APM user home ($APM_HOME, default ~/.apm) instead of the current project. Direct MCP installs create or update the user manifest. APM_HOME controls metadata but not target deployment. Mixed selections warn and skip workspace-only runtimes; selections with no global-capable runtime exit 2 before changing the user manifest, lockfile, or runtime configuration. Runtimes without user-scope support are skipped with a warning that lists the supported ones.",
 )
-@click.option(
-    "--ssh",
-    "use_ssh",
-    is_flag=True,
-    default=False,
-    help="Prefer SSH transport for shorthand (owner/repo) dependencies. Mutually exclusive with --https.",
-)
-@click.option(
-    "--https",
-    "use_https",
-    is_flag=True,
-    default=False,
-    help="Prefer HTTPS transport for shorthand (owner/repo) dependencies. Mutually exclusive with --ssh.",
-)
-@click.option(
-    "--allow-protocol-fallback",
-    "allow_protocol_fallback",
-    is_flag=True,
-    default=False,
-    help="Restore the legacy permissive cross-protocol fallback chain (escape hatch for migrating users; also: APM_ALLOW_PROTOCOL_FALLBACK=1). Caveat: fallback reuses the same port across schemes; on servers that use different SSH and HTTPS ports, omit this flag and pin the dependency with an explicit ssh:// or https:// URL.",
-)
-@click.option(
-    "--auth-first",
-    "auth_first",
-    is_flag=True,
-    default=False,
-    help="Skip the anonymous-first HTTPS attempt for github.com and use your resolved credentials immediately (also: APM_GITHUB_AUTH_FIRST=1, apm config set github-auth-first true). Escape hatch for TLS-inspecting proxies the isolated anonymous attempt cannot pass. Trade-off: forwards credentials on the first attempt.",
-)
+@transport_options
 @click.option(
     "--mcp",
     "mcp_name",
@@ -964,51 +974,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         "(only when no higher-priority selection exists); writes only for active targets."
     ),
 )
-@click.option(
-    "--transport",
-    type=click.Choice(["stdio", "http", "sse", "streamable-http"]),
-    default=None,
-    help="MCP transport (stdio, http, sse, streamable-http). Inferred from --url or post-- command when omitted (requires --mcp).",
-)
-@click.option(
-    "--url",
-    "url",
-    default=None,
-    help="MCP server URL for http/sse/streamable-http transports (requires --mcp).",
-)
-@click.option(
-    "--env",
-    "env_pairs",
-    multiple=True,
-    metavar="KEY=VALUE",
-    help="Environment variable for stdio MCP, repeatable (requires --mcp).",
-)
-@click.option(
-    "--header",
-    "header_pairs",
-    multiple=True,
-    metavar="KEY=VALUE",
-    help="HTTP header for remote MCP, repeatable (requires --mcp and --url).",
-)
-@click.option(
-    "--mcp-version",
-    "mcp_version",
-    default=None,
-    help="Pin MCP registry entry to a specific version (requires --mcp).",
-)
-@click.option(
-    "--registry",
-    "registry_url",
-    default=None,
-    metavar="URL",
-    help=(
-        "MCP registry URL (http:// or https://) for resolving --mcp NAME. "
-        "Precedence: this flag, MCP_REGISTRY_URL, apm config, then the public "
-        "default. Captured in apm.yml on the entry's "
-        "'registry:' field for auditability. Not valid with --url "
-        "or a stdio command (self-defined entries)."
-    ),
-)
+@mcp_options
 @click.option(
     "--skill",
     "skill_names",

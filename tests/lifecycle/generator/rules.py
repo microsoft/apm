@@ -236,7 +236,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
         (
             Ev(_INSTALL, "install", "detect_local_bundle"),
             Ev(_INSTALL, "install", '"--registry"'),
-            Ev(_INSTALL, "install", '"--url"'),
+            Ev("src/apm_cli/commands/_helpers.py", "_MCP_OPTIONS", '"--url"'),
             Ev(
                 "src/apm_cli/models/dependency/reference.py",
                 "DependencyReference.parse_from_dict",

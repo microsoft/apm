@@ -23,6 +23,7 @@ from apm_cli.models.dependency.host_virtual import dependency_repository_owner
 from apm_cli.utils.git_env import redact_git_diagnostic
 from apm_cli.utils.github_host import (
     default_host,
+    is_openssh_auth_refusal,
     is_ssh_auth_failure_signal,
     is_ssh_key_failure_signal,
     is_ssh_repository_not_found,
@@ -193,10 +194,7 @@ def preflight_reports_ssh_failure(dep_ref, stderr_text: str) -> bool:
     """
     if is_ado_services(dep_ref):
         return is_ssh_auth_failure_signal(stderr_text)
-    host_key = "host key verification failed" in (stderr_text or "").lower()
-    return is_ssh_key_failure_signal(stderr_text) or (
-        is_ssh_auth_failure_signal(stderr_text) and not host_key
-    )
+    return is_ssh_key_failure_signal(stderr_text) or is_openssh_auth_refusal(stderr_text)
 
 
 def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: str):
