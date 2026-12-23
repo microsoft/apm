@@ -27,7 +27,7 @@ from apm_cli.utils.path_security import (
     escapes_through_user_link,
     has_symlink_component,
 )
-from apm_cli.utils.paths import is_within, relative_posix, relative_to, stored_alias
+from apm_cli.utils.paths import is_within, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
 from apm_cli.utils.sealed_files import member_digest
 
@@ -311,21 +311,19 @@ def _matches_sealed(target: Path, source: Path) -> bool:
         return False
 
 
-def _user_link_row(target_path: Path, rel_key: str) -> str | None:
+def _user_link_row(target_path: Path) -> str | None:
     """The lock row of an existing *target_path* reached through a followed -g user link.
 
-    The collision key resolves the link (``dots/claude/agents/x.md``) while the row keeps
-    the user's spelling (``.claude/agents/x.md``, #5578), so APM's own file is never
-    judged the user's and then cleaned as stale (#7410 R2). ``None`` without such a link.
+    The collision key resolves the link (``dots/claude/agents/x.md``, or an absolute
+    path for a link outside HOME) while the row keeps the user's spelling below the
+    user-scope deploy root (``.claude/agents/x.md``, #5578). Asking the row's own owner
+    means APM's file is never judged the user's and then cleaned as stale (#7410 R2).
+    ``None`` without such a link.
     """
-    from apm_cli.utils.path_security import user_link_logical_path
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+    from apm_cli.install.deployed_paths import user_link_relpath
 
-    depth = len(PurePosixPath(rel_key).parts)
-    logical = user_link_logical_path(target_path)
-    if logical is None or depth == 0 or PurePath(rel_key).anchor:
-        return None
-    parents = resolve_path(target_path).parents
-    return relative_posix(logical, parents[depth - 1]) if depth <= len(parents) else None
+    return user_link_relpath(target_path, get_deploy_root(InstallScope.USER))
 
 
 class _AnchoredKeys:
@@ -508,9 +506,7 @@ class BaseIntegrator:
         rel_key = rel_path.replace("\\", "/")
         if not target_path.exists() or rel_key in managed_files or force:
             return "write"
-        if BaseIntegrator.survivor_owns(rel_key) or _user_link_row(target_path, rel_key) in (
-            managed_files
-        ):
+        if BaseIntegrator.survivor_owns(rel_key) or _user_link_row(target_path) in managed_files:
             return "write"
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
@@ -1200,6 +1196,9 @@ class BaseIntegrator:
             is ``True`` only when the existing file already matched the
             deployed content and has been silently adopted.
         """
+        # A file reached through a followed -g user link is claimed by the lock row's
+        # spelling, for the collision check and the overwrite evidence alike (#7597).
+        rel_path = _user_link_row(target_path) or rel_path
         identical = (
             self.is_content_identical_to_text(
                 target_path,
