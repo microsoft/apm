@@ -8,7 +8,7 @@ another event, and each entry matches at most one record. The match only names
 the entry: reinject and retirement stay event-exact, so a moved entry is never
 proven and never removed. The renderers ask :func:`moved_line` for its one line,
 which names the matched record's own marker on every path. A withheld package's
-retire drops its records, so :func:`moved_lines_before_retire` names a moved
+retire drops its records, so :func:`kept_lines_before_retire` names a moved
 entry first, reading only.
 """
 
@@ -136,20 +136,22 @@ def moved_line(event: str, entry: dict, shown: str) -> str | None:
     )
 
 
-def moved_lines_before_retire(package_info, project_root, targets) -> list[str]:
-    """The moved-entry lines of a package, taken before a target retire drops its records.
+def kept_lines_before_retire(package_info, project_root, targets) -> list[str]:
+    """The kept lines of a package's moved and edited entries, taken before a target retire.
 
-    Reads only: no write and no removal. Each entry is named once per command
-    (:func:`~apm_cli.integration.hook_ownership.named_once`); a dry run names
-    none. A read error names nothing, so the retire runs and reports as before.
+    Reads only: no write and no removal. An entry is called edited only when a
+    record of its slot no longer matches any entry. Each entry is named once per
+    command (:func:`~apm_cli.integration.hook_ownership.named_once`); a dry run
+    names none. A read error names nothing, so the retire runs and reports as before.
     """
     from apm_cli.integration import write_seam
+    from apm_cli.integration.hook_edited_notice import _edited_notice
     from apm_cli.integration.hook_integrator import HookIntegrator
-    from apm_cli.integration.hook_ownership import _target_view, kept_unproven_entries, named_once
+    from apm_cli.integration.hook_ownership import _target_view, kept_unproven_entries
 
     if write_seam.is_previewing() or write_seam._QUIET.get():
         return []
-    found = []
+    lines: list[str] = []
     try:
         views = [v for v in (_target_view(project_root, t) for t in targets or ()) if v]
         if views:
@@ -157,13 +159,27 @@ def moved_lines_before_retire(package_info, project_root, targets) -> list[str]:
             name = integrator._get_package_name(package_info, project_root)
             marker, legacy = integrator._get_hook_source_markers(package_info, project_root, name)
         for _sidecar_path, sidecar, hooks, shown in views:
-            kept = kept_unproven_entries(hooks, sidecar, {marker, *legacy})
-            found += [(shown, event, entry) for event, entry in kept if is_moved(entry)]
+            markers = {marker, *legacy}
+            kept = kept_unproven_entries(hooks, sidecar, markers)
+            pairs = _unnamed(project_root / shown, kept, hooks, sidecar, markers)
+            lines += _edited_notice(pairs, name, shown)
     except (OSError, ValueError):
         return []
-    lines = [
-        moved_line(event, entry, shown)
-        for shown, event, entry in found
-        if not named_once(project_root / shown, event, entry, by="leaf")
-    ]
-    return list(dict.fromkeys(line for line in lines if line))
+    return list(dict.fromkeys(lines))
+
+
+def _unnamed(json_path, kept: list, hooks: dict, sidecar: dict, markers: set) -> list:
+    """The moved entries of *kept*, and the edited ones, that no line named yet this command."""
+    from apm_cli.integration.hook_ownership import _same_slot, edited_records, named_once
+
+    edited = [pair for pair in kept if not is_moved(pair[1])]
+    retained = edited_records(hooks, sidecar, markers, edited) if edited else {}
+    pairs = []
+    for event, entry in kept:
+        if is_moved(entry):
+            if not named_once(json_path, event, entry, by="leaf"):
+                pairs.append((event, entry))
+        elif any(_same_slot(r, entry, event) for r in retained.get(event, ())):
+            if not named_once(json_path, event, entry):  # a record proves it was edited
+                pairs.append((event, entry))
+    return pairs

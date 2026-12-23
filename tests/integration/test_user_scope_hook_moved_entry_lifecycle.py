@@ -192,7 +192,6 @@ def test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """Not moved, edited in place: each later command names it once and removes nothing."""
-    edited_slot = re.compile(r"matches \S+'s (?:former )?PreToolUse/Bash entry")
     world = MovedWorld(tmp_path, apm_binary_path)
     world.install()
     settings = json.loads(world.config.read_text(encoding="utf-8"))
@@ -206,12 +205,14 @@ def test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it
 
     assert rc == 0, out
     assert world.config.read_bytes() == before
-    assert len(edited_slot.findall(out)) == 1, out
+    assert out.count("PreToolUse/Bash entry") == 1, out
+    assert "it differs from what APM deployed" in out, out
     rc, out = world.run("uninstall", "-g", world.dep)
     assert rc == 0, out
     assert world.config.read_bytes() == before
     assert json.loads(world.config.read_text(encoding="utf-8"))["hooks"] == {_FROM: [edited]}
-    assert len(edited_slot.findall(out)) == 1, out
+    assert out.count("PreToolUse/Bash entry") == 1, out
+    assert "it differs from what APM deployed" in out, out
 
 
 def _two_event_package(root: Path, name: str) -> None:

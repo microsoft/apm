@@ -122,9 +122,9 @@ def announced_reconcile(hook_integrator: Any, logger: Any, package_name: str, sc
         claims = _kept_claims(args, kwargs)
         if logger is not None and len(args) >= 3 and not kwargs.get("dry_run"):
             # Before the retire drops the records, as every retire path reaches here.
-            from apm_cli.integration.hook_moved_entry import moved_lines_before_retire
+            from apm_cli.integration.hook_moved_entry import kept_lines_before_retire
 
-            for line in moved_lines_before_retire(*args[:3]):
+            for line in kept_lines_before_retire(*args[:3]):
                 logger.warning(line, symbol="warning")
         stats = reconcile(*args, **kwargs)
         _restore_claims(claims, stats)
