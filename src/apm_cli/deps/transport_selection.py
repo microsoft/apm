@@ -394,6 +394,16 @@ def _resolve_rewrite_candidate(
     return candidate, rewrite
 
 
+def clone_url_rewrite(candidate_url: str, resolver: InsteadOfResolver | None = None) -> str | None:
+    """The rewrite Git applies to the clone URL *candidate_url*, or None (vetted by the owner).
+
+    The same normalization :class:`TransportSelector` uses: Git's longest-prefix
+    rule for the exact clone URL, without propagating a duplicated ``.git`` suffix.
+    An unsafe rewrite raises ``GitUrlRewriteError``.
+    """
+    return _resolve_rewrite_candidate(resolver or GitConfigInsteadOfResolver(), candidate_url)[1]
+
+
 def _rewrite_attempt(
     attempt: TransportAttempt,
     *,

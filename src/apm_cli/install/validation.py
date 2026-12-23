@@ -603,6 +603,9 @@ def _validate_github_package(
     verbose_log,
     package: str,
     logger,
+    *,
+    protocol_pref=None,
+    allow_protocol_fallback: bool | None = None,
 ) -> bool:
     """Validate a GitHub.com (or GHES) package via the GitHub REST API.
 
@@ -691,6 +694,19 @@ def _validate_github_package(
             exc, host_info.display_name, verbose_log
         ):
             return True
+        if getattr(exc, "status_code", None) in (401, 403, 404) and _github_url_is_rewritten(
+            dep_ref
+        ):
+            # Not visible to the REST API, but a vetted rewrite serves it: git decides (#7548).
+            return _validate_ado_git_package(
+                dep_ref,
+                auth_resolver,
+                verbose_log,
+                package,
+                logger,
+                protocol_pref=protocol_pref,
+                allow_protocol_fallback=allow_protocol_fallback,
+            )
         if verbose_log:
             try:
                 ctx = auth_resolver.build_error_context(
@@ -847,6 +863,27 @@ def _github_repository_over_ssh(dep_ref, protocol_pref=None) -> bool:
     )
 
 
+def _github_url_is_rewritten(dep_ref) -> bool:
+    """A github.com repository a configured Git URL rewrite (``insteadOf``) serves (#7548).
+
+    The REST API answers for github.com, not for the mirror Git reaches: when it
+    does not see the repository (401/403/404), existence is checked with ``git
+    ls-remote`` through the same vetted rewrite the download uses. An unsafe
+    rewrite raises ``GitUrlRewriteError`` here and the install refuses it; the
+    REST answer never passes it.
+    """
+    from apm_cli.deps.transport_selection import clone_url_rewrite
+
+    to_url = getattr(dep_ref, "to_github_url", None)
+    if getattr(dep_ref, "is_virtual", False) or not callable(to_url):
+        return False
+    if (getattr(dep_ref, "host", None) or default_host()) != "github.com":
+        return False
+    url = to_url()
+    # The exact clone URL Git uses (``.git``-suffixed): its longest-prefix rule decides.
+    return clone_url_rewrite(url if url.endswith(".git") else f"{url}.git") is not None
+
+
 def _validate_package_exists(
     package,
     verbose=False,
@@ -933,7 +970,14 @@ def _validate_package_exists(
 
         # For GitHub.com, use AuthResolver with unauth-first fallback
         return _validate_github_package(
-            dep_ref, auth_resolver, verbose, verbose_log, package, logger
+            dep_ref,
+            auth_resolver,
+            verbose,
+            verbose_log,
+            package,
+            logger,
+            protocol_pref=protocol_pref,
+            allow_protocol_fallback=allow_protocol_fallback,
         )
 
     except AuthenticationError:
