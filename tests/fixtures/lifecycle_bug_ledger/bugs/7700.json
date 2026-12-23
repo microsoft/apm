@@ -1,5 +1,6 @@
 {
   "issue": 7700,
+  "pr": 7723,
   "fixed_in": "Unreleased",
   "summary": "With --legacy-skill-paths, a team Claude install with a detected personal Cursor harness and .agents/skills linked to another folder still failed the whole install (exit 1, nothing deployed, no apm.lock.yaml). The symlinked-root withhold from #7633 checked Cursor's legacy skill folder (.cursor/skills), but the targets phase validates every target root in the default layout, where Cursor deploys skills to .agents/skills, before the legacy layout is applied. The withhold now checks the folders of both layouts in a legacy run, so the personal Cursor is withheld under one [!] line naming .agents/skills and apm targets remove cursor --local, as it is without the flag, and the team install completes.",
   "failure_modes": [
