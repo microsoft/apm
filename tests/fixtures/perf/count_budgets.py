@@ -46,6 +46,16 @@ SKILL_JOURNEYS = (
     "uninstall-g-50-skills",
     "uninstall-g-50-skills-linked",
 )
+# 50 user-scope skills that each link out of their folder: link rendering costs per
+# distinct path, not per link, on install, audit and a frozen install (#7410).
+LINKING_SKILL_JOURNEYS = (
+    "install-g-50-linking-skills",
+    "audit-g-50-linking-skills",
+    "install-g-50-linking-skills-frozen",
+    # Claude and Copilot sharing one root outside HOME: the frozen keep check's lock
+    # keys resolve through the integration's path memo (#7410).
+    "install-g-50-linking-skills-shared-root-frozen",
+)
 # The #5838 world: 14 new local Claude-style plugins on 9 installed, then all 23 re-passed.
 PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")
 # apm list over the 50 skills deployed for two targets: 50 same-name copy pairs,
@@ -81,9 +91,16 @@ ENTRYPOINT_JOURNEYS = (
 # choice adds cursor: the repeat install replays the overlay, proving each receipted
 # personal file live (#6616).
 OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
+# A codex project whose gitignored public/ holds generated HTML: apm compile asks git
+# for its ignored, untracked paths in one batched ls-files, never one per file (#7446).
+COMPILE_JOURNEYS = ("compile-gitignored-public",)
+# A converged project whose git package holds its own subfolder package (#7330): the
+# repeat install proves both lock rows from memory-only nesting, no extra reads.
+NESTED_JOURNEYS = ("install-noop-nested-package",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
+    + LINKING_SKILL_JOURNEYS
     + PLUGIN_JOURNEYS
     + LIST_JOURNEYS
     + CLAUDE_JOURNEYS
@@ -92,6 +109,8 @@ JOURNEYS = (
     + NATIVE_JOURNEYS
     + ENTRYPOINT_JOURNEYS
     + OVERLAY_JOURNEYS
+    + COMPILE_JOURNEYS
+    + NESTED_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",
