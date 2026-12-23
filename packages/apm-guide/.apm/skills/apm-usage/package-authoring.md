@@ -402,7 +402,11 @@ merged target keeps APM reconciliation ownership in a sibling `apm-hooks.json`
 sidecar, so clones, contributors, and CI runners do not see the installer's
 machine-local absolute prefix. `apm install -g` (user-scope, e.g.
 `~/.claude/settings.json`) rewrites `${PLUGIN_ROOT}` and relative `./`
-references so the user-scope config resolves without a fixed cwd. Where the
+references so the user-scope config resolves without a fixed cwd. On
+macOS/Linux each path a hook shell runs is one shell word: a space or other
+shell character in the home folder or a moved tool root (`CLAUDE_CONFIG_DIR`,
+`CODEX_HOME`, `COPILOT_HOME`) is backslash-escaped, and `$HOME` is written
+`"$HOME"` only when the home path needs it. Where the
 harness documents POSIX shell execution, the path is anchored to `$HOME` on
 macOS/Linux (for example `$HOME/.claude/hooks/<pkg>/run.sh`) so the file stays
 identical across machines: Claude Code shell-form `command` (not `args` exec

@@ -19,6 +19,7 @@ the result is an empty list (no silent ``[copilot]`` fallback).
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -122,14 +123,52 @@ def _posix_shell_host() -> bool:
     return os.name != "nt"
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_POSIX_UNSAFE = re.compile(r"[^A-Za-z0-9_@%+=:,./-]")
+_POSIX_IN_DOUBLE_QUOTES = re.compile(r'[$`"]|\\(?=[$`"\\]|$)')
+
+
+def spellable_path(path: str) -> str:
+    """Return *path*, refusing one no shell spelling keeps intact (a line break or control)."""
+    if _CONTROL.search(path):
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        raise ValueError(
+            f"Hook script path cannot be written as one shell word: {printable_ascii_text(path)}. "
+            "Rename it without line breaks or control characters and install again."
+        )
+    return path
+
+
+def posix_shell_word(path: str, *, quote: str = "") -> str:
+    """Spell *path* as one POSIX shell word, inside an authored *quote* if any.
+
+    Unquoted, each character outside ``[A-Za-z0-9_@%+=:,./-]`` gets a backslash,
+    so a path with nothing special stays byte-identical. Unlike a quoted
+    string, an escaped path is never a bare literal PowerShell would print.
+    """
+    path = spellable_path(path)
+    if quote == "'":
+        return path.replace("'", "'\\''")
+    pattern = _POSIX_IN_DOUBLE_QUOTES if quote == '"' else _POSIX_UNSAFE
+    return pattern.sub(lambda match: "\\" + match.group(0), path)
+
+
+def needs_posix_escape(path: str, *, quote: str = "") -> bool:
+    """Return whether a POSIX shell would not read *path*, as written, as itself (#7711)."""
+    return bool(_CONTROL.search(path)) or posix_shell_word(path, quote=quote) != path
+
+
 @dataclass(frozen=True)
 class UserHookHomeReference:
-    """How a harness runs user-scope hook commands, and the home reference it expands.
+    """The per-target hook-path spelling capability for user-scope hook commands.
 
     Set on a profile only when the harness's current official documentation
     states that its user-scope hook commands run through a POSIX shell on
     macOS and Linux. The shell then expands :attr:`reference` at invocation,
     so a user config tracked in a dotfiles repo stays valid on every machine.
+    ``reference=None`` means the harness runs the field in a shell but APM
+    does no home anchoring, so paths stay absolute (#7711).
     Exec-form handlers (``args``), fields the harness hands to another shell,
     single-quoted references and Windows hosts keep absolute paths.
     """
@@ -140,8 +179,8 @@ class UserHookHomeReference:
     evidence: str
     """Official documentation URL that states the shell execution."""
 
-    reference: str = "$HOME"
-    """Home reference the harness expands; ``$HOME`` unless a native placeholder exists."""
+    reference: str | None = "$HOME"
+    """Home reference the harness expands; ``None`` keeps absolute paths."""
 
     def for_handler(self, handler: Mapping[str, object]) -> UserHookHomeReference | None:
         """Return this capability for a shell-form handler; exec form (``args``) has no shell."""
@@ -159,16 +198,45 @@ class UserHookHomeReference:
         ``selector`` is the command field, or Claude's ``shell`` value (``None``
         means the default shell form). Paths stay absolute unless the field is
         shell-executed and *path* lives under the current home directory.
+        In a POSIX shell field the spelling is one shell word (#7711): only
+        characters the shell would split or expand are escaped, and
+        :attr:`reference` is quoted only when the current home needs it, so a
+        plain path stays byte-identical.
         """
-        reference = self.reference_for(selector or "command", quote=quote)
-        if reference is None:
-            return str(path)
-        try:
-            relative = path.relative_to(Path.home().resolve())
-        except ValueError:
+        field = selector or "command"
+        reference = self.reference_for(field, quote=quote)
+        relative = _home_relative(path) if reference is not None else None
+        if field == "powershell" or not (_posix_shell_host() and field in self.shell_selectors):
+            return str(path) if relative is None else f"{reference}/{relative}"
+        if relative is None:
             # A custom root such as CLAUDE_CONFIG_DIR outside home stays absolute.
-            return str(path)
-        return f"{reference}/{relative.as_posix()}"
+            return posix_shell_word(str(path), quote=quote)
+        if not quote:
+            reference = _home_word(reference)
+        return f"{reference}/{posix_shell_word(relative, quote=quote)}"
+
+    def earlier_spellings(self, root: Path) -> tuple[tuple[str, str], ...]:
+        """(written, earlier) prefix pairs: how :meth:`anchor` spells the tool *root*
+        and the home reference, unquoted, against what an APM before #7711 wrote."""
+        if not _posix_shell_host():
+            return ()
+        plain = {str(root), str(root.resolve())}
+        pairs = {(posix_shell_word(p), p) for p in plain if not _CONTROL.search(p)}
+        if self.reference:
+            pairs.add((_home_word(self.reference), self.reference))
+        return tuple(sorted(pair for pair in pairs if pair[0] != pair[1]))
+
+
+def _home_word(reference: str) -> str:
+    """*reference* as one shell word: quoted only when the current home needs it."""
+    return f'"{reference}"' if needs_posix_escape(str(Path.home())) else reference
+
+
+def _home_relative(path: Path) -> str | None:
+    try:
+        return path.relative_to(Path.home().resolve()).as_posix()
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -846,6 +914,11 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported="partial",
         pack_prefixes=(".codex/", ".agents/"),
         hooks_config_display=".codex/hooks.json",
+        user_hook_home_reference=UserHookHomeReference(
+            shell_selectors=("command",),
+            evidence="https://developers.openai.com/codex/hooks",
+            reference=None,
+        ),
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
             (".github/agents/", ".codex/agents/"),
@@ -999,6 +1072,11 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported=True,
         user_root_dir=".cursor",
         hooks_config_display=".cursor/hooks.json",
+        user_hook_home_reference=UserHookHomeReference(
+            shell_selectors=("command",),
+            evidence="https://cursor.com/docs/agent/hooks",
+            reference=None,
+        ),
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
             (".github/agents/", ".cursor/agents/"),

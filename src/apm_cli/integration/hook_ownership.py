@@ -1178,11 +1178,19 @@ def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: 
     absolute = {str(deploy_root), str(deploy_root.resolve())}
     if deploy_root.resolve() != Path.home().resolve():
         absolute = set()
-    homes = sorted(absolute | ({home.reference} if home else set()), key=len, reverse=True)
+    homes = sorted(
+        absolute | ({home.reference} if home and home.reference else set()), key=len, reverse=True
+    )
+    earlier = home.earlier_spellings(json_path.parent) if home else ()
     homed = {
-        event: {_home_form(key, homes, own, new) for key in keys for new in ["", *absolute]}
+        event: {_earlier_form(key, earlier) for key in keys}
+        | {
+            _home_form(key, homes, own, new)
+            for key in keys
+            for new in ["", *absolute]
+            if target.name in ("claude", "codex", "gemini")
+        }
         for event, keys in exact.items()
-        if target.name in ("claude", "codex", "gemini")
     }
     return package, _keys_by(exact), _keys_by(homed)
 
@@ -1191,6 +1199,13 @@ def _home_form(key: str, homes: list[str], own: str, new: str) -> str:
     for home in homes:
         found, put = json.dumps(f"{home}/{own}"), json.dumps(f"{new}/{own}" if new else own)
         key = key.replace(found[1:-1], put[1:-1])
+    return key
+
+
+def _earlier_form(key: str, pairs: tuple[tuple[str, str], ...]) -> str:
+    """*key* as an APM before #7711 spelled its paths (one shell word since)."""
+    for written, earlier in pairs:
+        key = key.replace(json.dumps(f"{written}/")[1:-1], json.dumps(f"{earlier}/")[1:-1])
     return key
 
 

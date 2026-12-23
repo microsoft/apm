@@ -157,8 +157,9 @@ class TestRewrite:
         )
 
 
-# One document per user-scope hook target with no verified home reference; the
-# registry picks the rows, so a target without one fails collection (#6694).
+# One document per user-scope hook target that anchors nothing to home (no verified
+# home reference); the registry picks the rows, so a target without one fails
+# collection (#6694). Codex and Cursor run the command in a shell (#7711).
 _UNVERIFIED_DOCUMENTS = {
     "codex": _nested({"command": "sh ./run.sh"}),
     "cursor": _flat({"command": "sh ./run.sh"}, event="preToolUse"),
@@ -166,7 +167,8 @@ _UNVERIFIED_DOCUMENTS = {
 _UNVERIFIED_ROWS = [
     (name, _UNVERIFIED_DOCUMENTS[name])
     for name, profile in sorted(KNOWN_TARGETS.items())
-    if profile.supports_at_user_scope("hooks") and profile.user_hook_home_reference is None
+    if profile.supports_at_user_scope("hooks")
+    and getattr(profile.user_hook_home_reference, "reference", None) is None
 ]
 
 

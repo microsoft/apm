@@ -10,6 +10,8 @@ that leaf either. Project scope is unchanged.
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -256,3 +258,43 @@ def test_the_user_s_own_hooks_are_never_gated_by_the_short_name_check(homes) -> 
         )
         is None
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("name", "config", "earlier"),
+    [
+        ("claude", "settings.json", "$HOME/.claude/hooks/pkg/scripts/x.sh"),
+        ("codex", "hooks.json", "{home}/.codex/hooks/pkg/scripts/x.sh"),
+    ],
+)
+def test_an_entry_in_the_1_0_1_spelling_under_a_spaced_home_is_still_proven(
+    tmp_path, monkeypatch, name: str, config: str, earlier: str
+) -> None:
+    """#7711 respells a spaced home as one shell word; an entry an earlier APM wrote
+    with its own marker stays APM's, not a kept user entry."""
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    home = tmp_path / "John Doe"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / "x.sh").write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    profile = _profile(name)
+    command = earlier.format(home=home.resolve())
+    entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": command}]}
+
+    verdict = leaf_entry_verdict(profile, home / profile.root_dir / config, {"org/pkg", _LEAF})
+
+    assert verdict(entry, "PreToolUse") is Leaf.PROVEN
