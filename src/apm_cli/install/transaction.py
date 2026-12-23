@@ -584,6 +584,15 @@ class InstallTransaction:
         if journal is not None:
             journal.record(path, contents=contents, expected=expected, size=size)
 
+    def wrote(self, path: Path) -> bool | None:
+        """Whether this attempt wrote *path* (``None`` when no deploy journal is open)."""
+        journal = self._deploy_journal
+        if journal is None:
+            return None
+        # The journal's own first-touch index (no file system call): the path, or a folder
+        # holding it, was recorded before this attempt wrote it.
+        return journal._unit_of(Path(os.path.abspath(path))) is not None
+
     def _seal_deploy_write(self, path: Path) -> None:
         """Seal what this attempt just wrote at *path* (#4863)."""
         journal = self._deploy_journal
