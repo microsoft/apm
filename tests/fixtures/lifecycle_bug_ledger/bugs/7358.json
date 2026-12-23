@@ -1,0 +1,18 @@
+{
+  "issue": 7358,
+  "pr": 7607,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci printed 'MCP configs match lockfile baseline' for config-consistency, which compares apm.yml MCP declarations with apm.lock.yaml and never reads the deployed MCP config files. Both passing lines now say the declarations agree with apm.lock.yaml, and the deployed-config comparison is reported as not run in text and in -f json (check-level not_run), never as passed.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "The audit cells asserted the passing message as a fixed string (test_policy_outcomes _CONSENT_OK) and never changed a deployed MCP config before auditing, so no cell compared what the line claims with what the check read.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_audit_mcp_config_claims.py::test_audit_never_claims_the_deployed_mcp_configs_match",
+    "tests/unit/policy/test_ci_checks.py::TestConfigConsistency::test_a_pass_claims_only_the_declarations_it_compared"
+  ],
+  "negative_control": "with main e59e5e08's src the lifecycle cell fails in all three legs (clean, removed-entry, edited-entry) at the assertion that 'MCP configs match lockfile baseline' is not printed; dropping not_run from config-consistency fails the not-run text and JSON assertions."
+}

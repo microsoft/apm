@@ -92,6 +92,7 @@ from .engine import (
 )
 from .engine_support import warn_released_only
 from .hook_absence import absence_proven, held_hook_scripts, root_identity
+from .hook_keeps import defer_unrecorded_hook_keeps as _defer_hook_keeps
 from .local_bundle import uninstall_selected_local_bundles
 from .local_reanchor import (
     _UNSAVED_LOCK,
@@ -986,7 +987,10 @@ def _refuse_uninstall_without_evidence(
         )
         logger.error(f"  - {claim}: {refusal_reason(verdict)}; {under_flag}")
     for remedy in uninstall_evidence_remedies(
-        user_scope=user_scope, trust_lockfile=bool(deletable), packages=packages
+        user_scope=user_scope,
+        trust_lockfile=bool(deletable),
+        packages=packages,
+        denied_hooks=(lockfile, [claim for claim, _ in refused]),
     ):
         logger.error(remedy)
     sys.exit(1)
@@ -1606,6 +1610,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         # rather than claiming that already-deleted files were rolled back.
         refreshed_survivor_keys = builtins.set()
         compile_inputs = _snapshot_compile_inputs(deploy_root, manifest_path, modules_dir, scope)
+        _defer_hook_keeps(host_scope, lockfile, removed_keys, projected_orphans, scope, logger)
         try:
             from ...codex_plugins.registrar import remove_codex_plugins
 

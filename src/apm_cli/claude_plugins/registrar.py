@@ -31,6 +31,7 @@ from apm_cli.native_plugins.claude_marketplaces import (
     sync_project_marketplace,
 )
 from apm_cli.native_plugins.layout import (
+    CATALOG_RELATIVE,
     NativeLayoutError,
     attributes_enabled,
     deploy_plugin,
@@ -63,6 +64,7 @@ from apm_cli.native_plugins.settings import (
     NativeSettingsError,
     SettingsChange,
     SettingsDeclaration,
+    declares_marketplace,
     preview_declaration,
     read_settings,
     restore_settings,
@@ -382,13 +384,16 @@ def reconcile_native_plugins(
             deploy_root=deploy_root,
             previous=previous,
         )
-        rollback.marketplace = marketplace
         if prior_bindings and prior_bindings != {(marketplace, path)}:
             raise NativeSettingsError(
                 "The previous apm.lock.yaml declared native plugins under "
                 + ", ".join(f"{name} at {where}" for name, where in sorted(prior_bindings))
                 + f"; this scope now uses {marketplace} at {path}. APM changed nothing. "
-                + CLAUDE_PLUGIN_BINDING_MOVED.bind(plugins_dir=_display_root(root, user_scope))
+                + CLAUDE_PLUGIN_BINDING_MOVED.bind(
+                    **_binding_moved_steps(
+                        prior, settings_paths.values(), root, modules_dir, user_scope
+                    )
+                )
                 .with_command(hint)
                 .sentence()
             )
@@ -409,6 +414,9 @@ def reconcile_native_plugins(
         )
         for harness, target in settings_paths.items():
             _refuse_binding(preview_declaration(target, declarations[harness]), target, marketplace)
+        # Every refusal above has written nothing; only from here may undo restore the
+        # catalog, so a refused run never rewrites it (#7408).
+        rollback.marketplace = marketplace
         legacy = _migratable(legacy, harnesses, run_targets, logger, rejected)
         rollback.snapshot(legacy.settings_files if legacy else ())
         if legacy is not None:
@@ -1027,6 +1035,57 @@ def _declared_plugins(
             )
         declared[name] = (key, own, source)
     return declared
+
+
+def _binding_moved_steps(
+    prior: Mapping[str, NativeOwnership],
+    settings_paths: Collection[Path],
+    root: Path,
+    modules_dir: Path,
+    user_scope: bool,
+) -> dict[str, str]:
+    """The moved-binding remedy's steps that apply on this machine, naming exact keys
+    and paths (#7408): the settings entries a file here still declares under a previous
+    marketplace, then the previous plugin roots and catalog present here, moved aside
+    (never deleted: existence does not prove APM wrote them). A lock written under
+    another home names a marketplace nothing here declares, so only the lock moves.
+    """
+    lockfile = Path(modules_dir).parent / "apm.lock.yaml"
+    base = Path.home() if user_scope else root.parent.parent
+    steps = []
+    for old in sorted({own.record.marketplace for own in prior.values()}):
+        files = [path for path in settings_paths if declares_marketplace(path, old)]
+        if files:
+            where = " and ".join(_display_path(path, base, user_scope) for path in files)
+            steps.append(
+                f"remove {MARKETPLACES_KEY}.{old} and every {ENABLED_KEY} key ending in "
+                f"@{old} from {where}"
+            )
+    stale = [root / name for name in sorted({own.record.name for own in prior.values()})]
+    stale += [root / CATALOG_RELATIVE]
+    for path in stale:
+        if path.exists() or path.is_symlink():
+            # Existence is not ownership: move aside, never delete (a carried home may hold edits).
+            steps.append("move {} aside to {}".format(*_aside(path, base, user_scope)))
+    cleanup = "".join(f"{step}, " for step in steps)
+    shown, kept = _aside(lockfile, base, user_scope)
+    return {"cleanup": cleanup, "lockfile": shown, "kept": kept}
+
+
+def _aside(path: Path, base: Path, user_scope: bool) -> tuple[str, str]:
+    """*path* and an unused ``.moved`` name beside it, as users name them.
+
+    The link itself is named, never what it points to, and an earlier ``.moved``
+    is never overwritten.
+    """
+    kept = next(
+        name
+        for name in (f"{path.name}.moved", *(f"{path.name}.moved-{n}" for n in range(2, 1000)))
+        if not os.path.lexists(path.parent / name)
+    )
+    parent = _display_path(path.parent, base, user_scope)
+    prefix = "" if parent == "." else f"{parent}/"
+    return f"{prefix}{path.name}", f"{prefix}{kept}"
 
 
 def _display_root(root: Path, user_scope: bool) -> str:

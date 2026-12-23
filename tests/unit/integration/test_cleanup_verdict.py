@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import pytest
 
-from apm_cli.integration.cleanup_verdict import KEPT_FILE_NEXT_STEP, kept_file_line
+from apm_cli.integration.cleanup_verdict import (
+    KEPT_FILE_NEXT_STEP,
+    kept_file_line,
+    kept_twin_entry_line,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
@@ -34,6 +38,27 @@ def test_a_shared_dry_run_prediction_uses_the_same_step() -> None:
 
     assert line.startswith("Would keep .codex/hooks.json: ")
     assert "Remove or restore the entry _local/p in .codex/hooks.json yourself" in line
+
+
+def test_an_unrecorded_twin_is_counted_and_never_called_edited() -> None:
+    one = kept_twin_entry_line(".claude/settings.json", "hookpkg", 1)
+    two = kept_twin_entry_line(".claude/settings.json", "hookpkg", 2, other_scope=True)
+
+    assert one == (
+        "Kept an entry in .claude/settings.json: it matches hookpkg's hook, but APM cannot "
+        "show who wrote this copy (it may be yours), and it still runs. If you do not want it "
+        "to run, remove the matching entry from .claude/settings.json."
+    )
+    assert two.startswith("Kept 2 entries in .claude/settings.json: they match hookpkg's hook")
+    assert "(they may be yours), and they still run. If you do not want them to run, " in two
+    assert two.endswith("The other install scope still uses this file, so keep the file.")
+    assert "edited" not in one + two and "other install scope" not in one
+
+
+def test_a_kept_entry_names_the_other_scope_only_when_asked() -> None:
+    line = kept_file_line(".claude/settings.json", "edited", shared_entry="p", other_scope=False)
+
+    assert line.endswith("Remove or restore the entry p in .claude/settings.json yourself.")
 
 
 def test_antigravity_hook_scripts_are_attributed_to_antigravity() -> None:

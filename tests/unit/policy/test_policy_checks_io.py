@@ -1059,6 +1059,11 @@ class TestRunPolicyChecks:
         }
         if source is not None:
             dependency["source"] = source
+        if source == "local":
+            # A real local package that is not a bundle: exempt from the package digest.
+            dependency["local_path"] = "./pkg"
+            (tmp_path / "pkg").mkdir()
+            (tmp_path / "pkg" / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n")
         _write_lockfile(
             tmp_path,
             {

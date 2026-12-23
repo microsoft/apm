@@ -526,3 +526,30 @@ def unrecorded_bin_findings(project_root: Path, lockfile, findings) -> list:
                 if (path.is_file() or path.is_symlink()) and rel not in known:
                     found.append(DriftFinding(path=rel, kind="unrecorded", package=key))
     return sorted(found, key=lambda finding: (finding.path, finding.package))
+
+
+def replay_exec_allow_map_type(config):
+    """Return the allow-map class the replay builds for *config*.
+
+    Cleanup evidence (``recorded_exec_authority``) renders the executables a
+    lock row records as deployed even after a later deny, so the evidence gate
+    can prove and remove the hooks APM wrote. Audit keeps the current gate (#3958).
+    """
+    from apm_cli.install.exec_gate import ReplayExecAllowMap
+
+    if not getattr(config, "recorded_exec_authority", False):
+        return ReplayExecAllowMap
+
+    class RecordedExecAllowMap(ReplayExecAllowMap):
+        def for_dependency(self, lock_dep, package_info=None):
+            from apm_cli.security.executables import (
+                AUTHORIZED_REPLAY,
+                TRUST_DEPLOYED,
+                authorized_exec_map,
+            )
+
+            if getattr(lock_dep, "exec_status", None) in (None, TRUST_DEPLOYED):
+                return authorized_exec_map(AUTHORIZED_REPLAY)
+            return super().for_dependency(lock_dep, package_info)
+
+    return RecordedExecAllowMap
