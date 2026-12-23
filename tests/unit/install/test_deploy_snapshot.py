@@ -4076,10 +4076,11 @@ def test_a_local_bundle_deploy_put_back_only_in_part_keeps_its_pre_command_copie
     assert b"user\n" in copies, copies
 
 
-def test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files(
+def test_a_local_bundle_failure_after_its_deploy_puts_the_deployed_files_back(
     tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the deploy itself is put back; a later step's failure keeps its files."""
+    """A later step failing before the lockfile is staged recorded nothing, so the deploy
+    is put back too (#7290)."""
     from apm_cli.install.transaction import journaled_local_bundle
     from apm_cli.install.transaction_journal import deploy_put_back_on_failure
 
@@ -4095,7 +4096,7 @@ def test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files(
     with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
         journaled_local_bundle(install)(global_=False)
 
-    assert (project / ".github" / "new.md").read_text() == "new\n"
+    assert not (project / ".github" / "new.md").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs POSIX links")

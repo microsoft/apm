@@ -2,7 +2,7 @@
   "issue": 7229,
   "pr": 7251,
   "fixed_in": "Unreleased",
-  "summary": "apm install -g of a local bundle with a Copilot target refused when COPILOT_HOME is an absolute path outside HOME ('outside the allowed base directory'), and the refusal kept files the command had already deployed. The containment owner (integration/hook_bundle.hook_containment_root) now admits an absolute COPILOT_HOME as it does CLAUDE_CONFIG_DIR, uninstall -g removes the hook rows recorded there, and a local-bundle deploy that fails is put back from the install journal, re-checking each path before it is restored; a failure after the deploy keeps its files as before.",
+  "summary": "apm install -g of a local bundle with a Copilot target refused when COPILOT_HOME is an absolute path outside HOME ('outside the allowed base directory'), and the refusal kept files the command had already deployed. The containment owner (integration/hook_bundle.hook_containment_root) now admits an absolute COPILOT_HOME as it does CLAUDE_CONFIG_DIR, uninstall -g removes the hook rows recorded there, and a local-bundle deploy that fails is put back from the install journal, re-checking each path before it is restored; a failure after the deploy is put back by #7294 (#7290).",
   "failure_modes": [
     "outcome",
     "routing",
@@ -30,7 +30,7 @@
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_put_back_only_in_part_keeps_its_pre_command_copies",
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_that_fails_before_its_lockfile_is_staged_is_put_back",
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_that_staged_its_lockfile_removal_keeps_its_writes",
-    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_failure_after_its_deploy_puts_the_deployed_files_back",
     "tests/unit/install/test_deploy_snapshot.py::test_a_rollback_restores_only_inside_the_resolved_root",
     "tests/unit/integration/test_hook_containment_root.py::test_a_relocated_root_contains_its_files_however_the_root_is_spelled",
     "tests/unit/integration/test_hook_containment_root.py::test_containment_root_is_an_absolute_claude_root_outside_home_only"
