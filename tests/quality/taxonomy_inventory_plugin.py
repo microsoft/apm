@@ -114,17 +114,32 @@ def _scope_matches(
                 _bind_imports(node, scope)
     for statement in body:
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if matches(statement, scope) or _scope_matches(statement.body, scope, matches):
+            if _definition_matches(statement, scope, matches):
                 return True
-            nested = [*statement.decorator_list]
-            if not isinstance(statement, ast.ClassDef):
-                nested += [*statement.args.defaults, *statement.args.kw_defaults]
-            nodes = [child for item in nested if item is not None for child in ast.walk(item)]
-        else:
-            nodes = list(_walk_outside_scopes(statement))
-        if any(matches(node, scope) for node in nodes):
-            return True
+            continue
+        for node in _walk_outside_scopes(statement):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # A definition guarded by ``if``/``try``/``with`` is still in this scope.
+                if node is not statement and _definition_matches(node, scope, matches):
+                    return True
+            elif matches(node, scope):
+                return True
     return False
+
+
+def _definition_matches(
+    statement: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    scope: dict[str, str],
+    matches: Callable[[ast.AST, dict[str, str]], bool],
+) -> bool:
+    if matches(statement, scope) or _scope_matches(statement.body, scope, matches):
+        return True
+    nested = [*statement.decorator_list]
+    if not isinstance(statement, ast.ClassDef):
+        nested += [*statement.args.defaults, *statement.args.kw_defaults]
+    return any(
+        matches(child, scope) for item in nested if item is not None for child in ast.walk(item)
+    )
 
 
 def _calls_spawn(node: ast.AST, scope: dict[str, str]) -> bool:
@@ -134,8 +149,22 @@ def _calls_spawn(node: ast.AST, scope: dict[str, str]) -> bool:
     return qualified is not None and _is_spawn_target(qualified)
 
 
+def _is_test_or_fixture(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Only tests and fixtures receive pytest fixtures by argument name."""
+    if node.name.startswith("test"):
+        return True
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
+        if name == "fixture":
+            return True
+    return False
+
+
 def _reaches_filesystem_or_cli(node: ast.AST, scope: dict[str, str]) -> bool:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if not _is_test_or_fixture(node):
+            return False
         arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
         return any(argument.arg in FILESYSTEM_FIXTURES for argument in arguments)
     if not isinstance(node, (ast.Name, ast.Attribute)):
@@ -147,10 +176,15 @@ def _reaches_filesystem_or_cli(node: ast.AST, scope: dict[str, str]) -> bool:
 
 
 def _walk_outside_scopes(node: ast.AST):
-    """Yield nodes under ``node`` without entering nested function or class bodies."""
+    """Yield nodes under ``node`` without entering nested function or class bodies.
+
+    A nested definition is yielded itself, so the caller can check it as a scope
+    of its own, but nothing inside it is.
+    """
     yield node
     for child in ast.iter_child_nodes(node):
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield child
             continue
         yield from _walk_outside_scopes(child)
 

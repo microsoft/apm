@@ -782,6 +782,35 @@ def test_tm019_component_module_may_touch_the_filesystem() -> None:
         pytest.param(
             "from click import echo\n\ndef test_a():\n    echo('x')\n", False, id="plain-click"
         ),
+        pytest.param(
+            "import sys\n\nif sys.platform != 'win32':\n\n"
+            "    def test_a(tmp_path):\n        assert tmp_path\n",
+            True,
+            id="guarded-test-definition",
+        ),
+        pytest.param(
+            "try:\n    import tempfile\nexcept ImportError:\n    tempfile = None\n\n"
+            "def test_a():\n    tempfile.mkdtemp()\n",
+            True,
+            id="guarded-import",
+        ),
+        pytest.param(
+            "def normalize(tmp_path):\n    return str(tmp_path)\n\n"
+            "def test_a():\n    assert normalize('x') == 'x'\n",
+            False,
+            id="plain-helper-argument-name",
+        ),
+        pytest.param(
+            "import pytest\n\n@pytest.fixture\ndef workspace(tmp_path):\n    return tmp_path\n",
+            True,
+            id="fixture-taking-tmp-path",
+        ),
+        pytest.param(
+            "from pytest import fixture\n\n@fixture(scope='module')\n"
+            "def workspace(tmp_path_factory):\n    return tmp_path_factory.mktemp('w')\n",
+            True,
+            id="called-fixture-decorator",
+        ),
     ],
 )
 def test_tm019_filesystem_and_cli_detection(source: str, touches: bool) -> None:
@@ -861,6 +890,12 @@ def test_tm010_legacy_moved_compliant_and_removed_entries_do_not_fail(
             "    await asyncio.subprocess.create_subprocess_shell('x')\n",
             True,
             id="asyncio-subprocess-attribute",
+        ),
+        pytest.param(
+            "import subprocess\n\nwith open(__file__):\n\n"
+            "    def test_a():\n        subprocess.run(['x'])\n",
+            True,
+            id="definition-inside-with-block",
         ),
     ],
 )
