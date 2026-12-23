@@ -1,5 +1,6 @@
 {
   "issue": 7375,
+  "pr": 7721,
   "fixed_in": "Unreleased",
   "summary": "A repack of a declared local bundle records a new packing time in its packed apm.lock.yaml, so the bundle no longer matches its locked snapshot. apm install --frozen and apm audit --ci refused it, rightly, but with the generic 'content differs from its locked snapshot', so the user could not tell a repack from an edit. The shared local-content verdict (install/local_content_verdict.local_content_reasons) now re-hashes a directory bundle with the installed image's packed apm.lock.yaml in place; when that equals the lock row's hash it names the bundle as repacked with only its packed apm.lock.yaml changed. Frozen and audit print that one reason and the one 'apm install --no-frozen' remedy (-g at user scope), which converges when run as printed. Packing stays as it is: reproducible repacks are #5323.",
   "failure_modes": [
