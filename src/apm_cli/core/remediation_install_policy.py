@@ -532,6 +532,14 @@ CONTENT_HASH_LOCK_RESTORE = _entry(
     "verify the dependency against the committed lockfile",
     before="restore {lockfile} from version control (for example 'git checkout -- {lockfile}')",
 )
+# A package holding a nested package (its own subfolder, #7330) is fetched again
+# only with the nested one, so its folder is removed whole before the install.
+CONTENT_HASH_NESTED_COPY = _entry(
+    "content-hash-nested-copy",
+    "apm install",
+    "fetch it and the package nested in it again",
+    before="remove {package_dir}",
+)
 CONTENT_HASH_LOCK_RESTORE_GLOBAL = _entry(
     "content-hash-lock-restore-global",
     "apm install -g",

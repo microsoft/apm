@@ -225,7 +225,7 @@ def _verify_remote_cache_candidate(
         from apm_cli.drift import locked_copy_holds_commit
 
         # One copy-validity owner for install and audit (#3964).
-        if not locked_copy_holds_commit(lock_dep, candidate):
+        if not locked_copy_holds_commit(lock_dep, candidate, lockfile):
             raise CacheMissError(
                 f"{candidate} does not hold the locked commit {lock_dep.resolved_commit}; "
                 f"{_advice.REPLAY_CACHE_STALE.clause()}"
@@ -762,10 +762,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         verify_native_plugin_cache(
                             lock_dep,
                             install_path,
-                            # The materialized replay image, not the link frame (#3901).
-                            replay_path=install_path,
+                            replay_path=install_path,  # the replay image, not the link (#3901)
                             live_modules=live_modules_dir,
                             scratch_root=scratch_root,
+                            lockfile=lock,
                         )
                         if identity := result.get("codex_source_identity"):
                             from apm_cli.codex_plugins.registrar import verify_codex_source_identity
