@@ -1093,7 +1093,8 @@ def test_a_symlinked_home_rebase_still_refuses_a_link_the_user_does_not_own(
 ) -> None:
     """#7488: rebasing a resolved-HOME root to the configured HOME admits only the
     user's own link. A foreign link under the real HOME that redirects inside HOME
-    (so containment alone would pass) stays refused."""
+    (so containment alone would pass) stays refused, even when it is one of the
+    links being followed: ownership alone decides."""
     from apm_cli.integration.base_integrator import BaseIntegrator
 
     real_home = tmp_path / "real-home"
@@ -1107,8 +1108,16 @@ def test_a_symlinked_home_rebase_still_refuses_a_link_the_user_does_not_own(
     monkeypatch.setenv("HOME", str(sym_home))
     resolved_home = real_home.resolve()
     prefixes = (".claude/", ".github/")
+    followed = [sym_home / ".claude", sym_home / ".github"]
 
-    with following_user_links([sym_home / ".claude"]):
+    # Control: while the user owns it, the followed .github link is admitted.
+    with following_user_links(followed):
+        assert BaseIntegrator.validate_deploy_path(
+            ".github/skills/demo/SKILL.md", resolved_home, prefixes
+        )
+
+    _foreign(monkeypatch, real_home / ".github")
+    with following_user_links(followed):
         assert BaseIntegrator.validate_deploy_path(
             ".claude/skills/demo/SKILL.md", resolved_home, prefixes
         )
