@@ -855,6 +855,8 @@ def _home_spellings() -> tuple[str, str]:
     from apm_cli.core.invocation_memo import invocation_memo
 
     home = os.path.abspath(Path.home()).rstrip(os.sep)
+    if not home:
+        return "", ""
     memo = invocation_memo("path-security-home-spellings")
     if memo is not None and home in memo:
         return home, memo[home]
@@ -862,6 +864,41 @@ def _home_spellings() -> tuple[str, str]:
     if memo is not None:
         memo[home] = real
     return home, real
+
+
+def physical_identity(path: Path) -> object:
+    """``(st_dev, st_ino)`` of *path*, links followed: one folder however it is spelled.
+
+    Its POSIX spelling when it cannot be read or the filesystem reports no
+    inode numbers. The one identity a claim's root is judged by (#7480, #7488).
+    """
+    try:
+        found = os.stat(path)
+    except OSError:
+        return Path(path).as_posix()
+    return (found.st_dev, found.st_ino) if found.st_ino else Path(path).as_posix()
+
+
+def logical_home_path(path: Path, *, allow_home: bool = False) -> Path | None:
+    """*path* rebased from resolved ``HOME`` to configured ``HOME``, or ``None``.
+
+    When ``HOME`` traverses a symlink, paths derived from a resolved root
+    (such as ``ledger.root`` or ``deploy_root``) miss ``USER_LINK_ROOTS``,
+    which keeps the configured ``HOME`` spelling. Callers invoke this only
+    after the normal check would reject, so the common case pays nothing.
+    An empty configured ``HOME`` (``HOME=/``) is never rebased.
+    """
+    if not user_link_policy_active():
+        return None
+    home, real_home = _home_spellings()
+    if not home or not real_home or home == real_home:
+        return None
+    text = os.path.abspath(path)
+    if allow_home and text == real_home:
+        return Path(home)
+    if text.startswith(real_home + os.sep):
+        return Path(home + text[len(real_home) :])
+    return None
 
 
 def _judged_region(text: str, roots: tuple[str, ...]) -> bool:
