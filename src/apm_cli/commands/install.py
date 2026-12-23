@@ -366,6 +366,18 @@ def _resolve_package_references(
             )
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()
+            explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
+            # A catalog names its own source, structured or not: never the default registry.
+            catalog_source = explicit_source or marketplace_provenance is not None
+            if skill_subset and not catalog_source:
+                from apm_cli.install.skill_pin_identity import skill_pin_identity
+
+                identity = skill_pin_identity(
+                    dep_ref,
+                    current_deps,
+                    default_registry,
+                    dependency_reference_cls=DependencyReference,
+                )
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
                 current_deps,
@@ -373,16 +385,27 @@ def _resolve_package_references(
                 dependency_reference_cls=DependencyReference,
                 logger=logger,
             )
-            apply_cli_skill_pin(
+            kept_declaration = apply_cli_skill_pin(
                 dep_ref,
                 skill_subset,
                 skill_subset_from_cli,
                 current_deps,
                 requested_entries,
                 dependency_reference_cls=DependencyReference,
+                default_registry=None if catalog_source else default_registry,
                 logger=logger,
             )
-            if marketplace_dep_ref is not None or direct_virtual_resolved:
+            if skill_subset and dep_ref.source == "registry":
+                # Routing can fold the casing; the install selects by this key.
+                canonical = dep_ref.to_canonical()
+                routed_identity = dep_ref.get_identity()
+                if identity in manifest_identities:
+                    # A later request in this batch may use the routed identity.
+                    manifest_identities.add(routed_identity)
+                    existing_identities.add(routed_identity)
+                else:
+                    identity = routed_identity
+            if explicit_source:
                 requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
         except ValueError as e:
             reason = str(e)
@@ -401,7 +424,10 @@ def _resolve_package_references(
                     logger.error(reason)
                 continue
             dep_ref.allow_insecure = True
-            requested_entries[canonical] = dep_ref.to_apm_yml_entry()
+            if kept_declaration:  # a named --skill keeps the declared entry (#7664)
+                requested_entries[canonical]["allow_insecure"] = True
+            else:
+                requested_entries[canonical] = dep_ref.to_apm_yml_entry()
 
         scope_reject = user_scope_rejection_reason(dep_ref, scope)
         if scope_reject:
@@ -462,8 +488,7 @@ def _resolve_package_references(
                 # install <pkg>#<ref> alone changes only the entry's ref (#5154).
                 ref_only=bool(dep_ref.reference)
                 and not skill_subset_from_cli
-                and marketplace_dep_ref is None
-                and not dep_ref.is_insecure,
+                and marketplace_dep_ref is None,
             )
             if update_error:
                 _reject(invalid_outcomes, logger, package, update_error)
@@ -568,8 +593,18 @@ def _validate_and_add_packages_to_apm_yml(
     # ``default_host:``, and new entries strip only that host (req-mf-019).
     with manifest_host, project_marketplaces:
         dep_section, current_deps, other_deps = dependency_sections(data, dev=dev)
+        declared_requests = packages
+        if skill_subset:
+            from apm_cli.install.skill_pin_identity import declared_skill_pin_requests
+
+            declared_requests = declared_skill_pin_requests(
+                packages,
+                other_deps,
+                _default_registry_for_cli,
+                dependency_reference_cls=DependencyReference,
+            )
         cross_section = borrow_cross_section_declarations(
-            packages, current_deps, other_deps, dev=dev
+            declared_requests, current_deps, other_deps, dev=dev
         )
         existing_identities = _check_package_conflicts(current_deps)
 
