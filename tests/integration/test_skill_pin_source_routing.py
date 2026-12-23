@@ -110,10 +110,9 @@ def test_a_github_host_folds_repository_casing(
     request_: str,
     registry: bool,
 ) -> None:
-    """On github.com and ``*.ghe.com`` ``Acme/C`` names the declared ``acme/c`` entry: a
-    named ``--skill`` adds to that one entry. ``GITHUB_HOST`` keeps casing, so there the
-    declared entry stays as written and the request keeps its own casing, which the
-    install refuses as two packages (v1.0.0). Neither writes a registry entry."""
+    """On a GitHub host (github.com, ``*.ghe.com``, ``GITHUB_HOST``) ``Acme/C`` names the
+    declared ``acme/c`` entry: a named ``--skill`` adds to that one entry (#7690) and
+    never writes a registry entry."""
     if ghes:
         monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
     declared = {"git": git, "ref": "1.0.0", "skills": ["alpha"]}
@@ -121,11 +120,7 @@ def test_a_github_host_folds_repository_casing(
 
     text = manifest.read_text(encoding="utf-8")
     entries = load_yaml(manifest)["dependencies"]["apm"]
-    if ghes:
-        request = {"git": "Acme/C", "ref": "1.0.0", "skills": ["beta"]}
-        assert entries == [declared, request], text
-    else:
-        assert entries == [{**declared, "skills": ["alpha", "beta"]}], text
+    assert entries == [{**declared, "skills": ["alpha", "beta"]}], text
 
 
 @pytest.mark.parametrize(

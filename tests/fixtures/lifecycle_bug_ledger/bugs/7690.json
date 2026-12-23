@@ -1,0 +1,20 @@
+{
+  "issue": 7690,
+  "fixed_in": "Unreleased",
+  "summary": "With GITHUB_HOST naming a GitHub Enterprise host, apm install Acme/skills#1.0.0 --skill beta for a package apm.yml declares as git: acme/skills was refused with exit 1 (as on v1.0.0), though GitHub names owners and repositories in any letter case. A named --skill now takes the owner/repo spelling of the one entry an existing owner names as the same package (the casing owner install/skill_pin_identity.skill_pin_identity with fold_git, as for '*' in #7688) and adds the skill to that entry; a package declared in two spellings is refused, and a non-GitHub host keeps casing distinct.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "routing.requests_keep_declared_origin"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_enterprise_skill_pin_in_another_casing_never_skips_a_skill[mixed-case-named]",
+    "tests/integration/test_skill_pin_source_routing.py::test_a_github_host_folds_repository_casing[github-host-registry]",
+    "tests/integration/test_skill_pin_source_routing.py::test_a_github_host_folds_repository_casing[github-host-no-registry]",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_in_other_casing_keeps_a_declared_git_entry",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_requests_never_move_a_declared_or_named_source_to_the_registry[r5-named]"
+  ],
+  "why_missed": "The #7632 casing cells pinned the GITHUB_HOST named request to v1.0.0's refusal (an exact-identity match in explicit_git_entry) as the safe 1.0.1 outcome; no cell asserted that a GitHub Enterprise request in another letter case reaches the declared entry, as the github.com and *.ghe.com legs did.",
+  "negative_control": "At 9e2e36cb and on v1.0.0 mixed-case-named and the github-host legs exit 1 with apm.yml unchanged; the github.com, *.ghe.com, same-casing and non-GitHub-host rows pass there and at the fix."
+}

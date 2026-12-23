@@ -637,7 +637,7 @@ _DECLARED_GIT = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
 @pytest.mark.parametrize(
     ("request_", "registries", "section", "outcome"),
     [
-        (("Acme/Skills#1.0.0", "--skill", "beta"), True, "dependencies", "refused"),
+        (("Acme/Skills#1.0.0", "--skill", "beta"), True, "dependencies", "merged"),
         (("Acme/Skills#1.0.0", "--skill", "beta"), False, "dependencies", "invariant"),
         (("Acme/Skills#1.0.0", "--skill", "*"), True, "dependencies", "invariant"),
         (("Acme/Skills", "--skill", "beta"), True, "dependencies", "invariant"),
@@ -667,10 +667,10 @@ def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
     outcome: str,
 ) -> None:
     """Under ``GITHUB_HOST`` a ``--skill`` request in another casing than a declared
-    ``git: acme/skills`` is refused as v1.0.0 refuses it: rc 1, apm.yml, the lock and
-    the deployed skills unchanged. Every variant keeps the invariant: exit 0 means the
-    requested skill is on disk, in the lock and in exactly one apm.yml entry; any other
-    exit leaves apm.yml and the lock byte-equal. The same casing merges."""
+    ``git: acme/skills`` names that entry: a named skill merges into it as the same
+    casing does (#7690; v1.0.0 refused). Every variant keeps the invariant: exit 0
+    means the requested skill is on disk, in the lock and in exactly one apm.yml
+    entry; any other exit leaves apm.yml and the lock byte-equal."""
     world = _casing_world(
         tmp_path,
         apm_binary_path,
@@ -684,14 +684,7 @@ def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
     (converge, declared), (result, after), (plain, final) = steps
     wanted = _ALL if "*" in request_ else frozenset({"beta"})
     assert converge.returncode == 0, summary
-    if outcome == "refused":
-        assert result.returncode != 0, summary
-        assert (after["apm_yml"], after["lock_bytes"], after["deployed"]) == (
-            declared["apm_yml"],
-            declared["lock_bytes"],
-            declared["deployed"],
-        ), summary
-    elif outcome == "merged":
+    if outcome == "merged":
         assert result.returncode == 0, summary
         assert after["entries"]["dependencies"] == [
             {**_DECLARED_GIT, "skills": ["alpha", "beta"]}

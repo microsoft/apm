@@ -558,10 +558,9 @@ def test_skill_reset_on_a_git_entry_applies_the_requested_version(tmp_path: Path
 def test_skill_pin_in_other_casing_keeps_a_declared_git_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#7632 review: an enterprise host keeps ``owner/repo`` casing, so ``Acme/C --skill
-    beta`` is another package than the declared ``git: acme/c``: the declared entry is
-    left as written and the request keeps its own casing, which the install refuses as
-    two packages, as v1.0.0 does; it never writes into the declared entry or the registry."""
+    """#7690: on a GitHub Enterprise host ``Acme/C --skill beta`` names the declared
+    ``git: acme/c``: beta is added to that one entry, as written, never to a second
+    entry or the registry."""
     monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
     manifest = tmp_path / "apm.yml"
     declared = {"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}
@@ -569,7 +568,7 @@ def test_skill_pin_in_other_casing_keeps_a_declared_git_entry(
 
     text = manifest.read_text(encoding="utf-8")
     entries = load_yaml(manifest)["dependencies"]["apm"]
-    assert entries == [declared, {"git": "Acme/C", "ref": "1.0.0", "skills": ["beta"]}], text
+    assert entries == [{**declared, "skills": ["alpha", "beta"]}], text
 
 
 _GIT = {"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}
@@ -608,8 +607,9 @@ def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
 ) -> None:
     """#7632 class matrix: under a default registry, ``--skill`` (named or '*') never
     turns a declared ``git:`` entry or a host-named request into a registry entry, and
-    the declared entry stays one ``git:`` entry. Under ``GITHUB_HOST``, '*' in another
-    owner or repo casing (r5-reset) resets that one entry (#7688)."""
+    the declared entry stays one ``git:`` entry. Under ``GITHUB_HOST`` a request in another
+    owner or repo casing names that one entry: '*' resets it (#7688), a named skill is
+    added to it (#7690)."""
     if ghes:
         monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
     manifest = tmp_path / "apm.yml"
@@ -625,13 +625,10 @@ def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
     if not declared:
         # R7 parity guard: a host-named request writes v1.0.0's git: entry bytes.
         assert entries == [{"git": "github.com/acme/c", "ref": "1.0.0", "skills": ["beta"]}], text
-    if ghes and declared and skills:
-        # Named (r5-named): the request keeps its own casing and the install refuses
-        # the pair as two packages, as on v1.0.0.
-        request = {"git": "Acme/C", "ref": "1.0.0", "skills": ["beta"]}
-        assert entries == [declared[0], request], text
-    elif declared:
-        if ghes:  # r5-reset: '*' takes the declared spelling and resets its bundle
+    if declared:
+        if ghes and skills:  # r5-named: beta joins the declared entry
+            assert entries == [{**declared[0], "skills": ["alpha", "beta"]}], text
+        if ghes and not skills:  # r5-reset: '*' resets the declared entry's bundle
             assert entries == [{"git": "acme/c", "ref": "1.0.0"}], text
         assert len(entries) == 1 and isinstance(entries[0], dict), text
         assert "git" in entries[0], text

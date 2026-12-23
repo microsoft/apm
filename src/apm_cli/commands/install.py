@@ -377,7 +377,7 @@ def _resolve_package_references(
                     current_deps,
                     default_registry,
                     dependency_reference_cls=DependencyReference,
-                    fold_git=skill_subset_from_cli and not skill_subset,
+                    fold_git=skill_subset_from_cli,
                 )
                 canonical = dep_ref.to_canonical()
             existing_source_is_registry = propagate_existing_registry_source(
@@ -614,7 +614,7 @@ def _validate_and_add_packages_to_apm_yml(
             _default_registry_for_cli,
             selecting=bool(skill_subset_from_cli),
             dependency_reference_cls=DependencyReference,
-            fold_git=bool(skill_subset_from_cli and not skill_subset),
+            fold_git=bool(skill_subset_from_cli),
         )
         cross_section = borrow_cross_section_declarations(
             declared_requests, current_deps, other_deps, dev=dev
