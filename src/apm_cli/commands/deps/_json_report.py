@@ -8,7 +8,7 @@ beyond the allowlisted fields below.
 from __future__ import annotations
 
 from ...core.json_envelope import report, safe_text
-from ._inventory import McpResult, TargetEvidence, TargetsResult
+from ._inventory import NOTE_UNRECORDED, McpResult, TargetEvidence, TargetsResult
 
 COMMAND = "deps list"
 SCHEMA_VERSION = 1
@@ -19,7 +19,11 @@ PRIMITIVE_KINDS = ("prompts", "instructions", "agents", "skills", "hooks")
 def _targets(result: TargetsResult | None) -> dict:
     """Recorded deployment targets with their evidence; never inferred."""
     if result is None:
-        return {"evidence": TargetEvidence.UNAVAILABLE.value, "names": [], "notes": []}
+        return {
+            "evidence": TargetEvidence.UNAVAILABLE.value,
+            "names": [],
+            "notes": [NOTE_UNRECORDED],
+        }
     return {
         "evidence": result.evidence.value,
         "names": [safe_text(name) for name in result.targets],
