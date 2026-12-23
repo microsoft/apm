@@ -816,6 +816,32 @@ def test_ssh_update_of_a_tags_only_repository_with_ssh_debug_output(
     assert updated.remote_https_execs == 0, updated.git_calls
 
 
+def test_ssh_update_of_a_tags_only_ado_services_repository_with_ssh_debug_output(
+    tags_only_world: _World,
+) -> None:
+    """Azure DevOps Services reports any SSH stderr naming ``publickey`` as an auth
+    failure, so only the preflight's exit 2 (authenticated, no branch matched) keeps
+    ``install --ssh --update`` of a tags-only repository with SSH debug output from
+    aborting as a key failure (#7479 review)."""
+    w = tags_only_world
+    project = w.project("ado-tags-only-update", ["dev.azure.com/acmeorg/proj/_git/tools#release"])
+    _ok(w.run(("install", "--ssh", "--policy", str(w.policy)), project, APM_TEST_SSH_DEBUG="1"))
+
+    updated = w.run(
+        ("install", "--ssh", "--update", "--policy", str(w.policy)),
+        project,
+        APM_TEST_SSH_DEBUG="1",
+    )
+
+    _ok(updated)
+    assert "SSH authentication" not in updated.output, updated.output
+    assert updated.ls_remote_urls("--heads", "--exit-code") == [
+        "git@ssh.dev.azure.com:v3/acmeorg/proj/tools"
+    ], updated.ls_remote_args
+    assert set(updated.ssh_targets) == {"git@ssh.dev.azure.com"}, updated.output
+    assert updated.remote_https_execs == 0, updated.git_calls
+
+
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_strict_ssh_install_and_update_look_up_no_https_credential(
     private_world: _World, scope: str
