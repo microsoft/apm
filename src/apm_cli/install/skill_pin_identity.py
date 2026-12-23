@@ -15,6 +15,17 @@ from apm_cli.install.package_resolution import (
 from apm_cli.models.apm_package import routes_unscoped_to_registry
 
 
+class DeclaredInTwoSpellings(ValueError):
+    """apm.yml declares one package in more than one letter case (#7688)."""
+
+    def __init__(self, identities: Iterable[str]) -> None:
+        self.identities = builtins.tuple(sorted(identities))
+        super().__init__(
+            "apm.yml declares this package in more than one letter case: "
+            f"{', '.join(self.identities)}. Remove all but one of them."
+        )
+
+
 def _registry_identity(dep_ref: Any) -> str:
     """Return the identity *dep_ref* has once a registry serves it."""
     routed = copy.copy(dep_ref)
@@ -65,10 +76,7 @@ def skill_pin_identity(
         ):
             named.setdefault(existing_ref.get_identity(), existing_ref)
     if len(named) > 1:
-        raise ValueError(
-            "apm.yml declares this package in more than one letter case: "
-            f"{', '.join(sorted(named))}. Remove all but one of them."
-        )
+        raise DeclaredInTwoSpellings(named)
     if not named:
         return identity
     declared_identity, declared = next(iter(named.items()))
@@ -158,7 +166,8 @@ def declared_skill_pin_requests(
 
     Applies to a ``--skill`` request (*selecting*) and to one without a version,
     which takes it from the declaration (#7646). *fold_git* is passed to
-    ``skill_pin_identity``; a request it refuses is left for validation to refuse.
+    ``skill_pin_identity``. A package the other section declares in two spellings
+    lends every spelling, so validation sees them all and refuses (#7688).
 
     The other section is searched by plain identity, which misses a
     registry-served declaration whose casing the enterprise host keeps.
@@ -166,6 +175,7 @@ def declared_skill_pin_requests(
     requests: builtins.list = []
     for package in packages:
         declared: Any = package
+        clashing: builtins.list = []
         for dep_ref in parsed_dependency_entries([package], dependency_reference_cls):
             if dep_ref.reference and not selecting:
                 continue
@@ -178,7 +188,15 @@ def declared_skill_pin_requests(
                     dependency_reference_cls=dependency_reference_cls,
                     fold_git=fold_git,
                 )
-            except ValueError:
+            except DeclaredInTwoSpellings as refused:
+                clashing = [
+                    entry
+                    for entry in other_deps
+                    if any(
+                        ref.get_identity() in refused.identities
+                        for ref in parsed_dependency_entries([entry], dependency_reference_cls)
+                    )
+                ]
                 continue
             if identity == requested:
                 continue
@@ -187,7 +205,7 @@ def declared_skill_pin_requests(
                 if any(ref.get_identity() == identity for ref in refs):
                     declared = entry
                     break
-        requests.append(declared)
+        requests.extend(clashing or [declared])
     return requests
 
 

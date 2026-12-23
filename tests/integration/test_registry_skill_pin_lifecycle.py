@@ -884,22 +884,25 @@ def test_two_repositories_differing_only_in_case_on_another_host_stay_two(
     assert plain.returncode == 0 or kept, summary
 
 
-@pytest.mark.parametrize("split", [False, True], ids=["one-section", "deps-and-dev"])
+@pytest.mark.parametrize(
+    "layout", ["one-section", "deps-and-dev", "both-in-dev"], ids=lambda layout: layout
+)
 def test_a_package_declared_in_two_spellings_refuses_a_third(
-    tmp_path: Path, apm_binary_path: Path, split: bool
+    tmp_path: Path, apm_binary_path: Path, layout: str
 ) -> None:
     """#7688 red-team (d): under ``GITHUB_HOST``, apm.yml declares one package in two
-    spellings (one aliased), in one section or across dependencies and
-    devDependencies. ``--skill '*'`` in a third spelling picks neither: exit 1 with
+    spellings (one aliased): in one section, across dependencies and
+    devDependencies, or both in devDependencies while the request targets
+    dependencies. ``--skill '*'`` in a third spelling picks neither: exit 1 with
     the exact message, apm.yml and the lock byte-equal. The printed step (remove all
     but one) then lets the same request converge on the one left."""
     lower = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
     upper = {"git": "Acme/Skills", "ref": "1.0.0", "skills": ["beta"], "alias": "upper"}
-    sections = (
-        {"dependencies": {"apm": [lower]}, "devDependencies": {"apm": [upper]}}
-        if split
-        else {"dependencies": {"apm": [lower, upper]}}
-    )
+    sections = {
+        "one-section": {"dependencies": {"apm": [lower, upper]}},
+        "deps-and-dev": {"dependencies": {"apm": [lower]}, "devDependencies": {"apm": [upper]}},
+        "both-in-dev": {"dependencies": {"apm": []}, "devDependencies": {"apm": [lower, upper]}},
+    }[layout]
     world = _casing_world(tmp_path, apm_binary_path, registries=True, sections=sections)
     manifest_path = world.project / "apm.yml"
     request_ = ("install", "--policy", str(world.policy), "Acme/skills#1.0.0", "--skill", "*")
@@ -965,10 +968,21 @@ def test_a_lock_row_in_the_other_spelling_converges_to_the_declared_one(
     output = f"{result.stdout}\n{result.stderr}"
     evidence = f"old={old_keys} lock={after['lock']} entries={after['entries']}\n{output}"
 
+    rows = LockFile.read(world.project / "apm.lock.yaml").get_all_dependencies()
+    deployed_files = [path for row in rows for path in row.deployed_files]
     assert old_keys == [f"{_GHES}/Acme/skills"], evidence
     assert result.returncode == 0, evidence
     assert output.isascii(), evidence
     assert [row["key"] for row in after["lock"]] == [f"{_GHES}/acme/skills"], evidence
+    # One row owns each deployed skill once; nothing was cleaned up as an orphan.
+    assert len(rows) == 1, evidence
+    assert len(deployed_files) == len(set(deployed_files)), evidence
+    assert {name for name in _ALL if any(f"/{name}/" in p for p in deployed_files)} == set(_ALL), (
+        evidence
+    )
+    assert not [
+        line for line in output.splitlines() if "orphan" in line.lower() or "remov" in line.lower()
+    ], evidence
     assert after["entries"]["dependencies"] == [{"git": "acme/skills", "ref": "1.0.0"}], evidence
     assert set(after["deployed"]) == set(_ALL), evidence
     assert repeat.returncode == 0, repeat.stdout + repeat.stderr

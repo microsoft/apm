@@ -21,7 +21,9 @@
     "tests/unit/install/test_skill_pin_identity_spelling.py::test_a_package_declared_in_two_spellings_is_refused_not_picked",
     "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_requests_never_move_a_declared_or_named_source_to_the_registry[r5-reset]",
     "tests/integration/test_registry_skill_pin_lifecycle.py::test_a_package_declared_in_two_spellings_refuses_a_third[deps-and-dev]",
-    "tests/integration/test_registry_skill_pin_lifecycle.py::test_a_lock_row_in_the_other_spelling_converges_to_the_declared_one"
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_a_lock_row_in_the_other_spelling_converges_to_the_declared_one",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_a_package_declared_in_two_spellings_refuses_a_third[both-in-dev]",
+    "tests/unit/install/test_skill_pin_identity_spelling.py::test_the_other_section_lends_every_spelling_it_declares"
   ],
   "why_missed": "The #7632 casing cells ran the '*' request only on github.com, where the request and the entry share an identity; on GITHUB_HOST the nine rows were recorded as a known failure (same on v1.0.0) instead of asserting one entry with the skills on disk and in the lock, and the plain install after it was not run on a case-sensitive disk.",
   "negative_control": "At 9e2e36cb and on v1.0.0 the nine '*' rows fail (rc [0, 0, 0] with two apm.yml entries, or [0, 0, 1] on a case-sensitive disk); the same-casing, github.com and non-GitHub-host rows pass there and at the fix."

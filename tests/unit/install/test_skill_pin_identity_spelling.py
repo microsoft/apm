@@ -110,3 +110,20 @@ def test_a_package_declared_in_two_spellings_is_refused_not_picked() -> None:
     declared = [{"git": "acme/skills"}, {"git": "Acme/Skills", "alias": "upper"}]
     with pytest.raises(ValueError, match="more than one letter case"):
         _adopt("ACME/skills#1.0.0", declared)
+
+
+def test_the_other_section_lends_every_spelling_it_declares() -> None:
+    """Both spellings in the other section are lent, so validation sees them all and
+    refuses the request with the same message (#7688)."""
+    from apm_cli.install.skill_pin_identity import declared_skill_pin_requests
+
+    other = [{"git": "acme/skills"}, {"git": "Acme/Skills", "alias": "upper"}]
+    requests = declared_skill_pin_requests(
+        ["Acme/skills#1.0.0"],
+        other,
+        None,
+        selecting=True,
+        dependency_reference_cls=DependencyReference,
+        fold_git=True,
+    )
+    assert requests == other
