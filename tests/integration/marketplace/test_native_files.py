@@ -121,3 +121,28 @@ def test_rebuild_and_preserve(plugin):
     mcp.write_text("{}")
     assert ".mcp.json" in pack("--marketplace", "all", code=1)
     assert mcp.read_text() == "{}"
+
+
+def test_remote_entry_skipped_even_with_matching_local_directory(plugin, tmp_path):
+    from shutil import copytree
+
+    from apm_cli.utils.yaml_io import load_yaml_str
+
+    manifest = tmp_path / "apm.yml"
+    config = load_yaml_str(manifest.read_text())
+    config["marketplace"]["packages"].append(
+        {"name": "remote", "source": "owner/repo", "ref": "a" * 40, "description": "Remote"}
+    )
+    dump_yaml(config, manifest)
+    # A real plugin at the same path makes an accidental local export observable.
+    shadow = copytree(plugin, tmp_path / "owner/repo")
+    before = snapshot(shadow)
+
+    pack("--marketplace", "all", "--offline")
+
+    assert (plugin / "plugin.json").is_file()
+    assert snapshot(shadow) == before
+    catalog = json.loads((tmp_path / ".claude-plugin/marketplace.json").read_text())
+    remote = next(entry for entry in catalog["plugins"] if entry["name"] == "remote")
+    assert remote["source"]["repo"] == "owner/repo"
+    assert remote["source"]["sha"] == "a" * 40
