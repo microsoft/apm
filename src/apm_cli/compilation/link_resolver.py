@@ -149,7 +149,7 @@ def is_external_url(path: str) -> bool:
 # one target spelling the renderer writes and the earlier-spelling proof pairs (#7410).
 # Whitespace is part of the path (a spaced HOME), so a ``"title"`` stays in it, as the
 # renderer leaves such a target unchanged.
-LINK_PATH_TARGET = re.compile(r"\]\(([^)#?]+)")
+LINK_PATH_TARGET = re.compile(r"\]\(([^()#?]*(?:\([^()#?]*\)[^()#?]*)+|[^()#?]+)")
 
 
 class UnifiedLinkResolver:
@@ -161,8 +161,9 @@ class UnifiedLinkResolver:
     - No copying needed - links point to actual files
     """
 
-    # Regex for markdown links: [text](path)
-    LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+    # Regex for markdown links: [text](path). The target may carry one level of
+    # balanced parentheses, as in a ``manual(v2).context.md`` filename (#7705).
+    LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(([^()]*(?:\([^()]*\)[^()]*)+|[^()]+)\)")
 
     # Context file extensions we handle
     CONTEXT_EXTENSIONS = {".context.md", ".memory.md"}  # noqa: RUF012
@@ -1020,7 +1021,7 @@ def resolve_markdown_links(content: str, base_path: Path) -> str:
         str: Content with resolved links and inlined content where appropriate.
     """
     # Pattern to match markdown links: [text](path)
-    link_pattern = r"\[([^\]]+)\]\(([^)]+)\)"
+    link_pattern = UnifiedLinkResolver.LINK_PATTERN
 
     def replace_link(match):
         text = match.group(1)
@@ -1036,7 +1037,7 @@ def resolve_markdown_links(content: str, base_path: Path) -> str:
 
         return _inline_link(match.group(0), text, _resolve_path(path, base_path))
 
-    return re.sub(link_pattern, replace_link, content)
+    return link_pattern.sub(replace_link, content)
 
 
 def _inline_link(original: str, text: str, full_path: Path | None) -> str:
@@ -1084,8 +1085,8 @@ def validate_link_targets(
     errors = []
 
     # Check markdown links
-    link_pattern = r"\[([^\]]+)\]\(([^)]+)\)"
-    for match in re.finditer(link_pattern, content):
+    link_pattern = UnifiedLinkResolver.LINK_PATTERN
+    for match in link_pattern.finditer(content):
         text = match.group(1)
         path = match.group(2)
 
@@ -1246,8 +1247,8 @@ def _detect_circular_references(
     visited.add(current_file)
 
     # Check markdown links for potential circular references
-    link_pattern = r"\[([^\]]+)\]\(([^)]+)\)"
-    for match in re.finditer(link_pattern, content):
+    link_pattern = UnifiedLinkResolver.LINK_PATTERN
+    for match in link_pattern.finditer(content):
         path = match.group(2)
 
         # Skip external URLs and anchors

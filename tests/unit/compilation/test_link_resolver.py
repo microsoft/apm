@@ -355,6 +355,25 @@ class TestCompilationLinkResolution:
         # From backend/AGENTS.md to .apm/context/api.context.md
         assert ".apm/context/api.context.md" in result
 
+    def test_parenthesised_context_filename_resolves(self, resolver, base_dir):
+        """#7705: a balanced ``(v2)`` in the filename is part of the target."""
+        context_path = base_dir / ".apm" / "context" / "manual(v2).context.md"
+        context_path.parent.mkdir(parents=True, exist_ok=True)
+        context_path.write_text("# Manual", encoding="utf-8")
+        resolver.context_registry["manual(v2).context.md"] = context_path
+
+        content = "[Versioned](../context/manual(v2).context.md)"
+        source_file = base_dir / ".apm" / "instructions" / "demo.instructions.md"
+        source_file.parent.mkdir(parents=True, exist_ok=True)
+        result = resolver.resolve_links_for_compilation(
+            content=content,
+            source_file=source_file,
+            compiled_output=base_dir / "AGENTS.md",
+        )
+
+        assert result == "[Versioned](.apm/context/manual(v2).context.md)"
+        assert validate_link_targets(content, source_file.parent) == []
+
 
 class TestContextValidation:
     """Tests for validating referenced contexts (no copying needed)."""
