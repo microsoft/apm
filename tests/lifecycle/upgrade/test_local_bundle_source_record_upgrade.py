@@ -12,7 +12,8 @@ the resolved path as 1.0.1 writes it, and ``source_typed``, the path as typed;
   nothing; the printed ``apm uninstall nb-inst`` then removes B's hooks.
 * The candidate reads a record 1.0.1 wrote (``source`` resolved, no ``source_typed``):
   read-only commands leave it byte-same, ``apm uninstall <A>`` names B by its resolved
-  path, and a deny by B's path then an approve by its key round-trip B's hooks.
+  path, and a deny by B's path, an approve by its key and the printed
+  ``apm install <bundle>`` round-trip B's hooks.
 """
 
 from __future__ import annotations
@@ -151,7 +152,8 @@ def test_the_candidate_reads_a_1_0_1_record_with_only_the_resolved_source(
     assert f"Denied {key_b}" in denied, denied
     _run(candidate, env, project, "install")
     assert not list((project / _HOOKS).rglob("*.json"))
-    _run(candidate, env, project, "approve", key_b)
-    _run(candidate, env, project, "install")
+    approved = _run(candidate, env, project, "approve", key_b)
+    assert "Rerun 'apm install <bundle>' to deploy." in approved, approved
+    _run(candidate, env, project, "install", typed_b)
     after = _state(project)
     assert {k: v for k, v in after.items() if k.startswith(_HOOKS.as_posix())} == hooks
