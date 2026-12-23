@@ -641,10 +641,8 @@ def _approvable(
     and the deny layers that block the rest, which approving cannot lift: the org
     dependency policy, and a deny approve's own refusal names (#7371)."""
     _allow, deny = _load_store(manifest, False, migrate_legacy=False)
-    blocked = {
-        id(d): layer
-        for d, layer in _unliftable_denies(manifest, False, deny, declarations, logger=logger)
-    }
+    unliftable = _unliftable_denies(manifest, False, deny, declarations, logger=logger)
+    blocked = {id(d): layer for d, layer in unliftable}
     denied = _policy_denials(manifest, list(declarations), logger=logger)
     approvable = [d for d in declarations if id(d) not in blocked and _identity(d) not in denied]
     layers = set(blocked.values()) | ({"org policy"} if denied else set())
@@ -763,10 +761,8 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
 def _pending_set(manifest: Path, *, logger: CommandLogger) -> tuple:
     """The one pending set: what ``--pending`` lists is exactly what ``--all`` approves (#7371).
 
-    ``(declarations, local bundles, effective trust context, gate-on context)``:
-    the installed packages whose executables no trust layer admits, and the
-    installed local bundles whose parked executables are not approved under
-    their content-bound key, judged as if the gate were on.
+    ``(declarations, local bundles, effective trust context, gate-on context)``: packages no
+    trust layer admits and bundles unapproved under their content-bound key, gate on.
     """
     from dataclasses import replace
 
@@ -875,7 +871,11 @@ def _approve_all_pending(
         _rich_success("All packages with executables are already approved.")
         return
     if bundles:
-        bundles = _without_policy_denied_bundles(manifest, bundles, logger=logger)
+        bundles = [
+            b
+            for b in bundles
+            if not _report_policy_denied(manifest, [], logger=logger, bulk=True, bundles=(b,))
+        ]
         bundles = _without_denied_bundles(manifest, user_scope, deny, bundles, logger=logger)
     pending = _without_policy_denied(manifest, pending, logger=logger) if pending else []
     if pending or bundles:
@@ -1765,17 +1765,6 @@ def _without_policy_denied(
     """The bulk approvals the org dependency policy admits; each blocked one is named (#5407)."""
     denied = _report_policy_denied(manifest, declarations, logger=logger, bulk=True)
     return [decl for decl in declarations if _identity(decl) not in denied]
-
-
-def _without_policy_denied_bundles(
-    manifest: Path, bundles: Sequence[PendingBundle], *, logger: CommandLogger
-) -> list[PendingBundle]:
-    """The bulk bundle approvals the org dependency policy admits; each blocked one is named."""
-    return [
-        bundle
-        for bundle in bundles
-        if not _report_policy_denied(manifest, [], logger=logger, bulk=True, bundles=(bundle,))
-    ]
 
 
 def _report_policy_denied(
