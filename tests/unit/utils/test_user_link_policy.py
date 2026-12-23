@@ -1086,3 +1086,32 @@ def test_logical_home_path_handles_symlinked_home_and_root_home(
     with following_user_links([cwd / ".claude"]):
         assert logical_home_path(cwd / ".claude" / "skills") is None
         assert logical_home_path(cwd, allow_home=True) is None
+
+
+def test_a_symlinked_home_rebase_still_refuses_a_link_the_user_does_not_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7488: rebasing a resolved-HOME root to the configured HOME admits only the
+    user's own link. A foreign link under the real HOME that redirects inside HOME
+    (so containment alone would pass) stays refused."""
+    from apm_cli.integration.base_integrator import BaseIntegrator
+
+    real_home = tmp_path / "real-home"
+    (real_home / ".ssh").mkdir(parents=True)
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    dotfiles.mkdir(parents=True)
+    (real_home / ".claude").symlink_to(dotfiles, target_is_directory=True)
+    (real_home / ".github").symlink_to(real_home / ".ssh", target_is_directory=True)
+    monkeypatch.setenv("HOME", str(sym_home))
+    resolved_home = real_home.resolve()
+    prefixes = (".claude/", ".github/")
+
+    with following_user_links([sym_home / ".claude"]):
+        assert BaseIntegrator.validate_deploy_path(
+            ".claude/skills/demo/SKILL.md", resolved_home, prefixes
+        )
+        assert not BaseIntegrator.validate_deploy_path(
+            ".github/skills/demo/SKILL.md", resolved_home, prefixes
+        )
