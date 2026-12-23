@@ -1,0 +1,28 @@
+{
+  "issue": 7688,
+  "fixed_in": "Unreleased",
+  "summary": "With a default registry and GITHUB_HOST naming a GitHub Enterprise host, apm install <owner>/<repo> --skill '*' spelled in another owner or repo letter case than the apm.yml entry exited 0, added a second apm.yml entry and installed no new skill; on a case-sensitive disk the next plain install then failed with 'multiple package directories' for a git: entry. The '*' request now takes the owner/repo spelling of the one entry an existing owner names as the same package (the casing owner install/skill_pin_identity.skill_pin_identity, built on #7729: same_declared_package on a GitHub host with fold_git, the registry identity for a registry entry) and resets that entry; host, port, prefix, virtual path and ref stay as requested, and a package declared in two spellings is refused.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_enterprise_skill_pin_in_another_casing_never_skips_a_skill[mixed-case-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant[git-url-reg-ghes-owner-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant[git-url-reg-ghes-repo-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant[git-short-reg-ghes-owner-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant[git-short-reg-ghes-repo-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant[id-reg-ghes-owner-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant[id-reg-ghes-repo-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant[string-reg-ghes-owner-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant[string-reg-ghes-repo-reset]",
+    "tests/unit/install/test_skill_pin_identity_spelling.py::test_a_package_declared_in_two_spellings_is_refused_not_picked",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_requests_never_move_a_declared_or_named_source_to_the_registry[r5-reset]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_a_package_declared_in_two_spellings_refuses_a_third[deps-and-dev]",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_a_lock_row_in_the_other_spelling_converges_to_the_declared_one"
+  ],
+  "why_missed": "The #7632 casing cells ran the '*' request only on github.com, where the request and the entry share an identity; on GITHUB_HOST the nine rows were recorded as a known failure (same on v1.0.0) instead of asserting one entry with the skills on disk and in the lock, and the plain install after it was not run on a case-sensitive disk.",
+  "negative_control": "At 9e2e36cb and on v1.0.0 the nine '*' rows fail (rc [0, 0, 0] with two apm.yml entries, or [0, 0, 1] on a case-sensitive disk); the same-casing, github.com and non-GitHub-host rows pass there and at the fix."
+}

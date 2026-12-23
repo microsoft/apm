@@ -26,7 +26,6 @@ from tests.integration.test_registry_redirect_origin_lifecycle import (
     REGISTRY_HOST,
     RegistryGateway,
 )
-from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -633,43 +632,6 @@ def _carries(row: dict, wanted: frozenset[str]) -> bool:
 
 
 _DECLARED_GIT = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
-# The '*' request exits 0, yet the invariant fails: the reset lands in a second entry.
-# The next plain install brings the skills; on a case-sensitive disk it fails instead
-# for a git: entry ("multiple package directories"). Both the same on v1.0.0.
-_REASON_7688 = (
-    "'*' on a GHES request in another casing exits 0 with a second entry; the next plain "
-    "install brings the skills, or on a case-sensitive disk fails with 'multiple package "
-    "directories' for a git: entry; same on v1.0.0"
-)
-_PLAIN_INSTALL_CONVERGES = KnownFailure("#7688", _REASON_7688, r'"rc": \[0, 0, 0\]')
-_PLAIN_INSTALL_FAILS = KnownFailure(
-    "#7688",
-    _REASON_7688,
-    r'"rc": \[0, 0, 1\].*Found multiple package directories for one dependency',
-)
-# The git: rows of that cell; their outcome depends on the tmp_path disk.
-_GIT_RESET_IN_ANOTHER_CASING = frozenset(
-    {"mixed-case-reset"}
-    | {
-        f"{form}-reg-ghes-{casing}-reset"
-        for form in ("git-url", "git-short")
-        for casing in ("owner", "repo")
-    }
-)
-
-
-def _mark_git_reset_in_another_casing(request: pytest.FixtureRequest, tmp_path: Path) -> None:
-    """Apply the #7688 cell to a git: row, by the case behaviour of tmp_path's disk."""
-    if request.node.callspec.id not in _GIT_RESET_IN_ANOTHER_CASING:
-        return
-    probe = tmp_path / "case-probe-A"
-    probe.touch()
-    try:
-        case_sensitive = not (tmp_path / "case-probe-a").exists()
-    finally:
-        probe.unlink()
-    cell = _PLAIN_INSTALL_FAILS if case_sensitive else _PLAIN_INSTALL_CONVERGES
-    request.applymarker(cell.mark())
 
 
 @pytest.mark.parametrize(
@@ -709,7 +671,6 @@ def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
     the deployed skills unchanged. Every variant keeps the invariant: exit 0 means the
     requested skill is on disk, in the lock and in exactly one apm.yml entry; any other
     exit leaves apm.yml and the lock byte-equal. The same casing merges."""
-    _mark_git_reset_in_another_casing(request, tmp_path)
     world = _casing_world(
         tmp_path,
         apm_binary_path,
@@ -798,15 +759,6 @@ def _class_rows() -> list:
                                     f"{'ghes' if github_host else 'github'}-{casing}-"
                                     f"{'named' if skill == 'beta' else 'reset'}"
                                 ),
-                                marks=(
-                                    _PLAIN_INSTALL_CONVERGES.mark()
-                                    if form in ("id", "string")
-                                    and registries
-                                    and github_host
-                                    and casing in ("owner", "repo")
-                                    and skill == "*"
-                                    else ()
-                                ),
                             )
                         )
     for github_host in (_GHES, None):
@@ -846,7 +798,6 @@ def test_skill_pin_casing_class_table_keeps_the_invariant(
     exactly one apm.yml entry, after the request and after a plain install; any other
     exit leaves apm.yml and the lock byte-equal. Each row prints its JSON summary
     (lock keys included) to compare the head engine with v1.0.0."""
-    _mark_git_reset_in_another_casing(request, tmp_path)
     world = _casing_world(
         tmp_path, apm_binary_path, registries=registries, sections={section: {"apm": [declared]}}
     )
@@ -938,3 +889,97 @@ def test_two_repositories_differing_only_in_case_on_another_host_stay_two(
     kept = (final["apm_yml"], final["lock_bytes"]) == (after["apm_yml"], after["lock_bytes"])
     assert plain.returncode != 0 or len(final["entries"]["dependencies"]) == 2, summary
     assert plain.returncode == 0 or kept, summary
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one-section", "deps-and-dev"])
+def test_a_package_declared_in_two_spellings_refuses_a_third(
+    tmp_path: Path, apm_binary_path: Path, split: bool
+) -> None:
+    """#7688 red-team (d): under ``GITHUB_HOST``, apm.yml declares one package in two
+    spellings (one aliased), in one section or across dependencies and
+    devDependencies. ``--skill '*'`` in a third spelling picks neither: exit 1 with
+    the exact message, apm.yml and the lock byte-equal. The printed step (remove all
+    but one) then lets the same request converge on the one left."""
+    lower = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
+    upper = {"git": "Acme/Skills", "ref": "1.0.0", "skills": ["beta"], "alias": "upper"}
+    sections = (
+        {"dependencies": {"apm": [lower]}, "devDependencies": {"apm": [upper]}}
+        if split
+        else {"dependencies": {"apm": [lower, upper]}}
+    )
+    world = _casing_world(tmp_path, apm_binary_path, registries=True, sections=sections)
+    manifest_path = world.project / "apm.yml"
+    request_ = ("install", "--policy", str(world.policy), "Acme/skills#1.0.0", "--skill", "*")
+    with world.serve(registries=True, GITHUB_HOST=_GHES):
+        converge = world.attempt("install", "--policy", str(world.policy))
+        declared = _state(world)
+        result = world.attempt(*request_)
+        after = _state(world)
+        manifest = load_yaml(manifest_path)
+        manifest["dependencies"]["apm"] = [lower]
+        manifest.pop("devDependencies", None)
+        dump_yaml(manifest, manifest_path)
+        retry = world.attempt(*request_)
+        final = _state(world)
+    output = f"{result.stdout}\n{result.stderr}"
+    evidence = f"rc={[converge.returncode, result.returncode, retry.returncode]}\n{output}"
+    message = (
+        "apm.yml declares this package in more than one letter case: "
+        "Acme/Skills, acme/skills. Remove all but one of them."
+    )
+
+    assert converge.returncode == 0, converge.stdout + converge.stderr
+    assert result.returncode == 1, evidence
+    assert message in " ".join(output.split()), evidence
+    assert (after["apm_yml"], after["lock_bytes"]) == (
+        declared["apm_yml"],
+        declared["lock_bytes"],
+    ), evidence
+    assert after["deployed"] == declared["deployed"], evidence
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert final["entries"]["dependencies"] == [{"git": "acme/skills", "ref": "1.0.0"}], evidence
+    assert set(_ALL) <= set(final["deployed"]), evidence
+
+
+def test_a_lock_row_in_the_other_spelling_converges_to_the_declared_one(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7688: the lock holds ``Acme/skills`` (installed under that spelling) and apm.yml
+    is then corrected to ``acme/skills``. ``--skill '*'`` as ``Acme/Skills`` takes the
+    declared spelling: one lock row keyed by it, every skill deployed once, and the
+    next plain install changes no byte."""
+    world = _casing_world(
+        tmp_path,
+        apm_binary_path,
+        registries=True,
+        sections={
+            "dependencies": {"apm": [{"git": "Acme/skills", "ref": "1.0.0", "skills": ["alpha"]}]}
+        },
+    )
+    manifest_path = world.project / "apm.yml"
+    with world.serve(registries=True, GITHUB_HOST=_GHES):
+        world.install()
+        old_keys = [row["key"] for row in _state(world)["lock"]]
+        manifest = load_yaml(manifest_path)
+        manifest["dependencies"]["apm"][0]["git"] = "acme/skills"
+        dump_yaml(manifest, manifest_path)
+        result = world.attempt(
+            "install", "--policy", str(world.policy), "Acme/Skills#1.0.0", "--skill", "*"
+        )
+        after = _state(world)
+        repeat = world.attempt("install", "--policy", str(world.policy))
+        final = _state(world)
+    output = f"{result.stdout}\n{result.stderr}"
+    evidence = f"old={old_keys} lock={after['lock']} entries={after['entries']}\n{output}"
+
+    assert old_keys == [f"{_GHES}/Acme/skills"], evidence
+    assert result.returncode == 0, evidence
+    assert output.isascii(), evidence
+    assert [row["key"] for row in after["lock"]] == [f"{_GHES}/acme/skills"], evidence
+    assert after["entries"]["dependencies"] == [{"git": "acme/skills", "ref": "1.0.0"}], evidence
+    assert set(after["deployed"]) == set(_ALL), evidence
+    assert repeat.returncode == 0, repeat.stdout + repeat.stderr
+    assert (final["apm_yml"], final["lock_bytes"]) == (after["apm_yml"], after["lock_bytes"]), (
+        evidence
+    )
+    assert final["deployed"] == after["deployed"], evidence

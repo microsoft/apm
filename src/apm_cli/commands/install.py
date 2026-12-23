@@ -371,13 +371,15 @@ def _resolve_package_references(
             explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
             # A catalog names its own source, structured or not: never the default registry.
             catalog_source = explicit_source or marketplace_provenance is not None
-            if (skill_subset or not dep_ref.reference) and not catalog_source:
+            if (skill_subset_from_cli or not dep_ref.reference) and not catalog_source:
                 identity = declared_pins.skill_pin_identity(
                     dep_ref,
                     current_deps,
                     default_registry,
                     dependency_reference_cls=DependencyReference,
+                    fold_git=skill_subset_from_cli and not skill_subset,
                 )
+                canonical = dep_ref.to_canonical()
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
                 current_deps,
@@ -610,8 +612,9 @@ def _validate_and_add_packages_to_apm_yml(
             packages,
             other_deps,
             _default_registry_for_cli,
-            selecting=bool(skill_subset),
+            selecting=bool(skill_subset_from_cli),
             dependency_reference_cls=DependencyReference,
+            fold_git=bool(skill_subset_from_cli and not skill_subset),
         )
         cross_section = borrow_cross_section_declarations(
             declared_requests, current_deps, other_deps, dev=dev

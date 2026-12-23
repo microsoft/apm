@@ -28,29 +28,52 @@ def skill_pin_identity(
     default_registry: str | None,
     *,
     dependency_reference_cls: Any,
+    fold_git: bool = False,
 ) -> str:
     """Return the identity under which apm.yml declares *dep_ref*, else its own.
 
     A registry folds the case of ``owner/repo``; an enterprise default host may
     not. A shorthand request therefore also matches a registry-served entry
-    that differs from it only in that casing.
+    that differs from it only in that casing. With *fold_git* it also matches a
+    ``git:`` entry that ``same_declared_package`` names as the same GitHub package
+    (#7688). A virtual path must match exactly.
+
+    Mutates *dep_ref* only on a unique match: its ``repo_url`` takes the entry's
+    ``owner/repo`` spelling, and host, port, prefix, virtual path and ref stay as
+    requested. Otherwise *dep_ref* is unchanged. A package declared in two
+    spellings raises ``ValueError`` before any write, never picks one.
     """
     identity = dep_ref.get_identity()
-    if not routes_unscoped_to_registry(dep_ref):
-        return identity
     match = get_existing_dep_ref_for_identity(
         current_deps, identity, dependency_reference_cls=dependency_reference_cls
     )
     if match is not None:
         return identity
+    routed = routes_unscoped_to_registry(dep_ref)
     wanted = _registry_identity(dep_ref)
+    named: dict = {}
     for existing_ref in parsed_dependency_entries(current_deps, dependency_reference_cls):
+        if (existing_ref.virtual_path or "") != (dep_ref.virtual_path or ""):
+            continue
         served = existing_ref.source == "registry" or (
             registry_wiring.should_skip_github_probe_for_dep(existing_ref, default_registry)
         )
-        if served and _registry_identity(existing_ref) == wanted:
-            return existing_ref.get_identity()
-    return identity
+        if (routed and served and _registry_identity(existing_ref) == wanted) or (
+            fold_git
+            and existing_ref.source == "git"
+            and same_declared_package(existing_ref, dep_ref)
+        ):
+            named.setdefault(existing_ref.get_identity(), existing_ref)
+    if len(named) > 1:
+        raise ValueError(
+            "apm.yml declares this package in more than one letter case: "
+            f"{', '.join(sorted(named))}. Remove all but one of them."
+        )
+    if not named:
+        return identity
+    declared_identity, declared = next(iter(named.items()))
+    dep_ref.repo_url = declared.repo_url
+    return declared_identity
 
 
 def adopt_declared_version(
@@ -129,11 +152,13 @@ def declared_skill_pin_requests(
     *,
     selecting: bool,
     dependency_reference_cls: Any,
+    fold_git: bool = False,
 ) -> builtins.list:
     """Replace each request *other_deps* declares in another casing by that entry.
 
     Applies to a ``--skill`` request (*selecting*) and to one without a version,
-    which takes it from the declaration (#7646).
+    which takes it from the declaration (#7646). *fold_git* is passed to
+    ``skill_pin_identity``; a request it refuses is left for validation to refuse.
 
     The other section is searched by plain identity, which misses a
     registry-served declaration whose casing the enterprise host keeps.
@@ -144,13 +169,18 @@ def declared_skill_pin_requests(
         for dep_ref in parsed_dependency_entries([package], dependency_reference_cls):
             if dep_ref.reference and not selecting:
                 continue
-            identity = skill_pin_identity(
-                dep_ref,
-                other_deps,
-                default_registry,
-                dependency_reference_cls=dependency_reference_cls,
-            )
-            if identity == dep_ref.get_identity():
+            requested = dep_ref.get_identity()
+            try:
+                identity = skill_pin_identity(
+                    dep_ref,
+                    other_deps,
+                    default_registry,
+                    dependency_reference_cls=dependency_reference_cls,
+                    fold_git=fold_git,
+                )
+            except ValueError:
+                continue
+            if identity == requested:
                 continue
             for entry in other_deps:
                 refs = parsed_dependency_entries([entry], dependency_reference_cls)
