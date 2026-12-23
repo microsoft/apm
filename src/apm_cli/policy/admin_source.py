@@ -762,6 +762,7 @@ def with_admin_layer(discover):
             below = discovery_failure_result(exc)
         override = options.get("policy_override")
         if below.policy is None and override and _override_is_required(override, project_root):
+            from .discovery_support import _redact_policy_ref
             from .selected_source import selected_source_failure
 
             # An explicit --policy that cannot load stays a blocking component: the
@@ -769,7 +770,10 @@ def with_admin_layer(discover):
             # ``org`` is discovery, not a named source, unless it replaces a selection
             # (the owner's rule, N4): there the admin layer still stands.
             return _with_layers(
-                selected_source_failure(below, override),
+                # Named as the flag it is, never as an APM_POLICY_SOURCE selection (#7586).
+                selected_source_failure(
+                    below, override, label=f"--policy {_redact_policy_ref(override)}"
+                ),
                 _below_row(rows, below, options, user_scope),
             )
         return _with_layers(
