@@ -137,7 +137,7 @@ def moved_line(event: str, entry: dict, shown: str) -> str | None:
 
 
 def moved_lines_before_retire(package_info, project_root, targets) -> list[str]:
-    """The moved-entry lines of a withheld package, taken before its retire drops the records.
+    """The moved-entry lines of a package, taken before a target retire drops its records.
 
     Reads only: no write and no removal. Each entry is named once per command
     (:func:`~apm_cli.integration.hook_ownership.named_once`); a dry run names

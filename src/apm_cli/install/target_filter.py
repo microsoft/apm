@@ -119,6 +119,12 @@ def announced_reconcile(hook_integrator: Any, logger: Any, package_name: str, sc
     user_scope = scope is InstallScope.USER
 
     def run(*args: Any, **kwargs: Any) -> Any:
+        if logger is not None and len(args) >= 3 and not kwargs.get("dry_run"):
+            # Before the retire drops the records, as every retire path reaches here.
+            from apm_cli.integration.hook_moved_entry import moved_lines_before_retire
+
+            for line in moved_lines_before_retire(*args[:3]):
+                logger.warning(line, symbol="warning")
         stats = reconcile(*args, **kwargs)
         run.retired += _announce_retired(logger, package_name, stats, args, kwargs, scope)
         deleted = stats.get("deleted_paths") if isinstance(stats, dict) else None

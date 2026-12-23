@@ -6,12 +6,14 @@ APM cannot prove it wrote the moved copy (it never writes an entry under an
 event its record does not name), so it never removes it; but nothing APM
 leaves behind is left unnamed: every uninstall or install that keeps it names
 the file, the event it sits under and the package entry it matches (by the
-package's full name on every path), once per command, exit 0. A denied
-install names it in the run that retires the package's hooks; a dry run and a
-run that fails first name nothing, and the next real run names it. A user's
+package's full name on every path), once per command, exit 0. Every install
+that retires the package's hooks names it in that run: a denied install, one
+that narrows the package away from claude, one that drops the package, and one
+where the package turns Codex native. A dry run and a run that fails first
+name nothing, and the next real run names it. A user's
 own identical copy under another event, next to the package entry still in
 place, is not called a moved entry.
-CELL: OP=uninstall|deny+install|install|dry-run SRC=git PRIM=hook(merged, inline)
+CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
 
@@ -68,13 +70,13 @@ class MovedWorld:
         self.config = self.home / ".claude" / "settings.json"
         self.sidecar = self.config.parent / _APM_HOOKS_SIDECAR
 
-    def manifest(self, *extra: str) -> None:
+    def manifest(self, *extra: object, deps: list | None = None, targets=("claude",)) -> None:
         dump_yaml(
             {
                 "name": "user",
                 "version": "1.0.0",
-                "targets": ["claude"],
-                "dependencies": {"apm": [self.dep, *extra]},
+                "targets": list(targets),
+                "dependencies": {"apm": [self.dep, *extra] if deps is None else deps},
                 "executables": {"allow": {self.dep: {"hooks": True}}},
             },
             self.world.isolated.config_root / "apm.yml",
@@ -126,9 +128,7 @@ def test_uninstall_names_the_entry_the_user_moved_to_another_event(
     assert out.count("Kept") == 1, out
 
 
-def test_a_denied_install_names_the_moved_entry_once(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
+def test_a_denied_install_names_the_moved_entry_once(tmp_path: Path, apm_binary_path: Path) -> None:
     moved = MovedWorld(tmp_path, apm_binary_path)
     moved.install()
     entry = moved.move()
@@ -264,3 +264,82 @@ def test_a_users_different_hook_under_another_event_is_never_named(
     assert hooks == {_TO: [entry, own]}
     assert out.count(_MOVED) == 1, out
     assert "my-own-hook" not in out, out
+
+
+def test_narrowing_the_package_away_from_claude_names_the_moved_entry_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Its claude records are retired as an excluded target: the moved entry is named first."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    moved.move()
+    moved.manifest(deps=[{"git": moved.dep, "targets": ["copilot"]}])
+    before = moved.config.read_bytes()
+
+    rc, out = moved.run("install", "-g")
+
+    assert rc == 0, out
+    assert moved.config.read_bytes() == before
+    assert out.count(_MOVED) == 1, out
+
+
+def test_dropping_the_package_from_the_manifest_names_the_moved_entry_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The orphan cleanup retires the package's hooks: the moved entry is named, not removed."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    moved.move()
+    other = moved.world.publish(
+        "otherpkg",
+        lambda root, name: (
+            write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n"),
+            write(
+                root / ".apm" / "instructions" / "other.instructions.md",
+                "---\napplyTo: '**'\ndescription: Other\n---\nOther.\n",
+            ),
+        ),
+    )
+    moved.manifest(deps=[other])
+    before = moved.config.read_bytes()
+
+    rc, out = moved.run("install", "-g")
+
+    assert rc == 0, out
+    assert moved.config.read_bytes() == before
+    assert out.count(_MOVED) == 1, out
+
+
+def _codex_plugin(root: Path, name: str) -> None:
+    """The same package, republished as a Codex compatibility plugin (no apm.yml)."""
+    for stale in (root / "apm.yml", root / ".apm" / "hooks" / f"{name}.json"):
+        stale.unlink()
+    write(
+        root / ".codex-plugin" / "plugin.json",
+        json.dumps({"name": name, "version": "2.0.0", "skills": "./skills"}),
+    )
+    write(
+        root / "skills" / name / "SKILL.md",
+        f"---\nname: {name}\ndescription: Inert native fixture\n---\nInert.\n",
+    )
+
+
+@pytest.mark.requires_runtime_codex(min_version="0.163.0")
+def test_a_package_turning_codex_native_names_the_moved_entry_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Codex native registration retires the package's loose hooks: the moved entry is named."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.manifest(targets=("claude", "codex"))
+    moved.install()
+    moved.move()
+    repository = moved.world.repos["hookpkg"]
+    _codex_plugin(repository.worktree, "hookpkg")
+    moved.world.factory.commit(repository, message="native")
+    before = moved.config.read_bytes()
+
+    rc, out = moved.run("install", "-g", "--update")
+
+    assert rc == 0, out
+    assert moved.config.read_bytes() == before
+    assert out.count(_MOVED) == 1, out

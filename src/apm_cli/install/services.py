@@ -456,9 +456,9 @@ def integrate_package_primitives(  # noqa: PLR0913
         # Executable approval gate: skip hooks if not approved, and retire
         # the hooks this package deployed before it was gated (#3924).
         if _prim_name == "hooks" and not _hooks_approved:
-            from apm_cli.install.withheld_hooks import skip_withheld_hooks
+            from apm_cli.install.exec_gate import log_hooks_skip
 
-            skip_withheld_hooks(package_name, package_info, project_root, targets, logger, ctx)
+            log_hooks_skip(package_name, package_info, logger, ctx)
             if callable(reconcile_package_targets):
                 _warn_target_reconcile_failure(
                     diagnostics,

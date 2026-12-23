@@ -247,29 +247,6 @@ def unrecorded_hook_file_kept(rel: str, package_label: str | None = None) -> str
     )
 
 
-def skip_withheld_hooks(
-    package_name: str,
-    package_info: Any,
-    project_root: Path,
-    targets: Iterable[Any],
-    logger: Any | None,
-    ctx: Any = None,
-) -> None:
-    """Name the withheld hooks, then any entry of them the user moved to another event.
-
-    Runs before the retire drops the package's records, so the moved entry is
-    named in the run that drops its record. Reads only.
-    """
-    from apm_cli.install.exec_gate import log_hooks_skip
-    from apm_cli.integration.hook_moved_entry import moved_lines_before_retire
-
-    log_hooks_skip(package_name, package_info, logger, ctx)
-    if logger is None:
-        return
-    for line in moved_lines_before_retire(package_info, project_root, targets):
-        logger.warning(line, symbol="warning")
-
-
 def announce_withheld_hook_files(
     package_name: str,
     package_info: Any,
