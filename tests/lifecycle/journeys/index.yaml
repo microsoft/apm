@@ -2251,7 +2251,7 @@ journeys:
     - O6
     - O9
   - n: 15
-    cmd: 'apm audit --ci (the check step 13''s caveat names) under CI, after the remedy'
+    cmd: 'apm audit --ci under CI, after the remedy (step 13''s caveat has nothing left)'
     argv:
     - - apm
       - audit

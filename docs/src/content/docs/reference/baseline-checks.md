@@ -177,14 +177,20 @@ the [policy schema](../policy-schema/).
   defaults aside); install treats such a folder as yours.
 - **Remediation.** `Run 'apm install --no-frozen' to record what this install
   deployed in apm.lock.yaml (keeping --root DIR or --global if specified), then
-  commit the deployed files and apm.lock.yaml.` If `apm audit --ci` still
-  reports these paths after that, move them aside (for a skill, its whole
-  folder) and run `apm install --no-frozen` again. The reinstall keeps files you
-  edited or added, but may remove APM's own files in that folder, and
+  commit the deployed files and apm.lock.yaml. If these paths are still
+  reported after that, move them aside (for a skill, its whole folder) and run
+  that install again.` That install is `apm install --no-frozen`, with the
+  same `-g` or `--root` you used. The reinstall keeps files you edited or
+  added, but may remove APM's own files in that folder, and
   `apm audit --ci` can still fail until you move the paths aside and reinstall.
-- **Limits.** If install rewrote a skill's links and only that skill's folder row is missing
-  from `apm.lock.yaml`, `apm audit --ci` fails where 1.0.0 passed, while
-  `apm install --frozen` still accepts the lockfile. The steps above clear it.
+- **Limits.** If install rewrote a skill's links and that skill's folder row
+  is missing from `apm.lock.yaml`, `apm audit --ci` can fail while
+  `apm install --frozen` still accepts the lockfile. On 1.0.0, `apm audit --ci`
+  passed when only the folder row was missing, and `apm audit --ci --no-drift`
+  passed even when the skill's file rows were missing too. The steps above
+  clear it. With `--no-drift`, do the move-aside step even if the audit passes
+  after the first install: that install may have removed APM's own files in
+  the folder, and this audit does not report it.
   This check does not report a missing row for the project's own `.apm`
   content, which `apm install --frozen` still refuses as on 1.0.0, or for files
   from a local bundle, which neither command reports (#7684).

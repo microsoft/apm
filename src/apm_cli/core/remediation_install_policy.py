@@ -71,10 +71,11 @@ FROZEN_LOCKFILE_WITHHELD = _entry(
 )
 # Printed after FROZEN_LOCKFILE_WITHHELD by the --frozen unrecorded-deployment refusal
 # and audit's lockfile-records-deployments check (#7678). Not a catalog entry: the
-# hash-drift tip reuses FROZEN_LOCKFILE_WITHHELD without it.
+# hash-drift tip reuses FROZEN_LOCKFILE_WITHHELD without it. It names no command, so it
+# holds at project, --root and -g scope alike (#7365).
 FROZEN_LOCKFILE_STILL_REPORTED = (
-    "If 'apm audit --ci' still reports these paths after that, move them aside "
-    "(for a skill, its whole folder) and run 'apm install --no-frozen' again."
+    "If these paths are still reported after that, move them aside "
+    "(for a skill, its whole folder) and run that install again."
 )
 LOCAL_EDITS_EXPORT = _entry(
     "local-edits-export", "apm export-patch", "export the local edits as upstream patches"

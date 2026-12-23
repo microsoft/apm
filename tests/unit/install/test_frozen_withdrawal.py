@@ -162,9 +162,8 @@ def test_each_kept_reason_is_named_with_a_next_step(
         "Tip: the unrecorded files were removed again and apm.lock.yaml is unchanged. "
         "Run 'apm install --no-frozen' to record what this install deployed in apm.lock.yaml "
         "(keeping --root DIR or --global if specified), then commit "
-        "the deployed files and apm.lock.yaml. If 'apm audit --ci' still reports these "
-        "paths after that, move them aside (for a skill, its whole folder) and run "
-        "'apm install --no-frozen' again."
+        "the deployed files and apm.lock.yaml. If these paths are still reported after "
+        "that, move them aside (for a skill, its whole folder) and run that install again."
     )
 
 

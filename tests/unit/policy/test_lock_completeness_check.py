@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+import click
 import pytest
+from click.testing import CliRunner
 
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-from apm_cli.core.remediation import FROZEN_LOCKFILE_STILL_REPORTED, FROZEN_LOCKFILE_WITHHELD
+from apm_cli.core.remediation import (
+    FROZEN_LOCKFILE_STILL_REPORTED,
+    FROZEN_LOCKFILE_WITHHELD,
+    bind_remedy_scope,
+)
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.policy.lock_completeness_check import CHECK_NAME, check_lock_records_deployments
 
@@ -148,6 +155,25 @@ def test_a_lock_missing_a_row_fails_with_the_frozen_remedy(
         f"{FROZEN_LOCKFILE_WITHHELD.sentence()} {FROZEN_LOCKFILE_STILL_REPORTED}"
     )
     assert "apm install --no-frozen" in result.next_step
+
+
+def test_the_user_installation_remedy_names_only_g_installs(tmp_path: Path) -> None:
+    """``apm audit --ci`` run in ~/.apm binds user scope: every install its remedy names
+    carries -g."""
+    (tmp_path / _SKILL).parent.mkdir(parents=True)
+    (tmp_path / _SKILL).write_text("skill\n", encoding="ascii")
+    seen: dict[str, str] = {}
+
+    @click.command()
+    def run() -> None:
+        bind_remedy_scope(user_scope=True)
+        seen["next"] = str(
+            check_lock_records_deployments(_lock([_SKILL], [_SKILL]), tmp_path).next_step
+        )
+
+    assert CliRunner().invoke(run, []).exit_code == 0
+    installs = re.findall(r"'(apm install[^']*)'", seen["next"])
+    assert installs and all(c.split()[2:3] == ["-g"] for c in installs), seen["next"]
 
 
 @pytest.mark.parametrize(

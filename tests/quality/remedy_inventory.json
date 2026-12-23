@@ -3217,20 +3217,6 @@
       "outcome": "apm.yml and apm.lock.yaml no longer name the denied dependency; apm audit --ci --policy org then exits 0"
     },
     {
-      "id": "src/apm_cli/core/remediation_install_policy.py::<module> | apm audit --ci",
-      "command": "apm audit --ci",
-      "placeholders": [],
-      "step": "J12:15",
-      "outcome": "under CI, after step 14's remedy, the 'apm audit --ci' that step 13's caveat names passes: apm.lock.yaml records the skill folder and no path is reported"
-    },
-    {
-      "id": "src/apm_cli/core/remediation_install_policy.py::<module> | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "step": "J12:14",
-      "outcome": "under CI the printed install --no-frozen records the skill folder in apm.lock.yaml again and apm audit --ci passes"
-    },
-    {
       "id": "src/apm_cli/core/remediation_install_policy.py::claude_native_switch_loose_hooks | apm install --global {package}",
       "command": "apm install --global {package}",
       "placeholders": [
