@@ -27,7 +27,6 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver, law_c
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.scenarios._kit import (
     Scenario,
     assert_changes,
