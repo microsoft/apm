@@ -896,6 +896,38 @@ def test_explicit_ssh_cli_argument_installs_over_ssh_first(
     assert [row["resolved_commit"] for row in _locked_rows(project)] == [w.commit.sha]
 
 
+@pytest.mark.parametrize(
+    ("source", "shorthand", "user_at_host"),
+    [
+        (f"ssh://alice@gitlab.com/{_SLUG}.git", f"gitlab.com/{_SLUG}", "alice@gitlab.com"),
+        (f"ssh://alice@github.com/{_SLUG}.git", _SLUG, "alice@github.com"),
+        (f"ssh://git@gitlab.com/{_SLUG}.git", f"gitlab.com/{_SLUG}", "git@gitlab.com"),
+    ],
+    ids=["gitlab-alice", "github-alice", "gitlab-git-control"],
+)
+def test_explicit_ssh_cli_argument_keeps_its_ssh_user_for_every_contact(
+    cache_world: _World, source: str, shorthand: str, user_at_host: str
+) -> None:
+    """The SSH user of an ``ssh://`` command-line source reaches every git contact of
+    the run: validation, ref resolution, cache fill and clone, though apm.yml records
+    the shorthand the install reads back (#7482); none falls back to ``git@``."""
+    w = cache_world
+    project = w.project(f"user-{user_at_host.replace('@', '-').split('.')[0]}")
+
+    installed = w.run(("install", "--policy", str(w.policy), source), project)
+
+    _ok(installed)
+    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [shorthand]
+    assert installed.ssh_targets, installed.output
+    assert set(installed.ssh_targets) == {user_at_host}, installed.ssh_targets
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert {sub for sub, _ in installed.git_calls} >= {"ls-remote", "clone"}, installed.git_calls
+    assert all(url.startswith(f"{user_at_host}:") for _, url in installed.git_calls), (
+        installed.git_calls
+    )
+    assert [row["resolved_commit"] for row in _locked_rows(project)] == [w.commit.sha]
+
+
 def test_explicit_ssh_cli_argument_for_a_private_repository_installs_over_ssh(
     private_world: _World,
 ) -> None:

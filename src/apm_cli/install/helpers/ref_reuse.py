@@ -240,6 +240,10 @@ def maybe_resolve_git_semver(
         return None
 
     dep_ref = dep_ref.source_reference
+    from apm_cli.deps.host_backends import noted_ssh_reference
+
+    # A shorthand an SSH command-line source named this run lists over its SSH user (#7482).
+    dep_ref = noted_ssh_reference(dep_ref)
     from apm_cli.deps.git_semver_resolver import GitSemverResolver
 
     if transport_selector is None:
