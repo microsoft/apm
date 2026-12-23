@@ -1625,8 +1625,14 @@ def _check_local_bundle_hooks(
     )
     from ..security.executables import resolve_project_exec_allow_map
 
-    # Hooks a bundle registered for a target the manifest does not name are
-    # re-checked too: every hook target of the scope.
+    bundle_paths = DeploymentLedgerCodec.local_bundle_values(
+        DeploymentLedgerCodec.from_lockfile(lock)
+    )
+    approved = CheckResult(
+        name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
+    )
+    if not bundle_paths and not ownership:  # --frozen without a local bundle reads nothing
+        return approved
     targets = bundle_hook_recheck_targets(targets, root=deployment_root, user_scope=user_scope)
 
     def allow_provider():
@@ -1634,9 +1640,6 @@ def _check_local_bundle_hooks(
             deployment_root, manifest, user_scope=user_scope, no_policy=no_policy
         )
 
-    bundle_paths = DeploymentLedgerCodec.local_bundle_values(
-        DeploymentLedgerCodec.from_lockfile(lock)
-    )
     try:
         # Each hook config, sidecar and bundle record is read once per audit (#5211).
         states = read_bundle_hook_states(deployment_root, targets)
@@ -1654,9 +1657,7 @@ def _check_local_bundle_hooks(
     if problems:
         return _bundle_hook_ownership_result(problems)
     if not unadmitted and not canvas:
-        return CheckResult(
-            name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
-        )
+        return approved
     counts = [
         f"{len(items)} local bundle(s) have {kind} the current executables trust does not admit"
         for kind, items in (("hooks", unadmitted), ("canvas extensions", canvas))

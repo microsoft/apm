@@ -644,6 +644,44 @@ def test_the_audit_reads_each_hook_config_and_record_once(
     assert max(read.values()) == 1, read
 
 
+def test_frozen_reads_no_hook_config_when_the_lock_has_no_local_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7605: the --frozen admission verdict reads nothing when no local bundle is locked."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install import local_bundle_hook_trust
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.ci_checks import _check_local_bundle_hooks
+
+    root, _targets = _project(tmp_path, local_bundle_hook_source_marker("hookpkg", _KEY))
+    reads: list[str] = []
+    real_read_text = Path.read_text
+
+    def counting(self: Path, *args, **kwargs):
+        reads.append(str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    def no_states(*_args, **_kwargs):
+        raise AssertionError("bundle hook states read without a local bundle")
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    monkeypatch.setattr(local_bundle_hook_trust, "read_bundle_hook_states", no_states)
+
+    result = _check_local_bundle_hooks(
+        root,
+        LockFile(),
+        APMPackage(name="p", version="1.0.0"),
+        [KNOWN_TARGETS["claude"], KNOWN_TARGETS["copilot"]],
+        user_scope=False,
+        no_policy=True,
+        ownership=False,
+    )
+
+    assert result.passed, result.message
+    assert reads == []
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged directory symlink")
 def test_resolves_to_script_follows_links_and_ignores_lookalikes(tmp_path: Path) -> None:
     """#5667: a revoked entry moves only when its command certainly resolves to a bundle script."""
