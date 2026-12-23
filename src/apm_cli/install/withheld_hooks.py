@@ -1,7 +1,7 @@
 """Files at a withheld package's hook path that the lockfile does not record.
 
 When the executables gate withholds a package's hooks (a deny, or no
-approval), a file at one of that package's own Copilot hook destinations
+approval), a file at one of that package's own Copilot or Kiro hook destinations
 that ``apm.lock.yaml`` does not record cannot be proven APM's, so it is never
 deleted. ``apm install`` keeps and names it
 (:func:`announce_withheld_hook_files`) and ``apm audit --ci`` fails on it
@@ -21,10 +21,21 @@ class HookPathsUnknown(Exception):
     """A withheld package's hook paths cannot be computed, so none can be cleared."""
 
 
+# Targets that deploy one hook file per source document or action.
+_FILE_HOOK_TARGETS = frozenset({"copilot", "kiro"})
+# Install and uninstall name Kiro files; the audit gate keeps its Copilot-only scope.
+_AUDITED_FILE_HOOK_TARGETS = frozenset({"copilot"})
+
+
 def withheld_hook_files(
-    package_info: Any, project_root: Path, targets: Iterable[Any], *, recorded: Any
+    package_info: Any,
+    project_root: Path,
+    targets: Iterable[Any],
+    *,
+    recorded: Any,
+    user_scope: bool = False,
 ) -> list[str]:
-    """Unrecorded files at the Copilot hook paths *package_info*'s own sources deploy to.
+    """Unrecorded files at the Copilot or Kiro hook paths *package_info*'s sources deploy to.
 
     Sources come from the read-only shared selector, so a package whose
     hook routing install would refuse is still inspected. Raises
@@ -33,15 +44,24 @@ def withheld_hook_files(
     """
     from apm_cli.integration.copilot_hook_paths import copilot_hook_destinations
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.kiro_hook_integrator import kiro_hook_destinations
 
     integrator = HookIntegrator()
     found: set[str] = set()
     for target in targets or ():
-        if getattr(target, "name", None) != "copilot":
+        name = getattr(target, "name", None)
+        if name not in _FILE_HOOK_TARGETS:
             continue
         try:
             _require_readable_hook_dirs(Path(package_info.install_path))
-            destinations = copilot_hook_destinations(integrator, package_info, project_root, target)
+            if name == "kiro":
+                destinations = kiro_hook_destinations(
+                    integrator, package_info, project_root, target, user_scope=user_scope
+                )
+            else:
+                destinations = copilot_hook_destinations(
+                    integrator, package_info, project_root, target
+                )
         except (OSError, ValueError) as exc:
             raise HookPathsUnknown(str(exc)) from exc
         for path in destinations:
@@ -162,17 +182,25 @@ def locked_withheld_hook_files(
             continue
         if status in {None, TRUST_DEPLOYED} or EXEC_TYPE_HOOKS in allowed:
             continue
-        package_targets = resolve_effective_package_targets(
-            active,
-            effective_dependency_selection(dep_ref).target_subset,
-            package_info,
-            None,
-            dep_ref.get_identity(),
-        ).targets
+        package_targets = [
+            target
+            for target in resolve_effective_package_targets(
+                active,
+                effective_dependency_selection(dep_ref).target_subset,
+                package_info,
+                None,
+                dep_ref.get_identity(),
+            ).targets
+            if target.name in _scanned_target_names()
+        ]
         reason = "denied" if status == TRUST_DENIED else "not approved"
         try:
             paths = withheld_hook_files(
-                package_info, project_root, package_targets, recorded=recorded
+                package_info,
+                project_root,
+                package_targets,
+                recorded=recorded,
+                user_scope=user_scope,
             )
             entries = withheld_merged_hook_entries(
                 package_info,
@@ -192,10 +220,31 @@ def locked_withheld_hook_files(
 
 
 def _scanned_target_names() -> frozenset[str]:
-    """Targets whose hook destinations the scan inspects: Copilot files and merged configs."""
+    """Targets whose hook destinations the audit inspects: hook files and merged configs."""
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 
-    return frozenset({"copilot", *_MERGE_HOOK_TARGETS})
+    return frozenset({*_AUDITED_FILE_HOOK_TARGETS, *_MERGE_HOOK_TARGETS})
+
+
+def unrecorded_hook_file_kept(rel: str, package_label: str | None = None) -> str:
+    """The kept line for a file at a package's hook path that the lock does not record.
+
+    Only the path is known: the file may be the user's own, so the line never
+    claims who wrote it. With *package_label* (install), it adds that a later
+    install writes the file again once the package's hooks are allowed.
+    """
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    step = f"If you do not want it to run, delete {printable_ascii_text(rel)}."
+    if package_label:
+        label = printable_ascii_text(package_label)
+        step += f" A later install writes it again if {label}'s hooks are allowed."
+    return kept_note(
+        rel,
+        "APM has no record of who wrote this file (it may be yours), and any hook in it still runs",
+        step,
+    )
 
 
 def announce_withheld_hook_files(
@@ -212,11 +261,13 @@ def announce_withheld_hook_files(
 
     *targets* are the package's effective install targets. Nothing is deleted.
     """
+    from apm_cli.integration.hook_unrecorded_retire import note_withheld_markers
+
+    note_withheld_markers(package_info, project_root)
     if logger is None:
         return
     from apm_cli.core.remediation import (
         WITHHELD_HOOK_ENTRY_UNRECORDED,
-        WITHHELD_HOOK_FILE_UNRECORDED,
         WITHHELD_HOOK_PATHS_UNCHECKED,
         kept_file_message,
     )
@@ -226,7 +277,11 @@ def announce_withheld_hook_files(
     label = getattr(package, "name", None) or package_name or "unknown"
     try:
         paths = withheld_hook_files(
-            package_info, project_root, targets, recorded=set(managed_files or ())
+            package_info,
+            project_root,
+            targets,
+            recorded=set(managed_files or ()),
+            user_scope=user_scope,
         )
         entries = withheld_merged_hook_entries(
             package_info, project_root, targets, user_scope=user_scope
@@ -239,15 +294,7 @@ def announce_withheld_hook_files(
         )
         return
     for rel in paths:
-        logger.warning(
-            kept_file_message(
-                rel,
-                f"it sits at {label}'s hook path, the executables gate withholds {label}'s "
-                "hooks, and apm.lock.yaml does not record the file",
-                WITHHELD_HOOK_FILE_UNRECORDED,
-            ),
-            symbol="warning",
-        )
+        logger.warning(unrecorded_hook_file_kept(rel, label), symbol="warning")
     for entry in entries:
         logger.warning(
             kept_file_message(

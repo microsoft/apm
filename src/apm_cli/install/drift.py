@@ -133,6 +133,8 @@ class ReplayConfig:
     records: bool = True
     # Cleanup evidence (#3701) also renders targets the lock recorded.
     include_recorded_targets: bool = False
+    # Cleanup evidence renders the executables the lock records as deployed.
+    recorded_exec_authority: bool = False
     # Gets (package key, deployed paths, scratch root) right after each render (#5048).
     on_package: Callable[[str, list[str], Path], None] | None = None
 
@@ -633,14 +635,14 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
 
     logger.replay_start()
     replayed_count = 0
-    from apm_cli.install.exec_gate import ReplayExecAllowMap
+    from apm_cli.install.drift_replay_support import replay_exec_allow_map_type
 
     served = ReplayRecords.for_replay(
         config, project_root, lock, targets, integrators, scratch_root, enabled=config.records
     )
     # The records' discovery and the executables gate share one policy fetch.
     config = served.config
-    gated_allow_map = ReplayExecAllowMap(
+    gated_allow_map = replay_exec_allow_map_type(config)(
         project_root, config.policy_provider, user_scope=config.user_scope, targets=targets
     )
     local_parent_index = build_local_parent_index(lock)

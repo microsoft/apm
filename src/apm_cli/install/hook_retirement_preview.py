@@ -62,7 +62,8 @@ def preview_hook_retirements(ctx: Any) -> HookRetirementPreview:
         candidates.append((LOCAL, None, Path(ctx.source_root or ctx.project_root), None))
     retired: list[tuple[str, RetiredEntries]] = []
     if candidates or unseen:
-        with write_seam.previewing():
+        # The preview names no kept entry: the real run does.
+        with write_seam.previewing(), write_seam.leaf_names_quiet():
             # A source the preview cannot read is named when it owns merged entries.
             not_previewed.extend(
                 (key, reason) for key, dep, reason in unseen if _owns_merged_entries(ctx, dep)

@@ -125,9 +125,9 @@ RETIRED_RENDERS: tuple[RetiredRender, ...] = (
     ),
 )
 LINK_SPELLING = RETIRED_RENDERS[1]
-# The files whose Markdown links the link rule renders: Markdown, and Codex agents,
-# whose ``.toml`` embeds the agent's Markdown body (#7410).
-LINK_SPELLING_SUFFIXES = frozenset({".md", ".toml"})
+# The files whose Markdown links the link rule renders: Markdown, Cursor rules
+# (``.mdc``), and Codex agents, whose ``.toml`` embeds the agent's Markdown body (#7410).
+LINK_SPELLING_SUFFIXES = frozenset({".md", ".mdc", ".toml"})
 
 # Scratch root -> {absolute rendered path -> inputs}, filled only during a replay
 # (or, for the live deploy root, during a frozen install).
@@ -503,6 +503,20 @@ def _hashes_for(lock: LockFile) -> dict[str, list[str]]:
     return cached[1]
 
 
+_PROVEN_ATTR = "_earlier_spellings_proven"
+
+
+def _proven_for(lock: LockFile) -> set[tuple[str, str, bytes]]:
+    """The ``(claim, real path, deployed bytes)`` triples :func:`earlier_spelling_owned` proved for
+    *lock*, held on that lock object (never serialized), so they last one command; a copy of
+    *lock* starts empty."""
+    held = getattr(lock, _PROVEN_ATTR, None)
+    if held is None or held[0] != id(lock):
+        held = (id(lock), set())
+        setattr(lock, _PROVEN_ATTR, held)
+    return held[1]
+
+
 def retired_render_owned(
     rendered: Iterable[Path], physical: Path, lock: LockFile | None, claim: str
 ) -> bool:
@@ -542,19 +556,27 @@ def earlier_spelling_owned(
     the one hash the lock records for *claim*, and :func:`trusts_earlier_spelling`
     proves one of *rendered* (the locked render's scratch files) differs from it only
     in those links. Reads *physical* only after its hash matches.
+
+    A proof stands for the rest of the command while the bytes stay the same:
+    uninstall proves it before the package source goes, then asks again to delete
+    the file after the link targets are gone (#7703).
     """
-    if lock is None or physical.suffix != ".md":
+    if lock is None or physical.suffix not in LINK_SPELLING_SUFFIXES:
         return False
     expected = _hashes_for(lock).get(claim, [])
     if not expected or not _locked_hash_matches(expected, physical):
         return False
     deployed = physical.read_bytes()  # sealed-source-exempt: the deployed file, not a source
+    proven, key = _proven_for(lock), (claim, os.path.realpath(physical), deployed)
+    if key in proven:
+        return True
     for path in rendered:
         try:
             text = path.read_text(encoding="utf-8")  # sealed-source-exempt: locked render
         except UnicodeDecodeError:
             continue
         if trusts_earlier_spelling(text, deployed, physical):
+            proven.add(key)
             return True
     return False
 

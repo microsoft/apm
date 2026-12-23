@@ -816,6 +816,15 @@ UNINSTALL_EVIDENCE_REMOVE = _entry(
     "finish the uninstall",
     before="if the source is unreachable, move each listed file aside or delete it",
 )
+# A denied package's hook file: its hooks never render again, so nothing re-proves the file.
+UNINSTALL_EVIDENCE_DENIED_HOOK = _entry(
+    "uninstall-evidence-denied-hook",
+    "apm uninstall {packages}",
+    "finish the uninstall",
+    before="any hook in a listed file may still run while the file stays where it is. APM "
+    "cannot prove it wrote every listed file while the package's hooks are denied. Move each "
+    "listed file to another folder, or delete it if it holds none of your edits",
+)
 UNINSTALL_EVIDENCE_TRUST_LOCKFILE = _entry(
     "uninstall-evidence-trust-lockfile",
     "apm uninstall {packages} --trust-lockfile",

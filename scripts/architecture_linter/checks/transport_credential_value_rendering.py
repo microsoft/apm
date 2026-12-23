@@ -369,8 +369,10 @@ _HOOK_COMMAND_READERS = frozenset(
 # reader fails until it is listed here, as one or the other.
 _HOOK_DISPLAY_SITES: frozenset[tuple[str, str]] = frozenset(
     {
+        ("src/apm_cli/integration/hook_unrecorded_retire.py", "_name"),
         ("src/apm_cli/hook_contract.py", "summarize_hook_command"),
         ("src/apm_cli/integration/hook_ownership.py", "_commands_suffix"),
+        ("src/apm_cli/integration/hook_source_cleanup.py", "_name_leaf_entry"),
         ("src/apm_cli/security/trust.py", "_hook_lines"),
     }
 )
