@@ -310,9 +310,13 @@ def _identity(path: Path) -> tuple[int, int] | None:
     return (stat.st_dev, stat.st_ino) if stat.st_ino else None
 
 
+def _nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
 def _git_says_ignored(root: Path, path: str) -> bool:
-    """The oracle: git calls *path* ignored and untracked through both of its own
-    commands (``check-ignore`` and ``ls-files -o -i``), and no index entry, under any
+    """The oracle: git calls *path* ignored and untracked both in ``check-ignore`` and in
+    the user's own view (``git status --ignored``), and no index entry, under any
     spelling, is that very entry on disk. Where git contradicts itself (core.ignorecase
     set against the disk's case rules) the path counts, as on v1.0.0."""
     done = subprocess.run(
@@ -320,12 +324,14 @@ def _git_says_ignored(root: Path, path: str) -> bool:
     )
     if done.returncode != 0:
         return False
-    named = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z", "-o", "-i", "--exclude-standard", "--", path],
+    status = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain", "-z", "--ignored", "-uall"],
         capture_output=True,
         check=True,
-    ).stdout
-    if not named:
+    ).stdout.decode("utf-8")
+    shown = [_nfc(entry[3:]) for entry in status.split("\0") if entry.startswith("!! ")]
+    named = _nfc(path)  # git status lists macOS names precomposed
+    if not any(named == item or (item.endswith("/") and named.startswith(item)) for item in shown):
         return False
     listed = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "-c", "--", f":(icase){path}"],
