@@ -382,6 +382,7 @@ def owned_link_target(link: Path) -> Path | None:
     As :func:`followed_user_link` judges it without an active command: the
     user owns the link, every hop and the target, and it reaches no APM or
     package tree. Used to replay a journaled write through the same link.
+    Ask :func:`is_user_link` first: a junction is a link too (#7680).
     """
     text = os.path.abspath(link)
     if not user_owned_link(Path(text)) or _reaches_apm_or_package_source(text):
@@ -1702,6 +1703,16 @@ def _existing_link(path: Path) -> bool:
         return _is_link(path)
     except FileNotFoundError:
         return False
+
+
+def is_user_link(path: Path) -> bool:
+    """Whether *path* is a link a ``-g`` link gate judges with :func:`owned_link_target`.
+
+    A Windows junction counts like a symlink (#7680): ``Path.is_symlink()`` is false for
+    one, so a ``CLAUDE_CONFIG_DIR`` junction into a package skipped the refusal. A missing
+    path is no link.
+    """
+    return _existing_link(path)
 
 
 def linked_component_rel(base_dir: Path, rel: Path) -> str:

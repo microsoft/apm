@@ -365,8 +365,8 @@ back at its file, then retry.
 
 When a relocated user root (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`) links into
 a package, uninstalling a local bundle is refused before any change and prints the steps
-to take its files out by hand. A Windows junction is not detected yet, so this refusal
-does not apply to it. While any hook there may run a bundle file and APM cannot
+to take its files out by hand. A Windows directory junction counts as a link here too.
+While any hook there may run a bundle file and APM cannot
 prove whose it is, every file the bundle placed there stays and is named once. A hook
 that reaches a bundle script only through your own wrapper, an encoded PowerShell command
 (`pwsh -EncodedCommand`), a `cmd` variable (`cmd /c %VAR%`) or a Python module
