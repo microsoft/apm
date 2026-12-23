@@ -58,20 +58,23 @@ def personal_compile_applies(project_root: Path) -> bool:
 
 def compile_personal_instructions(
     project_root: Path,
-    manifest_target,
     explicit_target,
     *,
     dry_run: bool,
     info,
     warn,
-    single_agents: bool = False,
     redirected: bool = False,
     local_only: bool = False,
     exclude: Iterable[str] = (),
     resolve_links: bool = True,
     with_constitution: bool = True,
+    withheld: Iterable[str] = (),
+    harnesses: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Write the team's instructions for each personal harness; returns the paths written.
+
+    *withheld* are the personal harnesses org policy refuses (named by the caller's
+    check, #7468): no file is written for them.
 
     *redirected* (``apm compile --root``) writes nothing: the personal file belongs
     to this clone, not to the output folder. *local_only*, *exclude* and
@@ -85,7 +88,10 @@ def compile_personal_instructions(
     if (unreadable := unreadable_state(project_root)) is not None:
         name_unreadable(unreadable, warn)  # nothing personal is written until it reads
         return []
-    personal = _personal_harnesses(project_root, explicit_target, single_agents)
+    refused = set(withheld)
+    if harnesses is None:  # else the split the compile froze before its scripts (#7520)
+        harnesses = personal_harnesses(project_root, explicit_target)
+    personal = tuple(h for h in harnesses if h not in refused)
     if not personal:
         return []
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -226,9 +232,18 @@ def compile_team_split(project_root: Path, explicit_target):
     return manifest_split(project_root, APMPackage.from_apm_yml(manifest), explicit_target)
 
 
-def _personal_harnesses(
-    project_root: Path, explicit_target, single_agents: bool
+def policy_withheld_note(harness: str, why: str) -> str:
+    """The one line naming the personal instruction file org policy withholds (#7468)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    name = KNOWN_TARGETS[harness].personal_instruction_file or "its instruction file"
+    return f"Not writing {name} for your personal harness {harness}: {why}"
+
+
+def personal_harnesses(
+    project_root: Path, explicit_target, *, single_agents: bool = False
 ) -> tuple[str, ...]:
+    """The personal harnesses this compile writes an instruction file for (before policy)."""
     from apm_cli.install.harness_overlay import personal_choice, personal_targets
 
     split = compile_team_split(project_root, explicit_target)
@@ -292,9 +307,15 @@ class _TrackingUnknown(Exception):
 
 def _tracked(project_root: Path, names: Iterable[str]) -> frozenset[str]:
     """The *names* git tracks; raise :class:`_TrackingUnknown` when git cannot say."""
-    from apm_cli.install.overlay_state import git_run
+    from apm_cli.install.checkout_listing import ListingUnknownError, shared_tracked
+    from apm_cli.install.overlay_state import git_run, tracked_among
 
     wanted = sorted(set(names))
+    try:  # the compile's one checkout listing, when it shares one (#7446)
+        if (shared := shared_tracked(project_root)) is not None:
+            return tracked_among(wanted, shared)
+    except ListingUnknownError as unknown:
+        raise _TrackingUnknown(str(unknown)) from unknown
     done = git_run(project_root, "ls-files", "-z", "--", *wanted)
     if done is None:
         raise _TrackingUnknown("git could not run")

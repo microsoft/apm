@@ -210,8 +210,11 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
         ),
         pytest.param(
             "src/apm_cli/install/audit_target_roots.py",
-            "return get_modules_dir(scope), (scratch_root, get_deploy_root(scope))",
-            'return scratch_root / ".apm" / APM_MODULES_DIR, (scratch_root, scratch_root)',
+            "        live = get_deploy_root(scope)\n"
+            "        return get_modules_dir(scope), deployment_frame(scratch_root, live, targets)",
+            "        live = scratch_root\n"
+            '        return scratch_root / ".apm" / APM_MODULES_DIR, '
+            "deployment_frame(scratch_root, live, targets)",
             id="user-scope-live-frame",
         ),
         pytest.param(
@@ -222,8 +225,8 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
         ),
         pytest.param(
             "src/apm_cli/compilation/link_resolver.py",
-            "target_location = live_root / target_location.relative_to(replay_root)",
-            "target_location = target_location",
+            "return _to_live(ctx.deployment_frame, target_location) or target_location",
+            "return target_location",
             id="resolver-live-link-frame",
         ),
         pytest.param(
@@ -2329,12 +2332,12 @@ def test_raw_manifest_target_readers_pass_the_manifest_path() -> None:
     [
         (
             "src/apm_cli/install/audit_replay.py",
-            "        if locked_copy_is_stale(dep, path):",
+            "        if locked_copy_is_stale(dep, path, lockfile):",
             "        if False:",
         ),
         (
             "src/apm_cli/install/drift.py",
-            "        if not locked_copy_holds_commit(lock_dep, candidate):",
+            "        if not locked_copy_holds_commit(lock_dep, candidate, lockfile):",
             "        if not verify_marker(candidate, lock_dep.resolved_commit):",
         ),
         (
@@ -3380,8 +3383,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-approval-store-identity",
         rule_id="install-deployment-approval-store-identity",
         path="src/apm_cli/commands/approve.py",
-        old="    packages = _canonical_specs(manifest, packages)\n    allow, deny = _load_store(manifest, user_scope)",
-        new="    allow, deny = _load_store(manifest, user_scope)",
+        old=(
+            "    packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))\n"
+            "    allow, deny = _load_store(manifest, user_scope)"
+        ),
+        new=(
+            "    packages = _bundle_paths_as_keys(manifest, packages, user_scope)\n"
+            "    allow, deny = _load_store(manifest, user_scope)"
+        ),
         intent="apm deny keys the store by the raw install spec instead of the package identity.",
     ),
     MutationCase(
@@ -3815,7 +3824,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-locked-copy-validity",
         rule_id="install-deployment-locked-copy-validity",
         path="src/apm_cli/install/phases/integrate.py",
-        old="else locked_copy_proof(locked_dep, install_path)",
+        old="else locked_copy_proof(locked_dep, install_path, lockfile=ctx.existing_lockfile)",
         new="else _should_skip_redownload(locked_dep, install_path) or None",
         intent="Integrate re-derives apm_modules copy validity outside drift.locked_copy_proof.",
     ),
@@ -3938,6 +3947,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='                verify=owner("cursor", cursor_client),\n',
         new="",
         intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-nested-package-hash",
+        rule_id="install-deployment-nested-package-hash",
+        path="src/apm_cli/policy/required_graph.py",
+        old="return matches_locked_hash(path, row, self._lock)",
+        new="return verify_package_hash(path, row.content_hash or '', framed=True)",
+        intent="The require check verifies a locked copy without nested rows or old locks.",
     ),
     MutationCase(
         guard_id="install-deployment-orphan-selection",
@@ -4791,6 +4808,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    mcp_servers: tuple[AgentPluginMcpServer, ...]",
         new="    mcp_server_list: tuple[AgentPluginMcpServer, ...]",
         intent="Portable AgentPluginComponents field set drifts from the v1 contract.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-agent-plugin-package-reader",
+        rule_id="marketplace-integrations-agent-plugin-package-reader",
+        path="src/apm_cli/deps/reachability.py",
+        old="        package = agent_plugin_package(manifest_dir)",
+        new="        package = APMPackage.from_apm_yml(manifest_file(manifest_dir))",
+        intent="Reachability reads an Agent Plugin's config-only apm.yml as its manifest again.",
     ),
     MutationCase(
         guard_id="marketplace-integrations-authoring-source",
@@ -6494,7 +6519,10 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-executable-item-admission",
         rule_id="install-deployment-executable-item-admission",
         path="src/apm_cli/commands/approve.py",
-        old="                declaration = native_declaration(declaration, package_dir)\n",
+        old=(
+            "                declaration = native_declaration(declaration, package_dir, "
+            "skill_hooks=True)\n"
+        ),
         new="                pass\n",
         intent="apm approve no longer sees a native plugin's root mcp.json types (#4042).",
     ),
@@ -10294,10 +10322,10 @@ def test_drift_reads_bundle_hashes_through_the_deployed_hash_verifier(old: str, 
     ("path", "old", "new"),
     [
         pytest.param(
-            "src/apm_cli/install/phases/integrate.py",
-            "framed=_dep_locked_chk.content_hash_framed",
+            "src/apm_cli/install/nested_packages.py",
+            'framed=getattr(locked_dep, "content_hash_framed", True)',
             "framed=True",
-            id="integrate-row-stream",
+            id="locked-row-stream",
         ),
         pytest.param(
             "src/apm_cli/install/sources.py",

@@ -128,6 +128,13 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     wanted = sorted(set(paths))
     if not wanted:
         return frozenset()
+    from apm_cli.install.checkout_listing import ListingUnknownError, shared_tracked
+
+    try:  # a compile lists the checkout once for every question (#7446)
+        if (shared := shared_tracked(project_root)) is not None:
+            return tracked_among(wanted, shared)
+    except ListingUnknownError as unknown:
+        raise TrackingUnknownError(str(unknown)) from unknown
     # Paths relative to the project, not the repository root: a project in a
     # monorepo subfolder compares like for like.
     listed = _ls_files(project_root, wanted)
