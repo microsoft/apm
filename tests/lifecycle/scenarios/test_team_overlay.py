@@ -2632,25 +2632,74 @@ def test_a_separate_git_dir_checkout_deploys_personal_targets_as_any_checkout(
     assert (_tree_bytes(bob.project), _tree_bytes(git_dir)) == files, _args(bob, again)
 
 
-_UNREAD_STEP = re.compile(
-    r"\[!\] Ignoring this clone's personal harness record \S+ \(the Git config (\S+) "
-    r"includes other files \(\[include\]\), so APM cannot tell whether its Git directory "
-    r"is this checkout's; only personal settings are off for this checkout; the team "
-    r"install is complete\): APM writes no personal file until it can read it; to use "
-    r"personal settings here, remove every \[include\] and \[includeIf\] section from "
-    r"(\S+) \(copy the settings the included files set into that file first\), "
-    r"then rerun\."
+_PERSONAL_OFF_LINE = (
+    r"\[!\] Ignoring this clone's personal harness record \S+ \(the Git config (\S+) {cause}, "
+    r"so APM cannot tell whether its Git directory is this checkout's; only personal "
+    r"settings are off for this checkout; the team install is complete\): APM writes no "
+    r"personal file until it can read it; to use personal settings here, {step}, then rerun\."
 )
+_INCLUDED_STEP = re.compile(
+    _PERSONAL_OFF_LINE.format(
+        cause=r"includes other files \((\[include[^\n]*?\])\)",
+        step=r"remove every \[include\] and \[includeIf\] section from (\S+) \(copy the "
+        r"settings the included files set into that file first\)",
+    )
+)
+_UNREAD_STEP = re.compile(
+    _PERSONAL_OFF_LINE.format(
+        cause=r"is over 64 KiB or has a line APM cannot read",
+        step=r"keep (\S+) under 64 KiB with no line `git config --file (\S+) --list` rejects",
+    )
+)
+_INCLUDED = "[user]\n\tname = included\n"
+# Each unread config shape: what is appended to the Git directory's config.
+_UNREAD_SHAPES = {
+    "include": "[include]\n\tpath = extra.inc\n",
+    "includeIf": '[includeIf "onbranch:main"]\n\tpath = extra.inc\n',
+    "over-limit": "".join(f"# {n:05d} {'x' * 90}\n" for n in range(720)),
+    "malformed-header": "[core ]\n\tbare = false\n",
+}
 
 
+def _apply_printed_step(bob, said: str, config: Path, shape: str) -> None:
+    """Run the one step the [!] line printed for *shape*, exactly as printed."""
+    if shape in ("include", "includeIf"):
+        (found,) = _INCLUDED_STEP.findall(said)
+        named, header, step_config = found
+        assert named == step_config and Path(step_config).resolve() == config.resolve()
+        # Copy the settings the included files set into that file, then remove the section.
+        text = config.read_text("utf-8") + _INCLUDED
+        config.write_text(text, encoding="utf-8")
+        name = header[1:-1].replace(' "', ".").removesuffix('"')
+        bob.git_in(config.parent, "config", "--file", step_config, "--remove-section", name)
+        return
+    (found,) = _UNREAD_STEP.findall(said)
+    named, step_config, listed_config = found
+    assert named == step_config == listed_config and Path(named).resolve() == config.resolve()
+    listed = bob.git_in(config.parent, "config", "--file", listed_config, "--list", check=False)
+    lines = config.read_text("utf-8").splitlines(keepends=True)
+    if listed.returncode != 0:
+        # "fatal: bad config line N in file <config>": remove that line.
+        bad = int(re.search(r"bad config line (\d+) in file", listed.stderr).group(1))
+        del lines[bad - 1]
+    else:
+        assert config.stat().st_size > 64 * 1024, listed.stderr
+        lines = [line for line in lines if not line.startswith("# ")]
+    config.write_text("".join(lines), encoding="utf-8")
+    assert config.stat().st_size <= 64 * 1024
+    assert bob.git_in(config.parent, "config", "--file", step_config, "--list").returncode == 0
+
+
+@pytest.mark.parametrize("shape", sorted(_UNREAD_SHAPES))
 @pytest.mark.parametrize("layout", ["separate-git-dir", "submodule"])
-def test_an_included_git_config_turns_off_only_personal_settings_until_the_printed_step(
-    tmp_path: Path, layout: str
+def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step(
+    tmp_path: Path, layout: str, shape: str
 ) -> None:
-    # #7581 follow-up: a Git directory whose config includes other files cannot be
-    # read in full, so APM turns off only the personal layer and names one safe step.
-    # Run as printed, that step turns personal settings back on and leaves the team
-    # files, the lock and (for a submodule) the parent's index as they were.
+    # #7581 follow-up: a Git directory whose config APM cannot read in full (it includes
+    # other files, is over the size limit or has a line Git rejects) turns off only the
+    # personal layer, with one safe step. Run as printed, that step turns personal
+    # settings back on and leaves the team files, the lock, the settings the included
+    # file set and (for a submodule) the parent's index as they were.
     world = TeamWorld(tmp_path / "team")
     _team_project(world)
     bob = world.dev("bob", harness="claude")
@@ -2665,34 +2714,36 @@ def test_an_included_git_config_turns_off_only_personal_settings_until_the_print
         bob.project, git_dir = parent / "sub", parent / ".git" / "modules" / "sub"
     _policy(world, bob, "claude-cursor", ("claude", "cursor"))
     config = git_dir / "config"
-    (git_dir / "extra.inc").write_text("[user]\n\tname = included\n", encoding="utf-8")
-    config.write_text(config.read_text("utf-8") + "[include]\n\tpath = extra.inc\n", "utf-8")
+    (git_dir / "extra.inc").write_text(_INCLUDED, encoding="utf-8")
+    config.write_text(config.read_text("utf-8") + _UNREAD_SHAPES[shape], encoding="utf-8")
     lock = (bob.project / "apm.lock.yaml").read_bytes()
     team = _tree_bytes(bob.project / ".claude")
     personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
 
     def index() -> list[str]:
         return (
-            bob.git_in(parent, "status", "--porcelain").stdout.splitlines()
+            bob.git_in(parent, "ls-files", "--stage").stdout.splitlines()
             if (parent / ".git").is_dir()
             else []
         )
 
-    staged = index()
+    def user_name() -> str:
+        return bob.git_in(bob.project, "config", "--get", "user.name", check=False).stdout
+
+    staged, name = index(), user_name()
+    assert shape.startswith("include") is (name == "included\n"), name
 
     result = bob.apm("install", "--target", "cursor")
 
     args, said = _args(bob, result), result.stdout + result.stderr
-    steps = _UNREAD_STEP.findall(said)
-    assert result.returncode == 0 and said.isascii() and len(steps) == 1, args
+    steps = _INCLUDED_STEP if shape.startswith("include") else _UNREAD_STEP
+    assert result.returncode == 0 and said.isascii() and len(steps.findall(said)) == 1, args
     assert ".git file" not in said and "git worktree repair" not in said, args
-    named, step_config = steps[0]
-    assert named == step_config and Path(named).resolve() == config.resolve(), args
     assert not personal.exists(), args
     assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
     assert _tree_bytes(bob.project / ".claude") == team, args
 
-    bob.git_in(tmp_path, "config", "--file", step_config, "--remove-section", "include")
+    _apply_printed_step(bob, said, config, shape)
     again = bob.apm("install", "--target", "cursor")
 
     args, said = _args(bob, again), again.stdout + again.stderr
@@ -2701,6 +2752,8 @@ def test_an_included_git_config_turns_off_only_personal_settings_until_the_print
     assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
     assert _tree_bytes(bob.project / ".claude") == team, args
     assert index() == staged, args
+    if shape.startswith("include"):
+        assert user_name() == name, args
     compiled = bob.apm("compile")
     assert compiled.returncode == 0, _args(bob, compiled)
 
