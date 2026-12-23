@@ -1406,7 +1406,7 @@ def test_a_targets_add_whose_manifest_write_fails_keeps_the_personal_instruction
     manifest.write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
     overlay.save_choice(project, ("claude",))
     written = personal.compile_personal_instructions(
-        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+        project, None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
     )
     assert written == ["CLAUDE.local.md"], written
     local = project / "CLAUDE.local.md"
@@ -1455,7 +1455,7 @@ def test_an_install_refused_after_the_team_adds_claude_keeps_its_personal_file(
     (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
     overlay.save_choice(project, ("claude",))
     written = personal.compile_personal_instructions(
-        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+        project, None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
     )
     assert written == ["CLAUDE.local.md"], written
     local = project / "CLAUDE.local.md"
@@ -2158,7 +2158,7 @@ def _compile_personal(project: Path, warned: list[str] | None = None) -> list[st
 
     sink = warned if warned is not None else []
     return personal.compile_personal_instructions(
-        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=sink.append
+        project, None, dry_run=False, info=lambda _m: None, warn=sink.append
     )
 
 
@@ -3163,7 +3163,7 @@ def test_compile_routes_personal_outputs_from_installs_team_decision(
     install_personal = overlay.personal_targets(split, overlay.personal_choice(project)).harnesses
 
     written = personal.compile_personal_instructions(
-        project, None, None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+        project, None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
     )
 
     assert split.mode == "inferred" and "cursor" in split.team, split

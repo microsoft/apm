@@ -332,11 +332,11 @@ class DeployJournal:
         return issues
 
     def _crosses_link(self, path: Path) -> bool:
-        """Whether a directory between *path* and its deploy root (or APM home) is a link."""
-        for base in (self.contain, self.store_parent.parent):
-            if base is not None and path.parent.is_relative_to(base):
-                return has_symlink_component(base, path.parent)
-        return False
+        """Whether a directory between *path* and its innermost base (deploy root or APM home,
+        which -g nests in HOME) is a link; a linked APM home is followed, as replay does (#7473)."""
+        parent, home = path.parent, self.store_parent.parent  # max(): the inner of nested bases
+        inner = [b for b in (home, self.contain) if b and parent.is_relative_to(b)]
+        return bool(inner) and has_symlink_component(max(inner), parent)
 
     def _retain(self) -> Path:
         """Rename the store so no later install reaps the copies a user still needs."""

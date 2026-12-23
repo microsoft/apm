@@ -1203,13 +1203,19 @@ def test_a_withheld_hook_a_checkout_brings_back_is_kept_announced_and_detected(
     _forget_lock(scenario)
     # The deny is recorded and nothing of h-hook is deployed: a denied executable.
     assert scenario.model.gate("h-hook", "hook") == "denied"
-    scenario.run(
+    install = scenario.run(
         "install",
         credit=[_pair("present-provenance-unknown", PRIM="hook", GATE=_WITHHELD_GATE)],
         keep={"project": (rel,)},
-        says=[rf"Kept {re.escape(rel)}: it sits at h-hook's hook path"],
+        says=[rf"Kept {re.escape(rel)}: APM has no record"],
     )
     assert hook.read_bytes() == committed
+    said = " ".join(install.output.split())
+    assert (
+        f"Kept {rel}: APM has no record of who wrote this file (it may be yours), and any "
+        f"hook in it still runs. If you do not want it to run, delete {rel}. A later install "
+        "writes it again if h-hook's hooks are allowed."
+    ) in said, said
     audit = scenario.run("audit --ci", read_only=True, exit=1)
     text = " ".join(audit.output.split())
     assert re.search(rf"{re.escape(rel)}: hook path of \S*h-hook \(hooks denied\)", text), text

@@ -76,26 +76,44 @@ def content_hash_mismatch_hint(ctx: Any, dep_key: str) -> str:
     new bytes for the locked commit; re-pinning is deliberate (#4027).
     """
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.nested_packages import nested_copy_dir
 
+    lock = getattr(ctx, "existing_lockfile", None)
+    modules = getattr(ctx, "apm_modules_dir", None)
     return locked_content_remediation(
-        dep_key, user_scope=ctx.scope is InstallScope.USER, apm_dir=getattr(ctx, "apm_dir", None)
+        dep_key,
+        user_scope=ctx.scope is InstallScope.USER,
+        apm_dir=getattr(ctx, "apm_dir", None),
+        nested_copy=nested_copy_dir(lock, lock and lock.get_dependency(dep_key), modules),
     )
 
 
-def locked_content_remediation(dep_key: str, *, user_scope: bool, apm_dir: Path | None) -> str:
-    """Remediation for a dependency whose bytes contradict its locked content hash."""
+def locked_content_remediation(
+    dep_key: str, *, user_scope: bool, apm_dir: Path | None, nested_copy: Path | None = None
+) -> str:
+    """Remediation for a dependency whose bytes contradict its locked content hash.
+
+    A package holding a nested package (*nested_copy*, #7330) recovers only when both
+    are fetched again, so its folder is removed whole; the cache clean cannot reach it.
+    """
     from apm_cli.core.remediation import (
         CONTENT_HASH_CACHE_CLEAN,
         CONTENT_HASH_LOCK_RESTORE,
         CONTENT_HASH_LOCK_RESTORE_GLOBAL,
+        CONTENT_HASH_NESTED_COPY,
     )
     from apm_cli.deps.lockfile import get_lockfile_path
 
     restore = CONTENT_HASH_LOCK_RESTORE_GLOBAL if user_scope else CONTENT_HASH_LOCK_RESTORE
     lockfile = get_lockfile_path(apm_dir) if apm_dir is not None else "apm.lock.yaml"
+    copies = (
+        CONTENT_HASH_NESTED_COPY.bind(package_dir=nested_copy).for_scope(user_scope=user_scope)
+        if nested_copy is not None
+        else CONTENT_HASH_CACHE_CLEAN
+    )
     return (
         "This may indicate a supply-chain attack. "
-        f"If the package copies changed, {CONTENT_HASH_CACHE_CLEAN.clause()}. "
+        f"If the package copies changed, {copies.clause()}. "
         f"If {lockfile} changed, {restore.bind(lockfile=lockfile).clause()}."
     )
 
@@ -116,28 +134,21 @@ def locked_content_mismatch(
     ``--frozen``) and the ``apm audit --ci`` replay apply to package bytes at
     the locked commit (#4187). *fresh_hash* is the digest this run already
     recorded; without it the bytes are verified in the row's stream. Carried
-    licences come from *exclude*, else *package_info*, else the lock row. A
+    licences come from *exclude*, else *package_info*, else the lock row; the
+    markers of rows *lockfile* nests in this package are always excluded. A
     0.28 marketplace plugin row may differ only by its normalization receipt.
     """
     expected = getattr(locked_dep, "content_hash", None)
     if not expected:
         return False
+    from apm_cli.install.nested_packages import locked_hash_exclusions, matches_locked_hash
+
     if exclude is None:
-        from apm_cli.deps.carried_license import carried_license_paths
-
-        source = package_info if package_info is not None else locked_dep
-        exclude = carried_license_paths(getattr(source, "carried_licenses", None) or ())
-    if fresh_hash is not None:
-        from apm_cli.utils.content_hash import same_package_digest
-
-        if same_package_digest(fresh_hash, expected):
-            return False
+        exclude = locked_hash_exclusions(locked_dep, lockfile, carried_source=package_info)
     else:
-        from apm_cli.utils.content_hash import verify_package_hash
-
-        framed = getattr(locked_dep, "content_hash_framed", True)
-        if verify_package_hash(package_path, expected, exclude=exclude, framed=framed):
-            return False
+        exclude = locked_hash_exclusions(locked_dep, lockfile, carried_source=()) | set(exclude)
+    if matches_locked_hash(package_path, locked_dep, lockfile, exclude=exclude, digest=fresh_hash):
+        return False
     from apm_cli.install.legacy_plugin_compat import matches_fresh_legacy_plugin_hash
 
     return not matches_fresh_legacy_plugin_hash(
@@ -158,13 +169,14 @@ def locked_content_mismatch_line(dep_key: str, expected: str, observed: str) -> 
     return f"Content hash mismatch for {dep_key}: expected {expected}, got {observed}."
 
 
-def observed_package_hash(locked_dep: Any, package_path: Path, *, package_info: Any = None) -> str:
+def observed_package_hash(
+    locked_dep: Any, package_path: Path, lockfile: Any = None, *, package_info: Any = None
+) -> str:
     """Digest *package_path* in the stream and exclusions *locked_dep* was recorded with."""
-    from apm_cli.deps.carried_license import carried_license_paths
+    from apm_cli.install.nested_packages import locked_hash_exclusions
     from apm_cli.utils.content_hash import compute_package_hash
 
-    source = package_info if package_info is not None else locked_dep
-    exclude = carried_license_paths(getattr(source, "carried_licenses", None) or ())
+    exclude = locked_hash_exclusions(locked_dep, lockfile, carried_source=package_info)
     framed = getattr(locked_dep, "content_hash_framed", True)
     return compute_package_hash(package_path, exclude=exclude, framed=framed)
 
@@ -176,16 +188,29 @@ def locked_content_failure(
     package_path: Path,
     *,
     package_info: Any = None,
+    lockfile: Any = None,
 ) -> str:
-    """Error for replayed bytes that contradict the lock, with install's remediation."""
-    from apm_cli.core.scope import get_workspace_deploy_root
+    """Error for replayed bytes that contradict the lock, with install's remediation.
 
+    Without *lockfile* the scope's own is read, on this failure path only, so the
+    remediation knows a package that holds a nested one (#7349).
+    """
+    from apm_cli.core.scope import get_workspace_deploy_root
+    from apm_cli.install.nested_packages import nested_copy_dir
+
+    if lockfile is None:
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+        lockfile = LockFile.read(get_lockfile_path(project_root))
     user_scope = get_workspace_deploy_root(project_root) != project_root.resolve()
-    observed = observed_package_hash(locked_dep, package_path, package_info=package_info)
+    nested_copy = nested_copy_dir(lockfile, locked_dep, project_root / "apm_modules")
+    observed = observed_package_hash(locked_dep, package_path, lockfile, package_info=package_info)
     return (
         locked_content_mismatch_line(dep_key, locked_dep.content_hash, observed)
         + " The content at the locked commit differs from the lockfile record. "
-        + locked_content_remediation(dep_key, user_scope=user_scope, apm_dir=project_root)
+        + locked_content_remediation(
+            dep_key, user_scope=user_scope, apm_dir=project_root, nested_copy=nested_copy
+        )
     )
 
 
@@ -334,13 +359,13 @@ def locked_copy_verifies(ctx: Any, dep_key: str, locked_dep: Any, install_path: 
     The integrate phase's lock-hash check, with the same owner and inputs: a
     copy that fails it is downloaded again, so the preview never reads it.
     """
-    from apm_cli.deps.carried_license import verify_locked_package
+    from apm_cli.install.nested_packages import verify_locked_row
 
-    return verify_locked_package(
+    return verify_locked_row(
         install_path,
-        locked_dep.content_hash,
+        locked_dep,
+        ctx.existing_lockfile,
         locked_dep.carried_licenses or carried_licenses_for(ctx, dep_key, locked_dep),
-        framed=locked_dep.content_hash_framed,
     )
 
 
@@ -389,9 +414,12 @@ def record_carried_package_hash(
 
     A fresh download passes *package_info*; a cached package reuses this run's
     records or, when its copies are still intact, the lock entry's records.
-    Returns the excluded package-relative paths.
+    The directories of packages this run nests in this one are left out too
+    (#7330): each is hashed by its own row, and the lockfile records exactly
+    this graph. Returns the excluded carried licence paths.
     """
     from apm_cli.deps.carried_license import carried_copies_intact, carried_license_paths
+    from apm_cli.install.nested_packages import resolved_nested_dirs
 
     if package_info is not None:
         carried = tuple(getattr(package_info, "carried_licenses", ()) or ())
@@ -402,7 +430,9 @@ def record_carried_package_hash(
     ctx.package_carried_licenses[dep_key] = carried
     excluded = carried_license_paths(carried)
     if install_path.is_dir():
-        record_package_digests(ctx, dep_key, package_digests(ctx, install_path, excluded))
+        nested = resolved_nested_dirs(ctx, dep_key)
+        digests = package_digests(ctx, install_path, excluded | nested)
+        record_package_digests(ctx, dep_key, digests)
     return excluded
 
 

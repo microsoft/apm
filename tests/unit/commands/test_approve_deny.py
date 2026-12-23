@@ -980,7 +980,7 @@ class TestExplainCmd:
             assert "project-allow" in result.output
 
 
-def test_approve_clears_a_deny_stored_under_another_spelling() -> None:
+def test_approve_clears_a_deny_stored_under_another_spelling(tmp_path: Path) -> None:
     """A URL-form deny blocks ``acme/hooky``, so approving it must clear that deny."""
     from apm_cli.commands.approve import _same_store_denies
     from apm_cli.security.executables import ExecutableDeclaration
@@ -992,10 +992,45 @@ def test_approve_clears_a_deny_stored_under_another_spelling() -> None:
         "acme/other": {"hooks": True},
     }
 
-    assert sorted(_same_store_denies(deny, decl)) == [
+    # No replace: table (no apm.yml): only the package's own spellings are lifted.
+    assert sorted(_same_store_denies(deny, decl, {})) == [
         "Acme/Hooky",
         "https://github.com/acme/hooky.git",
     ]
+
+
+def _manifest_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deny: str, names) -> int:
+    """Reads of the project's apm.yml while ``apm approve <names>`` runs (cost cell, #7439)."""
+    text = "name: consumer\nversion: '1.0'\n" + deny
+    manifest = _hook_packages(tmp_path / str(len(names)) / str(bool(deny)), monkeypatch, text)
+    read_text = Path.read_text
+    reads: list[Path] = []
+
+    def counted(path: Path, *args, **kwargs) -> str:
+        if Path(path).resolve() == manifest.resolve():
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    with (
+        patch.object(Path, "read_text", counted),
+        patch("apm_cli.commands.approve.resolve_trust_policy", return_value=ApmPolicy()),
+    ):
+        result = CliRunner().invoke(approve_cmd, list(names))
+    assert result.exit_code == 0, result.output
+    return len(reads)
+
+
+def test_approve_reads_the_replace_names_once_per_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deny-name map costs one apm.yml read per command, however many packages are
+    approved, and none when the store holds no deny."""
+    deny = "executables:\n  deny:\n    acme/unrelated:\n      hooks: true\n"
+    one = _manifest_loads(tmp_path, monkeypatch, deny, ["fine"])
+    two = _manifest_loads(tmp_path, monkeypatch, deny, ["org-denied", "fine"])
+    plain = _manifest_loads(tmp_path, monkeypatch, "", ["fine"])
+    assert two == one, (one, two)
+    assert one == plain + 1, (plain, one)
 
 
 def _hook_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest_text: str) -> Path:
@@ -1714,3 +1749,51 @@ def test_bundle_approve_refuses_a_v0401_record_that_disagrees_with_its_rebuild(
     assert "no authoritative dependency references are available" in flat, flat
     assert "reinstall the bundle to refresh its policy subjects" in flat, flat
     assert (manifest.read_bytes(), record_path.read_bytes()) == before
+
+
+@pytest.mark.parametrize(
+    ("row", "printed"),
+    [
+        ("  - repo_url: lifecycle/p-skill\n", "https://github.com/lifecycle/p-skill"),
+        (
+            "  - repo_url: lifecycle/p-skill\n    virtual_path: skills/one\n    is_virtual: true\n",
+            "lifecycle/p-skill/skills/one#v1",
+        ),
+    ],
+    ids=["repository", "subdirectory"],
+)
+def test_an_ambiguous_deny_names_the_package_so_it_selects_the_same_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: str, printed: str
+) -> None:
+    """The package meaning of a name that is also a bundle path is printed in a spelling
+    the dependency selector maps back to the same lock row and no recorded bundle path
+    matches: a subdirectory package keeps its path (never the repository root)."""
+    from types import SimpleNamespace
+
+    from apm_cli.commands.approve import _installed_dependency_spelling
+    from apm_cli.commands.uninstall.engine import select_installed_lock_key
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.local_bundle_handler import bundle_source
+
+    (tmp_path / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    (tmp_path / "apm.lock.yaml").write_text(
+        "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+        + row
+        + "    resolved_ref: v1\n    resolved_commit: '"
+        + "a" * 40
+        + "'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    lockfile = LockFile.read(get_lockfile_path(tmp_path))
+    (key,) = lockfile.dependencies
+    (tmp_path / key).mkdir(parents=True)
+    recorded = [
+        SimpleNamespace(approval_key="p-exec#1.0.0@sha256:" + "0" * 64, source=bundle_source(key))
+    ]
+
+    spelling = _installed_dependency_spelling(tmp_path / "apm.yml", key, recorded)
+
+    assert spelling == printed
+    selection = select_installed_lock_key(spelling, None, lockfile)
+    assert selection is not None and selection.key == key
