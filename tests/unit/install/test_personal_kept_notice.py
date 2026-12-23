@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.install.manifest_journal import shell_words
 from apm_cli.install.overlay_withhold import name_conflict_withholds
 from apm_cli.install.root_redirect import install_root_redirect
 
@@ -77,7 +78,8 @@ def test_under_root_the_way_out_names_the_deploy_folder_and_its_command(
     (notice,) = logger.warnings
     root = deploy.resolve().as_posix()
     assert f"Move {root}/.agents/skills/s0/ aside" in notice, notice
-    assert f"apm install --target opencode --root '{root}'" in notice, notice
+    # Quoted for this platform's shell: single quotes on POSIX, double on Windows.
+    assert f"apm install --target opencode --root {shell_words([root])}" in notice, notice
 
 
 def test_many_kept_files_are_counted_and_listed_once_in_full_only_under_verbose() -> None:
