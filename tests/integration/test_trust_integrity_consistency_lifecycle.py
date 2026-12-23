@@ -692,16 +692,26 @@ def test_revoked_bundle_grant_retires_its_hooks(
         tmp_path, apm_binary_path, target=target
     )
     _revoke(project)
+    locked = (project / "apm.lock.yaml").read_bytes()
 
-    result = run_step(runner, command, cwd=project, env=env, step="after-revoke")
+    frozen = "--frozen" in command
+    result = run_step(
+        runner, command, cwd=project, env=env, step="after-revoke", expected=1 if frozen else 0
+    )
 
-    assert not _target_hooks_deployed(project, target), output(result)
     assert "approval no longer granted" in output(result), output(result)
+    if frozen:
+        # Retiring drops lock rows only a plain install writes: --frozen refuses,
+        # writes nothing, and names that install as the remedy (#7605).
+        assert _target_hooks_deployed(project, target), output(result)
+        assert (project / "apm.lock.yaml").read_bytes() == locked, output(result)
+        assert "run 'apm install' to retire" in output(result), output(result)
+        result = run_step(runner, ("install", "--no-policy"), cwd=project, env=env, step="remedy")
+    assert not _target_hooks_deployed(project, target), output(result)
     lock = load_yaml(project / "apm.lock.yaml")
-    if target == "copilot" and "--frozen" not in command:
+    if target == "copilot":
         assert _COPILOT_HOOK not in lock.get("local_deployed_files", []), lock
-    if "--frozen" not in command:
-        run_step(runner, ("audit", "--ci", "--no-policy"), cwd=project, env=env, step="audit")
+    run_step(runner, ("audit", "--ci", "--no-policy"), cwd=project, env=env, step="audit")
 
 
 def test_changed_bundle_content_retires_its_approved_hooks(
