@@ -10,11 +10,14 @@ as drift.
 from __future__ import annotations
 
 import hashlib
+import re
+import shlex
 from pathlib import Path
 
 import pytest
 
 from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackageFactory
@@ -66,13 +69,23 @@ class _World:
             )
         # Given: a user manifest that declares no targets (or *declared*).
         self.manifest = self.env.home / ".apm" / "apm.yml"
-        targets = "".join(f"  - {name}\n" for name in declared or ())
-        self.manifest.write_text(
-            "name: user\nversion: 1.0.0\n"
-            + (f"targets:\n{targets}" if declared else "")
-            + "dependencies:\n  apm: []\n",
-            encoding="utf-8",
-        )
+        self.manifest.write_text("name: user\nversion: 1.0.0\ndependencies:\n  apm: []\n")
+        self.declare(declared)
+
+    def declare(self, targets: list[str] | None) -> None:
+        """Rewrite the manifest's ``targets:`` (``None`` removes it), keeping its deps."""
+        text = self.manifest.read_text(encoding="utf-8")
+        deps = text[text.index("dependencies:") :]
+        listed = "".join(f"  - {name}\n" for name in targets or ())
+        declared = "" if targets is None else f"targets:\n{listed}" if targets else "targets: []\n"
+        self.manifest.write_text(f"name: user\nversion: 1.0.0\n{declared}{deps}", "utf-8")
+
+    def plant(self, relative: str) -> Path:
+        """A user-authored skill APM never deployed: it must never be audited or removed."""
+        path = self.env.home / relative / "SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\nname: mine\ndescription: mine\n---\n\nUser.\n", "utf-8")
+        return path
 
     def run(self, *args: str, cwd: Path | None = None) -> CommandResult:
         return self.runner.run(
@@ -129,12 +142,26 @@ def test_user_install_with_undeclared_targets_audits_clean_and_converges(
     assert world.home_state() == before
     assert world.audit().returncode == 0
 
-    # The other user-scope readers of the audit target set agree: the content
-    # scan with its drift pass, and update -g (exec-decision staleness).
+
+def test_user_content_scan_judges_the_recorded_targets(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """file_scanner's drift pass reads the same target set as audit --ci."""
+    world = _World(tmp_path, apm_binary_path)
+    world.install(["antigravity"])
     scan = world.run("audit", cwd=world.env.home / ".apm")
-    scan_output = " ".join((scan.stdout + scan.stderr).split())
-    assert scan.returncode == 0, scan_output
-    assert "No drift detected" in scan_output and "Drift detected" not in scan_output
+    output = " ".join((scan.stdout + scan.stderr).split())
+    assert scan.returncode == 0, output
+    assert "No drift detected" in output and "Drift detected" not in output
+
+
+def test_user_update_is_unchanged_by_the_recorded_targets(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: update -g (exec-decision staleness) converges and writes nothing."""
+    world = _World(tmp_path, apm_binary_path)
+    world.install(["antigravity"])
+    before = world.home_state()
     updated = world.run("update", "-g", "--yes")
     assert updated.returncode == 0, updated.stdout + updated.stderr
     assert world.home_state() == before
@@ -169,3 +196,110 @@ def test_user_audit_still_names_a_damaged_antigravity_skill(
     assert world.skill_path("antigravity", "beta").relative_to(world.env.home).as_posix() not in (
         output
     )
+
+
+def test_user_declared_empty_targets_judges_only_the_recorded_rows(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6968 now holds at user scope: ``targets: []`` audits what the lock records."""
+    world = _World(tmp_path, apm_binary_path)
+    world.install(["antigravity"])
+    world.declare([])
+    decoys = [
+        world.plant(f"{KNOWN_TARGETS[name].for_scope(user_scope=True).root_dir}/skills/decoy")
+        for name in _DETECTED
+    ]
+    result = world.audit()
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert "/skills/decoy/" not in output
+    edited = world.skill_path("antigravity", "alpha")
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nhand edit\n", "utf-8")
+    result = world.audit()
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    # The drift replay judges the recorded row itself, not only the content hash.
+    assert f"modified: {edited.relative_to(world.env.home).as_posix()}" in output
+    assert "/skills/decoy/" not in output
+    assert all(decoy.is_file() for decoy in decoys)
+
+
+def test_user_dropped_target_is_cleaned_and_nothing_else(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A declared set that drops a recorded target: only APM-owned rows go."""
+    kept, never = _DETECTED[0], _DETECTED[1]
+    world = _World(tmp_path, apm_binary_path, declared=["antigravity", kept])
+    world.install(["antigravity", kept])
+    antigravity_root = KNOWN_TARGETS["antigravity"].for_scope(user_scope=True).root_dir
+    never_root = KNOWN_TARGETS[never].for_scope(user_scope=True).root_dir
+    mine = [
+        world.plant(f"{antigravity_root}/skills/mine"),
+        world.plant(f"{never_root}/skills/alpha"),
+    ]
+    world.declare([kept])
+    result = world.audit()
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    dropped = {
+        world.skill_path("antigravity", s).relative_to(world.env.home).as_posix() for s in _SKILLS
+    }
+    assert all(path in output for path in dropped), output
+
+    before = world.home_state()
+    result = world.run("install", "-g")
+    assert result.returncode == 0, result.stdout + result.stderr
+    after = world.home_state()
+    assert set(before) - set(after) == dropped
+    assert {p for p in after if p not in before or before[p] != after[p]} <= {
+        p for p in after if p.startswith(".apm/")
+    }
+    assert world.audit().returncode == 0
+
+    before = world.home_state()
+    result = world.run("uninstall", "-g", str(world.package.root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    removed = set(before) - set(world.home_state())
+    assert {p for p in removed if not p.startswith(".apm/")} == {
+        world.skill_path(kept, s).relative_to(world.env.home).as_posix() for s in _SKILLS
+    }
+    assert all(path.is_file() for path in mine)
+
+
+# The remedy audit --ci prints after a hand edit names bare 'apm install -g',
+# which re-detects harnesses instead of replaying the recorded antigravity
+# target, so the audit still fails after it runs. Same on v1.0.0 and 9e2e36cb.
+_REMEDY_7710 = KnownFailure(
+    "#7710",
+    "the printed 'apm install -g' remedy for an edited user-scope antigravity skill "
+    "does not re-target antigravity, so audit --ci still fails; same on v1.0.0",
+    r"printed remedy .* left audit --ci at rc 1",
+)
+_PRINTED_COMMAND = re.compile(r"run '(apm [^']+)'")
+
+
+@_REMEDY_7710.mark()
+def test_user_audit_printed_remedy_converges_as_printed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Step 9: run the remedy audit --ci prints, exactly as printed."""
+    world = _World(tmp_path, apm_binary_path)
+    world.install(["antigravity"])
+    edited = world.skill_path("antigravity", "alpha")
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nhand edit\n", "utf-8")
+    result = world.audit()
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    commands = {m for m in _PRINTED_COMMAND.findall(output) if m.startswith("apm install")}
+    assert len(commands) == 1, output
+    (printed,) = commands
+    assert "aside" in output, output
+    edited.rename(tmp_path / "aside-SKILL.md")
+    remedy = world.run(*shlex.split(printed)[1:])
+    assert remedy.returncode == 0, remedy.stdout + remedy.stderr
+    after = world.audit()
+    assert after.returncode == 0, (
+        f"printed remedy {printed!r} left audit --ci at rc {after.returncode}: "
+        + " ".join((after.stdout + after.stderr).split())[-400:]
+    )
+    assert edited.is_file()
