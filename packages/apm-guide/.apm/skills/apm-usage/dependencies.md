@@ -590,9 +590,10 @@ registries:
 
 dependencies:
   apm:
-    # String shorthand -- requires a default registry; always needs a semver ref
+    # String shorthand -- requires a default registry; always needs a version selector
     - acme/foo#^1.2.3                      # semver range -> default registry
     - acme/bar#1.4.0                       # exact semver -> default registry
+    - acme/baz#stable                      # label, matched exactly -> default registry
 
     # Object form -- whole package via the default registry
     - id: acme/toolkit
@@ -621,7 +622,7 @@ Object-form fields:
 | Field | Required | Notes |
 |-------|----------|-------|
 | `id` | yes | `owner/repo` identity at the registry |
-| `version` | yes | Exact semver version or semver range (e.g. `1.4.0`, `^2.0.0`, `>=1.2.0 <2.0.0`). Non-semver refs (labels like `stable`/`latest`, `v`-prefixed tags, branch names, SHAs) are rejected when routed to a registry. Ranges skip pre-releases unless the range names a pre-release on the same `major.minor.patch` |
+| `version` | yes | Version selector: an exact semver version or semver range (e.g. `1.4.0`, `^2.0.0`, `>=1.2.0 <2.0.0`), or any other label (`stable`, `v1.4.2`, `main`), matched exactly against the versions the registry publishes. A malformed range (`^`, `~a.b`) is rejected. Ranges skip pre-releases unless the range names a pre-release on the same `major.minor.patch` |
 | `registry` | no | Name from the merged registry map; defaults to the effective default |
 | `path` | no | Sub-path to a file or directory within the published package |
 | `alias` | no | Install-directory name (`^[a-zA-Z0-9._-]+$`), excluding exactly `.` and `..`. Dotted names such as `my-skill.v2` are valid. |
@@ -644,10 +645,10 @@ user-scope default (`apm config set registry.<name>.default true`) is
 set, which applies to direct and transitive dependencies alike.
 
 A shorthand entry with no ref (`acme/foo`) is **rejected** when routed to a
-registry -- a semver version selector is always required. Non-semver refs
-(labels, `v`-prefixed tags, branch names) are also rejected for registry
-sources; use `- git:` to keep a dep on Git when a default registry is
-active. Registry-routed deps add `source: registry`, `version`,
+registry -- a version selector is always required. A non-semver label
+(`stable`, `v1.4.2`, `main`) must match a published version exactly; the
+registry does not look up Git tags or branches, so use `- git:` to keep a
+dep on Git when a default registry is active. Registry-routed deps add `source: registry`, `version`,
 `resolved_url`, and `resolved_hash` (sha256 of the archive bytes) to
 their lockfile entry, and the lockfile is promoted to
 `lockfile_version: "2"` when any dep is registry-sourced OR carries
