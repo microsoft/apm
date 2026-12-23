@@ -839,10 +839,16 @@ def test_uninstall_bundle_refuses_a_linked_hook_config_root(
     """#3700 review: a symlinked root of a target outside the manifest is refused, not rewritten."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
-    consumer = _approved_consumer(world, "linked-root-consumer", key)
+    consumer = world.consumer("linked-root-consumer", targets=("claude", "gemini"))
+    _allow(consumer, key)
     (consumer / ".gemini").mkdir()
     world.apm(consumer, "install", str(bundle), "--target", "claude,gemini")
     assert "local-bundle::hookpkg" in (consumer / ".gemini" / "apm-hooks.json").read_text()
+    # Narrow the manifest so gemini is now outside it before testing uninstall (#7596:
+    # installing into a personal merged-settings target no longer edits .gemini/settings.json).
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["targets"] = ["claude"]
+    dump_yaml(manifest, consumer / "apm.yml")
     outside = tmp_path / "outside-gemini"
     shutil.move(str(consumer / ".gemini"), outside)
     (consumer / ".gemini").symlink_to(outside, target_is_directory=True)

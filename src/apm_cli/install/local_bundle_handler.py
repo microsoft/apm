@@ -176,7 +176,6 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_policy_subjects,
             filter_bundle_services,
             plugin_bundle_integrity,
-            refuse_unmanaged_bundle_files,
             warn_all,
             with_path_subject,
         )
@@ -284,21 +283,21 @@ def install_local_bundle(  # noqa: PLR0913
             allow_executables=allow_executables,
             approval_key=bundle_approval_key,
         )
-        refuse_unmanaged_bundle_files(
-            bundle_policy,
-            deploy,
-            user_scope=global_,
-            logger=logger,
+        result = _deploy_with_personal_scope(
+            bundle_policy=bundle_policy,
+            bundle_info=bundle_info,
+            deploy=deploy,
+            target_state=(targets, explicit, explicit if target else None),
+            project_root=project_root,
             dry_run=dry_run,
+            global_=global_,
+            logger=logger,
+            create_config=create_config,
+            before_deploy=before_deploy,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
-        if dry_run and refused_preview(logger):
+        if result is None:
             return  # under a block verdict the dry run shows only the refusal (#7426)
-        before_deploy()  # validated and admitted: only now may the scope re-check write
-        # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
-        result = deploy_with_selected_roots(
-            deploy, targets, project_root, explicit, dry_run, logger, create_config
-        )
 
         deployed, deployed_hashes = (
             result.get("deployed_files", []),
@@ -467,6 +466,51 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _deploy_with_personal_scope(
+    *,
+    bundle_policy,
+    bundle_info,
+    deploy,
+    target_state,
+    project_root: Path,
+    dry_run: bool,
+    global_: bool,
+    logger,
+    create_config: bool,
+    before_deploy,
+    service_writes,
+):
+    """Run unmanaged-file preflight and deploy inside the personal-target scope."""
+    from .bundle_admission import refuse_unmanaged_bundle_files
+    from .local_bundle_paths import targets_needing_bundle_roots
+    from .overlay_withhold import personal_bundle_scope, personal_bundle_targets
+
+    targets, explicit, explicit_flag = target_state
+    personal = personal_bundle_targets(project_root, explicit_flag, user_scope=global_)
+    root_targets = targets_needing_bundle_roots(targets, bundle_info, personal)
+    with personal_bundle_scope(personal):
+        refuse_unmanaged_bundle_files(
+            bundle_policy,
+            deploy,
+            user_scope=global_,
+            logger=logger,
+            dry_run=dry_run,
+            service_writes=service_writes,
+        )
+        if dry_run and refused_preview(logger):
+            return None
+        before_deploy()
+        return deploy_with_selected_roots(
+            deploy,
+            root_targets,
+            project_root,
+            explicit,
+            dry_run,
+            logger,
+            create_config,
+        )
 
 
 def _refuse_bundle_owner_conflicts(bundle_info, mcp_deps, lsp_deps, user_scope: bool) -> None:
