@@ -37,8 +37,8 @@ pytestmark = [
 
 _RULE = ".claude/rules/r.md"
 _HANG_SECONDS = 20
-_REMEDY = "Replace it with a regular file or remove it, then run 'apm install'"
-_NOT_REGULAR = "is not a regular file (a FIFO, socket, device or directory), so it was not read."
+_REMEDY = "Move it aside, then run 'apm install'"
+_NOT_REGULAR = "is not a regular file (it is a named pipe), so it was not read."
 # Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
 _POLICY = {
     "name": "block-policy",
@@ -123,7 +123,7 @@ def test_a_fifo_at_a_deployed_rule_is_refused_with_a_remedy_that_converges(
     assert refused.returncode == 1, said
     assert f"Refusing to install: {_RULE} {_NOT_REGULAR} {_REMEDY}" in said, said
     assert said.count(_REMEDY) == 1, said
-    assert "Refusing to compile" not in said and "named pipe" not in said, said
+    assert "Refusing to compile" not in said and said.count("named pipe") == 1, said
     assert _full_state(world.project) == before
     assert stat.S_ISFIFO(rule.lstat().st_mode)
 
@@ -172,7 +172,7 @@ def test_a_fifo_at_an_mcp_config_is_refused_without_hanging(
     refused = _install_under_policy(world, expect=None)  # a hang fails at the runner timeout
     said = _said(refused)
     assert refused.returncode == 1, said
-    assert ".mcp.json" in said and "Replace it with a regular file or remove it" in said, said
+    assert ".mcp.json" in said and _REMEDY in said, said
     assert stat.S_ISFIFO(config.lstat().st_mode)
 
     _remedy_converges(world, config)

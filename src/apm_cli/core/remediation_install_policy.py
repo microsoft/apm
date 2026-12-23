@@ -36,12 +36,12 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
-# A FIFO, socket or device where install writes, refused at the deployment snapshot (#7338).
+# A named pipe, socket or device at a path install reads or writes (#7554).
 DEPLOYED_PATH_NOT_REGULAR = _entry(
     "deployed-path-not-regular",
     "apm install",
-    "deploy the package's files to it",
-    before="replace it with a regular file or remove it",
+    "finish the install",
+    before="move it aside",
 )
 # apm audit's ref-consistency: a newly declared dependency locks on install; a
 # rewritten identity re-resolves everything (#7471).

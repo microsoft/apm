@@ -3646,14 +3646,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/deploy_state.py::snapshot_kind | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "deployed-path-not-regular"
-      ]
-    },
-    {
       "id": "src/apm_cli/install/deployable_source_plan.py::DeployableSourcePlan.create.warn_agent_symlink | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -6935,6 +6927,14 @@
       "id": "src/apm_cli/utils/diagnostics.py::DiagnosticCollector._render_security_group | apm audit",
       "command": "apm audit",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/utils/file_ops.py::special_file_message | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "deployed-path-not-regular"
+      ]
     },
     {
       "id": "src/apm_cli/utils/github_host.py::format_github_gitlab_host_conflict_error | apm install <package>",

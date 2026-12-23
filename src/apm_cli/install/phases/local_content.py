@@ -57,6 +57,7 @@ from apm_cli.core.scope import manifest_file
 from apm_cli.deps.virtual_file import materialize_virtual_file_package, virtual_file_subdirectory
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.security.gate import is_vcs_metadata_name
+from apm_cli.utils.file_ops import refuse_special_file
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -508,6 +509,7 @@ def _copy_owner_writable(src: Path, dst: Path, copy: Callable[[Path, Path], obje
     a copy APM can replace and remove (#5544); the other mode bits, such as a
     script's execute bit, are kept. The source is never modified.
     """
+    refuse_special_file(src)  # never opened: a named pipe, socket or device (#7554)
     copy(src, dst)
     info = dst.stat()
     wanted = stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IRUSR | stat.S_IWUSR

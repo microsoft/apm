@@ -110,10 +110,67 @@ def retry_on_sharing_violation(operation: Callable[[], T], description: str) -> 
 _OBSTRUCTION_ERRNOS = frozenset({errno.EISDIR, errno.ENOTDIR, errno.EEXIST, errno.ENOENT})
 
 
+_SPECIAL_KINDS = (
+    (stat.S_ISFIFO, "a named pipe"),
+    (stat.S_ISSOCK, "a socket"),
+    (stat.S_ISCHR, "a device"),
+    (stat.S_ISBLK, "a device"),
+)
+
+
+def special_file_message(path: Path) -> str | None:
+    """Install's refusal of a named pipe, socket or device at *path*, or ``None`` (#7554).
+
+    One ``stat``, which never opens *path*: any other file, or none, is not refused here.
+    The one owner of the kind, the shown path and the remedy for every path install reads
+    or writes; the sentence is compile's (``special_file_refusal``).
+    """
+    try:
+        mode = os.stat(path).st_mode
+    except (OSError, ValueError):
+        return None
+    if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+        return None
+    kind = next((name for test, name in _SPECIAL_KINDS if test(mode)), "a special file")
+    from apm_cli.compilation.output_writer import special_file_refusal
+    from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR
+
+    from .diagnostics import printable_ascii_text
+
+    shown = printable_ascii_text(_shown_to_user(Path(os.path.abspath(path))))
+    refusal = special_file_refusal(shown, "install", f"it is {kind}")
+    return f"{refusal} {DEPLOYED_PATH_NOT_REGULAR.sentence()}"
+
+
+def _shown_to_user(path: Path) -> str:
+    """*path* below the working folder, else ``~/`` below HOME, else absolute."""
+    cwd, home = Path(os.path.abspath(Path.cwd())), Path(os.path.abspath(Path.home()))
+    if path.is_relative_to(cwd) and cwd != home:
+        return path.relative_to(cwd).as_posix()
+    if path.is_relative_to(home):
+        return "~/" + path.relative_to(home).as_posix()
+    return path.as_posix()
+
+
+def refuse_special_file(path: Path) -> None:
+    """Raise install's refusal when *path* is a named pipe, socket or device (#7554)."""
+    message = special_file_message(path)
+    if message is not None:
+        from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
+
+        raise CompiledOutputSpecialFileError(message)
+
+
 def obstructed_path_message(path: Path, root: Path, *, blocker: str) -> str:
-    """Name a path whose existing *blocker* ("file"/"directory") stops a write."""
+    """Name a path whose existing *blocker* ("file"/"directory") stops a write.
+
+    A named pipe, socket or device there is named as what it is instead (#7554).
+    """
     from .paths import portable_relpath
 
+    special = special_file_message(path)
+    if special is not None:
+        return special
     return (
         f"{portable_relpath(path, root)} is a {blocker} that blocks an APM-managed "
         "path. Move it aside, then run the command again."

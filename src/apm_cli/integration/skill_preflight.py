@@ -522,10 +522,13 @@ def find_unmanaged_conflicts(
                     if not BaseIntegrator.validate_deploy_path(
                         relative_target, project_root, allowed_prefixes=allowed_prefixes
                     ):
+                        from apm_cli.utils.file_ops import refuse_special_file
                         from apm_cli.utils.path_security import PathTraversalError
 
                         # A refused link on the way names that link, not the leaf (R81).
                         refuse_symlinked_deploy(path, project_root)
+                        for folder in destination.parents:  # so does a named pipe (#7554)
+                            refuse_special_file(folder)
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )

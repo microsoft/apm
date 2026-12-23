@@ -184,7 +184,7 @@ def snapshot_kind(path: Path) -> str:
 
     One ``lstat``, which never opens *path*. A FIFO, socket or device is refused here,
     before any writer copies or opens it, so no write blocks on it or fails with the
-    copy's raw error (#7338). A path ``lstat`` cannot reach reads as absent, as before.
+    copy's raw error (#7554). A path ``lstat`` cannot reach reads as absent, as before.
     """
     try:
         mode = os.lstat(path).st_mode
@@ -193,22 +193,7 @@ def snapshot_kind(path: Path) -> str:
     for test, kind in ((stat.S_ISLNK, "symlink"), (stat.S_ISDIR, "dir"), (stat.S_ISREG, "file")):
         if test(mode):
             return kind
-    from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError as Refusal
-    from apm_cli.compilation.output_writer import special_file_refusal
-    from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR
-    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.file_ops import refuse_special_file
 
-    shown = printable_ascii_text(_shown(Path(os.path.abspath(path))))
-    raise Refusal(
-        f"{special_file_refusal(shown, 'install')} {DEPLOYED_PATH_NOT_REGULAR.sentence()}"
-    )
-
-
-def _shown(path: Path) -> str:
-    """*path* as the refusal names it: below the working folder, else ``~/`` below HOME."""
-    cwd, home = Path(os.path.abspath(Path.cwd())), Path(os.path.abspath(Path.home()))
-    if path.is_relative_to(cwd) and cwd != home:
-        return path.relative_to(cwd).as_posix()
-    if path.is_relative_to(home):
-        return "~/" + path.relative_to(home).as_posix()
-    return path.as_posix()
+    refuse_special_file(path)
+    return "file"
