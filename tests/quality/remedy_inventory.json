@@ -3790,6 +3790,15 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/harness_overlay.py::withhold_symlinked_personal | apm targets remove {name} --local",
+      "command": "apm targets remove {name} --local",
+      "placeholders": [
+        "{name}"
+      ],
+      "step": "E08:16",
+      "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) no longer lists claude"
+    },
+    {
       "id": "src/apm_cli/install/helpers/absence_observation.py::verified_absent_dependency_values | apm install",
       "command": "apm install",
       "placeholders": [],
