@@ -5,8 +5,9 @@
 misplaced and promise-less modules. Adding an entry would grandfather new
 debt, so every entry that is not in the base revision's copy fails, except
 a validated move: the added module exists and replaces a base entry with the
-same file name whose module no longer exists. A list that the base revision
-does not have yet is being introduced, so its first entries are its baseline.
+same file name whose module no longer exists. A list named in ``SEEDABLE``
+that the base revision does not have yet is being introduced, so its first
+entries are its baseline; any other list missing at the base counts as empty.
 """
 
 from __future__ import annotations
@@ -24,6 +25,9 @@ LISTS = (
     "promise_exempt_modules",
     "unclassified_modules",
 )
+# Lists allowed to seed their baseline in the change that adds them. Keep a
+# list here only while it is new; a later list adds itself the same way.
+SEEDABLE = frozenset({"filesystem_or_cli_unit_modules"})
 BASELINE = Path("tests") / "quality" / "test_taxonomy_baseline.json"
 
 
@@ -35,7 +39,7 @@ def growth(
     """Return one failure per added entry that is not a validated move."""
     failures: list[str] = []
     for key in LISTS:
-        if key not in base:
+        if key not in base and key in SEEDABLE:
             continue  # a list this change introduces starts its baseline here
         now = set(current.get(key, []))  # type: ignore[arg-type]
         before = set(base.get(key, []))  # type: ignore[arg-type]
