@@ -644,10 +644,9 @@ def personal_bundle_targets(
     manifest_path = manifest_file(project_root)
     if not manifest_path.is_file():
         return ()
-    try:
-        manifest = APMPackage.from_apm_yml(manifest_path)
-    except Exception:
-        return ()
+    # Fail closed: an unreadable manifest must not read as "no personal targets",
+    # which would merge personal hooks into shared settings files.
+    manifest = APMPackage.from_apm_yml(manifest_path)
     split = manifest_split(project_root, manifest, explicit, user_scope=False)
     if split.mode == "legacy":
         return ()

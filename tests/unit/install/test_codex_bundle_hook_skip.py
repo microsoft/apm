@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -47,11 +49,12 @@ def test_personal_bundle_targets_matrix(tmp_path: Path) -> None:
     absent.mkdir()
     assert personal_bundle_targets(absent, "codex", user_scope=False) == ()
 
-    # Invalid apm.yml -> ()
+    # Invalid apm.yml fails closed: an unread team set never reads as "no personal targets"
     invalid = tmp_path / "invalid"
     invalid.mkdir()
     (invalid / "apm.yml").write_text("targets: [unclosed\n", encoding="utf-8")
-    assert personal_bundle_targets(invalid, "codex", user_scope=False) == ()
+    with pytest.raises(ValueError, match="Invalid YAML format"):
+        personal_bundle_targets(invalid, "codex", user_scope=False)
 
     # Legacy (no targets:, no lockfile) -> ()
     legacy = tmp_path / "legacy"
@@ -78,6 +81,20 @@ def test_personal_bundle_targets_matrix(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert personal_bundle_targets(both, "codex", user_scope=False) == ()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs a POSIX mode a non-root user obeys"
+)
+def test_personal_bundle_targets_surfaces_a_manifest_read_failure(tmp_path: Path) -> None:
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("name: proj\nversion: 1.0.0\ntargets:\n  - claude\n", encoding="utf-8")
+    manifest.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            personal_bundle_targets(tmp_path, "codex", user_scope=False)
+    finally:
+        manifest.chmod(0o644)
 
 
 def test_personal_bundle_scope_nests_and_resets() -> None:
