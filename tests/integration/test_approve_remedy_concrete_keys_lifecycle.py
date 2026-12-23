@@ -26,7 +26,13 @@ from tests.integration._marketplace_pack_kit import (
     remote_url,
     write,
 )
-from tests.integration.test_local_bundle_hooks_lifecycle import _hooked_package
+from tests.integration.test_local_bundle_hooks_lifecycle import (
+    _hook_entries,
+    _hooked_package,
+    _packed_bundle,
+    _run_hook,
+)
+from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -284,3 +290,84 @@ def test_audit_names_the_layer_that_denies_an_unliftable_key(
     assert cause in message, message
     if layer != "org":
         assert "org policy" not in message.lower(), message
+
+
+def _printed_approve(text: str, owner: str) -> str:
+    """The one approve command an install printed for its parked hooks."""
+    if owner == "bundle":
+        found = re.findall(r"run: (apm approve (?:-g )?'[^']+')", text)
+    else:
+        found = re.findall(r"Run '(apm approve [^']+)'", text)
+        found += re.findall(r"Trust one: (apm approve (?:-g )?\S+)", text)
+    assert found and len(set(found)) == 1, text
+    return found[0]
+
+
+_RUN_WITHOUT_LOCK = KnownFailure(
+    "#7756",
+    "with apm.lock.yaml gone, approve finds no installed git package that apm_modules holds",
+    r"not found in installed packages",
+)
+
+
+@pytest.mark.parametrize("lock", ["present", "missing-at-print", "missing-at-run"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("owner", ["package", "bundle"])
+def test_the_printed_approve_runs_as_printed_and_the_next_install_deploys(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    apm_binary_path: Path,
+    owner: str,
+    scope: str,
+    lock: str,
+) -> None:
+    """QL rows (#7566): per owner kind (git package, local bundle) x scope (project,
+    -g user) x lock state (apm.lock.yaml present; missing when the remedy is printed;
+    missing again when it runs), the approve command install prints for parked hooks is
+    concrete; run as printed it exits 0 and a rerun changes no byte; the next install
+    (the same command) exits 0, deploys the hooks, keeps the skill on disk, prints no
+    approve remedy, and a further install changes no manifest or settings byte. A git
+    package approved with no lock left is a known failure (#7756)."""
+    if owner == "package" and lock == "missing-at-run":
+        request.applymarker(_RUN_WITHOUT_LOCK.mark())
+    if scope == "user":
+        world, root = _user_world(tmp_path, apm_binary_path, {}, _POLICY)
+        cwd, flag, deploy = world.isolated.work_root, ("-g",), world.isolated.home
+    else:
+        world, root = _world(tmp_path, apm_binary_path, {}, _POLICY)
+        cwd, flag, deploy = root, (), root
+    target: tuple[str, ...] = ()
+    matcher, skill, echoed = "Read", "gs", "gitpkg\n"
+    if owner == "bundle":
+        policy = world.env.pop("APM_POLICY_SOURCE")
+        _producer, bundle, _key = _packed_bundle(world, tmp_path)
+        world.env["APM_POLICY_SOURCE"] = policy
+        manifest = load_yaml(root / "apm.yml")
+        manifest["dependencies"] = {"apm": []}
+        dump_yaml(manifest, root / "apm.yml")
+        target, matcher, skill, echoed = (str(bundle),), "Bash", "hs", "hookpkg\n"
+    lockfile = root / "apm.lock.yaml"
+    world.apm(cwd, "install", *flag, *target)
+    if lock != "present":
+        lockfile.unlink()
+
+    printed = world.apm(cwd, "install", *flag, *target)
+
+    text = output(printed)
+    assert _hook_entries(deploy) == {}, text  # parked, not deployed
+    command = _printed_approve(text, owner)
+    assert ("-g" in shlex.split(command)) == (scope == "user"), command
+    assert not re.search(r"<\w+>", command), command
+    if lock == "missing-at-run":
+        lockfile.unlink()
+    _run_twice(world, cwd, command, root / "apm.yml")
+    installed = world.apm(cwd, "install", *flag, *target)
+    assert "apm approve" not in output(installed), output(installed)
+    assert _hook_entries(deploy) == {"PreToolUse": [matcher]}, output(installed)
+    assert _run_hook(world, deploy, matcher) == echoed
+    assert (deploy / ".claude" / "skills" / skill / "SKILL.md").is_file()
+    assert lockfile.is_file()
+    pinned = (root / "apm.yml").read_bytes(), (deploy / ".claude" / "settings.json").read_bytes()
+    world.apm(cwd, "install", *flag, *target)
+    after = (root / "apm.yml").read_bytes(), (deploy / ".claude" / "settings.json").read_bytes()
+    assert after == pinned  # I2: the converged install changes no byte
