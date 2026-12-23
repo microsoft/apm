@@ -213,6 +213,12 @@ def refuse_withdrawn_bundle_lsp(
         raise _stale_decisions_error(withdrawn)
 
 
+_HOOKS_STAY_ACTIVE = (
+    "The unadmitted bundle hooks stay deployed and active until the install named above "
+    "retires them."
+)
+
+
 def unadmitted_bundle_hooks_error(
     request: InstallRequest, committed: LockFile, lockfile_dir: Path
 ) -> Exception | None:
@@ -221,7 +227,6 @@ def unadmitted_bundle_hooks_error(
     Retiring them drops lock rows only a plain install may write (#7605), so
     ``--frozen`` refuses with the verdict and remedy ``apm audit --ci`` prints.
     """
-    from apm_cli.core.remediation import scoped_command
     from apm_cli.install.errors import FrozenInstallError
     from apm_cli.policy.ci_checks import _check_local_bundle_hooks, resolve_audit_scope
 
@@ -237,12 +242,11 @@ def unadmitted_bundle_hooks_error(
     )
     if result.passed:
         return None
-    install = scoped_command("apm install", user_scope=user_scope)
     return FrozenInstallError(
         f"--frozen: {result.message}.",
         reasons=[f"  - {detail}" for detail in result.details],
-        # The verdict names its own remedy, as audit's does; refusing leaves the hooks live.
-        tip=f"The unadmitted bundle hooks stay deployed and active until you run '{install}'.",
+        # The verdict names its one remedy, as audit's does; refusing leaves the hooks live.
+        tip=_HOOKS_STAY_ACTIVE,
     )
 
 

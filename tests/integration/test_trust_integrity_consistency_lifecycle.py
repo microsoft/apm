@@ -706,7 +706,7 @@ def test_revoked_bundle_grant_retires_its_hooks(
         text = output(result)
         assert _target_hooks_deployed(project, target), text
         assert (project / "apm.lock.yaml").read_bytes() == locked, text
-        assert "stay deployed and active until you run 'apm install'" in text, text
+        assert "hooks stay deployed and active until the install named above" in text, text
         # The printed remedy, at this project-scope cell's scope: no -g.
         remedy = re.search(r"run '(apm install[^'<]*)' to retire", text)
         assert remedy and remedy.group(1) == "apm install", text
