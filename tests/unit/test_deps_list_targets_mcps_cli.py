@@ -19,6 +19,7 @@ from apm_cli.commands.deps._inventory import (
     NOTE_LEGACY,
     NOTE_MCP_SCOPE,
     NOTE_MCP_UNREADABLE,
+    NOTE_UNRECORDED,
     McpResult,
     package_targets,
 )
@@ -43,6 +44,7 @@ from tests.unit.test_deps_list_targets_mcps import (
     _records_for,
     _rows,
     _skill_package,
+    _unknown,
 )
 
 pytestmark = [
@@ -177,37 +179,37 @@ LISTING_CASES = [
     pytest.param(
         {"skills": 1, "rows": None, "lock": {"deployed_files": [".claude/skills/s0/SKILL.md"]}},
         "0 unknown",
-        _legend(unattributable=True),
+        _unknown("_local/skilly", NOTE_UNRECORDED),
         id="a legacy lockfile shows unknown targets",
     ),
     pytest.param(
         {"rows": None, "lock": {"deployed_files": [".claude/x/y.md"]}},
         "0 unknown",
-        _legend(unattributable=True),
+        _unknown("_local/skilly", NOTE_UNRECORDED),
         id="a legacy lockfile reads as no evidence even for a package with nothing to deploy",
     ),
     pytest.param(
         {"skills": 1, "rows": [], "count": McpResult(None)},
         "? unknown",
-        _legend(unattributable=True),
+        _unknown("_local/skilly", NOTE_MCP_UNREADABLE),
         id="uninspectable content with no record shows ? and unknown",
     ),
     pytest.param(
         {"skills": 1, "mcp": [{**GOOD_SERVER, "transport": "pigeon"}], "rows": []},
         "? unknown",
-        _legend(unattributable=True),
+        _unknown("_local/skilly", NOTE_MCP_UNREADABLE),
         id="a malformed MCP declaration keeps the package listed with ? MCPs",
     ),
     pytest.param(
         {"mcp": TWO_SERVERS, "rows": []},
         "2 unknown",
-        _legend(unattributable=True),
+        _unknown("_local/skilly", NOTE_MCP_SCOPE),
         id="an MCP-only package with no rows is listed with its count, not a dash",
     ),
     pytest.param(
         {"mcp": TWO_SERVERS, "rows": _rows(("mcp:kiro", "a", ["."]), ("mcp:codex", "a", ["."]))},
         "2 unknown",
-        _legend(unattributable=True),
+        _unknown("_local/skilly", NOTE_MCP_SCOPE),
         id="an MCP-only package with scope-level MCP rows shows unknown, not a dash",
     ),
     pytest.param(
@@ -239,10 +241,11 @@ def test_the_package_row_and_legend_reflect_the_recorded_evidence(
     if "args" in setup:
         assert "Origin" in output and "direct" in output
     flat = _flat(output)
+    key_lines = flat.count("Targets: ") + flat.count("Targets for ")
     if legend is None:
-        assert "Targets: " not in flat
+        assert key_lines == 0
     else:
-        assert legend in flat and flat.count("Targets: ") == 1
+        assert legend in flat and key_lines == 1
 
 
 @pytest.mark.parametrize(
@@ -497,7 +500,8 @@ def test_a_narrow_terminal_keeps_rows_aligned_and_the_legend_intact(
     _write_project(cwd, [_dep(f"./pkgs/{name}") for name in packages], rows)
     output = _list(cwd, plain=plain, width=80).output
     lines = output.splitlines()
-    assert _legend((NOTE_MCP_SCOPE,), unattributable=True) in _flat(output)
+    assert _legend((NOTE_MCP_SCOPE,)) in _flat(output)
+    assert _unknown("_local/mcponly", NOTE_MCP_SCOPE) in _flat(output)
 
     if plain:
         header = next(ln for ln in lines if ln.startswith("Package"))
