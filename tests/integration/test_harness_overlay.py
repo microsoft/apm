@@ -1353,18 +1353,20 @@ def test_a_saved_harness_a_committed_run_deployed_with_no_file_counts_as_served(
     assert json.loads(state)["served"] == ["cursor"]
 
 
+@pytest.mark.parametrize("source", ["flag", "config"])
 @pytest.mark.parametrize("team", [("claude",), ()], ids=["claude-team", "empty-team"])
-def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferred_team(
-    tmp_path: Path, team: tuple[str, ...]
+def test_a_service_decision_of_only_personal_harnesses_gets_no_personal_services(
+    tmp_path: Path, team: tuple[str, ...], source: str
 ) -> None:
-    """#6616 Copilot overlay_services:49 and LS3b (QL): when every harness the run names
-    is personal, the MCP/LSP decision falls back to the team's whole inferred set
-    (Copilot overlay_services:51: --target narrows only the run), possibly empty, never to
-    config or detection again: an untracked .cursor/ is this developer's and must never
-    reach a shared MCP file or the team lock, nor make detection ambiguous."""
+    """#7278: an explicit --target list is exact, so a list of personal harnesses alone
+    gets no MCP/LSP services, never the team's set instead. A non-flag decision (the
+    saved ``apm config target``) still falls back to the team's whole inferred set,
+    possibly empty (#6616, LS3b), never to detection again. Either way an untracked
+    .cursor/ is this developer's and never reaches a shared MCP file or the team lock."""
     from types import SimpleNamespace
 
     from apm_cli.core.target_detection import (
+        CONFIG_TARGET_SOURCE,
         FLAG_TARGET_SOURCE,
         EffectiveTargetDecision,
         TargetSplit,
@@ -1388,12 +1390,12 @@ def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferre
         personal_targets=("cursor",),
     )
 
-    result = team_service_decision(
-        ctx, EffectiveTargetDecision("cursor", FLAG_TARGET_SOURCE), package
-    )
+    stated = FLAG_TARGET_SOURCE if source == "flag" else CONFIG_TARGET_SOURCE
+    result = team_service_decision(ctx, EffectiveTargetDecision("cursor", stated), package)
 
-    assert result is not None and result.value == list(team)
-    assert result.canonical_targets == team
+    expected = () if source == "flag" else team
+    assert result is not None and result.value == list(expected)
+    assert result.canonical_targets == expected
     assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
 
 
