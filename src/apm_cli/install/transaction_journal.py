@@ -157,11 +157,10 @@ class ApplyRestoreIncomplete(Exception):
     """A failed fast apply could not put every path back; the full run must not start."""
 
     def __init__(self, issues: list[tuple[Path, str]]) -> None:
+        from apm_cli.install.deploy_replay_state import restore_headline
+
         self.issues = issues
-        super().__init__(
-            "Some deployed files could not be restored. Close programs using them, "
-            "then copy them back from the retained pre-install copies before retrying."
-        )
+        super().__init__(restore_headline(issues))
 
 
 @contextlib.contextmanager

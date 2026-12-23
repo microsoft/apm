@@ -465,6 +465,7 @@ def _resolve_dependencies(
     from apm_cli.drift import (
         build_download_ref,
         detect_ref_change,
+        locked_dependency,
         should_force_ref_recheck,
     )
     from apm_cli.install.phases.policy_gate import PolicyGuardedResolver, _prefetch_policy_refusal
@@ -498,15 +499,14 @@ def _resolve_dependencies(
             )
             # Cache reuse stays behind the canonical ref-drift owner.
             if install_path.exists():
-                _locked_for_recheck = existing_lockfile and existing_lockfile.get_dependency(
-                    dep_ref.get_unique_key()
-                )
+                _locked_for_recheck = locked_dependency(existing_lockfile, dep_ref)
                 if not should_force_ref_recheck(
                     dep_ref,
                     _locked_for_recheck,
                     update_refs=update_refs or reselected(ctx, dep_ref),
                     package_path=install_path,
                     update_keys=update_keys,
+                    lockfile=existing_lockfile,
                 ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
                     return install_path
             replacement_path = staging_session.prepare_replacement(install_path)

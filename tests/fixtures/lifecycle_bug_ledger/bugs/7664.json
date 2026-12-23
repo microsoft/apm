@@ -1,0 +1,24 @@
+{
+  "issue": 7664,
+  "pr": 7632,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <pkg> --skill <name> on a dependency apm.yml declares as an object rewrote the entry from the request: for a git: entry the declared alias and targets were dropped and the git value was re-formed (a path: key folded into the git string, an https URL turned scheme-free); for a registry id: entry and a local path: entry the declared alias and targets (and a non-default registry) were dropped; for a git: http:// entry with allow_insecure the request replaced the entry on a named --skill and on a plain #ref. A named --skill now keeps every declared field, adds the named skill to skills, and replaces the ref or version only when the request names one (install/skill_pin_identity.keep_declared_fields, called from install/package_resolution.apply_cli_skill_pin; an insecure request now marks the kept entry allow_insecure instead of replacing it, and a plain #ref on it changes only its ref). --target selects where the run deploys and never writes the entry's targets.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "routing.requests_keep_declared_origin"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_install_ref_update.py::test_install_with_a_ref_changes_only_the_ref_of_an_object_entry[skill-named-keeps]",
+    "tests/lifecycle/scenarios/test_install_ref_update.py::test_install_with_a_ref_changes_only_the_ref_of_an_object_entry[skill-named-with-ref-keeps]",
+    "tests/lifecycle/scenarios/test_install_ref_update.py::test_install_with_a_ref_changes_only_the_ref_of_an_object_entry[skill-named-target-keeps]",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_named_skill_keeps_every_declared_field",
+    "tests/integration/test_skill_pin_source_routing.py::test_named_skill_keeps_every_field_of_a_registry_entry",
+    "tests/integration/test_skill_pin_source_routing.py::test_named_skill_keeps_every_field_of_a_local_path_entry",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_named_skill_keeps_the_declared_registry_entry_fields",
+    "tests/integration/test_skill_pin_source_routing.py::test_an_insecure_git_entry_keeps_every_declared_field"
+  ],
+  "why_missed": "The #5154 object-entry cells covered a ref update, a bare positional and the '*' reset, but no named --skill on an object entry; the skill-pin cells asserted only skills and source, never the declared alias, targets, path or registry after a named pin, for any entry form.",
+  "negative_control": "At main 66fd5903 src (and the 1a03d463 candidate) the named cells fail: apm.yml holds the entry rebuilt from the request (alias and targets gone; path folded into git; registry: other dropped). The '*' and ref-update cells pass there and at the fold head."
+}

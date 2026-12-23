@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 
 import pytest
@@ -113,7 +114,7 @@ def test_a_package_approved_on_1_0_0_keeps_its_hooks_and_gates_only_the_hooked_s
         return
     assert not hooked.exists(), upgraded
     assert "Parked skill '.apm/skills/hooked/SKILL.md'" in upgraded, upgraded
-    assert f"apm approve {package}" in upgraded, upgraded
+    assert f"apm approve {shlex.quote(str(package))}" in upgraded, upgraded
     assert "hook file" not in upgraded, upgraded
 
     run(candidate, "approve", str(package))

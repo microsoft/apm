@@ -217,13 +217,13 @@ def _live_copies_stale(modules_dir: Path, lockfile_path: Path) -> tuple[bool, tu
             path = dep.to_dependency_ref().get_install_path(modules_dir)
         except (ValueError, OSError):
             continue
-        if locked_copy_is_stale(dep, path):
+        if locked_copy_is_stale(dep, path, lockfile):
             stale = True
         if path.is_dir() and locked_content_mismatch(key, dep, path, lockfile=lockfile):
             stale = True
             mismatches.append(
                 locked_content_mismatch_line(
-                    key, dep.content_hash, observed_package_hash(dep, path)
+                    key, dep.content_hash, observed_package_hash(dep, path, lockfile=lockfile)
                 )
             )
     return stale, tuple(mismatches)
