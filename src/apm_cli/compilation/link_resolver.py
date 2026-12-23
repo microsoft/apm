@@ -86,6 +86,15 @@ class MissingContextLink:
     label: str
     link_index: int = 0  # Negative after rendering, relative to the last Markdown link.
 
+    @classmethod
+    def from_match(cls, match: re.Match[str], link_index: int = 0) -> "MissingContextLink":
+        # In a YAML list like ['[doc](path)'], the raw match starts at the list
+        # bracket. The label ends at the same ']' before and after YAML decoding.
+        label = match[1]
+        if label.lstrip().startswith(("'", '"')):
+            label = label.partition("[")[2] or label
+        return cls(match.end(1), match[2], label, link_index)
+
     @property
     def message(self) -> str:
         return _missing_link_message(self.path, self.label)
@@ -151,13 +160,29 @@ def _missing_link_message(path: str, label: str) -> str:
     return f"Referenced file not found: {path} (in link '{label}')"
 
 
+def _omit_inline_examples(content: str, missing: list[MissingContextLink] | None) -> None:
+    """Filter diagnostics only, keeping the original link indices and rendered bytes."""
+    if not missing or "`" not in content:
+        return
+    # Pair equal-length backtick runs on one line. Visit spans and links in source order.
+    spans = re.finditer(r"(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)", content)
+    span = next(spans, None)
+    kept = []
+    for link in missing:
+        while span and span.end() <= link.position:
+            span = next(spans, None)
+        if not span or link.position < span.start():
+            kept.append(link)
+    missing[:] = kept
+
+
 def _yaml_link_positions(raw: str, value: str) -> dict[int, int]:
-    """Pair opening brackets in a decoded scalar with their authored positions."""
-    # Double-quoted YAML can escape '[' itself. Skip escaped backslashes.
-    pattern = r"\["
+    """Pair closing brackets in a decoded scalar with their authored positions."""
+    # Double-quoted YAML can escape ']' itself. Skip escaped backslashes.
+    pattern = r"\]"
     if raw.startswith(('"', "&", "!")) and raw.endswith('"'):
-        pattern = r"\[|\\\\|\\(?:x5|u005|U0000005)[bB]"
-    decoded = [i for i, ch in enumerate(value) if ch == "["]
+        pattern = r"\]|\\\\|\\(?:x5|u005|U0000005)[dD]"
+    decoded = [i for i, ch in enumerate(value) if ch == "]"]
     authored = [m.start() for m in re.finditer(pattern, raw) if m[0] != "\\\\"]
     # The node's prefix may include a tag, an anchor and comments.
     return dict(zip(reversed(decoded), reversed(authored), strict=False))
@@ -310,6 +335,7 @@ class UnifiedLinkResolver:
         )
 
         rendered = self._rewrite_markdown_links(content, ctx)
+        _omit_inline_examples(content, missing_contexts)
         # Converters may replace the header, but keep the body links in order.
         # Index from the end so a generated description cannot add a body link.
         for miss in missing_contexts or ():
@@ -334,7 +360,8 @@ class UnifiedLinkResolver:
                 path, compile_lookup=False
             ):
                 if self._install_context_target(path, source) is None:
-                    missing.append(MissingContextLink(match.start(), path, match[1]))
+                    missing.append(MissingContextLink.from_match(match))
+        _omit_inline_examples(content, missing)
         return missing
 
     def source_context_links(
@@ -365,7 +392,7 @@ class UnifiedLinkResolver:
                 miss.position += start
             return found + missing
         if missing:
-            positions = [m.start() for m in self.LINK_PATTERN.finditer(original, start)]
+            positions = [m.end(1) for m in self.LINK_PATTERN.finditer(original, start)]
             for miss in missing:
                 if -len(positions) <= miss.link_index < 0:
                     miss.position = positions[miss.link_index]
@@ -633,7 +660,7 @@ class UnifiedLinkResolver:
             if actual_file is None:
                 if ctx.missing_contexts is not None and match is not None:
                     ctx.missing_contexts.append(
-                        MissingContextLink(match.start(), path_part, match[1], ctx.link_count - 1)
+                        MissingContextLink.from_match(match, ctx.link_count - 1)
                     )
                 return None
 

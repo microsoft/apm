@@ -159,7 +159,7 @@ def _proven_replay(
     from apm_cli.install.deployed_paths import deployed_path_entry
     from apm_cli.integration.skill_preflight import skill_destinations
     from apm_cli.utils.content_hash import content_hash_of_bytes
-    from apm_cli.utils.paths import portable_relpath
+    from apm_cli.utils.paths import portable_relpath, relative_posix
     from apm_cli.utils.realpath import resolve_path
 
     project_root = Path(ctx.project_root)
@@ -189,13 +189,26 @@ def _proven_replay(
     # RP1/P7: every deployed file holds the sealed bytes (a rendered member never does).
     recorded: dict[str, str] = {}
     resolver = UnifiedLinkResolver(project_root)
+    deployed = {path for _, path, _, _ in expected.values()}
+
+    def already_resolved(path: Path, link: str) -> bool:
+        # A rewritten file cannot replay. A link can already point to its
+        # deployed sibling or sealed source, even if the skill was renamed.
+        target = Path(os.path.normpath(path.parent / link))
+        return target in deployed or relative_posix(target, root) in seal.members
+
     missing = []
     for entry, (source_file, path, scope, digest) in expected.items():
         data = _verified_bytes(path, scope, digest)
         if data is None:
             return None
         recorded[entry] = content_hash_of_bytes(data)
-        if misses := resolver.retained_context_links(source_file, data):
+        misses = [
+            miss
+            for miss in resolver.retained_context_links(source_file, data)
+            if not already_resolved(path, miss.path)
+        ]
+        if misses:
             missing.append((path, portable_relpath(source_file, project_root), misses))
     return PluginReplay(
         dep_key=dep_key,

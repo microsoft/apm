@@ -175,10 +175,27 @@ def test_replay_rechecks_missing_context_links_without_replanning(world: _World)
         return [line for line in output.splitlines() if "Referenced file not found" in line]
 
     link = "[guide](guide.context.md)"
-    _plugin(world.plugins / "alpha", "alpha", body=f"{link} and {link}\n[readme](../README.md)\n")
+    # The deployed sibling uses its skill name, not its source directory.
+    sibling = "../beta-s1/notes.context.md"
+    _plugin(
+        world.plugins / "alpha",
+        "alpha",
+        body=(
+            f"{link} and {link}\n`[example](example.context.md)`\n"
+            f"[readme](../README.md)\n[notes]({sibling})\n"
+            "[extra](../../../apm_modules/_local/alpha/docs/extra.context.md)\n"
+        ),
+        extra={
+            "skills/beta_s1/SKILL.md": "---\nname: beta-s1\ndescription: d\n---\nBody.\n",
+            "skills/beta_s1/notes.context.md": "# Notes\n",
+            "docs/extra.context.md": "# Extra\n",
+            "vendor/guide.context.md": "# Excluded from discovery\n",
+        },
+    )
     world.manifest(["alpha"])
     first, _ = world.install()
     assert first.returncode == 0, first.stdout + first.stderr
+    assert (world.consumer / _SKILLS / "alpha-s0" / sibling).is_file()
     expected = warnings(first.stdout)
     assert len(expected) == 2, first.stdout + first.stderr
     assert all(

@@ -27,7 +27,7 @@ def test_install_reports_each_source_link_once_even_on_reinstall(lifecycle_world
     factory = LocalPackageFactory(world.root / "context-links")
     package = factory.create("shared")
     body = (
-        f"{_LINK} and {_LINK}\n"
+        f"`[example](../context/missing.context.md)` then {_LINK} and {_LINK}\n"
         "[guide](../README.md) [anchor](gone.context.md#part) [query](gone.context.md?v=1)\n"
     )
     agent = _AGENT + "[caf\u00e9](../context/missing.context.md)\n"

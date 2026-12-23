@@ -941,6 +941,10 @@ def _install(runner: ApmLifecycleRunner, project: LocalPackage, env: dict) -> Co
     return runner.run(("install", "--policy", str(policy)), cwd=project.root, env=env)
 
 
+def _missing_context_warnings(result: CommandResult) -> list[str]:
+    return [line for line in _said(result) if "Referenced file not found" in line]
+
+
 def _deployed_copies(project: Path, name: str) -> dict[str, str]:
     """Every deployed copy of instruction *name*, keyed by its project-relative path."""
     return {
@@ -1012,13 +1016,13 @@ def test_policy_install_reports_missing_context_on_reuse_and_restore(
             deployed.unlink()
         result = _install(runner, project, env)
         assert result.returncode == 0, result.stdout + result.stderr
+        warnings[step] = _missing_context_warnings(result)
         assert b"[ctx](missing.context.md)" in deployed.read_bytes()
         after = LifecycleStateSnapshot.capture(project.root, targets=(target,))
         if step != "install":
             assert after.files == before.files
             assert after.lockfile_bytes == before.lockfile_bytes
         before = after
-        warnings[step] = [line for line in _said(result) if "Referenced file not found" in line]
     (warning,) = warnings["install"]
     assert "rules.instructions.md: Referenced file not found: missing.context.md" in warning
     assert warnings["reuse"] == warnings["restore"] == [warning], warnings
@@ -1042,7 +1046,7 @@ def test_install_reports_only_the_final_owner_of_a_deployed_file(
         assert result.returncode == 0, result.stdout + result.stderr
         copies = _deployed_copies(project.root, "same")
         assert len(copies) == 2 and all(text.endswith("Local rule.\n") for text in copies.values())
-        assert not any("Referenced file not found" in line for line in _said(result))
+        assert not _missing_context_warnings(result)
 
 
 def test_install_counts_authored_links_across_rule_conversions(
@@ -1069,7 +1073,7 @@ def test_install_counts_authored_links_across_rule_conversions(
 
     result = _install(runner, project, env)
     assert result.returncode == 0, result.stdout + result.stderr
-    warnings = [line for line in _said(result) if "Referenced file not found" in line]
+    warnings = _missing_context_warnings(result)
     for name, header in headers.items():
         rule = project.root / ".cursor/rules" / f"{name}.mdc"
         assert rule.read_text(encoding="utf-8").count(link) == 2
@@ -1089,6 +1093,7 @@ def test_install_counts_source_positions_across_prompt_transformations(
     shared = packages.create("shared")
     prompt = (
         '---\ndescription: "\\u0041 [lab\\u0065l](guide.context.md) [path](n\\u0065xt.context.md)"\n'
+        "allowed-tools: ['[doc](tool.context.md)', '[doc](tool.context.md)']\n"
         "input: [ticket]\n---\nSee [ticket](${input:ticket}.context.md)\n"
     )
     packages.add_prompt(shared, "review", prompt)
@@ -1097,13 +1102,15 @@ def test_install_counts_source_positions_across_prompt_transformations(
     for _ in range(2):
         result = _install(runner, project, env)
         assert result.returncode == 0, result.stdout + result.stderr
+        warnings = _missing_context_warnings(result)
         copies = _deployed_copies(project.root, "review")
         assert copies[".github/prompts/review.prompt.md"] == prompt
         assert "[label](guide.context.md)" in copies[".claude/commands/review.md"]
         assert "[path](next.context.md)" in copies[".claude/commands/review.md"]
+        assert copies[".claude/commands/review.md"].count("[doc](tool.context.md)") == 2
         assert "[ticket]($ticket.context.md)" in copies[".claude/commands/review.md"]
-        warnings = [line for line in _said(result) if "Referenced file not found" in line]
-        assert len(warnings) == 3, warnings
+        assert len(warnings) == 5, warnings
+        assert sum("tool.context.md (in link 'doc')" in line for line in warnings) == 2
         assert sum("(in link 'path')" in line for line in warnings) == 1
         assert sum("guide.context.md" in line for line in warnings) == 1
         assert sum("ticket" in line for line in warnings) == 1
@@ -1152,17 +1159,14 @@ def test_install_checks_the_description_kept_in_a_transformed_file(
         expected.append(("helper.prompt.md", "usage.context.md"))
     if target == "claude":
         expected.extend(
-            [
-                ("expanded.prompt.md", "first.context.md"),
-                ("expanded.prompt.md", "guide.context.md"),
-                ("expanded.prompt.md", "$ticket.context.md"),
-            ]
+            ("expanded.prompt.md", path)
+            for path in ("first.context.md", "guide.context.md", "$ticket.context.md")
         )
 
     for _ in range(2):
         result = _install(runner, project, env)
         assert result.returncode == 0, result.stdout + result.stderr
-        warnings = [line for line in _said(result) if "Referenced file not found" in line]
+        warnings = _missing_context_warnings(result)
         assert len(warnings) == len(expected), warnings
         for name, path in expected:
             message = f"{name}: Referenced file not found: {path}"
@@ -1183,7 +1187,7 @@ def test_install_keeps_link_positions_when_one_target_drops_the_description(
 
     result = _install(runner, project, env)
     assert result.returncode == 0, result.stdout + result.stderr
-    warnings = [line for line in _said(result) if "Referenced file not found" in line]
+    warnings = _missing_context_warnings(result)
     assert len(warnings) == len(set(warnings)) == 2, warnings
     assert all("review.prompt.md" in line for line in warnings)
     assert warnings[0].endswith("(in link 'ctx')")
@@ -1212,11 +1216,11 @@ def test_install_reports_links_even_when_retaining_verbatim_files(
     for _ in range(2):
         result = _install(runner, project, env)
         assert result.returncode == 0, result.stdout + result.stderr
-        warnings = [line for line in _said(result) if "Referenced file not found" in line]
+        warnings = sorted(_missing_context_warnings(result))
         assert len(warnings) == 3, warnings
         if initial is not None:
-            assert sorted(warnings) == initial
-        initial = sorted(warnings)
+            assert warnings == initial
+        initial = warnings
         for name in ("review.prompt.md", "helper.agent.md", "SKILL.md"):
             assert any(
                 f"{name}: Referenced file not found: missing.context.md" in line

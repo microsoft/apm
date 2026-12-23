@@ -549,14 +549,14 @@ class TestMissingInstallContexts:
         resolver = _registered(tmp_path, _shipped(tmp_path, "shared"))
         text = (
             "---\ndescription: &info # [comment]\n"
-            '  "\\u005bfirst](guide.context.md) [ok](arch.context.md) '
-            '[path](g\\u0075ide.context.md) [last](guide.context.md)"\n---\n'
+            '  "\\u005bfirst\\u005d(guide.context.md) [ok](arch.context.md) '
+            '[path](g\\u0075ide.context.md) [a \\\\[b](guide.context.md)"\n---\n'
         )
         misses = resolver.source_context_links(source, text, "", ("description",), [])
         assert [(m.label, m.position) for m in misses] == [
-            ("first", text.index("\\u005b")),
-            ("path", text.index("[path]")),
-            ("last", text.index("[last]")),
+            ("first", text.index("\\u005d")),
+            ("path", text.index("](g\\u0075ide")),
+            (r"a \[b", text.index("](guide.context.md)")),
         ]
 
     def test_collects_misses_during_the_existing_lookup(self, tmp_path: Path, monkeypatch) -> None:
@@ -567,7 +567,7 @@ class TestMissingInstallContexts:
             "[guide](../README.md) [fragment](#missing.context.md) "
             "[url](https://example.com/missing.context.md) [anchor](gone.context.md#intro) "
             "[query](gone.context.md?x=1) [registry](../wrong/arch.context.md) "
-            "[memo](../memory/absent.memory.md)"
+            "``[`example`](example.context.md)`` [memo](../memory/absent.memory.md)"
         )
         # Compare to the same render without diagnostics, including filesystem probes.
         probes = []
@@ -588,7 +588,7 @@ class TestMissingInstallContexts:
         assert probes == baseline
         assert actual == expected
         (miss,) = missing
-        assert miss.position == content.index("[memo]")
+        assert miss.position == content.index("](../memory/")
         assert (
             miss.message == "Referenced file not found: ../memory/absent.memory.md (in link 'memo')"
         )

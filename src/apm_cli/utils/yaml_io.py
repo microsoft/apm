@@ -988,10 +988,11 @@ def _mapping_scalar_text(
 
 def frontmatter_value_spans(text: str, keys: Iterable[str]) -> list[tuple[int, int, str]]:
     """Source ranges and decoded scalars of retained fields, excluding YAML comments."""
-    if not _BOUNDED_FRONTMATTER_HANDLER.detect(text):
+    normalized = text.lstrip("\ufeff")
+    if not _BOUNDED_FRONTMATTER_HANDLER.detect(normalized):
         return []
     try:
-        document, _ = _BOUNDED_FRONTMATTER_HANDLER.split(text)
+        document, _ = _BOUNDED_FRONTMATTER_HANDLER.split(normalized)
         loader = _BoundedSafeLoader(document)
         try:
             node = loader.get_single_node()
@@ -1054,7 +1055,7 @@ def frontmatter_scalar_texts(path: Path, key: str) -> list[str]:
     return [value for value in found if value is not None]
 
 
-def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
+def loads_frontmatter(text: str, *, preserve_body: bool = False, from_path: bool = False) -> Any:
     """Parse Markdown text through the bounded handler.
 
     ``preserve_body`` retains body whitespace after consuming the delimiter's
@@ -1063,6 +1064,9 @@ def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
     """
     import frontmatter
 
+    if from_path:
+        # Match load_frontmatter's utf-8-sig path decoding for already-read UTF-8 text.
+        text = text.removeprefix("\ufeff")
     text = text.removeprefix("\ufeff")
     if not _BOUNDED_FRONTMATTER_HANDLER.detect(text):
         return frontmatter.Post(text)

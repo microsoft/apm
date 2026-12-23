@@ -2475,8 +2475,8 @@ def test_native_plugin_pin_is_portable_and_owned(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/integration/base_integrator.py",
-            "        kept = self.keeps_unproven_file(",
-            "        kept = self.keeps_nothing(",
+            "or self.keeps_unproven_file(",
+            "or self.keeps_nothing(",
             id="adopt-adapter-bypasses-owner",
         ),
         pytest.param(

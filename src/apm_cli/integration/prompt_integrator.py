@@ -31,7 +31,7 @@ def read_deployment_prompt(source: Path) -> tuple[str, frontmatter.Post | None]:
     text = ""
     try:
         text = read_package_text(source)
-        return text, loads_frontmatter(text, preserve_body=True)
+        return text, loads_frontmatter(text, preserve_body=True, from_path=True)
     except Exception as exc:
         _reraise_integrity(exc)
         return text, None
