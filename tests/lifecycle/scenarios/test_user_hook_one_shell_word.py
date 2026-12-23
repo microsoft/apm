@@ -36,6 +36,8 @@ from tests.lifecycle import driver
 from tests.lifecycle.world import World, spaced_home, use_policy
 
 pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
     pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling; Windows bytes are pinned"),
     pytest.mark.promise("P-OWN-user-root-scoped-instruction-eligibility", "P-INV-I2"),
 ]
@@ -50,8 +52,8 @@ _HOOK_TARGETS = sorted(
 _MOVED_TARGETS = sorted(name for name in _HOOK_TARGETS if name in USER_ROOT_VARIABLES)
 
 
-def _package(world: World) -> Path:
-    """A local package with a skill and two hooks (SessionStart, PreToolUse) that run
+def _package(world: World, events: tuple[str, ...] = ("SessionStart", "PreToolUse")) -> Path:
+    """A local package with a skill and one hook per *events* entry that runs
     ``./scripts/start.sh``; the script appends one line to the marker file."""
     src = world.root / "authored-7711" / _LEAF
     (src / ".apm" / "hooks").mkdir(parents=True)
@@ -60,7 +62,7 @@ def _package(world: World) -> Path:
         "---\nname: s\ndescription: marker\n---\nHi.\n", encoding="ascii"
     )
     run = [{"hooks": [{"type": "command", "command": f"./scripts/{_SCRIPT}"}]}]
-    hooks = {"hooks": {"SessionStart": run, "PreToolUse": run}}
+    hooks = {"hooks": dict.fromkeys(events, run)}
     (src / ".apm" / "hooks" / "start.json").write_text(json.dumps(hooks), encoding="ascii")
     (src / "scripts").mkdir()
     script = src / "scripts" / _SCRIPT
@@ -260,5 +262,120 @@ def test_an_install_over_the_1_0_1_spelling_leaves_one_entry_per_hook(
     _assert_every_hook_runs(world, root, tmp_path)
 
     _run(world, "uninstall", str(package))
+    assert _entries(world, root) == []
+    assert not [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
+
+
+def _earlier_install(world: World, target: str, *events: str) -> tuple[Path, Path]:
+    """Install with the 1.0.1 render, so files, sidecar and lock hold the 1.0.1 bytes."""
+    use_policy(world, "allow")
+    world.apm_home.mkdir(parents=True, exist_ok=True)
+    (world.apm_home / "apm.yml").write_text(
+        f"name: user\nversion: 1.0.0\ntargets: [{target}]\n", encoding="ascii"
+    )
+    package = _package(world, events) if events else _package(world)
+    earlier = driver.run(world, ("install", str(package)), scope="user", preload=_EARLIER_RELEASE)
+    assert earlier.returncode == 0, _said(earlier)
+    return package, _root(world, target)
+
+
+def _bytes(world: World, root: Path) -> dict[Path, bytes]:
+    files = [*_hook_files(world, root), world.apm_home / "apm.lock.yaml"]
+    return {path: path.read_bytes() for path in files}
+
+
+@pytest.mark.parametrize(
+    ("target", "layout"),
+    [(target, "plain-home") for target in _HOOK_TARGETS]
+    + [(target, "moved-plain") for target in _MOVED_TARGETS],
+)
+def test_a_plain_folder_install_is_byte_equal_to_the_1_0_1_render(
+    lifecycle_world: World, target: str, layout: str
+) -> None:
+    """N4: with nothing to escape, the fix writes exactly what 1.0.1 wrote."""
+    world = lifecycle_world
+    if layout == "moved-plain":
+        world = _moved(world, target, "toolhome")
+    package, root = _earlier_install(world, target)
+    earlier = _bytes(world, root)
+    assert _entries(world, root), f"the earlier release wrote no hook under {root}"
+
+    _run(world, "install")
+    assert _bytes(world, root) == earlier
+
+    _run(world, "uninstall", str(package))
+    assert _entries(world, root) == []
+    _run(world, "install", str(package))
+    assert _bytes(world, root) == earlier
+
+
+def _edit_entry(world: World, root: Path) -> str:
+    """Append a flag to the deployed command naming the script; return the new command."""
+
+    def walk(node) -> str | None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in _SHELL_FIELDS and _SCRIPT in str(value):
+                    node[key] = f"{value} --verbose"
+                    return node[key]
+                if found := walk(value):
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                if found := walk(value):
+                    return found
+        return None
+
+    for path in _hook_files(world, root):
+        if path.name == "apm-hooks.json":
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if edited := walk(data):
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            return edited
+    raise AssertionError(f"no command naming {_SCRIPT} under {root}")
+
+
+# Targets whose hooks merge into one shared config: an edited entry is kept beside the
+# deployed one (R137). A per-file target keeps an edited file whole instead.
+_MERGED_TARGETS = [t for t in _HOOK_TARGETS if KNOWN_TARGETS[t].hooks_config_display]
+
+
+@pytest.mark.parametrize("target", _MERGED_TARGETS)
+def test_an_edited_1_0_1_entry_is_kept_and_named_once(
+    lifecycle_world: World, tmp_path: Path, target: str
+) -> None:
+    """N2: the user's edit of a 1.0.1 entry stays as written, named once (R137)."""
+    world = spaced_home(lifecycle_world)
+    _, root = _earlier_install(world, target, "SessionStart")
+    edited = _edit_entry(world, root)
+
+    result = _run(world, "install")
+
+    said = result.stdout + result.stderr
+    assert said.count("edited hook entry") == 1, said
+    commands = [command for *_, command in _entries(world, root)]
+    assert commands.count(edited) == 1, commands
+    deployed = [command for command in commands if command != edited]
+    assert len(deployed) == 1, commands
+    assert _runs(world, deployed[0], tmp_path) == (0, "ran\n"), deployed
+
+    settled = _bytes(world, root)
+    again = _run(world, "install")
+    assert (again.stdout + again.stderr).count("edited hook entry") == 1, _said(again)
+    assert _bytes(world, root) == settled
+
+
+@pytest.mark.parametrize("target", _HOOK_TARGETS)
+def test_a_denied_hook_under_a_spaced_home_is_retired(lifecycle_world: World, target: str) -> None:
+    """N1: deny retires the escaped entry and its script as uninstall does, with rc 0."""
+    world = spaced_home(lifecycle_world)
+    package, root = _deploy(world, target)
+    assert _entries(world, root)
+
+    _run(world, "deny", str(package))
+    result = _run(world, "install", str(package))
+
+    assert "may run" not in result.stdout + result.stderr, _said(result)
     assert _entries(world, root) == []
     assert not [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]

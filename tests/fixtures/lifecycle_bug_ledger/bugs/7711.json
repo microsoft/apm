@@ -1,5 +1,6 @@
 {
   "issue": 7711,
+  "pr": 7736,
   "fixed_in": "Unreleased",
   "summary": "On macOS and Linux, apm install -g wrote each user-scope hook command as $HOME/<relative> or the bare absolute path (targets.UserHookHomeReference.anchor, targets.py:156-171 at 0bed940a and 9e2e36cb). When HOME, CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME held a space, the hook shell split the path into two words and exited 127, so a SessionStart or PreToolUse guard never ran on Claude Code, Copilot CLI, Cursor, Codex, Gemini CLI or Kiro. The same owner now spells each POSIX shell field as one shell word: shell characters are backslash-escaped and $HOME is written \"$HOME\" only when the home path needs it, so plain paths keep their bytes. Cursor and Codex carry the capability with reference None (no home anchoring). Earlier spellings are paired with the new ones (UserHookHomeReference.earlier_spellings, read by hook_ownership._leaf_render), so an install over 1.0.0 or 1.0.1 replaces each entry in place.",
   "failure_modes": [
@@ -14,9 +15,11 @@
     "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_user_hook_under_a_spaced_folder_runs_its_script[copilot-moved-spaced]",
     "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_install_over_the_1_0_1_spelling_leaves_one_entry_per_hook[kiro-spaced-home]",
     "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_user_hook_under_a_plain_folder_keeps_its_bytes[codex-moved-plain]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_edited_1_0_1_entry_is_kept_and_named_once[codex]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_plain_folder_install_is_byte_equal_to_the_1_0_1_render[claude-plain-home]",
     "tests/unit/integration/test_user_hook_home_reference_logic.py::test_a_spaced_home_command_is_one_shell_word",
     "tests/unit/integration/test_hook_ownership_lock_owner.py::test_an_entry_in_the_1_0_1_spelling_under_a_spaced_home_is_still_proven"
   ],
   "why_missed": "The #6694 home-reference cells and every lifecycle world used a home path with no space, and they asserted the written bytes, never that a shell runs the command; no cell moved CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME to a spaced path.",
-  "negative_control": "At 9e2e36cb src the 18 spaced cells of test_user_hook_one_shell_word.py fail with rc=127 (for example '$HOME/.claude/hooks/spaced/scripts/start.sh' -> rc=127) and the 9 plain-folder controls pass; dropping the \"$HOME\" quoting or Cursor's capability at the fix head turns 13 and 3 cells red."
+  "negative_control": "At 9e2e36cb src the 18 spaced cells of test_user_hook_one_shell_word.py fail with rc=127 (for example '$HOME/.claude/hooks/spaced/scripts/start.sh' -> rc=127) and the 9 plain-folder controls pass; the edited-1.0.1-entry cells fail there too, their deployed entry exiting 127. dropping the \"$HOME\" quoting or Cursor's capability at the fix head turns 13 and 3 cells red, and making needs_posix_escape always true turns the 4 anchored plain-home byte-equal cells red."
 }
