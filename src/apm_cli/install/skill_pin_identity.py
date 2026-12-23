@@ -87,7 +87,24 @@ def adopt_declared_version(
         dep_ref.source = "git"
     if selecting:
         dep_ref.reference = declared.reference
+        if declared.source == "registry":
+            # A string reads as owner/repo plus a path; an id may hold more segments.
+            dep_ref.repo_url = declared.repo_url
+            dep_ref.virtual_path = declared.virtual_path
+            dep_ref.is_virtual = declared.is_virtual
     return declared
+
+
+def probe_reference(dep_ref: Any, declared_ref: Any | None) -> Any:
+    """Return *dep_ref* at the ref its declared ``git:`` entry names (#7646).
+
+    A copy: a bare request leaves the entry, and so its own reference, alone.
+    """
+    if declared_ref is None or declared_ref.source != "git" or dep_ref.reference:
+        return dep_ref
+    probed = copy.copy(dep_ref)
+    probed.reference = declared_ref.reference
+    return probed
 
 
 def install_selector(dep_ref: Any, declared_ref: Any | None, canonical: str) -> str:

@@ -233,6 +233,13 @@ except ImportError as e:
     _ScopedInstallDependencyResolver = None  # type: ignore[misc,assignment]
 
 
+def _git_package_accessible(package, *, dep_ref, **probe):
+    """Whether Git serves *dep_ref*; a semver range is left to tag resolution."""
+    return is_git_semver_resolution_eligible(dep_ref) or _validate_package_exists(
+        package, dep_ref=dep_ref, **probe
+    )
+
+
 def _resolve_package_references(
     packages,
     current_deps,
@@ -465,18 +472,18 @@ def _resolve_package_references(
                 _reject(invalid_outcomes, logger, package, ref_err)
                 continue
             package_accessible = True
-        elif denied or is_git_semver_resolution_eligible(dep_ref):
+        elif denied:
             package_accessible = True
         else:
             from ..utils.git_env import GitUrlRewriteError, GitUrlRewriteProbeError
 
             try:
-                package_accessible = _validate_package_exists(
+                package_accessible = _git_package_accessible(
                     package,
                     verbose=verbose,
                     auth_resolver=auth_resolver,
                     logger=logger,
-                    dep_ref=dep_ref,
+                    dep_ref=declared_pins.probe_reference(dep_ref, declared_ref),
                     protocol_pref=protocol_pref,
                     allow_protocol_fallback=allow_protocol_fallback,
                 )

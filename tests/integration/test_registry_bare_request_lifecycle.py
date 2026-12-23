@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_registry_redirect_origin_lifecycle import REGISTRY_HOST
 from tests.integration.test_registry_skill_pin_lifecycle import _World
 from tests.utils.git_link_fixture import tree_bytes
-from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_git_repository import LocalGitRepository, LocalGitRepositoryFactory
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_package import LocalPackageFactory
 
@@ -34,7 +35,7 @@ def _declare(world: _World, entry: dict) -> None:
     dump_yaml(manifest, world.project / "apm.yml")
 
 
-def _git_copy(world: _World) -> None:
+def _git_copy(world: _World) -> tuple[LocalGitRepository, LocalGitRepositoryFactory]:
     """Publish acme/skills on Git too, with skills the registry copy does not hold."""
     env = world.isolated.subprocess_env()
     sources = LocalPackageFactory(world.isolated.package_root)
@@ -45,6 +46,7 @@ def _git_copy(world: _World) -> None:
     repo = repos.create("skills", source_tree=package.root)
     repos.tag(repo, "1.0.0", repos.commit(repo, message="seed"))
     repos.install_url_rewrite(repo, _URL)
+    return repo, repos
 
 
 @pytest.mark.parametrize(
@@ -138,6 +140,49 @@ def test_a_bare_request_keeps_a_git_entry_on_git(tmp_path: Path, apm_binary_path
         {"git": _URL, "ref": "1.0.0"}
     ]
     assert world.locked().source != "registry"
+
+
+@pytest.mark.parametrize(
+    ("skill", "pinned"),
+    [("beta", {"skills": ["alpha", "beta"]}), ("*", {})],
+    ids=["named", "reset"],
+)
+def test_a_skill_request_keeps_a_registry_id_of_three_segments(
+    tmp_path: Path, apm_binary_path: Path, skill: str, pinned: dict
+) -> None:
+    """The request alone reads as ``acme/team`` plus the path ``skills``, another package."""
+    world = _World(tmp_path, apm_binary_path, "acme/team/skills")
+    entry = {"id": "acme/team/skills", "version": "1.0.0"}
+    _declare(world, {**entry, "skills": ["alpha"]})
+
+    with world.serve():
+        world.install("acme/team/skills", "--skill", skill)
+        assert world.declared() == [{**entry, **pinned}]
+        world.install("--frozen")
+
+    assert world.locked().repo_url == "acme/team/skills"
+    assert world.deployed() == set(pinned.get("skills", ("alpha", "beta", "gamma")))
+
+
+def test_a_bare_request_checks_a_git_entry_at_its_declared_ref(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The declared path is gone from the default branch, but not from the declared ref."""
+    world = _World(tmp_path, apm_binary_path, "acme/other")
+    repo, repos = _git_copy(world)
+    shutil.rmtree(repo.worktree / "skills" / "git-one")
+    repos.commit(repo, message="retire")
+    entry = {"git": _URL, "path": "skills/git-one", "ref": "1.0.0"}
+    _declare(world, entry)
+
+    with world.serve() as proxy:
+        world.install()
+        before = tree_bytes(world.project)
+        world.install("acme/skills/skills/git-one")
+        assert tree_bytes(world.project) == before
+        assert not proxy.requests_to(REGISTRY_HOST)
+
+    assert world.declared() == [entry]
 
 
 @pytest.mark.parametrize("extra", [(), ("--skill", "alpha")], ids=["bare", "skill"])
