@@ -15,7 +15,7 @@ from typing import Any, NoReturn
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import user_config_reader as user_config
-from apm_cli.integration import write_seam
+from apm_cli.integration import hook_moved_entry, write_seam
 from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
 from apm_cli.integration.hook_config_ownership import (
     read_config_past_its_sidecar,
@@ -1809,6 +1809,7 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
     )
     retained: dict[str, list[dict]] = {}
     seen: set[tuple[str, str]] = set()  # *markers* spell one owner: one slot per content (R163)
+    moved = hook_moved_entry.moved_records(hooks, sidecar, markers, kept)
     for event, records in sidecar.items():
         for record in records if isinstance(records, list) else ():
             if not (_owned_entry(record) and record["_apm_source"] in markers):
@@ -1819,7 +1820,9 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
             seen.add((event, key))
             if on_disk[key]:
                 on_disk[key] -= 1
-            elif any(e == event and _same_slot(record, entry, event) for e, entry in kept):
+            elif id(record) in moved or any(
+                e == event and _same_slot(record, entry, event) for e, entry in kept
+            ):
                 retained.setdefault(event, []).append(record)
     return retained
 
@@ -1860,7 +1863,8 @@ def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])
         reason = "APM has no record of writing this entry (it may be yours), and it can still run"
         lines.append(
-            kept_note(subject, reason, "If you do not want it to run, remove it from that file.")
+            hook_moved_entry.moved_line(event, entry, owner, shown)
+            or kept_note(subject, reason, "If you do not want it to run, remove it from that file.")
         )
     return list(dict.fromkeys(lines))
 
@@ -1953,12 +1957,13 @@ def kept_unproven_entries(
         if _owned_entry(record) and record["_apm_source"] in markers
     ]
     kept: list[tuple[str, dict]] = []
+    moved = hook_moved_entry.moved_entries(hooks, records)  # named only, never proven
     for event, entries in hooks.items():
         for entry in entries if isinstance(entries, list) else ():
             if not isinstance(entry, dict) or "_apm_source" in entry:
                 continue
             if records:
-                candidate = any(
+                candidate = any(entry is m for _e, m in moved) or any(
                     record_event == event and _same_slot(record, entry, event)
                     for record_event, record in records
                 )

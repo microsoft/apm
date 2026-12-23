@@ -212,6 +212,7 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
     *hooks* must hold the markers :func:`reinject_apm_source_from_sidecar`
     restored from *sidecar*; call before the merge rewrites any event.
     """
+    from apm_cli.integration.hook_moved_entry import is_moved
     from apm_cli.integration.hook_ownership import (
         _content_key,
         kept_unproven_entries,
@@ -237,7 +238,8 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
     kept = [
         (event, entry)
         for event, entry in candidates
-        if _content_key(entry) not in proving and _edited_copy(event, entry, retained, markers)
+        if (_content_key(entry) not in proving and _edited_copy(event, entry, retained, markers))
+        or is_moved(entry)  # a moved entry is named only: it keeps no record here (G-H2)
     ]
     return MergeKeeps(kept, retained, hooks, frozenset(markers))
 
@@ -252,11 +254,15 @@ def merge_edited_notice(
     is the retire path's.
     """
     from apm_cli.core.remediation import kept_note
+    from apm_cli.integration.hook_moved_entry import moved_line
     from apm_cli.integration.hook_ownership import _commands_suffix
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     lines = []
     for event, entry in kept:
+        if line := moved_line(event, entry, owner, shown):
+            lines.append(line)
+            continue
         matcher = entry.get("matcher")
         slot = printable_ascii_text(
             f"{owner}'s {event}/{matcher if isinstance(matcher, str) else '(no matcher)'}"

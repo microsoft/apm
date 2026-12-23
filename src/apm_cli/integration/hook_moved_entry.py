@@ -1,0 +1,132 @@
+"""A package hook entry the user moved to another event: matched and named, never proven.
+
+The identity rule (:func:`apm_cli.integration.hook_ownership.kept_unproven_entries`)
+calls :func:`moved_entries`, and it is the only caller of that decision. A record
+that no entry in its own event matches (same content, marker aside) is free. A
+free record matches at most one unmarked entry with the same content under
+another event, and each entry matches at most one record. The match only names
+the entry: reinject and retirement stay event-exact, so a moved entry is never
+proven and never removed. The renderers ask :func:`moved_line` for its one line.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+
+_MEMO = "hook-moved-entries"
+
+
+def _key(entry: dict) -> str:
+    return json.dumps(
+        {k: v for k, v in entry.items() if k not in ("_apm_source", "_apm_kept")}, sort_keys=True
+    )
+
+
+def _matches(hooks: dict, records: list) -> list[tuple[str, dict, dict]]:
+    """``(event, entry, record)`` for each unmarked entry a free record matches cross-event.
+
+    *records* are ``(event, record)`` pairs of one owner's markers. The leaf and
+    full marker spell one owner, so a repeated content in an event is one record.
+    """
+    in_place = Counter(
+        (event, _key(entry))
+        for event, entries in hooks.items()
+        if isinstance(entries, list)
+        for entry in entries
+        if isinstance(entry, dict)
+    )
+    free, seen = [], set()
+    for event, record in records:
+        slot = (event, _key(record))
+        if slot in seen:
+            continue
+        seen.add(slot)
+        if in_place[slot]:
+            in_place[slot] -= 1
+        else:
+            free.append((slot, record))
+    found: list[tuple[str, dict, dict]] = []
+    for (recorded, key), record in free:
+        match = next(
+            (
+                (event, entry)
+                for event, entries in hooks.items()
+                if event != recorded and isinstance(entries, list)
+                for entry in entries
+                if isinstance(entry, dict)
+                and "_apm_source" not in entry
+                and not any(entry is taken for _e, taken, _r in found)
+                and _key(entry) == key
+            ),
+            None,
+        )
+        if match is not None:
+            found.append((*match, record))
+    return found
+
+
+def moved_entries(hooks: dict, records: list) -> list[tuple[str, dict]]:
+    """The unmarked entries of *hooks* a free record of *records* matches cross-event."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    found = _matches(hooks, records)
+    memo = invocation_memo(_MEMO)
+    for _event, entry, record in found if memo is not None else ():
+        memo[id(entry)] = (entry, _recorded_event(records, record))
+    return [(event, entry) for event, entry, _record in found]
+
+
+def moved_records(hooks: dict, sidecar: dict, markers: set, kept: list) -> set[int]:
+    """The ids of *markers*' records whose moved entry is among *kept*: they stay (R134)."""
+    from apm_cli.integration.hook_ownership import _owned_entry
+
+    records = [
+        (event, record)
+        for event, items in sidecar.items()
+        if isinstance(items, list)
+        for record in items
+        if _owned_entry(record) and record["_apm_source"] in markers
+    ]
+    return {
+        id(record)
+        for event, entry, record in _matches(hooks, records)
+        if any(e == event and k is entry for e, k in kept)
+    }
+
+
+def is_moved(entry: dict) -> bool:
+    """Whether the identity rule matched *entry* as a moved entry this command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    found = (invocation_memo(_MEMO) or {}).get(id(entry))
+    return found is not None and found[0] is entry
+
+
+def _recorded_event(records: list, record: dict) -> str:
+    return next(event for event, item in records if item is record)
+
+
+def moved_line(event: str, entry: dict, owner: str, shown: str) -> str | None:
+    """The one kept line for *entry* when it is a moved entry, else ``None`` (exit 0)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.integration.hook_ownership import _commands_suffix
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    from apm_cli.core.scope import invocation_user_scope
+
+    found = (invocation_memo(_MEMO) or {}).get(id(entry))
+    if found is None or found[0] is not entry:
+        return None
+    if invocation_user_scope() and not shown.startswith(("~", "/")):
+        shown = f"~/{shown}"  # as shown_config_path names a -g config
+    matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
+    subject = f"a hook entry in {shown} under {printable_ascii_text(f'{event}/{matcher}')}"
+    recorded = printable_ascii_text(f"{owner}'s {found[1]}/{matcher}")
+    return kept_note(
+        subject + _commands_suffix([(event, entry)]),
+        f"it matches {recorded} entry, but APM has no record of writing it under "
+        f"{printable_ascii_text(event)} (it may be yours), and it can still run",
+        "If you do not want it to run, remove it from that file.",
+    )
