@@ -10,12 +10,16 @@ the resolved path as 1.0.1 writes it, and ``source_typed``, the path as typed;
 * The candidate reads a record 1.0.0 wrote (no source): ``apm uninstall <A>`` of the
   replaced path is refused by content key and names the installed bundle, changing
   nothing; the printed ``apm uninstall nb-inst`` then removes B's hooks.
+* The candidate reads a record 1.0.1 wrote (``source`` resolved, no ``source_typed``):
+  read-only commands leave it byte-same, ``apm uninstall <A>`` names B by its resolved
+  path, and a deny by B's path then an approve by its key round-trip B's hooks.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,6 +41,7 @@ pytestmark = [
 ]
 
 PREVIOUS = "1.0.0"
+RESOLVED_ONLY = "1.0.1"  # recorded ``source`` as the resolved path, nothing typed
 _RECORD = Path("apm_modules") / ".local-bundle-pending.json"
 _HOOKS = Path(".github") / "hooks"
 
@@ -112,3 +117,41 @@ def test_the_candidate_reads_a_1_0_0_record_without_a_source(tmp_path: Path) -> 
     removed = _run(candidate, env, project, "uninstall", "nb-inst")
     assert "Removed hooks from local bundle 'nb-inst'" in removed, removed
     assert not (project / _HOOKS).exists()
+
+
+def test_the_candidate_reads_a_1_0_1_record_with_only_the_resolved_source(
+    tmp_path: Path,
+) -> None:
+    env, project, (typed_a, typed_b) = _setup(tmp_path)
+    candidate, producer = candidate_engine(), producer_engine(RESOLVED_ONLY)
+    _run(producer, env, project, "install", typed_a)
+    _run(producer, env, project, "install", typed_b)
+    record = project / _RECORD
+    entry = json.loads(record.read_text(encoding="utf-8"))["bundles"]["nb-inst"]
+    resolved_b = os.path.realpath(project / typed_b)
+    assert entry["source"] == resolved_b and "source_typed" not in entry, entry
+    written = record.read_bytes()
+
+    for read_only in (("approve", "--list"), ("approve", "--pending"), ("list",)):
+        _run(candidate, env, project, *read_only)
+        assert record.read_bytes() == written, read_only
+    before = _state(project)
+    refused = _run(candidate, env, project, "uninstall", typed_a, rc=1)
+
+    assert (
+        f"'{typed_a}' is no longer installed: local bundle 'nb-inst' now holds the bundle "
+        f"installed from {resolved_b}; no changes were made. Run 'apm uninstall "
+        f"{shlex.quote(resolved_b)}' to uninstall that bundle instead." in refused
+    ), refused
+    assert _state(project) == before
+    hooks = {k: v for k, v in before.items() if k.startswith(_HOOKS.as_posix())}
+    assert hooks, sorted(before)
+    key_b = _key(project / typed_b)
+    denied = _run(candidate, env, project, "deny", typed_b)
+    assert f"Denied {key_b}" in denied, denied
+    _run(candidate, env, project, "install")
+    assert not list((project / _HOOKS).rglob("*.json"))
+    _run(candidate, env, project, "approve", key_b)
+    _run(candidate, env, project, "install")
+    after = _state(project)
+    assert {k: v for k, v in after.items() if k.startswith(_HOOKS.as_posix())} == hooks
