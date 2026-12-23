@@ -793,6 +793,87 @@ _UNREAD_CONFIGS = {
 }
 
 
+# APM may turn off personal settings only for a Git config Git itself refuses (#7581,
+# #7753): each row is one header or line form, written as bytes, that must read the
+# same way to `git config --file <config> --list` and to APM, core.worktree included.
+_GIT_CONFIG_FORMS = {
+    "plain": b"[core]\n\tworktree = a\n",
+    "section-cased": b"[Core]\n\tWorkTree = a\n",
+    "section-subsection": b'[core "x"]\n\tworktree = a\n',
+    "section-subsection-tab": b'[core\t"x"]\n\tworktree = a\n',
+    "section-subsection-empty": b'[core ""]\n\tworktree = a\n',
+    "section-subsection-escaped-quote": b'[core "a\\"b"]\n\tworktree = a\n',
+    "section-subsection-bracket": b'[core "a]b"]\n\tworktree = a\n',
+    "section-dotted": b"[core.sub]\n\tworktree = a\n",
+    "section-dash": b"[my-sec]\n\tk = v\n[core]\n\tworktree = a\n",
+    "header-then-key": b"[core] worktree = a\n",
+    "header-then-comment": b"[core] # c\n\tworktree = a\n",
+    "key-tab-indent": b"[core]\n\t\tworktree = a\n",
+    "key-no-indent": b"[core]\nworktree = a\n",
+    "key-dash": b"[core]\n\tmy-key = v\n\tworktree = a\n",
+    "key-without-value": b"[core]\n\tbare\n\tworktree = a\n",
+    "key-empty-value": b"[core]\n\tworktree =\n",
+    "key-spaced-equals": b"[core]\n\tworktree \t=\t a \t\n",
+    "value-continued": b"[core]\n\tworktree = a\\\nb\n",
+    "value-continued-quoted": b'[core]\n\tworktree = "a\\\nb"\n',
+    "value-semicolon-comment": b"[core]\n\tworktree = a ; c\n",
+    "value-hash-comment": b"[core]\n\tworktree = a # c\n",
+    "value-quoted-semicolon": b'[core]\n\tworktree = "a;b"\n',
+    "value-quote-mid": b'[core]\n\tworktree = a"b c"d\n',
+    "value-escapes": b"[core]\n\tworktree = a\\tb\\\\c\n",
+    "value-nul": b"[core]\n\tworktree = a\x00b\n",
+    "value-latin1": b"[user]\n\tname = caf\xe9\n[core]\n\tworktree = a\n",
+    "comments-first": b"# c\n; c\n[core]\n\tworktree = a\n",
+    "key-before-any-section": b"k = v\n[core]\n\tworktree = a\n",
+    "crlf": b"[core]\r\n\tworktree = a\r\n",
+    "lone-cr": b"[core]\r\tworktree = a\n",
+    "utf8-bom": b"\xef\xbb\xbf[core]\n\tworktree = a\n",
+    "no-final-newline": b"[core]\n\tworktree = a",
+    "backslash-at-eof": b"[core]\n\tworktree = a\\",
+    "empty": b"",
+    "reject-unknown-escape": b"[core]\n\tworktree = a\\qb\n",
+    "reject-unclosed-quote": b'[core]\n\tworktree = "a\n',
+    "reject-key-underscore": b"[core]\n\tmy_key = v\n",
+    "reject-key-digit-first": b"[core]\n\t1key = v\n",
+    "reject-key-non-ascii": b"[core]\n\tk\xc3\xa9 = v\n",
+    "reject-section-underscore": b"[my_sec]\n\tk = v\n",
+    "reject-section-non-ascii": b"[c\xc3\xb6re]\n\tk = v\n",
+    "reject-section-space-inside": b"[core ]\n\tk = v\n",
+    "reject-section-space-before": b"[ core]\n\tk = v\n",
+    "reject-section-empty": b"[]\n\tk = v\n",
+    "reject-section-unclosed": b"[core\n\tk = v\n",
+    "reject-subsection-space-after": b'[core "x" ]\n\tk = v\n',
+    "reject-subsection-newline": b'[core "a\nb"]\n\tk = v\n',
+    "reject-subsection-unquoted": b"[core x]\n\tk = v\n",
+    "reject-indent-form-feed": b"[core]\n\x0ck = v\n",
+    "reject-indent-vertical-tab": b"[core]\n\x0bk = v\n",
+    "reject-indent-nbsp": b"[core]\n\xc2\xa0k = v\n",
+    "reject-key-then-junk": b"[core]\n\tk v\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_GIT_CONFIG_FORMS))
+def test_apm_reads_a_git_config_as_git_does(tmp_path: Path, form: str) -> None:
+    from apm_cli.core.git_checkout import _core_settings
+
+    config = tmp_path / "config"
+    data = _GIT_CONFIG_FORMS[form]
+    config.write_bytes(data)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    git = ("git", "config", "--file", str(config), "--no-includes")
+    listed = subprocess.run([*git, "--list"], cwd=tmp_path, env=env, capture_output=True)
+    worktree = subprocess.run([*git, "core.worktree"], cwd=tmp_path, env=env, capture_output=True)
+    read = _core_settings(data.decode("utf-8", errors="replace"))
+
+    assert (listed.returncode == 0) == isinstance(read, dict), (form, listed.stderr)
+    assert (listed.returncode == 0) == (not form.startswith("reject-")), form
+    if isinstance(read, dict):
+        git_worktree = (
+            worktree.stdout.decode().removesuffix("\n") if worktree.returncode == 0 else None
+        )
+        assert read.get("worktree") == git_worktree, form
+
+
 def _refused_line(project: Path, named: Path, target: str) -> str:
     """The one line refusing *project*'s ``.git`` file naming *named* (#7510, #7581)."""
     head = f"Ignoring this clone's personal harness record {project / '.git'} ("
@@ -813,7 +894,7 @@ def _refused_line(project: Path, named: Path, target: str) -> str:
             f"{head}the Git config {config} includes other files ({include}), so APM cannot "
             f"tell whether its Git directory is this checkout's; {off}): {tail}to use personal "
             f"settings here, remove every [include] and [includeIf] section from {config} "
-            "(copy any core.* keys the included files set into that file first), then rerun."
+            "(copy the settings the included files set into that file first), then rerun."
         )
     return (
         f"{head}the Git config {config} is over 64 KiB or has a line APM cannot read, so APM "

@@ -2638,7 +2638,7 @@ _UNREAD_STEP = re.compile(
     r"is this checkout's; only personal settings are off for this checkout; the team "
     r"install is complete\): APM writes no personal file until it can read it; to use "
     r"personal settings here, remove every \[include\] and \[includeIf\] section from "
-    r"(\S+) \(copy any core\.\* keys the included files set into that file first\), "
+    r"(\S+) \(copy the settings the included files set into that file first\), "
     r"then rerun\."
 )
 

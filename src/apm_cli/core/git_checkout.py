@@ -76,8 +76,8 @@ def _unread_config(config: Path, include: str | None) -> UnreadGitConfigError:
             f"the Git config {config} includes other files ({include}), so APM cannot tell "
             f"whether its Git directory is this checkout's; {_PERSONAL_OFF}",
             f"to use personal settings here, remove every [include] and [includeIf] section "
-            f"from {config} (copy any core.* keys the included files set into that file "
-            "first), then rerun",
+            f"from {config} (copy the settings the included files set into that file first), "
+            "then rerun",
         )
     return UnreadGitConfigError(
         f"the Git config {config} is over 64 KiB or has a line APM cannot read, so APM "
@@ -134,7 +134,9 @@ def _read_whole_small(path: Path, limit: int = _SMALL_LIMIT) -> str | None:
 
 
 _CONFIG_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
-_CONFIG_HEADER = re.compile(r'([A-Za-z0-9.-]+)(?:[ \t]+"(?:[^"\\\n]|\\.)*")?')
+_CONFIG_HEADER = re.compile(r'([A-Za-z0-9.-]+)(?:[ \t]+"(?:[^"\\\n]|\\[^\n])*")?\]')
+# Git's own isspace(): no form feed, vertical tab or non-ASCII space.
+_GIT_SPACE = frozenset(" \t\n\r")
 _CONFIG_ESCAPES = {'"': '"', "\\": "\\", "n": "\n", "t": "\t", "b": "\b"}
 
 
@@ -152,7 +154,7 @@ def _config_value(text: str, at: int) -> tuple[str | None, int]:
             return (None if quoted else value), at
         if comment:
             continue
-        if char.isspace() and not quoted:
+        if char in _GIT_SPACE and not quoted:
             space += 1 if value else 0
             continue
         if char in "#;" and not quoted:
@@ -178,25 +180,22 @@ def _core_settings(text: str) -> dict[str, str | None] | str | None:
     written without ``=``, which Git reads as true); ``None`` when any line or section
     header is one Git rejects; the header of the first ``[include]`` or ``[includeIf]``
     section, whose files may set ``core`` keys this text does not show."""
-    text = text.replace("\r\n", "\n")
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
     section, found, at = "", {}, 0
     while at < len(text):
         char = text[at]
-        if char.isspace():
+        if char in _GIT_SPACE:
             at += 1
         elif char in "#;":
             end = text.find("\n", at)
             at = len(text) if end < 0 else end
         elif char == "[":
-            end = text.find("]", at)
-            if end < 0:
-                return None
-            header = _CONFIG_HEADER.fullmatch(text, at + 1, end)
+            header = _CONFIG_HEADER.match(text, at + 1)
             if header is None:
                 return None
             if header.group(1).lower() in ("include", "includeif"):
-                return text[at : end + 1]
-            section, at = header.group().lower(), end + 1
+                return text[at : header.end()]
+            section, at = header.group()[:-1].lower(), header.end()
         elif (key := _CONFIG_KEY.match(text, at)) is None:
             return None
         else:
@@ -211,7 +210,8 @@ def _core_settings(text: str) -> dict[str, str | None] | str | None:
                 if value is None:
                     return None
             if section == "core":
-                found[key.group().lower()] = value
+                # Git reads a value as a C string: it ends at the first NUL.
+                found[key.group().lower()] = None if value is None else value.split("\0")[0]
     return found
 
 
