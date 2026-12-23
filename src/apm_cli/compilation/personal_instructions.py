@@ -301,9 +301,15 @@ class _TrackingUnknown(Exception):
 
 def _tracked(project_root: Path, names: Iterable[str]) -> frozenset[str]:
     """The *names* git tracks; raise :class:`_TrackingUnknown` when git cannot say."""
-    from apm_cli.install.overlay_state import git_run
+    from apm_cli.install.checkout_listing import ListingUnknownError, shared_tracked
+    from apm_cli.install.overlay_state import git_run, tracked_among
 
     wanted = sorted(set(names))
+    try:  # the compile's one checkout listing, when it shares one (#7446)
+        if (shared := shared_tracked(project_root)) is not None:
+            return tracked_among(wanted, shared)
+    except ListingUnknownError as unknown:
+        raise _TrackingUnknown(str(unknown)) from unknown
     done = git_run(project_root, "ls-files", "-z", "--", *wanted)
     if done is None:
         raise _TrackingUnknown("git could not run")
