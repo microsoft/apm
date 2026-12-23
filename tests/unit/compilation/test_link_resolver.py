@@ -14,6 +14,7 @@ from click.testing import CliRunner
 
 from apm_cli.cli import cli
 from apm_cli.compilation.link_resolver import (
+    LINK_PATH_TARGET,
     LinkResolutionContext,
     UnifiedLinkResolver,
     _resolve_path,
@@ -373,6 +374,16 @@ class TestCompilationLinkResolution:
 
         assert result == "[Versioned](.apm/context/manual(v2).context.md)"
         assert validate_link_targets(content, source_file.parent) == []
+
+    def test_angle_bracket_target_is_still_matched(self):
+        """#7707 review: ``<x(y.md>`` keeps matching, as before the fix."""
+        content = "[a](<x(y.md>)"
+        assert UnifiedLinkResolver.LINK_PATTERN.findall(content) == [("a", "<x(y.md>")]
+        assert LINK_PATH_TARGET.findall(content) == ["<x(y.md>"]
+
+    def test_two_level_nested_parentheses_are_skipped(self):
+        """#7707 review: one balanced level only; ``x((y)).md`` is not a link."""
+        assert UnifiedLinkResolver.LINK_PATTERN.findall("[a](x((y)).md)") == []
 
 
 class TestContextValidation:

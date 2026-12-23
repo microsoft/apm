@@ -481,7 +481,14 @@ _LINKED = "p-linked"
 _LINKED_SKILL = f".agents/skills/{_LINKED}/SKILL.md"
 
 
-def _publish_linked(world, *, query: str = "", agent: bool = False, command: bool = False) -> str:
+def _publish_linked(
+    world,
+    *,
+    query: str = "",
+    agent: bool = False,
+    command: bool = False,
+    parenthesised: bool = False,
+) -> str:
     """A package whose skill links to a document outside its skill folder (#7410); with
     *query* on the guide link; with *agent* or *command*, also an agent or a command
     linking the context file."""
@@ -491,7 +498,8 @@ def _publish_linked(world, *, query: str = "", agent: bool = False, command: boo
     skill.write_text(
         f"---\nname: {_LINKED}\ndescription: Links out.\n---\n\n"
         f"Read [the guide](../../../docs/guide.md{query}) first.\n"
-        "Keep [the notes](../../context/notes.context.md) in mind.\n",
+        "Keep [the notes](../../context/notes.context.md) in mind.\n"
+        + ("Read [the manual](../../context/manual(v2).context.md).\n" if parenthesised else ""),
         encoding="ascii",
     )
     if agent:
@@ -512,6 +520,10 @@ def _publish_linked(world, *, query: str = "", agent: bool = False, command: boo
     (source / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
     (source / ".apm" / "context").mkdir()
     (source / ".apm" / "context" / "notes.context.md").write_text("# Notes\n", encoding="ascii")
+    if parenthesised:
+        (source / ".apm" / "context" / "manual(v2).context.md").write_text(
+            "# Manual\n", encoding="ascii"
+        )
     (source / "apm.yml").write_text(f"name: {_LINKED}\nversion: 1.0.0\n", encoding="ascii")
     world.services.publish(f"{ORG}/{_LINKED}", source)
     return f"{ORG}/{_LINKED}#v1.0.0"
@@ -660,7 +672,8 @@ def test_a_user_local_skill_with_apm_home_outside_home_writes_the_same_bytes(
     skill.parent.mkdir(parents=True)
     skill.write_text(
         "---\nname: mine\ndescription: Mine.\n---\n\n"
-        "Keep [the notes](../../context/notes.context.md) in mind.\n",
+        "Keep [the notes](../../context/notes.context.md) in mind.\n"
+        + ("Read [the manual](../../context/manual(v2).context.md).\n" if parenthesised else ""),
         encoding="ascii",
     )
     (local / "context").mkdir()
@@ -777,6 +790,54 @@ def test_a_lock_a_linked_home_wrote_before_the_fix_still_verifies(lifecycle_worl
     assert clean.returncode == 0, _said(clean)
     assert "rendered by an older apm" not in _said(clean), _said(clean)
     _assert_links_reach(world, [alias, world.home])
+
+
+# The link patterns before #7705: both stop at the first closing parenthesis.
+_OLD_LINK_PATTERNS = (
+    "import re\n"
+    "import apm_cli.compilation.link_resolver as o\n"
+    "o.LINK_PATH_TARGET = re.compile(r'\\]\\(([^)#?]+)')\n"
+    "o.UnifiedLinkResolver.LINK_PATTERN = re.compile(r'\\[([^\\]]+)\\]\\(([^)]+)\\)')\n"
+)
+
+
+@pytest.mark.parametrize("scope", ("user", "project"))
+@pytest.mark.parametrize(
+    ("version", "preload"),
+    (
+        ("1.0.0", _EARLIER_LINK_ROOT + _OLD_LINK_PATTERNS),
+        ("1.0.1", _OLD_LINK_PATTERNS),
+    ),
+    ids=("1.0.0", "1.0.1"),
+)
+def test_a_parenthesised_link_an_earlier_apm_left_still_verifies(
+    lifecycle_world, scope, version, preload
+) -> None:
+    """#7705 upgrade: apm 1.0.0 and 1.0.1 both leave a ``manual(v2).context.md``
+    skill link as written; on this branch ``apm audit --ci`` and
+    ``apm install --frozen`` pass and keep the locked bytes."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_linked(world, parenthesised=True)
+    earlier = driver.run(
+        world, ("install", spec, "--target", "copilot"), scope=scope, preload=preload
+    )
+    assert earlier.returncode == 0, _said(earlier)
+    root = world.home if scope == "user" else world.project
+    deployed = (root / _LINKED_SKILL).read_text(encoding="ascii")
+    assert "[the manual](../../context/manual(v2).context.md)" in deployed, deployed
+    lock = (world.apm_home if scope == "user" else world.project) / "apm.lock.yaml"
+    written = (lock.read_bytes(), (root / _LINKED_SKILL).read_bytes())
+
+    frozen = driver.run(world, ("install", "--frozen"), scope=scope)
+    audited = driver.run(
+        world, ("audit", "--ci"), scope="apm-home" if scope == "user" else "project"
+    )
+
+    assert frozen.returncode == 0, f"apm {version} {scope}: {_said(frozen)}"
+    assert audited.returncode == 0, f"apm {version} {scope}: {_said(audited)}"
+    assert (lock.read_bytes(), (root / _LINKED_SKILL).read_bytes()) == written
 
 
 @pytest.mark.parametrize("shape", ("agent", "query", "command"))

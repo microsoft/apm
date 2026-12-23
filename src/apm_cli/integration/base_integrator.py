@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.compilation.link_resolver import LINK_PATH_TARGET, UnifiedLinkResolver
+from apm_cli.compilation.link_resolver import UnifiedLinkResolver
 from apm_cli.core.deployment_state import MaterializationResult
 from apm_cli.core.remediation import LOCAL_FILE_UNMANAGED
 from apm_cli.core.scope import is_user_scope_source_root, links_at_user_scope
@@ -1917,9 +1917,11 @@ class BaseIntegrator:
         if resolved == content:
             return content, 0
 
-        link_pattern = LINK_PATH_TARGET
-        original_links = set(link_pattern.findall(content))
-        resolved_links = set(link_pattern.findall(resolved))
+        # Complete destinations, fragment/query included: a rewrite beside an
+        # unchanged ``guide.context.md#intro`` still counts (#7707 review).
+        link_pattern = UnifiedLinkResolver.LINK_PATTERN
+        original_links = {m.group(2) for m in link_pattern.finditer(content)}
+        resolved_links = {m.group(2) for m in link_pattern.finditer(resolved)}
         return resolved, len(original_links - resolved_links)
 
     # ------------------------------------------------------------------

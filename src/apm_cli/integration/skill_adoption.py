@@ -100,12 +100,12 @@ def render_skill_markdown(
 
 
 def keeps_earlier_link_spelling(integrator, source: Path, destination: Path, member: str) -> bool:
-    """Whether a frozen user-scope install keeps *member* as an earlier link spelling
+    """Whether a frozen install keeps *member* as an earlier link spelling
     wrote it (#7410): renders it only then, and the proof writes nothing."""
     from apm_cli.core.scope import link_paths_cache
-    from apm_cli.install.retired_renders import frozen_user_scope, keeps_link_spelling
+    from apm_cli.install.retired_renders import frozen_scope_active, keeps_link_spelling
 
-    if not frozen_user_scope() or getattr(integrator, "link_resolver", None) is None:
+    if not frozen_scope_active() or getattr(integrator, "link_resolver", None) is None:
         return False
     target, origin = destination / member, source / member
     try:  # an admitted member; the proof itself checks the deployed file

@@ -149,7 +149,7 @@ def is_external_url(path: str) -> bool:
 # one target spelling the renderer writes and the earlier-spelling proof pairs (#7410).
 # Whitespace is part of the path (a spaced HOME), so a ``"title"`` stays in it, as the
 # renderer leaves such a target unchanged.
-LINK_PATH_TARGET = re.compile(r"\]\(([^()#?]*(?:\([^()#?]*\)[^()#?]*)+|[^()#?]+)")
+LINK_PATH_TARGET = re.compile(r"\]\((<[^>#?]*>|[^()#?]*(?:\([^()#?]*\)[^()#?]*)+|[^()#?]+)")
 
 
 class UnifiedLinkResolver:
@@ -163,7 +163,7 @@ class UnifiedLinkResolver:
 
     # Regex for markdown links: [text](path). The target may carry one level of
     # balanced parentheses, as in a ``manual(v2).context.md`` filename (#7705).
-    LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(([^()]*(?:\([^()]*\)[^()]*)+|[^()]+)\)")
+    LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((<[^>]*>|[^()]*(?:\([^()]*\)[^()]*)+|[^()]+)\)")
 
     # Context file extensions we handle
     CONTEXT_EXTENSIONS = {".context.md", ".memory.md"}  # noqa: RUF012

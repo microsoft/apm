@@ -716,8 +716,8 @@ class DeploymentEvidence(DisprovedClaims):
             # Or a retired renderer's output of the same locked inputs (#6382).
             same = same or retired_render_owned(rendered, physical, self._locked, claim)
             # Or one an earlier APM wrote with another HOME spelling in its links (#7597).
-            same = same or (
-                self.user_scope and earlier_spelling_owned(rendered, physical, self._locked, claim)
+            same = same or earlier_spelling_owned(
+                rendered, physical, self._locked, claim, parenthesised_only=not self.user_scope
             )
         except OSError:
             return UNREADABLE

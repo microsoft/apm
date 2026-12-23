@@ -291,6 +291,11 @@ def frozen_user_scope() -> bool:
     return bool(_FROZEN) and _FROZEN[-1].user_scope
 
 
+def frozen_scope_active() -> bool:
+    """Whether a frozen install (either scope) is running."""
+    return bool(_FROZEN)
+
+
 def keeps_link_spelling(path: Path, rendered: str, rendered_hash: str | None = None) -> bool:
     """Whether a frozen user-scope install keeps *path*, written with an earlier link
     spelling, instead of writing *rendered* (#7410). Writes nothing.
@@ -300,7 +305,7 @@ def keeps_link_spelling(path: Path, rendered: str, rendered_hash: str | None = N
     writer that already hashed *rendered* (``write_seam``) passes *rendered_hash*, so
     the check hashes nothing more; a render with no link is never a kept spelling.
     """
-    if not frozen_user_scope() or "](" not in rendered:
+    if not _FROZEN or "](" not in rendered:
         return False
     scope = _FROZEN[-1]
     rel = _locked_key(path, scope.deploy_root)
@@ -322,7 +327,9 @@ def keeps_link_spelling(path: Path, rendered: str, rendered_hash: str | None = N
         if path.is_symlink() or not path.is_file():
             return False
         deployed = path.read_bytes()  # sealed-source-exempt: the deployed file, not a source
-        if not trusts_earlier_spelling(rendered, deployed, path, expected):
+        if not trusts_earlier_spelling(
+            rendered, deployed, path, expected, parenthesised_only=not scope.user_scope
+        ):
             return False
     except OSError:
         return False
@@ -389,7 +396,9 @@ def _spellings(path: str, prefixes: list[tuple[str, str]]) -> set[str]:
     return found
 
 
-def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] | None:
+def _earlier_links(
+    rendered: str, deployed: str, live: Path, *, parenthesised_only: bool = False
+) -> dict[str, str] | None:
     """``{new: old}`` for each link target *deployed* spells differently from *rendered*,
     when everything else is equal and each old target is EXACTLY the text the earlier
     rule wrote: the relative path from a spelling of the file's folder to a spelling of
@@ -419,13 +428,41 @@ def _earlier_links(rendered: str, deployed: str, live: Path) -> dict[str, str] |
             for folder in folders:
                 with contextlib.suppress(ValueError):
                     written.add(os.path.relpath(source, folder).replace("\\", "/"))
-        if old not in written or links.setdefault(new, old) != old:
+        if parenthesised_only:
+            if not _unrewritten_parenthesised(new, old):
+                return None
+        elif old not in written and not _unrewritten_parenthesised(new, old):
+            return None
+        if links.setdefault(new, old) != old:
             return None
     return links or None
 
 
+def _unrewritten_parenthesised(new: str, old: str) -> bool:
+    """*old* is a parenthesised link an APM before #7705 left as written (#7707).
+
+    Its pattern stopped at the first ``)``, so the truncated path resolved to
+    nothing and the source text deployed unchanged. Accept only that shape:
+    balanced parentheses in *old*, and *old*'s path below its ``../`` prefix
+    is the tail of *new*, today's target for the same file. The caller has
+    already proved *new* reaches a file and the rest of the file is equal;
+    the locked hash is proved by the caller where it keeps the file.
+    """
+    if "(" not in old or old.count("(") != old.count(")"):
+        return False
+    tail = old
+    while tail.startswith("../"):
+        tail = tail[3:]
+    return bool(tail) and (new == tail or new.endswith("/" + tail))
+
+
 def trusts_earlier_spelling(
-    rendered: str, deployed: bytes, live: Path, expected: list[str] | None = None
+    rendered: str,
+    deployed: bytes,
+    live: Path,
+    expected: list[str] | None = None,
+    *,
+    parenthesised_only: bool = False,
 ) -> bool:
     """The one owner of "is *deployed* APM's own render, written with an earlier link
     spelling?" (#7410). Frozen install, install's baseline and audit all ask it.
@@ -448,7 +485,9 @@ def trusts_earlier_spelling(
         text = _normalize_line_endings(deployed).decode("utf-8")
     except UnicodeDecodeError:
         return False
-    links = _earlier_links(rendered.replace("\r\n", "\n"), text, live)
+    links = _earlier_links(
+        rendered.replace("\r\n", "\n"), text, live, parenthesised_only=parenthesised_only
+    )
     return links is not None and _normalize_line_endings(
         LINK_SPELLING.render({"rendered": rendered, "links": links}).encode("utf-8")
     ) == _normalize_line_endings(deployed)
@@ -533,7 +572,12 @@ def retired_render_owned(
 
 
 def earlier_spelling_owned(
-    rendered: Iterable[Path], physical: Path, lock: LockFile | None, claim: str
+    rendered: Iterable[Path],
+    physical: Path,
+    lock: LockFile | None,
+    claim: str,
+    *,
+    parenthesised_only: bool = False,
 ) -> bool:
     """Overwrite evidence: *physical* is a locked render an earlier APM wrote with another
     spelling of HOME or APM_HOME in its links (#7410, #7597).
@@ -554,7 +598,7 @@ def earlier_spelling_owned(
             text = path.read_text(encoding="utf-8")  # sealed-source-exempt: locked render
         except UnicodeDecodeError:
             continue
-        if trusts_earlier_spelling(text, deployed, physical):
+        if trusts_earlier_spelling(text, deployed, physical, parenthesised_only=parenthesised_only):
             return True
     return False
 
@@ -618,19 +662,24 @@ def mark_stale(
     for finding in findings:
         claim = _claim(finding.path, frame) if finding.kind == "modified" else None
         inputs = captured.get(str(claim[0])) if claim is not None else None
-        spelled = user_scope and claim is not None and claim[2].suffix in LINK_SPELLING_SUFFIXES
+        spelled = claim is not None and claim[2].suffix in LINK_SPELLING_SUFFIXES
         if (inputs is not None or spelled) and locked is None:
             # Once per audit, only when a capture or a user-scope Markdown file applies.
             locked = _locked_hashes(lock, deployment_root, external)
         if (inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2])) or (
-            spelled and _replay_proves_link_spelling(claim, locked.get(claim[1], []))
+            spelled
+            and _replay_proves_link_spelling(
+                claim, locked.get(claim[1], []), parenthesised_only=not user_scope
+            )
         ):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
         marked.append(finding)
     return marked
 
 
-def _replay_proves_link_spelling(claim: tuple[Path, str, Path], expected: list[str]) -> bool:
+def _replay_proves_link_spelling(
+    claim: tuple[Path, str, Path], expected: list[str], *, parenthesised_only: bool = False
+) -> bool:
     """A user-scope Markdown file the replay rendered with today's links (#7410)."""
     replayed, _key, live = claim
     try:
@@ -638,7 +687,9 @@ def _replay_proves_link_spelling(claim: tuple[Path, str, Path], expected: list[s
             return False
         rendered = replayed.read_text(encoding="utf-8")  # sealed-source-exempt: replay output
         deployed = live.read_bytes()  # sealed-source-exempt: the deployed file, not a source
-        return trusts_earlier_spelling(rendered, deployed, live, expected)
+        return trusts_earlier_spelling(
+            rendered, deployed, live, expected, parenthesised_only=parenthesised_only
+        )
     except (OSError, UnicodeDecodeError):
         return False
 

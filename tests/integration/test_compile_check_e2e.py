@@ -150,3 +150,28 @@ def test_a_readable_team_shapes_compile_without_a_warning(
     assert "could not be inferred" not in compiled, compiled
     assert "Use pytest for tests." in (project / "AGENTS.md").read_text(encoding="utf-8")
     assert (project / "CLAUDE.md").is_file(), compiled
+
+def test_a_parenthesised_context_link_compiles_and_checks_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7705: ``manual(v2).context.md`` resolves from the root AGENTS.md."""
+    scenario = Scenario.create(tmp_path, apm_binary_path)
+    project = scenario.isolated.work_root / "proj"
+    write(project / "apm.yml", "name: demo\nversion: 1.0.0\ntargets: [codex]\n")
+    write(project / ".apm/context/manual.context.md", "First\n")
+    write(project / ".apm/context/manual(v2).context.md", "Second\n")
+    write(
+        project / ".apm/instructions/demo.instructions.md",
+        '---\ndescription: Guides\napplyTo: "**"\n---\n'
+        "[Plain](../context/manual.context.md)\n"
+        "[Versioned](../context/manual(v2).context.md)\n",
+    )
+
+    compiled = output(scenario.run("compile", cwd=project))
+    agents = (project / "AGENTS.md").read_text(encoding="utf-8")
+
+    assert "not found" not in compiled, compiled
+    assert "[Plain](.apm/context/manual.context.md)" in agents, agents
+    assert "[Versioned](.apm/context/manual(v2).context.md)" in agents, agents
+    assert (project / ".apm/context/manual(v2).context.md").is_file()
+    scenario.run("compile", "--check", cwd=project)
