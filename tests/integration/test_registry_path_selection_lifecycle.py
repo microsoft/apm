@@ -289,3 +289,45 @@ def test_control_without_path_the_whole_package_installs(
         world.install()
         assert world.deployed() == _WHOLE
         assert (world.project / ".claude" / "skills" / "beta" / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize(
+    ("path", "selectable"),
+    [(".apm/instructions", False), (_SKILL, True)],
+    ids=["loose-files-refused", "control-skill-updates"],
+)
+def test_update_of_an_older_whole_package_lock_row(
+    tmp_path: Path, apm_binary_path: Path, path: str, selectable: bool
+) -> None:
+    """An older lock row recorded the whole package for a ``path:``. ``apm update``
+    narrows a selectable path (rc 0, the lock moves); a folder of loose files is
+    neither a skill nor a package, so update exits 1, names the path and leaves
+    every file and apm.lock.yaml byte-same (P-LAW-transaction.failed_command_preserves_state)."""
+    world = _World(tmp_path, apm_binary_path)
+    world.declare(None)
+    with world.serve():
+        world.install()
+        lock_path = world.project / "apm.lock.yaml"
+        lock = load_yaml(lock_path)
+        (row,) = lock["dependencies"]
+        row.update(virtual_path=path, is_virtual=True)
+        for record in lock["deployments"]:
+            record.update(owners=[f"acme/tools/{path}"], active_owner=f"acme/tools/{path}")
+        dump_yaml(lock, lock_path)
+        world.declare(path)
+        before = tree_bytes(world.project)
+        old_hash = row["content_hash"]
+
+        result = world.run("update", "--yes")
+        after = tree_bytes(world.project)
+    output = " ".join((result.stdout + result.stderr).split())
+    new_row = load_yaml(lock_path)["dependencies"][0]
+
+    if selectable:
+        assert result.returncode == 0, output
+        assert new_row["content_hash"] != old_hash, output
+        assert world.deployed() == {"skills/alpha/SKILL.md", "skills/alpha/LICENSE"}, output
+    else:
+        assert result.returncode == 1, output
+        assert path in output, output
+        assert after == before, output
