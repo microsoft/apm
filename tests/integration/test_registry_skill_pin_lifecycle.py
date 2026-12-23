@@ -633,13 +633,43 @@ def _carries(row: dict, wanted: frozenset[str]) -> bool:
 
 
 _DECLARED_GIT = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
-# Every command exits 0, yet the invariant fails: the reset lands in a second entry.
-_GHES_RESET_IN_ANOTHER_CASING = KnownFailure(
-    "#7688",
-    "'*' on a GHES request in another casing exits 0 with a second entry and the skills "
-    "only installed by the next plain install; same on v1.0.0",
-    r'"rc": \[0, 0, 0\]',
+# The '*' request exits 0, yet the invariant fails: the reset lands in a second entry.
+# The next plain install brings the skills; on a case-sensitive disk it fails instead
+# for a git: entry ("multiple package directories"). Both the same on v1.0.0.
+_REASON_7688 = (
+    "'*' on a GHES request in another casing exits 0 with a second entry; the next plain "
+    "install brings the skills, or on a case-sensitive disk fails with 'multiple package "
+    "directories' for a git: entry; same on v1.0.0"
 )
+_PLAIN_INSTALL_CONVERGES = KnownFailure("#7688", _REASON_7688, r'"rc": \[0, 0, 0\]')
+_PLAIN_INSTALL_FAILS = KnownFailure(
+    "#7688",
+    _REASON_7688,
+    r'"rc": \[0, 0, 1\].*Found multiple package directories for one dependency',
+)
+# The git: rows of that cell; their outcome depends on the tmp_path disk.
+_GIT_RESET_IN_ANOTHER_CASING = frozenset(
+    {"mixed-case-reset"}
+    | {
+        f"{form}-reg-ghes-{casing}-reset"
+        for form in ("git-url", "git-short")
+        for casing in ("owner", "repo")
+    }
+)
+
+
+def _mark_git_reset_in_another_casing(request: pytest.FixtureRequest, tmp_path: Path) -> None:
+    """Apply the #7688 cell to a git: row, by the case behaviour of tmp_path's disk."""
+    if request.node.callspec.id not in _GIT_RESET_IN_ANOTHER_CASING:
+        return
+    probe = tmp_path / "case-probe-A"
+    probe.touch()
+    try:
+        case_sensitive = not (tmp_path / "case-probe-a").exists()
+    finally:
+        probe.unlink()
+    cell = _PLAIN_INSTALL_FAILS if case_sensitive else _PLAIN_INSTALL_CONVERGES
+    request.applymarker(cell.mark())
 
 
 @pytest.mark.parametrize(
@@ -647,13 +677,7 @@ _GHES_RESET_IN_ANOTHER_CASING = KnownFailure(
     [
         (("Acme/Skills#1.0.0", "--skill", "beta"), True, "dependencies", "refused"),
         (("Acme/Skills#1.0.0", "--skill", "beta"), False, "dependencies", "invariant"),
-        pytest.param(
-            ("Acme/Skills#1.0.0", "--skill", "*"),
-            True,
-            "dependencies",
-            "invariant",
-            marks=_GHES_RESET_IN_ANOTHER_CASING.mark(),
-        ),
+        (("Acme/Skills#1.0.0", "--skill", "*"), True, "dependencies", "invariant"),
         (("Acme/Skills", "--skill", "beta"), True, "dependencies", "invariant"),
         (("Acme/Skills#2.0.0", "--skill", "beta"), True, "dependencies", "invariant"),
         ((f"{_GHES}/Acme/Skills#1.0.0", "--skill", "beta"), True, "dependencies", "invariant"),
@@ -685,6 +709,7 @@ def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
     the deployed skills unchanged. Every variant keeps the invariant: exit 0 means the
     requested skill is on disk, in the lock and in exactly one apm.yml entry; any other
     exit leaves apm.yml and the lock byte-equal. The same casing merges."""
+    _mark_git_reset_in_another_casing(request, tmp_path)
     world = _casing_world(
         tmp_path,
         apm_binary_path,
@@ -774,8 +799,9 @@ def _class_rows() -> list:
                                     f"{'named' if skill == 'beta' else 'reset'}"
                                 ),
                                 marks=(
-                                    _GHES_RESET_IN_ANOTHER_CASING.mark()
-                                    if registries
+                                    _PLAIN_INSTALL_CONVERGES.mark()
+                                    if form in ("id", "string")
+                                    and registries
                                     and github_host
                                     and casing in ("owner", "repo")
                                     and skill == "*"
@@ -820,6 +846,7 @@ def test_skill_pin_casing_class_table_keeps_the_invariant(
     exactly one apm.yml entry, after the request and after a plain install; any other
     exit leaves apm.yml and the lock byte-equal. Each row prints its JSON summary
     (lock keys included) to compare the head engine with v1.0.0."""
+    _mark_git_reset_in_another_casing(request, tmp_path)
     world = _casing_world(
         tmp_path, apm_binary_path, registries=registries, sections={section: {"apm": [declared]}}
     )
