@@ -375,7 +375,8 @@ def test_a_target_change_to_codex_leaves_no_claude_copy(
 
     result = _install(world)
 
+    said = " ".join((result.stdout + "\n" + result.stderr).split())
     print(f"{release}: claude copies v1.0.0=0 ours={_commands(world).count(command)}")
     assert _commands(world).count(command) == kept, _said(result)
-    assert _out(result).count(_KEPT) == kept, _said(result)
-    assert _out(result).count(_NO_RECORD) == kept, _said(result)
+    assert said.count(_KEPT) == kept, _said(result)
+    assert said.count(_NO_RECORD) == kept, _said(result)
