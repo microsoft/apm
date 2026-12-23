@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -23,12 +25,14 @@ from tests.integration.test_user_scope_linked_root_uninstall_lifecycle import (
     _COMMON,
     _NAME,
     _POLICY,
+    _ROOT_PLACED,
     _USER_HANDLER,
     _claude_root,
     _default_claude_root_codex_links_to,
     _hooked_bundle,
     _recorded,
     _snapshot,
+    _world,
 )
 
 pytestmark = [
@@ -266,3 +270,67 @@ def test_a_damaged_recorded_hook_file_makes_its_bundle_a_possible_runner(
 
     assert runs("bin", row) is True
     assert shared.is_file()
+
+
+def _plain_claude_root(tmp_path: Path, apm_binary_path: Path):
+    """CLAUDE_CONFIG_DIR is a regular folder outside HOME; one bundle installs into it."""
+    world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, "claude", "plain")
+    world.apm("install", "-g", "--target", "claude", str(bundle))
+    return world, home, root
+
+
+def _as_junction(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """*root*'s ``lstat`` reports a Windows junction (a name-surrogate reparse point), the
+    shape ``Path.is_symlink()`` misses; the Windows cell makes a real one."""
+    real_lstat = Path.lstat
+
+    def _lstat(self: Path, *args, **kwargs):
+        if self == root:
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR, st_file_attributes=0x400, st_reparse_tag=0xA0000003
+            )
+        return real_lstat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", _lstat)
+
+
+def test_a_junction_root_into_a_package_is_refused_like_a_link(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7680: CLAUDE_CONFIG_DIR is a junction whose folder became a package. Uninstall
+    refuses as it does for a symlink and changes no byte."""
+    world, home, root = _plain_claude_root(tmp_path, apm_binary_path)
+    _write(root / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    placed = [p for p in root.rglob("*") if p.is_file() and _NAME in p.as_posix()]
+    before = _snapshot(home, root)
+    _as_junction(monkeypatch, root)
+
+    result = _uninstall_here(world, monkeypatch, _NAME)
+
+    assert result.exit_code == 1, result.output
+    assert _snapshot(home, root) == before
+    assert placed and all(path.exists() for path in placed), placed
+    found = _ROOT_PLACED.search(" ".join(result.output.split()))
+    assert found, result.output
+    assert (Path(found.group(1)), found.group(8)) == (root / "apm.yml", "CLAUDE_CONFIG_DIR")
+
+
+@pytest.mark.parametrize("junction", [False, True], ids=["plain-root", "junction-root"])
+def test_a_junction_root_outside_any_package_uninstalls_as_a_plain_root(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch, junction: bool
+) -> None:
+    """#7680 red-team: a junction the user made to a regular folder is not refused; the
+    bundle's files go and the user's stay, as for a plain root."""
+    world, home, root = _plain_claude_root(tmp_path, apm_binary_path)
+    mine = (root / "user-own.txt").read_bytes()
+    if junction:
+        _as_junction(monkeypatch, root)
+
+    result = _uninstall_here(world, monkeypatch, _NAME)
+
+    assert result.exit_code == 0, result.output
+    assert not [p for p in root.rglob("*") if _NAME in p.relative_to(root).as_posix()]
+    assert not any(_NAME in p.read_text(errors="replace") for p in root.rglob("*.json"))
+    lock = home / ".apm/apm.lock.yaml"
+    assert not lock.exists() or _NAME not in lock.read_text(encoding="utf-8")
+    assert (root / "user-own.txt").read_bytes() == mine
