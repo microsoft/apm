@@ -16,7 +16,8 @@ name nothing, and the next real run names it. A user's
 own identical copy under another event, next to the package entry still in
 place, is not called a moved entry. When one package deploys the same entry
 under two events and the user edits one copy, that copy is named as edited
-whichever event it sits under.
+whichever event it sits under. An entry edited in place, not moved, is named
+the same way on every later command once a retire leaves it.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -185,6 +186,32 @@ def test_a_repeated_denied_install_names_the_moved_entry_again(
     assert moved.config.read_bytes() == before
     assert json.loads(moved.config.read_text(encoding="utf-8"))["hooks"] == {_TO: [entry]}
     assert out.count(_MOVED) == 1, out
+
+
+def test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Not moved, edited in place: each later command names it once and removes nothing."""
+    edited_slot = re.compile(r"matches \S+'s (?:former )?PreToolUse/Bash entry")
+    world = MovedWorld(tmp_path, apm_binary_path)
+    world.install()
+    settings = json.loads(world.config.read_text(encoding="utf-8"))
+    (edited,) = settings["hooks"][_FROM]
+    edited["hooks"][0]["command"] = "echo moved-hook --edited"
+    write(world.config, json.dumps(settings, indent=2) + "\n")
+    world.deny()
+    before = world.config.read_bytes()
+
+    rc, out = world.run("install", "-g")
+
+    assert rc == 0, out
+    assert world.config.read_bytes() == before
+    assert len(edited_slot.findall(out)) == 1, out
+    rc, out = world.run("uninstall", "-g", world.dep)
+    assert rc == 0, out
+    assert world.config.read_bytes() == before
+    assert json.loads(world.config.read_text(encoding="utf-8"))["hooks"] == {_FROM: [edited]}
+    assert len(edited_slot.findall(out)) == 1, out
 
 
 def _two_event_package(root: Path, name: str) -> None:
