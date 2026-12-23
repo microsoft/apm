@@ -1,0 +1,20 @@
+{
+  "issue": 7699,
+  "pr": 7734,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, apm install -g wrote unquoted user-scope PowerShell hook paths when the bundle command did not quote the reference. When the home directory contained a space, bare paths split on whitespace and failed, while quoting a command word alone printed the string and exited 0 without running the script. HookIntegrator._project_scoped_command_path now quotes unquoted user-scope paths with spaces via quote_user_scope_command_path, prepending PowerShell's '& ' call operator for unquoted command words not already preceded by '&'.",
+  "failure_modes": [
+    "portability"
+  ],
+  "properties": [
+    "hooks.translatable_guard_kept"
+  ],
+  "regression_tests": [
+    "tests/unit/integration/test_windows_powershell_hook_spaces.py::TestWindowsPowerShellSideEffect::test_written_hook_command_runs_and_writes_side_effect",
+    "tests/unit/integration/test_windows_powershell_hook_spaces.py::TestWindowsPowerShellUserHookSpaces::test_unquoted_ps1_command_word_gets_call_operator_and_quotes",
+    "tests/unit/integration/test_windows_powershell_hook_spaces.py::TestWindowsPowerShellUserHookSpaces::test_unquoted_ps1_operand_gets_quoted_without_call_operator"
+  ],
+  "why_missed": "User-scope hook tests in test_user_hook_home_reference.py used space-free home directories (home-a, home-b) and checked rewritten strings without executing the written PowerShell command for an observable side effect.",
+  "negative_control": "At main before PR #7734, installing an unquoted PowerShell hook into a home folder containing spaces (John Doe) writes an unquoted path that fails to execute in powershell.exe and does not create side-effect.txt, whereas the already-quoted case passes.",
+  "component_only": "pure-function: quote_user_scope_command_path quoting and PowerShell side-effect execution are verified in tests/unit/integration/test_windows_powershell_hook_spaces.py against powershell.exe"
+}
