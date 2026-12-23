@@ -1,0 +1,38 @@
+{
+  "issue": 7543,
+  "pr": 7620,
+  "fixed_in": "Unreleased",
+  "summary": "With CLAUDE_CONFIG_DIR and COPILOT_HOME naming one folder outside HOME, apm install -g wrote both harnesses into it and audit --ci then failed, a layout v1.0.0 never installed into (it refused any user root outside HOME). The install, uninstall and audit entries now ask one guard at the user-root owner (integration/user_root_paths.refuse_shared_root_at_entry) on the command's effective selection, before any write (marketplace reconcile, lifecycle scripts and the --mcp branch included): install -g, install -g --frozen, uninstall -g and audit --ci refuse with one line naming the folder and both variables, and the way out (different folders, or inside HOME) converges. Only the pair v1.0.0 refused (Claude and Copilot) is refused; a single root outside HOME, a folder shared inside HOME, and any other pair install as before.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state",
+    "outcome.policy_refusal_parity",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_claude_and_copilot_sharing_a_root_outside_home_are_refused",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_uninstall_under_a_shared_root_outside_home_is_refused_then_converges",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_another_pair_sharing_a_root_outside_home_installs_as_before",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_one_root_outside_home_or_a_root_shared_inside_installs_as_before[one-outside]",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_one_root_outside_home_or_a_root_shared_inside_installs_as_before[shared-inside]",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_a_refused_install_writes_nothing_in_any_root[package]",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_a_refused_install_writes_nothing_in_any_root[plugin-folder]",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_no_pre_install_script_runs_before_the_refusal",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_an_mcp_install_is_refused_before_any_write",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_a_run_selecting_only_claude_installs_into_a_shared_root_outside_home",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_audit_judges_the_targets_the_lockfile_records",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_a_json_audit_refusal_is_one_json_error_document",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_an_mcp_install_excluding_copilot_configures_only_claude",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_the_saved_target_default_decides_the_selection[saved-claude]",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_the_saved_target_default_decides_the_selection[saved-claude-copilot]",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_an_untargeted_mcp_install_judges_mcps_runtime_discovery[both]",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_uninstall_after_a_claude_only_install_is_not_refused",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_uninstall_judges_recorded_targets_not_the_saved_default",
+    "tests/lifecycle/scenarios/test_shared_user_root_outside_home.py::test_uninstall_after_a_claude_only_install_under_both_declared_is_not_refused"
+  ],
+  "why_missed": "Relocated-root cells ran one root outside HOME, or two separate roots, or (#7334) one shared root outside HOME asserted as supported; no cell compared that shared-outside layout with v1.0.0, which refused it.",
+  "negative_control": "On main 9d92b892 src the two refusal cells are red (install -g and uninstall -g exit 0 and write into the shared folder); with refuse_shared_root_outside_home returning early (owner mutant) the same two are red; the three controls (one root outside HOME, a root shared inside HOME, Claude and Codex sharing a folder outside HOME) are green on main, under the mutant and on this head. Review folds (QL 11:32, L2 11:35/12:06): at 2726042d the five fold cells fail (audit refused after install -g --target claude because the user lock's recorded targets were not counted; the JSON audit refusal printed no JSON document; --exclude copilot with --mcp refused; a saved claude default refused; a saved claude,copilot default passed before the shared folder existed); test_each_scopes_audit_names_only_its_own_recorded_targets passes there and here. Second review round (QL 12:27): at 0c27d432 an untargeted MCP install that MCP discovery selects for both harnesses (binaries on PATH) is admitted, a Claude-only install's uninstall is refused, and a saved claude default admits an uninstall that cleans both; the three cells fail there. Third round (QL 12:47): a Claude-only install under a manifest declaring both uninstalls with rc 0 on v1.0.0; 03d3957f refused it; the cell fails there and passes here (uninstall judges its cleanup targets, cleanup_target_names)."
+}

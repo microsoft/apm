@@ -983,6 +983,11 @@ def update(
     from ..core.remediation import bind_remedy_scope
 
     bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
+    from ..integration.user_root_paths import refuse_shared_root_at_entry
+
+    # Claude and Copilot on one folder outside HOME, before any write (#7543).
+    user_manifest = get_manifest_path(InstallScope.USER)
+    refuse_shared_root_at_entry(target, user_manifest, user_scope=global_)
     manifest_path, refused = (None, None) if global_ else _project_manifest()
     if ctx.meta.get(FORMAT_META, "text").lower() == "json":
         from ._update_json import run_update_json

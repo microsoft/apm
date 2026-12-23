@@ -215,6 +215,155 @@ def resolve_configured_root(configured: Path) -> Path:
         raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
 
 
+# The harness pairs v1.0.0 refused when their user roots name one folder outside HOME.
+_REFUSED_SHARED_PAIRS = frozenset({frozenset({"claude", "copilot"})})
+
+
+def refuse_shared_root_outside_home(target_names) -> None:
+    """Refuse Claude and Copilot when their configured user roots are one folder outside HOME.
+
+    v1.0.0 never installed there, and the two harnesses writing one foreign folder
+    disagree on what each owns in it (#7543). Called once by user-scope target
+    resolution, before any write. A single root outside HOME, a folder shared inside
+    HOME, and any other pair of harnesses keep their behaviour.
+    Cost: none unless both variables are set; then one resolve per root and one
+    identity compare.
+    """
+    names = set(target_names)
+    for pair in _REFUSED_SHARED_PAIRS:
+        if not pair <= names:
+            continue
+        first, second = sorted(pair)
+        configured = (configured_user_root(first), configured_user_root(second))
+        if configured[0] is None or configured[1] is None:
+            continue
+        root, other = (resolve_configured_root(path) for path in configured)
+        if root != other and not _same_entry(root, other):
+            continue
+        if root.is_relative_to(Path.home().resolve(strict=False)):
+            continue
+        from apm_cli.utils.path_security import PathTraversalError
+
+        variables = sorted(USER_ROOT_VARIABLES[name].env_var for name in pair)
+        raise PathTraversalError(
+            f"{variables[0]} and {variables[1]} both point at {root}, a folder outside your "
+            "home folder; two harnesses cannot share one user root there. Point "
+            f"{variables[0]} and {variables[1]} at different folders, or keep them inside "
+            "your home folder, then run the same command again."
+        )
+
+
+def _shared_pair_configured(user_scope: bool) -> bool:
+    """Whether the refusal can apply at all: a user-scope command with both variables set."""
+    variables = (
+        USER_ROOT_VARIABLES[name].env_var for pair in _REFUSED_SHARED_PAIRS for name in pair
+    )
+    return user_scope and all(os.environ.get(variable, "").strip() for variable in variables)
+
+
+def _refuse_names(names) -> None:
+    """Exit 1 with the one line when *names* hold a refused pair on one outside folder."""
+    import click
+
+    from apm_cli.utils.path_security import PathTraversalError
+
+    try:
+        refuse_shared_root_outside_home(names)
+    except PathTraversalError as exc:
+        raise click.ClickException(str(exc)) from None
+
+
+def refuse_shared_root_at_entry(
+    cli_target,
+    manifest_path: Path,
+    *,
+    user_scope: bool,
+    exclude: str | None = None,
+    mcp: bool = False,
+) -> None:
+    """Refuse, at a user-scope install, update or uninstall entry and before any write,
+    the shared root :func:`refuse_shared_root_outside_home` names (#7543).
+
+    The selection judged is the command's canonical effective target decision:
+    ``--target``, else the targets *manifest_path* declares, else the saved
+    ``apm config target`` default, else the harnesses found at user scope. *exclude*
+    (an MCP-only install's ``--exclude``) is applied by the canonical runtime exclusion
+    first. An MCP-only install (*mcp*) with no selection judges the canonical MCP
+    runtime discovery instead. Exits 1 with the one line; a project-scope command is
+    never judged.
+
+    Cost: none unless both CLAUDE_CONFIG_DIR and COPILOT_HOME are set.
+    """
+    if not _shared_pair_configured(user_scope):
+        return
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.target_detection import resolve_effective_target_decision
+    from apm_cli.integration.targets import active_targets_user_scope
+
+    try:
+        decision = resolve_effective_target_decision(
+            manifest_path.parent,
+            explicit_target=cli_target,
+            manifest_target=_declared_targets(manifest_path),
+            user_scope=True,
+            auto_detect=False,
+            create_config=False,
+        )
+    except TargetResolutionError:
+        return  # the command's own target checks report it
+    if mcp and decision.value is None:
+        _refuse_names(_discovered_mcp_targets(exclude))
+        return
+    names = [p.name for p in active_targets_user_scope(decision.value, create_config=False)]
+    if exclude:
+        from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
+
+        names = filter_excluded_mcp_runtimes(names, exclude)
+    _refuse_names(names)
+
+
+def _discovered_mcp_targets(exclude: str | None) -> list[str]:
+    """The targets MCP's canonical user-scope runtime discovery selects (#7543)."""
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+    from apm_cli.integration.mcp_user_scope_runtimes import discover_user_scope_mcp_runtimes
+    from apm_cli.integration.targets import RUNTIME_TO_CANONICAL_TARGET
+
+    supported, _skipped = discover_user_scope_mcp_runtimes(
+        get_deploy_root(InstallScope.USER), exclude=exclude
+    )
+    return [RUNTIME_TO_CANONICAL_TARGET.get(name, name) for name in supported]
+
+
+def refuse_shared_root_for_cleanup(names, *, user_scope: bool) -> None:
+    """The same refusal for ``apm uninstall``, judged on the targets its cleanup touches
+    (``cleanup_target_names``: recorded, dropped ones included; ``None`` when unknown,
+    which judges every target, fail closed), before any write (#7543)."""
+    if not _shared_pair_configured(user_scope):
+        return
+    _refuse_names(names if names is not None else [n for p in _REFUSED_SHARED_PAIRS for n in p])
+
+
+def refuse_shared_root_for_audit(project_root: Path, *, user_scope: bool) -> None:
+    """The same refusal for ``apm audit``, judged on the canonical read-only audit
+    target selection (the declared targets, else those the lockfile records, #7543)."""
+    if not _shared_pair_configured(user_scope):
+        return
+    from apm_cli.integration.targets import resolve_audit_targets
+
+    _refuse_names([p.name for p in resolve_audit_targets(project_root, user_scope=True)])
+
+
+def _declared_targets(manifest_path: Path) -> str | list[str] | None:
+    """The targets a user manifest declares; ``None`` when unread or unrestricted."""
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_path, lenient=True)
+        return (declaration.selection or None) if declaration is not None else None
+    except Exception:  # the command's own manifest checks report it
+        return None
+
+
 _MOVED_ROOT_LISTED = 5
 
 

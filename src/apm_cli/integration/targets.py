@@ -1966,6 +1966,7 @@ def resolve_audit_targets(
             lock,
             scope="user" if user_scope else "project",
             supported_targets=KNOWN_TARGETS,
+            own_scope_lock=user_scope,
         )
         if lock is not None
         else ()

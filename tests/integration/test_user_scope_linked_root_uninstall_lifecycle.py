@@ -353,15 +353,16 @@ def test_a_folder_below_the_hooks_link_linked_into_a_package_is_never_followed(
 def test_claude_and_copilot_sharing_a_root_uninstall_both_bundles_scripts(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """One relocated root for Claude and Copilot: each target's script row is read under
-    its own folder, so uninstall leaves nothing of the bundle."""
+    """One relocated root for Claude and Copilot (inside HOME: a folder they share outside
+    it is refused, #7543): each target's script row is read under its own folder, so
+    uninstall leaves nothing of the bundle."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     bundle = _hooked_bundle(world, tmp_path)
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
     policy = write(tmp_path / "org-policy.yml", _POLICY)
     world.apm("config", "set", "policy-source", str(policy))
-    root = tmp_path / "elsewhere/shared-root"
+    root = home / "shared-root"
     root.mkdir(parents=True)
     world.env["CLAUDE_CONFIG_DIR"] = world.env["COPILOT_HOME"] = str(root)
     world.apm("install", "-g", str(bundle))
@@ -411,8 +412,9 @@ def _script_of(root: Path, target: str, slug: str) -> Path:
 def test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_script(
     tmp_path: Path, apm_binary_path: Path, bundles, removed: int, shared: bool
 ) -> None:
-    """#7334: with Claude and Copilot on one root, each script belongs to the bundle and
-    target that wrote it, whatever the bundles are named."""
+    """#7334: with Claude and Copilot on one root (inside HOME; outside it is refused,
+    #7543), each script belongs to the bundle and target that wrote it, whatever the
+    bundles are named."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     home = Path(world.env["HOME"])
     write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\n")
@@ -420,7 +422,7 @@ def test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_
     world.apm("config", "set", "policy-source", str(policy))
     roots = {"claude": tmp_path / "elsewhere/claude", "copilot": tmp_path / "elsewhere/copilot"}
     if shared:
-        roots = dict.fromkeys(roots, tmp_path / "elsewhere/shared-root")
+        roots = dict.fromkeys(roots, home / "shared-root")
     for root in roots.values():
         root.mkdir(parents=True, exist_ok=True)
     world.env["CLAUDE_CONFIG_DIR"] = str(roots["claude"])
@@ -449,7 +451,10 @@ def test_uninstalling_one_bundle_on_a_shared_root_never_touches_another_bundles_
     assert {p: h for p, h in _recorded(home).items() if p in kept_files} == kept_rows
     assert gone_script not in _recorded(home)
     if kept_target == "claude":
-        assert kept_script.as_posix() in (roots["claude"] / "settings.json").read_text()
+        settings = (roots["claude"] / "settings.json").read_text()
+        # Below HOME the hook command names the script through $HOME.
+        spelled = "$HOME/" + kept_script.relative_to(home).as_posix()
+        assert kept_script.as_posix() in settings or spelled in settings, settings
     assert (result.stdout + result.stderr).isascii()
 
 

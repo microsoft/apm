@@ -1982,6 +1982,10 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     # Audited from APM_HOME, every remedy names its -g form (#7471, #7555).
     bind_remedy_scope(user_scope=user_scope)
+    from ..integration.user_root_paths import refuse_shared_root_for_audit
+
+    with _json_error_envelope(output_format):  # one shared-root refusal (#7543)
+        refuse_shared_root_for_audit(project_root, user_scope=user_scope)
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also
         # refuses to certify fields a newer APM wrote that it does not know (#5549).

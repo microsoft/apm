@@ -592,6 +592,7 @@ def _preflight_uninstall_writes(
     """
     from ...core.scope import InstallScope
     from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
+    from ...integration.user_root_paths import refuse_shared_root_for_cleanup
     from ...security.executables import resolve_project_exec_allow_map
     from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
 
@@ -602,15 +603,16 @@ def _preflight_uninstall_writes(
     refuse_refused_hook_cleanup(  # dry run included (#5593)
         deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
     )
-    if dry_run:
-        return (None, False)
-    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
     # The targets cleanup touches, dropped ones included (R149); a non-regular,
     # linked or unparseable config is named by refuse_refused_hook_cleanup above,
     # the one owner (R1), on those same targets.
     names = cleanup_target_names(
         deploy_root, manifest_path, lockfile, user_scope=user_scope, removed_keys=removed_keys
     )
+    refuse_shared_root_for_cleanup(names, user_scope=user_scope)  # #7543
+    if dry_run:
+        return (None, False)
+    _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
     if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
         sys.exit(1)
     if not surviving_deps:
