@@ -8,32 +8,43 @@ AGENTS.md stale. Placement and coverage read these paths through
 compile agree in every checkout.
 
 A path is left out only on positive evidence: git itself names it (or a folder
-holding it) as ignored and untracked. A tracked file counts even when an ignore
-rule matches it. Anything git does not name counts, as it did before, so a
-path spelled differently from git's listing is never dropped by inference. Outside
-git (or when git cannot answer) nothing is ignored, so a project that is not a git
-repository compiles as before. Known limit: on Windows with core.ignorecase off, a
-tracked file renamed only in case can be missed when the first ignored name does
-not survive a case swap (for example one with a sharp s).
+holding it), in this exact spelling, as ignored and untracked, and no file git
+tracks could be that path under another spelling (letter case, accents,
+compatibility forms). In any doubt the path counts, as it did before, so a path
+spelled differently from git's listing is never dropped by inference. Outside git
+(or when git cannot answer) nothing is ignored, so a project that is not a git
+repository compiles as before. Accepted limit: an ignored folder whose name, or a
+parent's name, is stored in decomposed accents, or an ignored path that differs from a
+tracked one only by case or accents, may still count, as in 1.0.0.
 
-cost: one batched ``git ls-files`` per compile
-(:func:`apm_cli.install.checkout_listing.ignored_listing`); on a case-insensitive
-disk, when an ignored path is found under its swapped case too, a second batched
-call (the shared tracked listing) so a file tracked under another case still
-counts; a path whose name is not in Unicode NFC costs two ``lstat`` calls to prove
-it is the entry git lists precomposed (macOS).
+cost: one batched ``git ls-files`` for the ignored listing
+(:func:`apm_cli.install.checkout_listing.ignored_listing`) and, when git names
+anything ignored, the tracked listing personal detection shares (one more batched
+call); no per-file system calls.
 """
 
 from __future__ import annotations
 
-import os
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 
 def _parts(path: str) -> tuple[str, ...]:
     return PurePosixPath(path).parts
+
+
+def _loose(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """*parts* with case, accents and compatibility forms folded away: two spellings any
+    file system takes for one entry are always equal here (unrelated names may be too)."""
+    return tuple(part.lower() if part.isascii() else _loose_name(part) for part in parts)
+
+
+def _loose_name(name: str) -> str:
+    for _ in range(2):  # folding can expose a mark, and stripping one a cased letter
+        name = unicodedata.normalize("NFKD", name).replace("\u0345", "\u03b9").casefold()
+        name = "".join(c for c in name if not unicodedata.combining(c))
+    return unicodedata.normalize("NFKD", name).replace("\u0131", "i")
 
 
 @dataclass(frozen=True)
@@ -42,98 +53,32 @@ class GitIgnored:
 
     ignored_files: frozenset[tuple[str, ...]] = frozenset()
     ignored_dirs: frozenset[tuple[str, ...]] = frozenset()
-    tracked: frozenset[tuple[str, ...]] = frozenset()
-    root: Path | None = None
-    # Tracked files under an ignored folder git reached through another spelling
-    # (case-folded key -> the index's spelling); see :func:`_tracked_elsewhere`.
-    elsewhere: dict[tuple[str, ...], tuple[str, ...]] = field(default_factory=dict, compare=False)
+    # Every tracked file git might mean by an ignored name, and each folder holding
+    # one, spelled loosely: a match is a doubt, and a doubtful path always counts.
+    doubtful: frozenset[tuple[str, ...]] = frozenset()
 
     def __bool__(self) -> bool:
         return bool(self.ignored_files or self.ignored_dirs)
 
-    def _under_ignored_dir(self, parts: tuple[str, ...], depth: int) -> bool:
+    def _covers(self, parts: tuple[str, ...], depth: int) -> bool:
         return any(parts[:index] in self.ignored_dirs for index in range(1, depth + 1))
 
-    def _names_file(self, parts: tuple[str, ...]) -> bool:
-        if parts in self.tracked:
-            return False  # tracked wins, even when an ignore rule matches it
-        if parts in self.ignored_files:
-            return not self._holds_tracked(parts)
-        return self._under_ignored_dir(parts, len(parts) - 1) and not self._holds_tracked(parts)
-
-    def _holds_tracked(self, parts: tuple[str, ...]) -> bool:
-        """Whether *parts* is, or holds, a file the index tracks under another spelling
-        (proved the same entry on disk), inside a folder git called ignored."""
-        if not self.elsewhere or self.root is None:
-            return False
-        folded = tuple(part.casefold() for part in parts)
-        for key, spelled in self.elsewhere.items():
-            if key[: len(folded)] == folded:
-                here = _identity(self.root.joinpath(*parts))
-                if here is not None and here == _identity(
-                    self.root.joinpath(*spelled[: len(parts)])
-                ):
-                    return True
-        return False
-
-    def _composed(self, parts: tuple[str, ...]) -> tuple[str, ...] | None:
-        """*parts* precomposed (NFC) as git on macOS lists it, or ``None`` when the
-        name is already NFC."""
-        if all(unicodedata.is_normalized("NFC", part) for part in parts):
-            return None
-        return tuple(unicodedata.normalize("NFC", part) for part in parts)
-
-    def _same_entry(self, parts: tuple[str, ...], composed: tuple[str, ...]) -> bool:
-        """Whether the decomposed name on disk is the very entry git lists precomposed
-        (same ``(st_dev, st_ino)``), so a real NFC twin (Linux) is never taken for it.
-        Asked only when the precomposed name hits a listed ignored entry."""
-        if self.root is None:
-            return False
-        here = _identity(self.root.joinpath(*parts))
-        return here is not None and here == _identity(self.root.joinpath(*composed))
+    def _doubted(self, parts: tuple[str, ...]) -> bool:
+        return bool(self.doubtful) and _loose(parts) in self.doubtful
 
     def covers_directory(self, parts: tuple[str, ...]) -> bool:
-        """Whether git names the directory at *parts* (or one holding it) as ignored
-        and untracked, and it holds no file the index tracks under another spelling
-        (git can call such a folder ignored when ``core.ignorecase`` is off)."""
-        if not self or not parts:
-            return False
-        if self._under_ignored_dir(parts, len(parts)):
-            return not self._holds_tracked(parts)
-        composed = self._composed(parts)
-        return (
-            composed is not None
-            and self._under_ignored_dir(composed, len(composed))
-            and self._same_entry(parts, composed)
-            and not self._holds_tracked(parts)
-        )
+        """Whether git names the directory at *parts* (or one holding it), in this exact
+        spelling, as ignored, and no tracked file could be inside it."""
+        return self._covers(parts, len(parts)) and not self._doubted(parts)
 
     def covers_file(self, parts: tuple[str, ...]) -> bool:
-        """Whether git names the file at *parts* (or a folder holding it) as ignored and
-        untracked. A tracked file is never covered."""
-        if not self or not parts:
-            return False
-        if self._names_file(parts):
-            return True
-        composed = self._composed(parts)
-        return (
-            composed is not None
-            and self._names_file(composed)
-            and self._same_entry(parts, composed)
-        )
+        """Whether git names the file at *parts* (or a folder holding it), in this exact
+        spelling, as ignored, and no tracked file could be meant by it."""
+        named = parts in self.ignored_files or self._covers(parts, len(parts) - 1)
+        return named and not self._doubted(parts)
 
 
 NOTHING_IGNORED = GitIgnored()
-
-
-def _identity(path: Path) -> tuple[int, int] | None:
-    """``(st_dev, st_ino)`` of *path*; ``None`` when it is missing or the volume
-    reports an inode of 0, which proves nothing."""
-    try:
-        stat = os.lstat(path)
-    except OSError:
-        return None
-    return (stat.st_dev, stat.st_ino) if stat.st_ino else None
 
 
 def git_ignored(root: Path) -> GitIgnored:
@@ -143,56 +88,38 @@ def git_ignored(root: Path) -> GitIgnored:
     the project folder itself is ignored (a project inside an ignored folder keeps
     every file).
     """
-    from apm_cli.install.checkout_listing import ListingUnknownError, ignored_listing
+    from apm_cli.install.checkout_listing import (
+        ListingUnknownError,
+        checkout_listing,
+        ignored_listing,
+    )
 
     try:
         listing = ignored_listing(root)
+        if listing is None or not (listing.dirs or listing.files):
+            return NOTHING_IGNORED
+        checkout = checkout_listing(root)
     except ListingUnknownError:
         return NOTHING_IGNORED
-    if listing is None:
-        return NOTHING_IGNORED
-    dirs = frozenset(_parts(path) for path in listing.dirs)
-    if () in dirs:
+    if checkout is None or any(not _parts(path) for path in listing.dirs):
         return NOTHING_IGNORED  # the project folder itself is ignored
-    try:
-        elsewhere = _tracked_elsewhere(root, listing.dirs | listing.files)
-    except ListingUnknownError:
-        return NOTHING_IGNORED
+    return _from_listings(listing.files, listing.dirs, checkout.tracked)
+
+
+def _from_listings(
+    files: frozenset[str], dirs: frozenset[str], tracked: frozenset[str]
+) -> GitIgnored:
+    """What git names ignored (*files*, *dirs*) against what it tracks: a tracked path
+    that a loose spelling of a named one could be makes that name, and each folder
+    above it, a doubt."""
+    named = {_loose(_parts(path)) for path in dirs | files}
+    doubtful: set[tuple[str, ...]] = set()
+    for path in tracked:
+        loose = _loose(_parts(path))
+        if any(loose[:depth] in named for depth in range(1, len(loose) + 1)):
+            doubtful.update(loose[:depth] for depth in range(1, len(loose) + 1))
     return GitIgnored(
-        frozenset(_parts(path) for path in listing.files),
-        dirs,
-        frozenset(_parts(path) for path in listing.tracked),
-        root,
-        elsewhere,
+        frozenset(_parts(path) for path in files),
+        frozenset(_parts(path) for path in dirs),
+        frozenset(doubtful),
     )
-
-
-def _tracked_elsewhere(
-    root: Path, ignored: frozenset[str]
-) -> dict[tuple[str, ...], tuple[str, ...]]:
-    """Tracked files at or inside a path git calls ignored, keyed case-folded (#7478 review).
-
-    On a case-insensitive disk with ``core.ignorecase`` off, git names a folder renamed
-    only in case (``lib/``) as ignored while the index still holds ``Lib/p.md``: the
-    folder must not cover it. Asked only when an ignored path is found under its
-    swapped case too (the same entry), so never on a case-sensitive disk. cost: two
-    ``lstat``; on a case-insensitive disk one more batched ``git ls-files``, the
-    tracked listing personal detection shares.
-    """
-    from apm_cli.install.checkout_listing import checkout_listing
-
-    cased = min((path for path in ignored if path.swapcase() != path), default=None)
-    if cased is None:
-        return {}
-    here = _identity(root / cased)
-    if here is None or here != _identity(root / cased.swapcase()):
-        return {}
-    listing = checkout_listing(root)  # ListingUnknownError: the caller keeps every file
-    folded_ignored = {tuple(part.casefold() for part in _parts(path)) for path in ignored}
-    found: dict[tuple[str, ...], tuple[str, ...]] = {}
-    for path in listing.tracked if listing is not None else ():
-        parts = _parts(path)
-        folded = tuple(part.casefold() for part in parts)
-        if any(folded[:depth] in folded_ignored for depth in range(1, len(folded) + 1)):
-            found[folded] = parts
-    return found

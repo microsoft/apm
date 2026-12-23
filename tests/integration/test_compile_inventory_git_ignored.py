@@ -8,6 +8,7 @@ the checkout through one git listing.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import unicodedata
@@ -502,6 +503,8 @@ def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str, ignoreca
     expected = _git_says_ignored(tmp_path, path)
     actual = git_ignored(tmp_path).covers_file(PurePosixPath(path).parts)
 
+    if row == "nfd-name-on-disk-of-an-ignored-folder":
+        expected = False  # only git's exact spelling is left out: counts, as in 1.0.0
     assert actual == expected, f"expected={expected} actual={actual}"
     assert not expected or row in {
         "untracked-file-beside-it",
@@ -509,3 +512,71 @@ def test_git_names_what_is_ignored_and_tracked_wins(tmp_path, row: str, ignoreca
         "tracked-file-in-a-folder-renamed-in-case-then-ignored",
         *_RENAMED_THEN_NAMED,
     }
+
+
+# A tracked file reached through another spelling under git's DEFAULT settings:
+# (tracked path, rename (old, new), .gitignore, path on disk).
+_TRACKED_SPELLED_ELSEWHERE = {
+    "accented-folder-renamed-in-case": (
+        "Caf\u00e9/p.md",
+        ("Caf\u00e9", "caf\u00e9"),
+        "caf\u00e9/\n",
+        "caf\u00e9/p.md",
+    ),
+    "nfd-parent-and-a-folder-renamed-in-case": (
+        f"{_NFD_NAME}/Lib/p.md",
+        (f"{_NFD_NAME}/Lib", f"{_NFD_NAME}/lib"),
+        f"{_NFC_NAME}/lib/\n",
+        f"{_NFD_NAME}/lib/p.md",
+    ),
+    "dotless-i-folder": ("DIR/p.md", ("DIR", "d\u0131r"), "d\u0131r/\n", "d\u0131r/p.md"),
+}
+
+
+def _spelled_elsewhere_world(root: Path, row: str) -> str:
+    tracked, (old, new), ignore, path = _TRACKED_SPELLED_ELSEWHERE[row]
+    _git(root, "init", "-q")
+    _write(root, tracked)
+    _write(root, ".gitignore", ignore)
+    _git(root, "add", "-f", tracked)
+    _git(root, "add", ".gitignore")
+    _git(root, "commit", "-q", "-m", "seed")
+    (root / old).rename(root / "renaming")
+    (root / "renaming").rename(root / new)
+    return path
+
+
+@pytest.mark.parametrize("row", list(_TRACKED_SPELLED_ELSEWHERE))
+def test_a_tracked_file_reached_through_another_spelling_counts(tmp_path, row: str) -> None:
+    """Default git settings: a tracked file whose folder is renamed only in case (also
+    under an NFD parent, or to a dotless i) and then named by an ignore rule counts; a
+    tracked file any loose spelling of the ignored name could be is a doubt (30f3e904
+    left some of them out)."""
+    path = _spelled_elsewhere_world(tmp_path, row)
+
+    assert (tmp_path / path).exists(), path
+    assert not git_ignored(tmp_path).covers_file(PurePosixPath(path).parts)
+
+
+def _hard_link_world(root: Path) -> str:
+    _git(root, "init", "-q")
+    _write(root, f"{_NFD_NAME}.md")
+    if (root / f"{_NFC_NAME}.md").exists():
+        pytest.skip("NFC and NFD names are one entry on this file system")
+    os.link(root / f"{_NFD_NAME}.md", root / f"{_NFC_NAME}.md")
+    _write(root, ".gitignore", f"{_NFC_NAME}.md\n")
+    _git(root, "add", f"{_NFD_NAME}.md", ".gitignore")
+    _git(root, "commit", "-q", "-m", "seed")
+    return f"{_NFD_NAME}.md"
+
+
+def test_a_tracked_file_hard_linked_to_an_ignored_name_counts(tmp_path) -> None:
+    """Linux keeps NFC and NFD names apart: a tracked NFD file hard-linked to an ignored
+    NFC name is one inode, and the tracked name still counts (30f3e904 retried the
+    precomposed name, matched the ignored link by inode and left it out)."""
+    path = _hard_link_world(tmp_path)
+
+    assert path == f"{_NFD_NAME}.md"
+    assert (tmp_path / f"{_NFC_NAME}.md").exists()
+    assert _git_says_ignored(tmp_path, f"{_NFC_NAME}.md")
+    assert not git_ignored(tmp_path).covers_file((f"{_NFD_NAME}.md",))

@@ -526,7 +526,9 @@ Hand-authored context files without the marker still count.
 
 In a git repository, `apm compile` does not place output files in folders
 git ignores (for example a generated `public/` folder); a file git tracks
-still counts inside an ignored folder. Instructions that git ignores are
+still counts inside an ignored folder. If an ignored path's name uses decomposed
+accents, or differs only by case or accents from a tracked path, its files may
+still count, as in 1.0.0. Instructions that git ignores are
 still compiled. Projects whose AGENTS.md was compiled with such folders
 present re-run `apm compile` once.
 

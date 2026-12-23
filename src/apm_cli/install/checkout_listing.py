@@ -15,8 +15,8 @@ from it instead of spawning its own. Without that opt-in (install) nothing chang
 ``--watch`` calls :func:`forget_checkout_listing` before each rebuild.
 
 cost: one spawn per question asked, at most two per compile: placement's ignored
-listing, and the tracked listing personal detection (or, on a case-insensitive disk,
-the case check in :mod:`apm_cli.compilation.git_ignored`) asks.
+listing, and the tracked listing that personal detection asks and placement reads
+when git names anything ignored.
 """
 
 from __future__ import annotations
