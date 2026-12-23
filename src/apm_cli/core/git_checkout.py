@@ -99,7 +99,7 @@ def _read_whole_small(path: Path, limit: int = _SMALL_LIMIT) -> str | None:
 
 
 _CONFIG_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
-_CONFIG_SECTION = re.compile(r"[^\s.\"]*")
+_CONFIG_HEADER = re.compile(r'([A-Za-z0-9.-]+)(?:[ \t]+"(?:[^"\\\n]|\\.)*")?')
 _CONFIG_ESCAPES = {'"': '"', "\\": "\\", "n": "\n", "t": "\t", "b": "\b"}
 
 
@@ -140,9 +140,9 @@ def _config_value(text: str, at: int) -> tuple[str | None, int]:
 
 def _core_settings(text: str) -> dict[str, str | None] | None:
     """The last value each ``core.<key>`` of a Git config file sets (``None`` for a key
-    written without ``=``, which Git reads as true), or ``None`` when it is unparsable
-    or holds an ``[include]`` or ``[includeIf]`` section, whose files may set ``core``
-    keys this text does not show."""
+    written without ``=``, which Git reads as true), or ``None`` when any line or
+    section header is one Git rejects, or it holds an ``[include]`` or ``[includeIf]``
+    section, whose files may set ``core`` keys this text does not show."""
     text = text.replace("\r\n", "\n")
     section, found, at = "", {}, 0
     while at < len(text):
@@ -156,9 +156,10 @@ def _core_settings(text: str) -> dict[str, str | None] | None:
             end = text.find("]", at)
             if end < 0:
                 return None
-            section, at = text[at + 1 : end].lower(), end + 1
-            if _CONFIG_SECTION.match(section.lstrip()).group() in ("include", "includeif"):
+            header = _CONFIG_HEADER.fullmatch(text, at + 1, end)
+            if header is None or header.group(1).lower() in ("include", "includeif"):
                 return None
+            section, at = header.group().lower(), end + 1
         elif (key := _CONFIG_KEY.match(text, at)) is None:
             return None
         else:

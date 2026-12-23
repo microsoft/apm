@@ -751,6 +751,48 @@ def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_check
     assert (git_dir / "apm" / "harness-overlay.json").is_file()
 
 
+_WORKTREE_LINE = "\tworktree = ../../../sub\n"
+
+
+def _included(header: str):
+    """A rewrite moving ``core.worktree`` into a file the config includes under *header*."""
+
+    def rewrite(config: Path, text: str) -> None:
+        (config.parent / "worktree.inc").write_text("[core]\n" + _WORKTREE_LINE, "utf-8")
+        text = text.replace(_WORKTREE_LINE, "", 1)
+        config.write_text(f"{text}{header}\n\tpath = worktree.inc\n", "utf-8")
+
+    return rewrite
+
+
+def _past_the_cap(config: Path, text: str) -> None:
+    pad = ("\t# " + "x" * 76 + "\n") * 1000
+    config.write_text(text.replace(_WORKTREE_LINE, pad + _WORKTREE_LINE, 1), "utf-8")
+    assert config.stat().st_size > 1 << 16
+
+
+def _malformed(line: str):
+    """A rewrite adding *line*, which Git rejects, before ``core.worktree``."""
+
+    def rewrite(config: Path, text: str) -> None:
+        config.write_text(text.replace(_WORKTREE_LINE, line + _WORKTREE_LINE, 1), "utf-8")
+
+    return rewrite
+
+
+# #7581: a config is this checkout's only when it was fully read and fully evaluated.
+_UNREAD_CONFIGS = {
+    "long-config": _past_the_cap,
+    "include": _included("[include]"),
+    "include-cased": _included("[Include]"),
+    "includeIf": _included('[includeIf "gitdir:../"]'),
+    "includeIf-cased": _included('[INCLUDEIF "onbranch:main"]'),
+    "includeIf-spaced": _included('[ includeIf "gitdir:x" ]'),
+    "malformed-key": _malformed("\t!not a setting\n"),
+    "malformed-header": _malformed("[core ]\n"),
+}
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -758,8 +800,7 @@ def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_check
         "plain-folder",
         "no-head-objects",
         "copied-submodule",
-        "copied-submodule-long-config",
-        "copied-submodule-include",
+        *(f"copied-submodule-{shape}" for shape in _UNREAD_CONFIGS),
         "bare-repository",
         "bare-key-only",
     ],
@@ -769,10 +810,10 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
 ) -> None:
     """#7510: a ``.git`` file naming another checkout's ``.git``, a folder that is no Git
     directory, a copy of a submodule still reaching the original's (its ``core.worktree``
-    names the original, even past the first 64 KiB of its config or through an
-    ``[include]``) or a bare repository (``core.bare`` true, a bare ``bare`` key
-    included) is not this checkout's; it stays refused with the step that fixes that
-    ``.git`` file, and nothing is written anywhere (the original's record included)."""
+    names the original, in a config not fully read or evaluated) or a bare repository
+    (``core.bare`` true, a bare ``bare`` key included) is not this checkout's; it stays
+    refused with the step that fixes that ``.git`` file, and nothing is written anywhere
+    (the original's record included)."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_state_file import (
         OverlayStateUnreadable,
@@ -787,24 +828,12 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
         project = sub.parent / "sub2"
         shutil.copytree(sub, project)
         named = project / "../.git/modules/sub"
-        if target == "copied-submodule-long-config":
-            # core.worktree past the first 64 KiB of the config still names the original
+        if target != "copied-submodule":
+            # its core.worktree still names the original, in a config not fully read
             config = sub.parent / ".git" / "modules" / "sub" / "config"
             text = config.read_text(encoding="utf-8")
-            assert "\tworktree = ../../../sub\n" in text
-            pad = ("\t# " + "x" * 76 + "\n") * 1000
-            config.write_text(text.replace("\tworktree =", pad + "\tworktree =", 1), "utf-8")
-            assert config.stat().st_size > 1 << 16
-        elif target == "copied-submodule-include":
-            # core.worktree set through an [include] still names the original
-            config = sub.parent / ".git" / "modules" / "sub" / "config"
-            text = config.read_text(encoding="utf-8")
-            assert "\tworktree = ../../../sub\n" in text
-            (config.parent / "worktree.inc").write_text(
-                "[core]\n\tworktree = ../../../sub\n", "utf-8"
-            )
-            text = text.replace("\tworktree = ../../../sub\n", "", 1)
-            config.write_text(text + "[include]\n\tpath = worktree.inc\n", "utf-8")
+            assert _WORKTREE_LINE in text
+            _UNREAD_CONFIGS[target.removeprefix("copied-submodule-")](config, text)
     else:
         if target == "other-repository":
             named = _repo(tmp_path / "other") / ".git"

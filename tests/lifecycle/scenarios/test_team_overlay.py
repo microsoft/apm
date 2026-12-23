@@ -2493,29 +2493,17 @@ def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer
 _COMPILE_MOVED = KnownFailure(
     "#7749",
     "apm compile aborts on the personal-layer read in a worktree moved without git",
-    # anchored on the compile assertion's own prefix: install's [!] line carries the
-    # same phrase, so an earlier assertion must never read as this known failure
-    r"^compile-7749: .*this worktree was moved without git",
+    # anchored on the compile assertion and its error: install's [!] line carries the
+    # same phrase, so no other failure may read as this known failure
+    r"^compile-7749: .*Error during compilation: .*this worktree was moved without git",
 )
+_WORKTREES = ["moved-without-git", "repaired", "submodule", "healthy"]
 
 
-@pytest.mark.parametrize(
-    "worktree",
-    [
-        pytest.param("moved-without-git", marks=_COMPILE_MOVED.mark()),
-        "repaired",
-        "submodule",
-        "healthy",
-    ],
-)
-def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
-    tmp_path: Path, worktree: str
-) -> None:
-    # #6608 C3i S2 (QL, J's real-binary finding): a plain `mv` of a linked worktree is
-    # still a git checkout whose tracking is unknown, never "no git": the team split
-    # applies, --target cursor stays personal and is withheld under ONE [!] naming
-    # `git worktree repair`; the lock and .gitattributes keep their bytes. Control: a
-    # healthy linked worktree deploys cursor as personal, lock unchanged.
+def _worktree_install(tmp_path: Path, worktree: str):
+    """Bob's linked worktree in the *worktree* state after ``apm install --target
+    cursor``: ``(bob, linked, result, lock, attributes before, repaired warning)``.
+    It asserts nothing, so the compile cell's known failure never spans this step."""
     world = TeamWorld(tmp_path / "team")
     _team_project(world)
     bob = world.dev("bob", harness="claude")
@@ -2536,37 +2524,71 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     before = attributes.read_bytes() if attributes.exists() else None
     if worktree in ("repaired", "submodule"):
         _policy(world, bob, "claude-cursor", ("claude", "cursor"))
+    warned = None
     if worktree == "repaired":
         warned = bob.apm("install", "--target", "cursor")
-        assert "git worktree repair" in warned.stdout + warned.stderr, _args(bob, warned)
         bob.git("worktree", "repair")
-
     result = bob.apm("install", "--target", "cursor")
+    return bob, linked, result, lock, before, warned
+
+
+@pytest.mark.parametrize("worktree", _WORKTREES)
+def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
+    tmp_path: Path, worktree: str
+) -> None:
+    # #6608 C3i S2 (QL, J's real-binary finding): a plain `mv` of a linked worktree is
+    # still a git checkout whose tracking is unknown, never "no git": the team split
+    # applies, --target cursor stays personal and is withheld under ONE [!] naming
+    # `git worktree repair`; the lock and .gitattributes keep their bytes. Control: a
+    # healthy linked worktree deploys cursor as personal, lock unchanged.
+    bob, linked, result, lock, before, warned = _worktree_install(tmp_path, worktree)
+    if warned is not None:
+        assert "git worktree repair" in warned.stdout + warned.stderr, _args(bob, warned)
 
     args = _args(bob, result)
     lines = (result.stdout + result.stderr).splitlines()
     repair = [ln for ln in lines if "git worktree repair" in ln]
+    attributes = linked / ".gitattributes"
     assert result.returncode == 0, args
     assert (linked / "apm.lock.yaml").read_bytes() == lock, args
     assert (attributes.read_bytes() if attributes.exists() else None) == before, args
     assert (linked / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    if worktree in ("repaired", "submodule"):
+        assert all(text.isascii() for text in (result.stdout, result.stderr)), args
     personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
-    moved = worktree == "moved-without-git"
-    if moved:
-        assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
-        noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
-        assert noted == repair, (noted, args)
-        cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
-        assert not personal.exists() and cursor_files == [], (cursor_files, args)
-    else:
+    if worktree != "moved-without-git":
         assert repair == [] and personal.is_file(), (repair, args)
+        return
+    assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
+    noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
+    assert noted == repair, (noted, args)
+    cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
+    assert not personal.exists() and cursor_files == [], (cursor_files, args)
+
+
+@pytest.mark.parametrize(
+    "worktree",
+    [
+        pytest.param(w, marks=_COMPILE_MOVED.mark()) if w == "moved-without-git" else w
+        for w in _WORKTREES
+    ],
+)
+def test_apm_compile_in_a_worktree_moved_without_git_compiles_the_team_files(
+    tmp_path: Path, worktree: str
+) -> None:
+    # #7581: a worktree moved without git turns off only the personal layer, so
+    # `apm compile` still succeeds and names `git worktree repair` once; the other
+    # worktree states compile without it. The install step's own checks live in the
+    # cell above, outside this cell's known failure.
+    bob, _linked, _result, _lock, _before, _warned = _worktree_install(tmp_path, worktree)
+
     compiled = bob.apm("compile")
     compile_said = compiled.stdout + compiled.stderr
     assert compiled.returncode == 0, f"compile-7749: {_args(bob, compiled)}"
+    moved = worktree == "moved-without-git"
     assert ("git worktree repair" in compile_said) == moved, _args(bob, compiled)
     if worktree in ("repaired", "submodule"):
-        said = (result.stdout, result.stderr, compiled.stdout, compiled.stderr)
-        assert all(text.isascii() for text in said), said
+        assert all(text.isascii() for text in (compiled.stdout, compiled.stderr)), compile_said
 
 
 @pytest.mark.parametrize("made_by", ["init", "clone"])
