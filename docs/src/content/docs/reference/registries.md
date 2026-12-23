@@ -279,7 +279,7 @@ Registry-routed deps are byte-for-byte reproducible via `resolved_hash`; Git-rou
 | `- git:` object form | Git (always -- explicit override) |
 | `- path:` object form | Local filesystem (unchanged) |
 
-A shorthand entry without any ref (`acme/foo`) is rejected at `apm install` time and at parse time -- a version selector is always required for registry-routed dependencies.
+A shorthand entry without any ref (`acme/foo`) is rejected at `apm install` time and at parse time -- a version selector is always required for registry-routed dependencies. On the command line you can leave it out for a package `apm.yml` already declares: `apm install acme/foo` and `apm install acme/foo --skill NAME` use the declared version and source.
 
 :::caution[Behavior change -- not a warning at install time]
 There is no one-time migration prompt. Existing Git shorthand deps begin routing to the registry as soon as a default is configured. Plan the audit before enabling the default; see [Pitfalls -- default registry rerouting](#default-registry-silently-reroutes-git-shorthand) and [Migration paths](../../getting-started/coming-from/).
