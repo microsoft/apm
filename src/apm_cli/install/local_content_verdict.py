@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
-    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.reference import DependencyReference
 
@@ -70,6 +70,35 @@ def local_catalog_selection_reasons(
         if refusal is not None:
             reasons.append(f"  - {dep.get_display_name()}: {refusal}")
     return reasons
+
+
+def _only_packed_lockfile_changed(
+    dependency: LockedDependency, source: Path, modules: Path
+) -> bool:
+    """Whether bundle *source* differs from its locked snapshot only in its packed lockfile.
+
+    A repack records a new packing time (#7375). The installed image supplies
+    the locked ``apm.lock.yaml`` bytes; the lock row's hash stays the oracle.
+    """
+    from apm_cli.bundle.local_bundle import looks_like_local_bundle
+    from apm_cli.install.phases.local_content import compute_local_package_hash
+
+    packed = source / "apm.lock.yaml"
+    if not (source.is_dir() and looks_like_local_bundle(source) and packed.is_file()):
+        return False
+    try:
+        image = dependency.to_dependency_ref().get_install_path(modules)
+        locked = image / "apm.lock.yaml"
+        if locked.is_symlink() or not locked.is_file():
+            return False
+        observed = compute_local_package_hash(
+            source,
+            framed=dependency.content_hash_framed,
+            overlay={"apm.lock.yaml": locked.read_bytes()},
+        )
+    except (OSError, ValueError):
+        return False
+    return dependency.content_hash in (observed, observed.removeprefix("sha256:"))
 
 
 def local_content_reasons(
@@ -156,6 +185,14 @@ def local_content_reasons(
                 if refusal := declared_bundle_refusal(selected_source, warn=False):
                     first, *rest = refusal.splitlines()
                     reasons.extend((f"  - {first}", *(f"    {line}" for line in rest)))
+                    continue
+                if _only_packed_lockfile_changed(
+                    dependency, selected_source, package_root / "apm_modules"
+                ):
+                    reasons.append(
+                        f"  - local bundle {declared.local_path!r} was repacked: its packed "
+                        "apm.lock.yaml changed and the rest matches its locked snapshot"
+                    )
                     continue
                 reasons.append(
                     f"  - local dependency {declared.local_path!r} content differs "
