@@ -45,7 +45,7 @@ from tests.lifecycle.scenarios.test_user_scope_hook_no_receipt import (
 )
 from tests.lifecycle.world import World
 
-pytestmark = [pytest.mark.promise("P-INV-I4", "P-INV-I7", "P-INV-I2")]
+pytestmark = [pytest.mark.e2e, pytest.mark.promise("P-INV-I4", "P-INV-I7", "P-INV-I2")]
 
 _KEPT = "Kept a hook entry in"
 # Where each harness keeps its user-scope hooks, and the event 0.12.0 wrote there.
