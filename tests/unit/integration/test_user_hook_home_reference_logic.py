@@ -234,9 +234,15 @@ def test_earlier_spellings_pair_each_respelled_prefix_with_its_1_0_1_bytes(
     escaped = str(root).replace(" ", "\\ ")
 
     assert _capability("claude").earlier_spellings(root) == (
-        ('"$HOME"', "$HOME"),
         (escaped, str(root)),
+        ('"$HOME"', "$HOME"),
     )
     assert _capability("codex").earlier_spellings(root) == ((escaped, str(root)),)
     plain = _home(monkeypatch, tmp_path / "jdoe")
     assert _capability("claude").earlier_spellings(plain / ".claude") == ()
+    # A spaced root inside a plain home: the home-relative pair, longest first.
+    inside = (plain / "Tool Home" / "claude").resolve()
+    assert _capability("claude").earlier_spellings(inside) == (
+        (str(inside).replace(" ", "\\ "), str(inside)),
+        ("$HOME/Tool\\ Home/claude", "$HOME/Tool Home/claude"),
+    )

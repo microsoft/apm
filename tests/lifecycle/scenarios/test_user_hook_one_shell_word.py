@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -131,13 +132,13 @@ def _runs(world: World, command: str, tmp: Path) -> tuple[int, str]:
     return done.returncode, mark.read_text(encoding="ascii") if mark.exists() else ""
 
 
-def _deploy(world: World, target: str) -> tuple[Path, Path]:
+def _deploy(world: World, target: str, *events: str) -> tuple[Path, Path]:
     use_policy(world, "allow")
     world.apm_home.mkdir(parents=True, exist_ok=True)
     (world.apm_home / "apm.yml").write_text(
         f"name: user\nversion: 1.0.0\ntargets: [{target}]\n", encoding="ascii"
     )
-    package = _package(world)
+    package = _package(world, events) if events else _package(world)
     _run(world, "install", str(package))
     return package, _root(world, target)
 
@@ -379,3 +380,46 @@ def test_a_denied_hook_under_a_spaced_home_is_retired(lifecycle_world: World, ta
     assert "may run" not in result.stdout + result.stderr, _said(result)
     assert _entries(world, root) == []
     assert not [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
+
+
+@pytest.mark.parametrize("target", _MERGED_TARGETS)
+def test_an_edited_entry_keeps_its_script_when_the_package_drops_its_hook(
+    lifecycle_world: World, tmp_path: Path, target: str
+) -> None:
+    """The user's edited entry outlives its hook in the package; so does its script (R134).
+    Under a spaced home the entry reads ``"$HOME"/...`` or an escaped absolute path."""
+    world = spaced_home(lifecycle_world)
+    package, root = _deploy(world, target, "SessionStart")
+    edited = _edit_entry(world, root)
+    shutil.rmtree(package / ".apm" / "hooks")
+
+    _run(world, "install", str(package))
+
+    assert [command for *_, command in _entries(world, root)] == [edited]
+    assert _runs(world, edited, tmp_path) == (0, "ran\n"), edited
+
+
+def _moved_under_home(world: World, target: str) -> World:
+    root = world.home / "Tool Home" / target
+    root.mkdir(parents=True)
+    env = {**world.env, USER_ROOT_VARIABLES[target].env_var: str(root)}
+    return replace(world, env=env)
+
+
+@pytest.mark.parametrize("home", ["plain-home", "spaced-home"])
+@pytest.mark.parametrize("target", _MOVED_TARGETS)
+def test_an_install_over_the_1_0_1_spelling_of_a_spaced_root_inside_home_replaces_it(
+    lifecycle_world: World, tmp_path: Path, target: str, home: str
+) -> None:
+    """A tool root with a space inside HOME: 1.0.1 wrote ``$HOME/Tool Home/...``; one entry stays."""
+    world = spaced_home(lifecycle_world) if home == "spaced-home" else lifecycle_world
+    world = _moved_under_home(world, target)
+    _, root = _earlier_install(world, target)
+    before = _entries(world, root)
+    assert before, f"the earlier release wrote no hook under {root}"
+
+    _run(world, "install")
+
+    after = _entries(world, root)
+    assert [(file, keys) for file, keys, _ in after] == [(f, k) for f, k, _ in before], after
+    _assert_every_hook_runs(world, root, tmp_path)

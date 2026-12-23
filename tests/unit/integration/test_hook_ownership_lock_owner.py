@@ -298,3 +298,50 @@ def test_an_entry_in_the_1_0_1_spelling_under_a_spaced_home_is_still_proven(
     verdict = leaf_entry_verdict(profile, home / profile.root_dir / config, {"org/pkg", _LEAF})
 
     assert verdict(entry, "PreToolUse") is Leaf.PROVEN
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("name", "variable", "config", "earlier"),
+    [
+        (
+            "claude",
+            "CLAUDE_CONFIG_DIR",
+            "settings.json",
+            "$HOME/Tool Home/claude/hooks/pkg/scripts/x.sh",
+        ),
+        ("codex", "CODEX_HOME", "hooks.json", "{root}/hooks/pkg/scripts/x.sh"),
+    ],
+)
+def test_an_entry_in_the_1_0_1_spelling_of_a_spaced_root_inside_home_is_still_proven(
+    tmp_path, monkeypatch, name: str, variable: str, config: str, earlier: str
+) -> None:
+    """A plain home and a tool root with a space inside it: 1.0.1 wrote
+    ``$HOME/Tool Home/...``, #7711 writes ``$HOME/Tool\\ Home/...``; the entry stays APM's."""
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    home = tmp_path / "jdoe"
+    root = home / "Tool Home" / name
+    root.mkdir(parents=True)
+    for key, value in {"HOME": home, "USERPROFILE": home, "APM_HOME": home / ".apm"}.items():
+        monkeypatch.setenv(key, str(value))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv(variable, str(root))
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / "x.sh").write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    profile = _profile(name)
+    command = earlier.format(root=root.resolve())
+    entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": command}]}
+
+    verdict = leaf_entry_verdict(profile, root / config, {"org/pkg", _LEAF})
+
+    assert verdict(entry, "PreToolUse") is Leaf.PROVEN

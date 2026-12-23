@@ -360,6 +360,7 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
         kept_unproven_entries,
         target_user_scope,
     )
+    from apm_cli.integration.targets import posix_shell_words
 
     paths: list[Path] = []
     config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
@@ -407,11 +408,10 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
         kept = kept_unproven_entries(
             mine, {}, set(markers), (prefix, local) if local else (prefix,)
         )
-        commands = [
-            command.replace("\\", "/")
-            for event, entry in kept
-            for command in _ho._entry_commands(event, entry)
-        ]
+        raw = [command for event, entry in kept for command in _ho._entry_commands(event, entry)]
+        # As written, and as the shell reads a word #7711 quotes or escapes (one owner).
+        read = [words for command in raw if (words := posix_shell_words(command))]
+        commands = [command.replace("\\", "/") for command in raw] + read
         # Only the exact files a kept entry runs, matched as R135 matches them (an
         # anchored whole token); a retired entry's script goes (R94d).
         user_scope = target_user_scope(target)
