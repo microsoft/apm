@@ -593,6 +593,13 @@ def run_mcp_integration(  # noqa: PLR0913
         logger.render_summary()
         raise SystemExit(2) from exc
 
+    from apm_cli.install.overlay_services import keep_personal_only_mcp_state as kept
+
+    owned = old_mcp_target_servers if old_mcp_target_servers_present else None
+    old = (old_mcp_servers, old_mcp_configs, owned, old_mcp_provenance)
+    old += (old_native_hashes, current_view)
+    if should_install and kept(target_decision, lock_path, logger, old):
+        return 0, mcp_apm_config
     if should_install and mcp_deps:
         from apm_cli.install.mcp.collision_preflight import refuse_projected_mcp_collisions
 
