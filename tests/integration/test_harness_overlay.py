@@ -793,6 +793,36 @@ _UNREAD_CONFIGS = {
 }
 
 
+def _refused_line(project: Path, named: Path, target: str) -> str:
+    """The one line refusing *project*'s ``.git`` file naming *named* (#7510, #7581)."""
+    head = f"Ignoring this clone's personal harness record {project / '.git'} ("
+    tail = "APM writes no personal file until it can read it; "
+    shape = target.removeprefix("copied-submodule-")
+    if shape not in _UNREAD_CONFIGS:
+        return (
+            f"{head}the .git file names {named}, which is not this checkout's Git "
+            f"directory): {tail}correct or remove that .git file, then rerun."
+        )
+    config = named / "config"
+    off = "only personal settings are off for this checkout; the team install is complete"
+    if shape.startswith("include") and shape != "includeIf-spaced":  # Git rejects that one
+        include = next(
+            ln for ln in config.read_text("utf-8").splitlines() if "nclude" in ln.lower()
+        )
+        return (
+            f"{head}the Git config {config} includes other files ({include}), so APM cannot "
+            f"tell whether its Git directory is this checkout's; {off}): {tail}to use personal "
+            f"settings here, remove every [include] and [includeIf] section from {config} "
+            "(copy any core.* keys the included files set into that file first), then rerun."
+        )
+    return (
+        f"{head}the Git config {config} is over 64 KiB or has a line APM cannot read, so APM "
+        f"cannot tell whether its Git directory is this checkout's; {off}): {tail}to use "
+        f"personal settings here, keep {config} under 64 KiB with no line "
+        f"`git config --file {config} --list` rejects, then rerun."
+    )
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -859,11 +889,7 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
     with invocation_scope():
         error = unreadable_state(project)
         assert error is not None and error.path == project / ".git", error
-        assert unreadable_line(error) == (
-            f"Ignoring this clone's personal harness record {project / '.git'} (the .git file "
-            f"names {named}, which is not this checkout's Git directory): APM writes no "
-            "personal file until it can read it; correct or remove that .git file, then rerun."
-        )
+        assert unreadable_line(error) == _refused_line(project, named, target), target
         with pytest.raises(OverlayStateUnreadable):
             overlay.save_receipt(project, receipt)
     assert {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")} == before
