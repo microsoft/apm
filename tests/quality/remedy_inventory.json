@@ -4315,6 +4315,18 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/install/overlay_withhold.py::_kept_notice | apm install --target {harness}",
+      "command": "apm install --target {harness}",
+      "placeholders": [
+        "{harness}"
+      ],
+      "catalog": [
+        "personal-kept-replace"
+      ],
+      "step": "E08:18",
+      "outcome": ".claude/skills/live/SKILL.md holds the package's live skill"
+    },
+    {
       "id": "src/apm_cli/install/overlay_withhold.py::local_remedy | apm targets add {name} --local",
       "command": "apm targets add {name} --local",
       "placeholders": [

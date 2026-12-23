@@ -605,5 +605,15 @@ NATIVE_PLUGIN_UPDATE_HELD = _entry(
 PACKAGE_FILE_NOT_REGULAR = _entry(
     "package-file-not-regular", "apm install", "finish the install", before="remove it"
 )
+# A personal harness kept files APM cannot prove it wrote (#7712): the way past them for
+# that harness alone, never 'apm targets add' (it changes the team's targets) and never
+# --force (it also deploys despite critical findings, RA-008).
+PERSONAL_KEPT_REPLACE = _entry(
+    "personal-kept-replace",
+    "apm install --target {harness}",
+    "replace {them} with the package's copy for {harness} only",
+    before="move {them} aside",
+    project_only=True,  # a personal harness is a project overlay
+)
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------

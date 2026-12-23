@@ -7173,3 +7173,31 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 17
+    cmd: replace the .claude/skills link with the developer's own live skill; apm install --target claude keeps it and names the way out for claude only; move it aside
+    argv:
+    - - apm
+      - install
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 18
+    cmd: apm install --target claude (step 17's way out, as printed) deploys the package's skill for claude only
+    argv:
+    - - apm
+      - install
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3

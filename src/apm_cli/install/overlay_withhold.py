@@ -28,15 +28,36 @@ def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
     if not logger:
         return
     for name, paths in sorted(kept.items()):
-        logger.warning(
-            f"Not deploying your {name}: {', '.join(sorted(set(paths)))} already "
-            f"exists and APM did not write it, so it is kept. {share_remedy(name)}"
-        )
+        logger.warning(_kept_notice(name, unique := sorted(set(paths))))
+        for path in unique if len(unique) > _KEPT_SHOWN else ():
+            logger.verbose_detail(f"    kept: {path}")
     for name, paths in sorted(collided.items()):
         logger.warning(
             f"Not deploying your {name}: a team file owns {', '.join(sorted(set(paths)))}, "
             f"so your personal copy was not deployed. {share_remedy(name)}"
         )
+
+
+# The kept-file notice names this many paths; --verbose lists every one (#7712).
+_KEPT_SHOWN = 5
+_KEPT = {
+    True: ("{0} already exists and APM did not write it, so it is kept", "it"),
+    False: ("{1} files already exist and APM did not write them, so they are kept: {0}", "them"),
+}
+
+
+def _kept_notice(name: str, paths: list[str]) -> str:
+    """One line for *name* withheld over files APM did not write: the way past them for it alone."""
+    from apm_cli.core.remediation import PERSONAL_KEPT_REPLACE
+
+    more = len(paths) - _KEPT_SHOWN
+    shown = ", ".join(paths[:_KEPT_SHOWN]) + (
+        f", and {more} more (--verbose lists them)" if more > 0 else ""
+    )
+    what, them = _KEPT[len(paths) == 1]
+    way = PERSONAL_KEPT_REPLACE.bind(harness=name, them=them).sentence()
+    team = share_remedy(name, lead="To share {name} with the team instead")
+    return f"Not deploying your {name}: {what.format(shown, len(paths))}. {way} {team}"
 
 
 def local_remedy(name: str) -> str:
