@@ -1,8 +1,9 @@
 """Upgrade both ways for the local-bundle record's source path (#7243, #7261).
 
 The release candidate records where a bundle that ships executables was installed
-from (``source``, ``source_resolved``) in ``apm_modules/.local-bundle-pending.json``,
-an internal record; ``apm.yml`` and ``apm.lock.yaml`` are unchanged.
+from in ``apm_modules/.local-bundle-pending.json``, an internal record: ``source``,
+the resolved path as 1.0.1 writes it, and ``source_typed``, the path as typed;
+``apm.yml`` and ``apm.lock.yaml`` are unchanged.
 
 * 1.0.0 reads a record the candidate wrote: its ``apm uninstall <B>`` and
   ``apm approve --pending`` work as before.
@@ -79,7 +80,8 @@ def test_1_0_0_reads_a_record_that_names_the_bundle_source(tmp_path: Path) -> No
     _run(candidate, env, project, "install", typed_a)
     _run(candidate, env, project, "install", typed_b)
     entry = json.loads((project / _RECORD).read_text(encoding="utf-8"))["bundles"]["nb-inst"]
-    assert entry["source"] == typed_b, entry
+    assert entry["source"] == os.path.realpath(project / typed_b), entry
+    assert entry["source_typed"] == typed_b, entry
 
     _run(previous, env, project, "approve", "--pending")
     removed = _run(previous, env, project, "uninstall", typed_b)

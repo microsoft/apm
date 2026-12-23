@@ -158,7 +158,7 @@ def _strip_sources(world, *, drop_keyless: bool) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     bundles = {}
     for slug, entry in data["bundles"].items():
-        kept = {k: v for k, v in entry.items() if k not in ("source", "source_resolved")}
+        kept = {k: v for k, v in entry.items() if k not in ("source", "source_typed")}
         if kept or not drop_keyless:
             bundles[slug] = kept
     if bundles:
