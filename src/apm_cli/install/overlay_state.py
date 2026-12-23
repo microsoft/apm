@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from apm_cli.install.overlay_choice import read_saved_choice as read_saved_choice  # re-exported
 from apm_cli.install.overlay_exclude import BLOCK_END as BLOCK_END  # re-exported
@@ -40,6 +41,9 @@ from apm_cli.install.overlay_state_file import (
 )
 from apm_cli.install.overlay_withhold import exclude_bytes
 from apm_cli.utils.pinned_delete import prune_empty_parents, retire_file
+
+if TYPE_CHECKING:
+    from apm_cli.core.git_checkout import MovedWorktreeError
 
 _STATE_NAME = "harness-overlay"
 
@@ -183,11 +187,12 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
     from apm_cli.personal.store import ProfileError, checkout_state_file
 
     checkout = _checkout(project_root)
-    if checkout is None and _moved_worktree(project_root):
+    moved = None if checkout is not None else _moved_worktree(project_root)
+    if moved is not None:
         from apm_cli.utils.paths import nearest_git_entry
 
         found = nearest_git_entry(Path(project_root).resolve()) or Path(project_root)
-        raise OverlayStateUnreadable(found / ".git", _MOVED, remedy=_REPAIR)
+        raise OverlayStateUnreadable(found / ".git", moved.reason, remedy=moved.remedy)
     if checkout is None:
         return None
     try:
@@ -225,21 +230,18 @@ def _checkout(project_root: Path):
         return None
 
 
-_MOVED = "this worktree was moved without git, so its link to the repository is broken"
-_REPAIR = "run 'git worktree repair' (or move it back and use 'git worktree move'), then rerun"
-
-
-def _moved_worktree(project_root: Path) -> bool:
-    """Whether *project_root* is a linked worktree moved without git: a checkout whose
-    tracking is unknown, never "no git" (#6608 C3i S2). No exclude edit, no receipt."""
+def _moved_worktree(project_root: Path) -> MovedWorktreeError | None:
+    """Why *project_root* is a linked worktree moved without git, or a ``.git`` file naming
+    another Git directory: a checkout whose tracking is unknown, never "no git" (#6608
+    C3i S2). No exclude edit, no receipt. ``None`` for any other checkout."""
     from apm_cli.core.git_checkout import MovedWorktreeError
     from apm_cli.personal.store import ProfileError, find_checkout
 
     try:
         find_checkout(project_root)
     except ProfileError as exc:
-        return isinstance(exc.__cause__, MovedWorktreeError)
-    return False
+        return exc.__cause__ if isinstance(exc.__cause__, MovedWorktreeError) else None
+    return None
 
 
 def recognized_checkout(project_root: Path) -> bool:
@@ -251,7 +253,7 @@ def recognized_checkout(project_root: Path) -> bool:
 def in_git_checkout(project_root: Path) -> bool:
     """Whether *project_root* is in a git checkout (read from ``.git``, no spawn); a
     worktree moved without git is one, its personal layer disabled by :func:`state_path`."""
-    return _checkout(project_root) is not None or _moved_worktree(project_root)
+    return _checkout(project_root) is not None or _moved_worktree(project_root) is not None
 
 
 # --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
