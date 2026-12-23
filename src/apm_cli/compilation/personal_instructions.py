@@ -90,7 +90,7 @@ def compile_personal_instructions(
         return []
     refused = set(withheld)
     if harnesses is None:  # else the split the compile froze before its scripts (#7520)
-        harnesses = personal_harnesses(project_root, explicit_target)
+        harnesses = _personal_harnesses(project_root, explicit_target)
     personal = tuple(h for h in harnesses if h not in refused)
     if not personal:
         return []
@@ -241,10 +241,17 @@ def policy_withheld_note(harness: str, why: str) -> str:
 
 
 def personal_harnesses(
-    project_root: Path, explicit_target, *, single_agents: bool = False
+    project_root: Path, explicit_target, single_agents: bool = False
 ) -> tuple[str, ...]:
     """The personal harnesses this compile writes an instruction file for (before policy)."""
+    return _personal_harnesses(project_root, explicit_target, single_agents)
+
+
+def _personal_harnesses(
+    project_root: Path, explicit_target, single_agents: bool = False
+) -> tuple[str, ...]:
     from apm_cli.install.harness_overlay import personal_choice, personal_targets
+    from apm_cli.integration.targets import KNOWN_TARGETS
 
     split = compile_team_split(project_root, explicit_target)
     if split is None or split.mode == "legacy":
@@ -256,7 +263,11 @@ def personal_harnesses(
         and split.mode == "inferred"
         and not split.declared
     ):
-        return tuple(name for name in harnesses if name != "claude")
+        return tuple(
+            name
+            for name in harnesses
+            if KNOWN_TARGETS[name].personal_instruction_file != _SILENCES_AGENTS_MD
+        )
     return harnesses
 
 
