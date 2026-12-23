@@ -360,6 +360,54 @@ class TestNoninteractiveEnv:
         assert configured.returncode == 0, configured.stderr
         assert configured.stdout.strip() == "git@github.com:"
 
+    def test_default_keeps_parameters_url_rewrite_and_strips_its_auth(self):
+        base = self._base()
+        base["GIT_CONFIG_PARAMETERS"] = (
+            "'url.https://github.com/.insteadOf'='git@github.com:' "
+            "'http.extraheader'='Authorization: Bearer inherited-secret' "
+            "'credential.helper'='store'"
+        )
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+        assert env["GIT_CONFIG_PARAMETERS"] == (
+            "'url.https://github.com/.insteadOf'='git@github.com:'"
+        )
+
+    def test_default_drops_parameters_carrying_only_auth(self):
+        base = self._base()
+        base["GIT_CONFIG_PARAMETERS"] = (
+            "'http.extraheader'='Authorization: Bearer inherited-secret' "
+            "'credential.helper'='store'"
+        )
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+        assert "GIT_CONFIG_PARAMETERS" not in env
+
+    def test_default_parameters_url_rewrite_is_effective_in_real_git(self, tmp_path):
+        base = {
+            **os.environ,
+            **self._base(),
+            "GIT_CONFIG_PARAMETERS": (
+                "'url.https://github.com/.insteadOf'='git@github.com:' "
+                "'http.extraheader'='Authorization: Bearer inherited-secret'"
+            ),
+        }
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+
+        def git_config(key: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", "config", "--get-all", key],
+                env=env,
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        rewrite = git_config("url.https://github.com/.insteadOf")
+        header = git_config("http.extraheader")
+        assert rewrite.returncode == 0, rewrite.stderr
+        assert rewrite.stdout.strip() == "git@github.com:"
+        assert "inherited-secret" not in header.stdout
+
 
 # ---------------------------------------------------------------------------
 # subprocess_env_dict
