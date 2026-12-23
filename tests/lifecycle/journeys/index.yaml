@@ -7174,7 +7174,7 @@ journeys:
     oracles:
     - O3
   - n: 17
-    cmd: replace the .claude/skills link with the developer's own live skill; apm install --target claude keeps it and names the way out for claude only; move it aside
+    cmd: replace the .claude/skills link with the developer's own live skill; apm install --target claude keeps it and names the way out for claude only; move its skill folder aside
     argv:
     - - apm
       - install

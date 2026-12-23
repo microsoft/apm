@@ -3257,6 +3257,19 @@
       ]
     },
     {
+      "id": "src/apm_cli/core/remediation_install_policy.py::personal_kept_replace | apm install --target {harness}{root}",
+      "command": "apm install --target {harness}{root}",
+      "placeholders": [
+        "{harness}",
+        "{root}"
+      ],
+      "catalog": [
+        "personal-kept-replace"
+      ],
+      "step": "E08:18",
+      "outcome": ".claude/skills/live/SKILL.md holds the package's live skill"
+    },
+    {
       "id": "src/apm_cli/core/scope.py::<module> | apm lock -g",
       "command": "apm lock -g",
       "placeholders": []
@@ -4313,18 +4326,6 @@
       "id": "src/apm_cli/install/outcome.py::local_bundle_update_next_step | apm update",
       "command": "apm update",
       "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/install/overlay_withhold.py::_kept_notice | apm install --target {harness}",
-      "command": "apm install --target {harness}",
-      "placeholders": [
-        "{harness}"
-      ],
-      "catalog": [
-        "personal-kept-replace"
-      ],
-      "step": "E08:18",
-      "outcome": ".claude/skills/live/SKILL.md holds the package's live skill"
     },
     {
       "id": "src/apm_cli/install/overlay_withhold.py::local_remedy | apm targets add {name} --local",

@@ -219,17 +219,17 @@ steps:
   # replaces step 15's link with a folder holding their own live skill, and a personal
   # --target claude install keeps it. The one [!] names the file and the way past it
   # for claude only (never 'apm targets add', which changes the team's targets); the
-  # developer then moves the file aside, as the notice says.
+  # developer then moves that skill folder aside, as the notice says.
   - n: 17
     run:
       - "python -c \"import os; (os.rmdir if os.name == 'nt' else os.unlink)(os.path.join('.claude', 'skills')); os.makedirs(os.path.join('.claude', 'skills', 'live')); open(os.path.join('.claude', 'skills', 'live', 'SKILL.md'), 'w').write('my own live notes\\n')\""
       - apm install --target claude
-      - "python -c \"import os; os.replace(os.path.join('.claude', 'skills', 'live', 'SKILL.md'), os.path.join('..', 'live-SKILL.md.aside'))\""
+      - "python -c \"import os; os.replace(os.path.join('.claude', 'skills', 'live'), os.path.join('..', 'live-skill.aside'))\""
     exit: 0
-    # The link became a folder and the kept file is moved out: no project file changes.
+    # The link became a folder and the kept skill folder is moved out: no project file changes.
     files: []
     key_lines:
-      - "[!] Not deploying your claude: .claude/skills/live/SKILL.md already exists and APM did not write it, so it is kept. Move it aside, then run 'apm install --target claude' to replace it with the package's copy for claude only. To share claude with the team instead, run: apm targets add claude"
+      - "[!] Not deploying your claude: .claude/skills/live/SKILL.md already exists and APM did not write it, so it is kept. Move .claude/skills/live/ aside, then run 'apm install --target claude' to replace it with the package's copy for claude only. To share claude with the team, run: apm targets add claude"
     forbidden_lines: ["[x]"]
   # Step 18 runs step 17's way out as printed: claude deploys the package's skill for
   # this developer only, apm.yml is unchanged, and the warning is gone.

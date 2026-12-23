@@ -32,16 +32,22 @@ pytestmark = [
 _V1 = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
 _V2 = "---\nname: review\ndescription: Review\n---\nReview the change twice.\n"
 _SOURCE = "packages/review/SKILL.md"
+_COMMANDS = "packages/review/commands.md"
 _DEPLOYED = ".agents/skills/review/SKILL.md"
+_DEPLOYED_COMMANDS = ".agents/skills/review/commands.md"
+_FOLDER = ".agents/skills/review/"
 _RECORD = ".git/apm/harness-overlay.json"
 _TARGET = ("--target", "opencode")
-_PRINTED = re.compile(r"run '(apm install[^']*)' to replace it with the package's copy")
+# The printed command, in single quotes, or double when it holds a quoted --root path.
+_PRINTED = re.compile(r"run (['\"])(?P<command>apm install.*?)\1 to replace")
+_ASIDE = re.compile(r"Move (.+?) aside, then run")
 
 
 def _team(world: TeamWorld) -> None:
     ana = world.dev("ana")
     ana.write(".gitignore", "apm_modules/\n")
     ana.write(_SOURCE, _V1)
+    ana.write(_COMMANDS, "Run the checks.\n")
     ana.write(
         "apm.yml",
         "name: team\nversion: 1.0.0\ntargets: []\n"
@@ -92,19 +98,19 @@ def test_a_kept_personal_file_names_a_way_out_for_that_target_that_runs_as_print
     assert _DEPLOYED in notices[0] and "it is kept" in notices[0], (notices, args)
     printed = _PRINTED.search(notices[0])
     assert printed is not None and "for opencode only" in notices[0], (notices, args)
-    assert printed.group(1) == "apm install --target opencode", (notices, args)
+    assert printed.group("command") == "apm install --target opencode", (notices, args)
     assert notices[0].isascii(), notices
 
-    # The way out, as printed: move the file aside, then run the command.
-    aside = tmp_path / "aside" / "SKILL.md"
-    aside.parent.mkdir()
-    shutil.move(str(bob.project / _DEPLOYED), str(aside))
-    followed = bob.apm(*shlex.split(printed.group(1))[1:])
+    # The way out, as printed: move the skill's folder aside, then run the command.
+    assert _ASIDE.search(notices[0]).group(1) == _FOLDER, notices
+    aside = tmp_path / "aside"
+    shutil.move(str(bob.project / _FOLDER), str(aside))
+    followed = bob.apm(*shlex.split(printed.group("command"))[1:])
 
     args = _args(followed)
     assert followed.returncode == 0 and not _notices(followed), args
     assert _deployed(bob) == _V2, ("the printed way out did not replace the file", args)
-    assert aside.read_text(encoding="utf-8") == _V1, args
+    assert (aside / "SKILL.md").read_text(encoding="utf-8") == _V1, args
     assert (bob.project / "apm.yml").read_bytes() == manifest, ("apm.yml was edited", args)
     again = bob.apm("install", *_TARGET)
     assert again.returncode == 0 and not _notices(again), _args(again)
@@ -137,6 +143,79 @@ def test_a_foreign_file_at_that_path_is_kept_and_named(tmp_path: Path, lifecycle
     assert result.returncode == 0, args
     assert _deployed(bob) == own, ("a file APM did not write was overwritten", args)
     notices = _notices(result)
-    assert len(notices) == 1 and _DEPLOYED in notices[0], (notices, args)
-    assert "apm install --target opencode" in notices[0], (notices, args)
+    assert len(notices) == 1 and notices[0].startswith("[!]"), (notices, args)
+    assert _DEPLOYED in notices[0] and "it is kept" in notices[0], (notices, args)
     assert (bob.project / "apm.yml").read_bytes() == manifest, args
+    lock = world.lock_bytes(bob)
+
+    # The way out, as printed, replaces the file for opencode alone: the team lock keeps
+    # its bytes (#7755 review).
+    shutil.move(str(bob.project / _ASIDE.search(notices[0]).group(1)), str(tmp_path / "aside"))
+    followed = bob.apm(*shlex.split(_PRINTED.search(notices[0]).group("command"))[1:])
+
+    args = _args(followed)
+    assert followed.returncode == 0 and not _notices(followed), args
+    assert _deployed(bob) == _V1, args
+    assert (tmp_path / "aside" / "SKILL.md").read_text(encoding="utf-8") == own, args
+    assert world.lock_bytes(bob) == lock, ("the printed command changed apm.lock.yaml", args)
+    assert (bob.project / "apm.yml").read_bytes() == manifest, args
+
+
+def test_a_changed_file_of_a_skill_is_replaced_by_moving_its_folder_as_printed(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """Copilot on #7755: only commands.md differs, so the notice names it, but the way out
+    moves the skill's folder; moving that one file left an unclaimed folder APM refused."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _team(world)
+    bob = world.dev("bob")
+    assert bob.apm("install", *_TARGET).returncode == 0
+    (bob.project / _RECORD).unlink()
+    bob.write(_COMMANDS, "Run the checks twice.\n")
+
+    result = bob.apm("install", *_TARGET, "--refresh")
+
+    args = _args(result)
+    notices = _notices(result)
+    assert len(notices) == 1 and _DEPLOYED_COMMANDS in notices[0], (notices, args)
+    assert _DEPLOYED not in notices[0].split(" Move ")[0], (notices, args)
+    assert _ASIDE.search(notices[0]).group(1) == _FOLDER, (notices, args)
+    shutil.move(str(bob.project / _FOLDER), str(tmp_path / "aside"))
+    followed = bob.apm(*shlex.split(_PRINTED.search(notices[0]).group("command"))[1:])
+
+    args = _args(followed)
+    assert followed.returncode == 0 and not _notices(followed), args
+    assert "not managed by APM" not in followed.stdout + followed.stderr, args
+    deployed = (bob.project / _DEPLOYED_COMMANDS).read_text(encoding="utf-8")
+    assert deployed == "Run the checks twice.\n", args
+    assert _deployed(bob) == _V1, args
+
+
+def test_under_root_the_printed_way_out_replaces_the_file_in_the_deploy_folder(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """Copilot on #7755: with --root DIR the command keeps --root, so it deploys into DIR."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _team(world)
+    bob = world.dev("bob")
+    own = "my own review notes\n"
+    bob.write(f"out/{_DEPLOYED}", own)
+
+    result = bob.apm("install", "--root", "out", *_TARGET)
+
+    args = _args(result)
+    assert result.returncode == 0, args
+    notices = _notices(result)
+    assert len(notices) == 1, (notices, args)
+    printed = _PRINTED.search(notices[0])
+    assert printed is not None and "--root" in printed.group("command"), (notices, args)
+    folder = Path(_ASIDE.search(notices[0]).group(1))
+    assert folder == (bob.project / "out" / _FOLDER).resolve(), (notices, args)
+    shutil.move(str(folder), str(tmp_path / "aside"))
+    followed = bob.apm(*shlex.split(printed.group("command"))[1:])
+
+    args = _args(followed)
+    assert followed.returncode == 0 and not _notices(followed), args
+    assert (bob.project / "out" / _DEPLOYED).read_text(encoding="utf-8") == _V1, args
+    assert not (bob.project / _DEPLOYED).exists(), ("deployed outside --root", args)
+    assert (tmp_path / "aside" / "SKILL.md").read_text(encoding="utf-8") == own, args

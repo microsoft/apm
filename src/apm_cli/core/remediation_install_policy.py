@@ -607,13 +607,35 @@ PACKAGE_FILE_NOT_REGULAR = _entry(
 )
 # A personal harness kept files APM cannot prove it wrote (#7712): the way past them for
 # that harness alone, never 'apm targets add' (it changes the team's targets) and never
-# --force (it also deploys despite critical findings, RA-008).
+# --force (it also deploys despite critical findings, RA-008). {aside} names each skill
+# folder (a skill installs only into a folder APM owns); {root} is ' --root DIR' or ''.
 PERSONAL_KEPT_REPLACE = _entry(
     "personal-kept-replace",
-    "apm install --target {harness}",
+    "apm install --target {harness}{root}",
     "replace {them} with the package's copy for {harness} only",
-    before="move {them} aside",
+    before="move {aside} aside",
     project_only=True,  # a personal harness is a project overlay
 )
+
+
+def personal_kept_replace(harness: str, aside: list[str]) -> Remediation:
+    """PERSONAL_KEPT_REPLACE for *harness*, moving the *aside* folders and files (#7712).
+
+    Under ``apm install --root DIR`` the install runs in DIR, so the paths and the
+    command name DIR: the command then deploys there, as the install that kept them did.
+    """
+    from pathlib import Path
+
+    from apm_cli.core.scope import get_source_root_override
+    from apm_cli.install.manifest_journal import shell_words
+
+    root = Path.cwd() if get_source_root_override() is not None else None
+    if root is not None:
+        aside = [(root / a).as_posix() + ("/" if a.endswith("/") else "") for a in aside]
+    flag = f" --root {shell_words([root.as_posix()])}" if root is not None else ""
+    them = "it" if len(aside) == 1 else "them"
+    return PERSONAL_KEPT_REPLACE.bind(harness=harness, them=them, aside=", ".join(aside), root=flag)
+
+
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------
