@@ -2490,7 +2490,22 @@ def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer
     assert not (foreign / "harness-overlay.json").exists(), args
 
 
-@pytest.mark.parametrize("worktree", ["moved-without-git", "healthy"])
+_COMPILE_MOVED = KnownFailure(
+    "#7749",
+    "apm compile aborts on the personal-layer read in a worktree moved without git",
+    r"this worktree was moved without git",
+)
+
+
+@pytest.mark.parametrize(
+    "worktree",
+    [
+        pytest.param("moved-without-git", marks=_COMPILE_MOVED.mark()),
+        "repaired",
+        "submodule",
+        "healthy",
+    ],
+)
 def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
     tmp_path: Path, worktree: str
 ) -> None:
@@ -2504,13 +2519,25 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     bob = world.dev("bob", harness="claude")
     linked = tmp_path / "linked"
     bob.git("worktree", "add", "--quiet", str(linked))
-    if worktree == "moved-without-git":
+    if worktree in ("moved-without-git", "repaired"):
         os.rename(linked, tmp_path / "moved")
         linked = tmp_path / "moved"
+    elif worktree == "submodule":
+        parent = tmp_path / "parent"
+        bob.git_in(tmp_path, "init", "--quiet", str(parent))
+        source = str(bob.project)
+        bob.git_in(parent, "-c", "protocol.file.allow=always", "submodule", "add", source, "sub")
+        linked = parent / "sub"
     bob.project = linked
     lock = (linked / "apm.lock.yaml").read_bytes()
     attributes = linked / ".gitattributes"
     before = attributes.read_bytes() if attributes.exists() else None
+    if worktree in ("repaired", "submodule"):
+        _policy(world, bob, "claude-cursor", ("claude", "cursor"))
+    if worktree == "repaired":
+        warned = bob.apm("install", "--target", "cursor")
+        assert "git worktree repair" in warned.stdout + warned.stderr, _args(bob, warned)
+        bob.git("worktree", "repair")
 
     result = bob.apm("install", "--target", "cursor")
 
@@ -2522,14 +2549,63 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     assert (attributes.read_bytes() if attributes.exists() else None) == before, args
     assert (linked / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
     personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
-    if worktree == "healthy":
+    moved = worktree == "moved-without-git"
+    if moved:
+        assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
+        noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
+        assert noted == repair, (noted, args)
+        cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
+        assert not personal.exists() and cursor_files == [], (cursor_files, args)
+    else:
         assert repair == [] and personal.is_file(), (repair, args)
-        return
-    assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
-    noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
-    assert noted == repair, (noted, args)
-    cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
-    assert not personal.exists() and cursor_files == [], (cursor_files, args)
+    compiled = bob.apm("compile")
+    compile_said = compiled.stdout + compiled.stderr
+    assert compiled.returncode == 0, _args(bob, compiled)
+    assert ("git worktree repair" in compile_said) == moved, _args(bob, compiled)
+    if worktree in ("repaired", "submodule"):
+        said = (result.stdout, result.stderr, compiled.stdout, compiled.stderr)
+        assert all(text.isascii() for text in said), said
+
+
+@pytest.mark.parametrize("made_by", ["init", "clone"])
+def test_a_separate_git_dir_checkout_deploys_personal_targets_as_any_checkout(
+    tmp_path: Path, made_by: str
+) -> None:
+    # #7581: `git init --separate-git-dir` (run in Bob's clone) and `git clone
+    # --separate-git-dir` leave a .git file naming a Git directory with no commondir,
+    # core.worktree or gitdir back-file. As on main, --target cursor is written as
+    # personal, its exclude block lands in that Git directory's info/exclude, git status
+    # stays clean and a repeat run writes nothing.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    git_dir = tmp_path / "bob-git"
+    if made_by == "init":
+        bob.git("init", "--quiet", f"--separate-git-dir={git_dir}")
+    else:
+        bob.project = tmp_path / "checkout"
+        remote, separate = str(world.remote), f"--separate-git-dir={git_dir}"
+        bob.git_in(tmp_path, "clone", "--quiet", "--template=", separate, remote, str(bob.project))
+    assert (bob.project / ".git").is_file() and not (git_dir / "commondir").exists()
+    _policy(world, bob, "claude-cursor", ("claude", "cursor"))
+    lock = (bob.project / "apm.lock.yaml").read_bytes()
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    said = result.stdout + result.stderr
+    assert result.returncode == 0 and said.isascii() and ".git file" not in said, args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert _BLOCK_START in (git_dir / "info" / "exclude").read_text(encoding="utf-8"), args
+    assert "/.agents/skills/review/SKILL.md" in (_exclude_block(bob) or []), args
+    assert bob.status() == [], args
+    files = (_tree_bytes(bob.project), _tree_bytes(git_dir))
+
+    again = bob.apm("install", "--target", "cursor")
+
+    assert again.returncode == 0, _args(bob, again)
+    assert (_tree_bytes(bob.project), _tree_bytes(git_dir)) == files, _args(bob, again)
 
 
 # Kills the install at its first post-commit state write (the saved choice), after

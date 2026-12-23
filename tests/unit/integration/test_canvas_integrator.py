@@ -9,6 +9,7 @@ bundle-path detector shared with the offline install / unpack paths.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -689,3 +690,157 @@ def test_an_unchanged_legacy_member_brings_no_new_content(tmp_path: Path) -> Non
     assert integrator._brings_new_content(deployed, source, "extension.mjs") is False
     session.legacy_recorded_hash = lambda _claim: None
     assert integrator._brings_new_content(deployed, source, "extension.mjs") is True
+
+
+# ---------------------------------------------------------------------------
+# User-scope linked ~/.copilot (#7589)
+# ---------------------------------------------------------------------------
+
+
+def _linked_copilot_home(tmp_path: Path, monkeypatch, *, linked: bool) -> tuple[Path, Path]:
+    home = tmp_path / "home"
+    config_dir = home / ".apm"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.json").write_text(
+        '{"experimental": {"canvas": true}}\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("COPILOT_HOME", raising=False)
+    if linked:
+        dots = tmp_path / "dots" / "copilot"
+        dots.mkdir(parents=True)
+        os.symlink(dots, home / ".copilot", target_is_directory=True)
+        return home, dots
+    target = home / ".copilot"
+    target.mkdir()
+    return home, target
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("linked", [True, False], ids=["linked-copilot", "regular-copilot"])
+def test_user_scope_linked_copilot_updates_via_collision_verdict(
+    tmp_path: Path, enable_canvas, monkeypatch, linked: bool
+) -> None:
+    """#7589: managed canvas updates and unmanaged skips route through collision_verdict."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.base_integrator import BaseIntegrator
+    from apm_cli.utils.path_security import following_user_links
+
+    home, deploy_base = _linked_copilot_home(tmp_path, monkeypatch, linked=linked)
+    pkg = tmp_path / "pkg"
+    bundle = _make_canvas(pkg, "demo")
+    existing_dir = deploy_base / "extensions" / "demo"
+    existing_dir.mkdir(parents=True)
+    (existing_dir / "extension.mjs").write_text("export default { name: 'demo' };\n")
+    (existing_dir / "helper.js").write_text("export const h = 0;\n")
+    (bundle / "helper.js").write_text("export const h = 2;\n")
+    link = home / ".copilot"
+    pointer = os.readlink(link) if linked else None
+    managed = {
+        ".copilot/extensions/demo/extension.mjs",
+        ".copilot/extensions/demo/helper.js",
+    }
+
+    called_verdict = False
+
+    def _trace(frame, event, _arg):
+        nonlocal called_verdict
+        if event == "call" and frame.f_code is BaseIntegrator.collision_verdict.__code__:
+            called_verdict = True
+
+    old_profile = sys.getprofile()
+    with following_user_links([link]):
+        sys.setprofile(_trace)
+        try:
+            update_diags = DiagnosticCollector()
+            updated = CanvasIntegrator().integrate_canvases_for_target(
+                _copilot().for_scope(user_scope=True),
+                _pkg_info(pkg),
+                home,
+                managed_files=managed,
+                diagnostics=update_diags,
+                scope=InstallScope.USER,
+                trust_canvas=True,
+            )
+        finally:
+            sys.setprofile(old_profile)
+        assert called_verdict
+        assert updated.files_integrated == 1
+        assert updated.files_skipped == 0
+        assert (existing_dir / "helper.js").read_text() == "export const h = 2;\n"
+        if linked:
+            assert link.is_symlink() and os.readlink(link) == pointer
+
+        skip_diags = DiagnosticCollector()
+        (existing_dir / "helper.js").write_text("user-owned\n")
+        skipped = CanvasIntegrator().integrate_canvases_for_target(
+            _copilot().for_scope(user_scope=True),
+            _pkg_info(pkg),
+            home,
+            managed_files=set(),
+            diagnostics=skip_diags,
+            scope=InstallScope.USER,
+            trust_canvas=True,
+        )
+    assert skipped.files_skipped == 1
+    assert (existing_dir / "helper.js").read_text() == "user-owned\n"
+    messages = [entry.message for entry in skip_diags._diagnostics]
+    assert any(".copilot/extensions/demo/extension.mjs" in msg for msg in messages), messages
+    if linked:
+        assert all(str(deploy_base) not in msg for msg in messages), messages
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_user_scope_linked_copilot_tracks_prior_members_for_dropped_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#7589: _prior_members_by_bundle partitions logical rows through a linked ~/.copilot."""
+    from apm_cli.utils.path_security import following_user_links
+
+    home, _dots = _linked_copilot_home(tmp_path, monkeypatch, linked=True)
+    managed = {
+        ".copilot/extensions/demo/extension.mjs",
+        ".copilot/extensions/demo/old.js",
+    }
+    with following_user_links([home / ".copilot"]):
+        grouped = CanvasIntegrator._prior_members_by_bundle(
+            home / ".copilot" / "extensions", home, managed
+        )
+    assert {k: set(v) for k, v in grouped.items()} == {"demo": managed}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_user_scope_linked_copilot_refuses_leaf_symlink_atomically(
+    tmp_path: Path, enable_canvas, monkeypatch
+) -> None:
+    """#7589: a live leaf symlink later in the bundle skips before writing earlier files."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.path_security import following_user_links
+
+    home, dots = _linked_copilot_home(tmp_path, monkeypatch, linked=True)
+    pkg = tmp_path / "pkg"
+    bundle = _make_canvas(pkg, "demo")
+    (bundle / "a.mjs").write_text("export const a = 1;\n")
+    outside = tmp_path / "outside.mjs"
+    outside.write_text("outside\n")
+    dest_dir = dots / "extensions" / "demo"
+    dest_dir.mkdir(parents=True)
+    os.symlink(outside, dest_dir / "extension.mjs")
+    diags = DiagnosticCollector()
+
+    with following_user_links([home / ".copilot"]):
+        result = CanvasIntegrator().integrate_canvases_for_target(
+            _copilot().for_scope(user_scope=True),
+            _pkg_info(pkg),
+            home,
+            managed_files=set(),
+            diagnostics=diags,
+            scope=InstallScope.USER,
+            trust_canvas=True,
+        )
+
+    assert result.files_integrated == 0
+    assert result.files_skipped == 1
+    assert not (dest_dir / "a.mjs").exists()
+    messages = [entry.message for entry in diags._diagnostics]
+    assert any("is a symlink" in msg for msg in messages), messages

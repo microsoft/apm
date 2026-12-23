@@ -965,11 +965,9 @@ def _claim_place(value: str, root: Path, roots: dict[Path, object]) -> object:
     # part of a file name, so `a\\b.md` and `a/b.md` stay two places.
     parts = PureWindowsPath(value).parts if os.name == "nt" else PurePosixPath(value).parts
     if root not in roots:
-        try:
-            found = root.stat()
-            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
-        except OSError:
-            roots[root] = root.as_posix()
+        from apm_cli.utils.path_security import physical_identity
+
+        roots[root] = physical_identity(root)
     return (roots[root], "/".join(parts))
 
 
@@ -1032,19 +1030,19 @@ def verify_deployed_file_hashes(
                 continue
             file_path = resolved
         root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else locator_root
+        # A locked file replaced by a symlink, dangling or not, is never followed: it
+        # fails the check (#3994), before any stat could report it missing. A linked
+        # parent folder (a dotfiles-linked ~/.agents, a shared skills root) is
+        # followed: the physical bytes are judged (#7480).
         try:
-            stat_result = file_path.stat()
-            # The locked file itself, as the locator spells it, before any resolve.
-            leaf_link = (root / locator.value).is_symlink()
+            leaf_link = (root / locator.value).is_symlink() or file_path.is_symlink()
+            stat_result = None if leaf_link else file_path.stat()
         except (FileNotFoundError, NotADirectoryError):
             continue  # _check_deployed_files_present owns this signal
         except OSError:
             unresolved_hash_paths.append(locator.value)  # unreadable: never a silent pass
             continue
-        # A locked file replaced by a symlink is never followed: it fails the
-        # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
-        # shared skills root) is followed: the physical bytes are judged (#7480).
-        if leaf_link or file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
+        if stat_result is None or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
         place = _claim_place(locator.value, root, roots)
