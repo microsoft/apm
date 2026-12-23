@@ -1,0 +1,24 @@
+{
+  "issue": 7680,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, a relocated harness root (CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME) that is a directory junction into a package was not refused by apm uninstall -g: the #7355 package-root gate and the hook cleanup root asked Path.is_symlink(), which is false for a junction, so uninstall exited 0 and removed the hook files APM had placed inside the package. One owner, path_security.is_user_link (a symlink or a name-surrogate reparse point), now answers whether a root is a link at every -g link gate (uninstall/local_bundle._configured_root_into_package, hook_bundle._linked_root and _users_link_to, local_bundle_hook_configs), so a junction root into a package is refused with the package-root steps, and a junction the user made to a regular folder still uninstalls as a plain root.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "links.scope_policy",
+    "transaction.failed_command_preserves_state",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_package_root_refusal_in_process.py::test_a_junction_root_into_a_package_is_refused_like_a_link",
+    "tests/integration/test_user_scope_package_root_refusal_in_process.py::test_a_junction_root_outside_any_package_uninstalls_as_a_plain_root[plain-root]",
+    "tests/integration/test_user_scope_package_root_refusal_in_process.py::test_a_junction_root_outside_any_package_uninstalls_as_a_plain_root[junction-root]",
+    "tests/unit/commands/test_uninstall_junction_root_refusal.py::test_a_claude_config_dir_junction_into_a_package_is_refused",
+    "tests/unit/commands/test_uninstall_junction_root_refusal.py::test_a_name_surrogate_reparse_root_into_a_package_is_refused"
+  ],
+  "component_only": "pure-function: an NTFS junction exists only on Windows, so no installed-CLI journey on the Linux and macOS lanes can stage one; the in-process -g cells fake it at the Path.lstat seam over a real OS-followed link, and the Windows cell makes a real junction",
+  "why_missed": "The #7355 cells built the relocated root as a symlink only, and every link gate asked Path.is_symlink(); no cell made or faked a junction, the one link shape is_symlink() misses.",
+  "negative_control": "At 9e2e36cb source (main, v1.0.1) with these tests: test_a_junction_root_into_a_package_is_refused_like_a_link fails 'assert result.exit_code == 1' with 'assert 0 == 1' (output '[+] Removed hooks from local bundle 'nb-hooked''); test_a_name_surrogate_reparse_root_into_a_package_is_refused fails 'assert found is not None' with 'assert None is not None'. Both [plain-root] and [junction-root] cells pass there and at the fix."
+}
