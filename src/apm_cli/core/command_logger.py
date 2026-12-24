@@ -212,9 +212,9 @@ class CommandLogger:
         """Log an error."""
         _rich_error(message, symbol=symbol)
 
-    def refusal(self, message: str) -> None:
+    def refusal(self, message: str, *, soft_wrap: bool = False) -> None:
         """Render a refusal on stderr, where click reports errors (#3992)."""
-        _rich_error(message, symbol="error", err=True)
+        _rich_error(message, symbol="error", err=True, soft_wrap=soft_wrap)
 
     def error_detail(self, message: str):
         """Log supporting error context that must remain visible by default."""
