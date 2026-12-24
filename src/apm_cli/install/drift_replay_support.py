@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copytree, rmtree
 
@@ -208,6 +209,73 @@ def own_scope(pair: tuple[bytes, ...], targets, rel: str, project_root: Path) ->
         return json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
     return tuple(one(side) for side in pair)
+
+
+def replayed_hook_record(
+    scratch_root: Path, project_root: Path, config_rel: str, spec, scratch_files, targets
+) -> bytes:
+    """The replayed hook record, less each row an identical unowned entry satisfies (#7843).
+
+    Install writes no second copy of a plain-command hook when the project
+    config already holds an identical entry it cannot prove it wrote, and
+    records nothing for it. Only identical content counts, and never for a hook
+    that runs a packaged script: install adopts that one.
+    """
+    from apm_cli.integration.hook_merge_keeps import runs_script, script_pattern
+    from apm_cli.integration.hook_ownership import (
+        _content_key,
+        read_hook_object,
+        target_user_scope,
+    )
+
+    sidecar_rel, container = spec
+    replayed = read_hook_object(scratch_root / sidecar_rel)
+    recorded = read_hook_object(project_root / sidecar_rel)  # {} when missing
+    live = read_hook_object(project_root / config_rel).get(container)
+    scripts_dir = posixpath.join(posixpath.dirname(config_rel), "hooks") + "/"
+    scripts = {rel for rel in scratch_files if rel.startswith(scripts_dir)}
+    config_path = os.path.abspath(project_root / config_rel)
+    target = next(t for t in targets if config_path in merged_config_paths(project_root, [t]))
+    pattern = script_pattern(scripts, target, project_root, target_user_scope(target))
+
+    def rows(events, event: str) -> list:
+        entries = events.get(event) if isinstance(events, dict) else None
+        return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+    def satisfied(event: str, row) -> bool:
+        if not isinstance(row, dict) or row in rows(recorded, event):
+            return False
+        key = _content_key(row)
+        unmarked = sum("_apm_source" not in e and _content_key(e) == key for e in rows(live, event))
+        claimed = sum(_content_key(e) == key for e in rows(recorded, event))
+        return unmarked > claimed and not runs_script(event, row, pattern)
+
+    left = {}
+    for event, entries in replayed.items():
+        if isinstance(entries, list):
+            kept = [row for row in entries if not satisfied(event, row)]
+            if entries and not kept:
+                continue  # an event install would not record either
+            entries = kept
+        left[event] = entries
+    return json.dumps(left).encode()
+
+
+def hook_record_not_expected(
+    scratch_root: Path, project_root: Path, sidecar_rel: str, specs, scratch_files, targets
+) -> bool:
+    """Whether a missing project hook record is right: identical entries satisfy every row (#7843)."""
+    for config_rel, spec in specs.items():
+        if spec[0] != sidecar_rel:
+            continue
+        try:
+            row_bytes = replayed_hook_record(
+                scratch_root, project_root, config_rel, spec, scratch_files, targets
+            )
+        except (OSError, ValueError, TypeError):
+            return False
+        return row_bytes == b"{}"
+    return False
 
 
 def own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:

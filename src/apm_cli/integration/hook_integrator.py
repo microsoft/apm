@@ -66,10 +66,18 @@ from apm_cli.integration.hook_command_paths import (
 from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as _warn_empty
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_config_io import read_per_file_hook
+from apm_cli.integration.hook_config_ownership import read_merge_record
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_event_casing import _emit_hook_event_diagnostics
 from apm_cli.integration.hook_file_routing import hook_package_label
-from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
+from apm_cli.integration.hook_merge_keeps import (
+    merge_edited_keeps,
+    name_merge_kept_entries,
+    name_yielded,
+    owned_contents,
+    without_yielded,
+    yield_to_identical_entries,
+)
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -97,7 +105,6 @@ from apm_cli.integration.hook_ownership import (
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     read_cleanup_hook_configs,
-    read_merge_sidecar,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
@@ -1257,6 +1264,7 @@ class HookIntegrator(BaseIntegrator):
         hooks_integrated = 0
         scripts_copied = 0
         scripts_adopted = 0
+        shipped: set[str] = set()  # the scripts this package's hooks run, as deployed
         target_paths: list[Path] = []
         display_payloads: list = []
         # Finalize display JSON after native conversion and ownership extraction.
@@ -1274,7 +1282,7 @@ class HookIntegrator(BaseIntegrator):
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
         sidecar_data: dict = {}
         if config.schema_strict and sidecar_path.exists():
-            sidecar_data = read_merge_sidecar(sidecar_path)
+            sidecar_data = read_merge_record(sidecar_path, project_root, user_scope=user_scope)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:
@@ -1288,6 +1296,7 @@ class HookIntegrator(BaseIntegrator):
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
         owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
+        proven = owned_contents(json_config[container], owned_markers)  # #7843
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
@@ -1311,6 +1320,7 @@ class HookIntegrator(BaseIntegrator):
                 home_reference=_home_reference,
             )
 
+            shipped.update(target_rel for _source, target_rel in scripts)
             event_map = _HOOK_EVENT_MAP.get(config.target_key, {})
             hooks, refused = representable_hooks(
                 rewritten, config.target_key, event_map, (package_name, hook_file), cleared_events
@@ -1481,9 +1491,15 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
+        yielded = yield_to_identical_entries(  # never a second copy (#7843)
+            json_config[container], source_marker, proven, shipped, target, project_root, user_scope
+        )
+        name_yielded(yielded, package_name, f"{root_dir}/{config.config_filename}", diagnostics)
+        pending_display = without_yielded(pending_display, yielded)
+        hooks_integrated = len(pending_display)
         name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
             json_config[container], source_marker, owned_markers, package_name, config,
-            target, project_root, managed_files, target_paths, user_scope, diagnostics,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics, yielded,
         )  # fmt: skip
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)

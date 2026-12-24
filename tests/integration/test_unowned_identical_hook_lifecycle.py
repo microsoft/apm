@@ -26,6 +26,9 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
+    pytest.mark.promise(
+        "P-LAW-ownership.preserve_unowned", "P-LAW-outcome.printed_remedy_converges"
+    ),
 ]
 
 _TARGETS = sorted(_MERGE_HOOK_TARGETS)
@@ -144,6 +147,26 @@ def test_a_user_written_identical_entry_survives_uninstall(
     assert world.copies() == 1
 
 
+@pytest.mark.parametrize("target", _TARGETS)
+def test_the_step_the_kept_line_prints_hands_the_entry_to_apm(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    world = _world(tmp_path, apm_binary_path, target)
+    world.run("install")
+    (world.root / world.record).unlink()
+    kept = world.kept_lines(world.run("install"))
+    assert "To let APM manage it, remove the entry, then re-run." in kept[0]
+
+    path = world.root / world.config
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config[_MERGE_HOOK_TARGETS[target].event_container_key] = {}
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    assert not world.kept_lines(world.run("install"))
+    assert world.copies() == 1 and world.owned()
+    world.run("audit", "--ci")
+
+
 @pytest.mark.parametrize("command", [_PLAIN, "./run.sh"])
 @pytest.mark.parametrize("target", _TARGETS)
 def test_an_unreadable_record_refuses_and_the_printed_step_converges(
@@ -163,6 +186,22 @@ def test_an_unreadable_record_refuses_and_the_printed_step_converges(
     world.run("install")
     assert (world.root / world.config).read_bytes() == before
     world.run("audit", "--ci")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are unavailable")
+def test_a_record_that_is_no_regular_file_is_refused_without_blocking(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path, apm_binary_path, "claude")
+    world.run("install")
+    (world.root / world.record).unlink()
+    os.mkfifo(world.root / world.record)
+
+    refused = " ".join(world.run("install", code=1).split())
+
+    assert f"{world.record}: it is not a readable file (open: not a regular file)" in refused
+    assert f"Fix or remove {world.record}, then re-run." in refused
+    assert world.copies() == 1
 
 
 @pytest.mark.parametrize("target", _TARGETS)
