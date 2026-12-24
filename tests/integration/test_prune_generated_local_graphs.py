@@ -46,7 +46,17 @@ pytestmark = [
 # ../../vendor/p6, so prune must draw p6 there too, not keep ../p6 (#6435).
 # 1423614487: prune keeps alias p2 (its resolved_by parent stays, record v4) and
 # redraws p3 under it; install --no-frozen re-records p2 and p3 follows it.
-_FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527, 90305835, 1423614487)
+# 651496803: apm.yml promotes p3, whose child p4 install draws under it through
+# the alias ../p4-link; prune blocks that promotion and keeps p3's row (#7801).
+_FIXED_SEEDS = (
+    *range(200),
+    1057546234,
+    628739199,
+    262487527,
+    90305835,
+    1423614487,
+    651496803,
+)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
