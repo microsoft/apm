@@ -262,6 +262,21 @@ def test_shadow_notices_follow_the_selection(tmp_path: Path) -> None:
     assert len(found.shadow_messages("owner/repo")) == 1
 
 
+def test_notices_without_a_selection_are_unchanged(tmp_path: Path) -> None:
+    """#7770 review control: with no skills: selection, conflict and shadow
+    notices are reported exactly as before the selection-aware filtering."""
+    _skill(tmp_path, "skills/a/doc-weaver")
+    _skill(tmp_path, "skills/b/doc-weaver")
+    _skill(tmp_path, "skills/review")
+    _skill(tmp_path, ".claude/skills/review", extra="license: other\n")
+    found = discover_skills(tmp_path)
+
+    (conflict,) = found.conflict_messages("owner/repo")
+    assert "'doc-weaver'" in conflict and "None of them is installed" in conflict
+    (shadow,) = found.shadow_messages("owner/repo")
+    assert "'review'" in shadow and "skills/review is installed" in shadow
+
+
 def test_dedup_notices_for_a_selected_skill_are_info_not_warning(tmp_path: Path) -> None:
     """#7728 review: normal de-duplication is [i]; [!] is only for a selected
     skill that cannot be installed. Unselected copies stay silent."""
