@@ -474,6 +474,9 @@ def test_audit_names_the_approve_a_deny_on_an_undeclared_type_leaves_valid(
     commands = _printed_commands(message)
     assert commands, f"no approve printed; `apm approve {_KEY}` would pin it: {message}"
     _run_twice(world, consumer, commands[0])
+    allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
+    grant = next(value for name, value in allow.items() if "gitpkg" in name)
+    assert isinstance(grant.get("hooks"), dict), grant  # pinned to content
 
 
 def test_audit_omits_a_key_the_dependency_policy_now_denies(
