@@ -336,14 +336,14 @@ def test_a_plain_folder_install_is_byte_equal_to_the_1_0_1_render(
     assert [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
 
 
-def _edit_entry(world: World, root: Path) -> str:
-    """Append a flag to the deployed command naming the script; return the new command."""
+def _edit_entry(world: World, root: Path, edit: str = " --verbose") -> str:
+    """Append *edit* to the deployed command naming the script; return the new command."""
 
     def walk(node) -> str | None:
         if isinstance(node, dict):
             for key, value in node.items():
                 if key in _SHELL_FIELDS and _SCRIPT in str(value):
-                    node[key] = f"{value} --verbose"
+                    node[key] = f"{value}{edit}"
                     return node[key]
                 if found := walk(value):
                     return found
@@ -408,22 +408,31 @@ def test_a_denied_hook_under_a_spaced_home_is_retired(lifecycle_world: World, ta
     assert not [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [" --verbose", " # user's hook", " 'unbalanced"],
+    ids=["flag", "comment-with-apostrophe", "unbalanced-quote"],
+)
 @pytest.mark.parametrize("target", _MERGED_TARGETS)
 def test_an_edited_entry_keeps_its_script_when_the_package_drops_its_hook(
-    lifecycle_world: World, tmp_path: Path, target: str
+    lifecycle_world: World, tmp_path: Path, target: str, edit: str
 ) -> None:
     """The user's edited entry outlives its hook in the package; so does its script (R134).
-    Under a spaced home the entry reads ``"$HOME"/...`` or an escaped absolute path."""
+    Under a spaced home the entry reads ``"$HOME"/...`` or an escaped absolute path; a
+    shell comment the user adds may hold a lone quote, and an entry no reading parses
+    keeps every script (fail safe)."""
     world = spaced_home(lifecycle_world)
     package, root = _deploy(world, target, "SessionStart")
-    edited = _edit_entry(world, root)
+    edited = _edit_entry(world, root, edit)
     shutil.rmtree(package / ".apm" / "hooks")
 
-    _run(world, "install", str(package))
+    result = _run(world, "install", str(package))
 
     assert [command for *_, command in _entries(world, root)] == [edited]
     assert [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
-    assert _runs(world, edited, tmp_path) == (0, "ran\n"), edited
+    assert (result.stdout + result.stderr).count("Kept a hook entry") == 1, _said(result)
+    if "unbalanced" not in edit:  # the shell cannot read that one; its script still stays
+        assert _runs(world, edited, tmp_path) == (0, "ran\n"), edited
 
 
 def _moved_under_home(world: World, target: str) -> World:

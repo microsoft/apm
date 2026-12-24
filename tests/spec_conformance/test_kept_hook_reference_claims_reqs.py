@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.hook_merge_keeps import kept_script_claims
-from apm_cli.integration.targets import KNOWN_TARGETS, posix_shell_word
+from apm_cli.integration.targets import KNOWN_TARGETS, posix_shell_word, posix_shell_words
 from tests.spec_conformance._helpers import assert_spec_contains
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
@@ -33,8 +33,17 @@ def test_spec_names_a_referenced_file_as_claimed() -> None:
 @pytest.mark.req("req-lk-024")
 @pytest.mark.skipif(sys.platform == "win32", reason="the POSIX shell spellings of #7711")
 @pytest.mark.parametrize("spelling", ["home-anchored", "escaped-absolute"])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " --edited",
+        " # user's hook",
+        " 'unbalanced",  # no reading parses: the script stays (fail safe)
+    ],
+    ids=["argument", "comment-with-apostrophe", "unbalanced-quote"],
+)
 def test_an_edited_entry_under_a_spaced_home_keeps_its_script_claimed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str, suffix: str
 ) -> None:
     home = tmp_path / "John Doe"
     monkeypatch.setenv("HOME", str(home))
@@ -43,11 +52,35 @@ def test_an_edited_entry_under_a_spaced_home_keeps_its_script_claimed(
     script.parent.mkdir(parents=True)
     script.write_text("echo ran\n", encoding="utf-8")
     prefix = '"$HOME"' if spelling == "home-anchored" else posix_shell_word(str(home))
-    edited = {"hooks": [{"type": "command", "command": f"{prefix}/{_SCRIPT} --edited"}]}
+    edited = {"hooks": [{"type": "command", "command": f"{prefix}/{_SCRIPT}{suffix}"}]}
     (home / ".claude" / "settings.json").write_text(
         json.dumps({"hooks": {"SessionStart": [edited]}}), encoding="utf-8"
     )
 
     held = kept_script_claims(home, target, "p", {"p"}, {_SCRIPT})
 
+    assert held.target_paths == [script]
+
+
+@pytest.mark.req("req-lk-024")
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX shell spellings of #7711")
+def test_a_hash_inside_a_word_is_not_a_comment_when_a_later_comment_holds_a_quote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a ``#`` starting a word starts a comment: the script after ``a#b`` is still run."""
+    home = tmp_path / "John Doe"
+    monkeypatch.setenv("HOME", str(home))
+    target = KNOWN_TARGETS["claude"].for_scope(user_scope=True)
+    script = home / _SCRIPT
+    script.parent.mkdir(parents=True)
+    script.write_text("echo ran\n", encoding="utf-8")
+    command = f'env TAG=a#b "$HOME"/{_SCRIPT} # user\'s hook'
+    edited = {"hooks": [{"type": "command", "command": command}]}
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [edited]}}), encoding="utf-8"
+    )
+
+    held = kept_script_claims(home, target, "p", {"p"}, {_SCRIPT})
+
+    assert posix_shell_words(command) == f"env TAG=a#b $HOME/{_SCRIPT}"
     assert held.target_paths == [script]
