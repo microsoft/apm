@@ -1,5 +1,6 @@
 {
   "issue": 7838,
+  "pr": 7885,
   "fixed_in": "Unreleased",
   "summary": "On Windows, when a withdrawn approval retired a hook config or script the user had edited, and the tool's folder (COPILOT_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME) was outside the home folder, apm install -g renamed the file to <file>.disabled in place instead of saving it under ~/.apm/disabled-hooks/. It replaced a file of that name without a word, so a second withdrawal lost the first saved copy. Such a file is recorded as an absolute path, and move_aside in install/local_bundle_hook_configs.py joined it, drive included, to the save folder: on Windows the drive replaces the folder. It now drops the drive and checks with path_security.ensure_path_within that the saved path stays in the folder made for that move. The default folders save edited files as before.",
   "failure_modes": [
