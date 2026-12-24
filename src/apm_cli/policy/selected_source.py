@@ -56,11 +56,6 @@ def selection_origin(*, user_scope: bool) -> Iterator[None]:
         _ORIGIN.reset(token)
 
 
-def current_selection_origin() -> str:
-    """The display name of the selection currently resolving (variable or user key)."""
-    return _ORIGIN.get()
-
-
 def user_source_ref(ref: str) -> str:
     """Validate *ref* for the ``policy-source`` key; return it as stored (#3703).
 

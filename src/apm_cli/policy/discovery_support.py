@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -161,12 +161,38 @@ def policy_flag_scope(flag: str) -> Iterator[None]:
         POLICY_FLAG.reset(token)
 
 
-def raw_policy_fetch_error(
-    status: int, url: str, safe_url: str, selected_source: str | None
-) -> str:
+# True while the chain of the selected source resolves: its parents may not use
+# Git-remote discovery, and its cache never shares with discovery.
+_SELECTED_CHAIN: ContextVar[bool] = ContextVar("apm_selected_policy_chain", default=False)
+# True only while that selected source itself resolves, so its refusal names
+# the selection. Explicit sources reset it below, whatever the chain holds.
+SELECTED_ORIGIN: ContextVar[bool] = ContextVar("apm_selected_policy_origin", default=False)
+
+
+def selected_chain_tokens() -> tuple[Token[bool], Token[bool]]:
+    """Mark the selected source resolving for discovery restriction and refusal origin."""
+    return (_SELECTED_CHAIN.set(True), SELECTED_ORIGIN.set(True))
+
+
+def reset_selected_chain(tokens: tuple[Token[bool], Token[bool]]) -> None:
+    _SELECTED_CHAIN.reset(tokens[0])
+    SELECTED_ORIGIN.reset(tokens[1])
+
+
+@contextmanager
+def explicit_origin_scope() -> Iterator[None]:
+    """Resolve an explicit source: its refusal origin is its flag, never a selection."""
+    token = SELECTED_ORIGIN.set(False)
+    try:
+        yield
+    finally:
+        SELECTED_ORIGIN.reset(token)
+
+
+def raw_policy_fetch_error(status: int, url: str, safe_url: str, selected: bool) -> str:
     """The named refusal for a refused raw URL, or the bare HTTP line."""
     named = raw_policy_url_credential_refusal(
-        status, url, safe_url, policy_flag=POLICY_FLAG.get(), selected_source=selected_source
+        status, url, safe_url, policy_flag=POLICY_FLAG.get(), selected=selected
     )
     return named or f"HTTP {status} fetching {safe_url}"
 
@@ -177,7 +203,7 @@ def raw_policy_url_credential_refusal(
     safe_url: str,
     *,
     policy_flag: str = "--policy",
-    selected_source: str | None = None,
+    selected: bool = False,
 ) -> str | None:
     """Name a refused private raw policy URL and both ways to authenticate it."""
     if status not in (401, 403):
@@ -189,7 +215,7 @@ def raw_policy_url_credential_refusal(
         return None
     if has_explicit_credential:
         return None
-    if selected_source is not None:
+    if selected:
         return (
             f"HTTP {status} fetching {safe_url}: "
             "private raw policy URL with no explicit credential; "

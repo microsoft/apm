@@ -73,7 +73,7 @@ def _assert_named_refusal(
     status: int,
     *,
     policy_flag: str = "--policy",
-    selected_source: str | None = None,
+    selected: bool = False,
 ) -> None:
     assert f"HTTP {status}" in message
     parsed_urls = [
@@ -85,7 +85,7 @@ def _assert_named_refusal(
     ), message
     assert "private raw policy URL with no explicit credential" in message
     assert "explicit credential in this URL" in message
-    if selected_source is not None:
+    if selected:
         assert message.rstrip().endswith("explicit credential in this URL.")
         assert "rerun this command" not in message
         assert "forge source (owner/repo)" not in message
@@ -320,15 +320,13 @@ def test_named_refusal_names_the_running_command_flag_and_selection() -> None:
     assert status_form is not None
     _assert_named_refusal(status_form, 401, policy_flag="--policy-source")
 
-    env_form = raw_policy_url_credential_refusal(403, url, url, selected_source="APM_POLICY_SOURCE")
+    env_form = raw_policy_url_credential_refusal(403, url, url, selected=True)
     assert env_form is not None
-    _assert_named_refusal(env_form, 403, selected_source="APM_POLICY_SOURCE")
+    _assert_named_refusal(env_form, 403, selected=True)
 
-    user_form = raw_policy_url_credential_refusal(
-        401, url, url, selected_source="config policy-source"
-    )
+    user_form = raw_policy_url_credential_refusal(401, url, url, selected=True)
     assert user_form is not None
-    _assert_named_refusal(user_form, 401, selected_source="config policy-source")
+    _assert_named_refusal(user_form, 401, selected=True)
 
 
 def test_rejected_explicit_url_credential_keeps_generic_error(tmp_path) -> None:

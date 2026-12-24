@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import contextvars
 import hashlib
 import json
 import logging
@@ -60,6 +59,8 @@ from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     remote_https_port,
 )
 from .discovery_support import (
+    _SELECTED_CHAIN,
+    SELECTED_ORIGIN,
     PolicyFetchResult,
     _cache_key,
     _CacheEntry,
@@ -75,6 +76,8 @@ from .discovery_support import (
     merged_outcome,
     policy_flag_scope,
     raw_policy_fetch_error,
+    reset_selected_chain,
+    selected_chain_tokens,
     with_admin_layer,
 )
 from .explicit_source import (
@@ -407,13 +410,6 @@ def _discover_base(
     return result, False
 
 
-# True while the chain of the APM_POLICY_SOURCE selection resolves: its parents
-# may not use Git-remote discovery. A replacing --policy keeps its own rules.
-_SELECTED_CHAIN: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "apm_selected_policy_chain", default=False
-)
-
-
 def _selected_project_source(project_root: Path) -> str | None:
     """The selected source for *project_root*'s scope: the variable or the user key (#3703)."""
     from apm_cli.core.scope import policy_discovery_uses_git_remote
@@ -442,7 +438,7 @@ def _discover_selected_source(
         unsupported_selected_source,
     )
 
-    token = _SELECTED_CHAIN.set(True)
+    tokens = selected_chain_tokens()
     try:
         reason = unsupported_selected_source(ref)
         if reason is not None:
@@ -460,7 +456,7 @@ def _discover_selected_source(
         failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
         return selected_source_failure(failed, ref)
     finally:
-        _SELECTED_CHAIN.reset(token)
+        reset_selected_chain(tokens)
     if result.outcome == "hash_mismatch" or not is_usable(result):
         return selected_source_failure(result, ref)
     # Named at every verbosity, like an explicit --policy source.
@@ -1257,10 +1253,9 @@ def _fetch_from_url(
                 f"Refusing HTTP redirect ({resp.status_code}) from {safe_url} to {location}"
             )
         elif resp.status_code != 200:
-            from .selected_source import current_selection_origin
-
-            selected = current_selection_origin() if _SELECTED_CHAIN.get() else None
-            fetch_error = raw_policy_fetch_error(resp.status_code, url, safe_url, selected)
+            fetch_error = raw_policy_fetch_error(
+                resp.status_code, url, safe_url, SELECTED_ORIGIN.get()
+            )
         else:
             content = resp.text
     except requests.exceptions.Timeout:
