@@ -18,6 +18,7 @@ The caller decides whether a script word is outside the package.
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from collections.abc import Callable
@@ -530,3 +531,18 @@ def outside_script_path(command: str, outside: OutsideCheck) -> str | None:
         if script is not None:
             return script
     return None
+
+
+def home_form(key: str, homes: list[str], own: str, new: str) -> str:
+    """*key* (a JSON render key) with each home prefix before *own* spelled as *new*."""
+    for home in homes:
+        found, put = json.dumps(f"{home}/{own}"), json.dumps(f"{new}/{own}" if new else own)
+        key = key.replace(found[1:-1], put[1:-1])
+    return key
+
+
+def earlier_form(key: str, pairs: tuple[tuple[str, str], ...]) -> str:
+    """*key* as an APM before #7711 spelled its paths (one shell word since)."""
+    for written, earlier in pairs:
+        key = key.replace(json.dumps(f"{written}/")[1:-1], json.dumps(f"{earlier}/")[1:-1])
+    return key

@@ -226,7 +226,7 @@ def test_an_unreadable_or_ambiguous_lock_keeps_and_names_the_entry(homes, capsys
 
 
 def test_home_forms_rewrite_only_the_prefix_before_the_package_folder() -> None:
-    from apm_cli.integration.hook_ownership import _home_form
+    from apm_cli.integration.hook_script_operands import home_form as _home_form
 
     own = ".claude/hooks/pkg/"
     key = '{"command": "$HOME/.claude/hooks/pkg/x.sh", "other": "$HOME/.claude/hooks/y/x.sh"}'

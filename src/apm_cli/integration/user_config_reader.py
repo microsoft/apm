@@ -19,7 +19,7 @@ import contextlib
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.json_config import UTF8_BOM
@@ -349,6 +349,21 @@ def parse_strict_json(raw: bytes, path: Path = Path("<config>"), **json_options:
     """Decode and parse a user-owned config for a strict reader (BOM accepted)."""
     text = decode_user_config(raw, path, kind="JSON")
     return parse_user_json(text, path, **json_options)
+
+
+def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A strict reader's ``object_pairs_hook``: a repeated key is refused, never merged."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def reject_non_json_constant(constant: str) -> NoReturn:
+    """A strict reader's ``parse_constant``: ``NaN`` and ``Infinity`` are not JSON."""
+    raise ValueError(f"invalid JSON constant: {constant}")
 
 
 def apm_record(read: Callable[..., Any], path: Path) -> Any:

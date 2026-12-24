@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
@@ -37,6 +37,8 @@ from apm_cli.integration.hook_event_validation import canonical_hook_order as ca
 from apm_cli.integration.hook_event_validation import (
     require_hook_event_lists as require_hook_event_lists,
 )
+from apm_cli.integration.hook_script_operands import earlier_form, home_form
+from apm_cli.integration.user_config_reader import reject_duplicate_keys, reject_non_json_constant
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     PathTraversalError,
@@ -607,19 +609,6 @@ def extract_apm_source_sidecar(hooks: dict) -> dict[str, list[dict[str, Any]]]:
     return sidecar
 
 
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
-
-
-def _reject_non_json_constant(constant: str) -> NoReturn:
-    raise ValueError(f"invalid JSON constant: {constant}")
-
-
 def canonicalize_hook_sidecar(sidecar_bytes: bytes) -> bytes:
     """Compare all ownership content without depending on JSON object-key order.
 
@@ -630,8 +619,8 @@ def canonicalize_hook_sidecar(sidecar_bytes: bytes) -> bytes:
     # accept UTF-16/32 files that the next install cannot read.
     sidecar = json.loads(
         sidecar_bytes.decode("utf-8"),
-        object_pairs_hook=_reject_duplicate_keys,
-        parse_constant=_reject_non_json_constant,
+        object_pairs_hook=reject_duplicate_keys,
+        parse_constant=reject_non_json_constant,
     )
     if not isinstance(sidecar, dict):
         raise ValueError("ownership sidecar must be a JSON object")
@@ -674,8 +663,8 @@ def project_apm_owned_hook_entries(
     Local-bundle entries are excluded, as replay cannot rebuild them.
     """
 
-    config = user_config.parse_strict_json(config_bytes, object_pairs_hook=_reject_duplicate_keys)
-    sidecar = json.loads(sidecar_bytes, object_pairs_hook=_reject_duplicate_keys)
+    config = user_config.parse_strict_json(config_bytes, object_pairs_hook=reject_duplicate_keys)
+    sidecar = json.loads(sidecar_bytes, object_pairs_hook=reject_duplicate_keys)
     if not isinstance(config, dict) or not isinstance(sidecar, dict):
         raise ValueError("merged hook config and ownership sidecar must be JSON objects")
 
@@ -915,7 +904,7 @@ def _strict_object(project_root: Path, path: Path) -> dict[str, Any]:
     with open_regular_file(path) as handle:
         raw = handle.read()
     data = user_config.parse_strict_json(
-        raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_non_json_constant
+        raw, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_non_json_constant
     )
     if not isinstance(data, dict):
         raise ValueError(f"not a JSON object: {path.name}")
@@ -1178,15 +1167,14 @@ def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: 
     absolute = {str(deploy_root), str(deploy_root.resolve())}
     if deploy_root.resolve() != Path.home().resolve():
         absolute = set()
-    homes = sorted(
-        absolute | ({home.reference} if home and home.reference else set()), key=len, reverse=True
-    )
+    reference = {home.reference} if home and home.reference else set()
+    homes = sorted(absolute | reference, key=len, reverse=True)
     earlier = home.earlier_spellings(json_path.parent) if home else ()
     # The home forms are rewritten from the unquoted spelling an earlier APM wrote.
     homed = {
-        event: {_earlier_form(key, earlier) for key in keys}
+        event: {earlier_form(key, earlier) for key in keys}
         | {
-            _home_form(_earlier_form(key, earlier), homes, own, new)
+            home_form(earlier_form(key, earlier), homes, own, new)
             for key in keys
             for new in ["", *absolute]
             if target.name in ("claude", "codex", "gemini")
@@ -1194,20 +1182,6 @@ def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: 
         for event, keys in exact.items()
     }
     return package, _keys_by(exact), _keys_by(homed)
-
-
-def _home_form(key: str, homes: list[str], own: str, new: str) -> str:
-    for home in homes:
-        found, put = json.dumps(f"{home}/{own}"), json.dumps(f"{new}/{own}" if new else own)
-        key = key.replace(found[1:-1], put[1:-1])
-    return key
-
-
-def _earlier_form(key: str, pairs: tuple[tuple[str, str], ...]) -> str:
-    """*key* as an APM before #7711 spelled its paths (one shell word since)."""
-    for written, earlier in pairs:
-        key = key.replace(json.dumps(f"{written}/")[1:-1], json.dumps(f"{earlier}/")[1:-1])
-    return key
 
 
 def _keys_by(keys: dict[str, set[str]]) -> dict[str, set[str]]:
