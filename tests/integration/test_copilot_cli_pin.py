@@ -7,7 +7,7 @@ cache, a missing platform package, or no version).
 
 from __future__ import annotations
 
-import inspect
+import ast
 import os
 import shlex
 import shutil
@@ -216,10 +216,8 @@ def test_windows_runtime_setup_refuses_a_version_that_is_not_a_version(
     assert not record.exists()
 
 
-def _old_cli_setup(
-    tmp_path: Path, version: str, *, npm_exit: int, interpreter: str
-) -> subprocess.CompletedProcess[str]:
-    """Run setup with an older Copilot CLI already on PATH and a stub npm."""
+def _old_cli_world(tmp_path: Path, *, npm_exit: int) -> tuple[Path, dict[str, str]]:
+    """Stubs with an older Copilot CLI already on PATH and a stub npm: (bin_dir, env)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     _stub(bin_dir, "node", 'echo "v22.0.0"')
@@ -236,17 +234,15 @@ def _old_cli_setup(
         "USERPROFILE": str(tmp_path),
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
     }
-    if interpreter == "bash":
-        argv = ["bash", str(SETUP), version, "--vanilla"]
-        return subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
-    script = str(ROOT / "scripts/runtime/setup-copilot.ps1")
-    return _pwsh_run(bin_dir, [script, "-Version", version, "-Vanilla"], env)
+    return bin_dir, env
 
 
 @pytest.mark.parametrize("version", ["1.0.122", "1.0.10"])
 def test_an_older_cli_left_in_place_is_no_success(tmp_path: Path, version: str) -> None:
     """#6585: an exact --version must be what the installed CLI reports, word for word."""
-    result = _old_cli_setup(tmp_path, version, npm_exit=0, interpreter="bash")
+    _bin_dir, env = _old_cli_world(tmp_path, npm_exit=0)
+    argv = ["bash", str(SETUP), version, "--vanilla"]
+    result = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
@@ -260,7 +256,9 @@ def test_an_older_cli_left_in_place_is_no_success(tmp_path: Path, version: str) 
 def test_windows_setup_never_credits_an_older_cli(tmp_path: Path, npm_exit: int) -> None:
     """#6585 review: a failed versioned npm install, or one that leaves an older CLI,
     exits 1 naming the requested version instead of reporting success."""
-    result = _old_cli_setup(tmp_path, "1.0.122", npm_exit=npm_exit, interpreter="pwsh")
+    bin_dir, env = _old_cli_world(tmp_path, npm_exit=npm_exit)
+    script = str(ROOT / "scripts/runtime/setup-copilot.ps1")
+    result = _pwsh_run(bin_dir, [script, "-Version", "1.0.122", "-Vanilla"], env)
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
@@ -342,6 +340,7 @@ def test_the_windows_integration_pin_check_agrees_with_the_bash_check() -> None:
     assert verdicts == _PIN_CASES
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX stub pwsh that kills itself")
 @pytest.mark.parametrize(
     ("body", "crash"), [("kill -SEGV $$", "SIGSEGV"), ("kill -ABRT $$", "SIGABRT"), ("exit 1", "")]
 )
@@ -363,30 +362,69 @@ def test_a_pwsh_killed_by_a_signal_fails_as_an_interpreter_crash(
     )
 
 
-# Cells that mention pwsh but never start the real one.
-_STUB_PWSH_CELLS = frozenset(
-    {
-        "test_a_pwsh_killed_by_a_signal_fails_as_an_interpreter_crash",
-        "test_every_cell_that_runs_pwsh_runs_one_at_a_time",
+# The stub cell starts a fake pwsh; _pwsh_cell names it only to find the real one.
+_STUB_PWSH_CELLS = frozenset({"test_a_pwsh_killed_by_a_signal_fails_as_an_interpreter_crash"})
+_NAMES_PWSH = frozenset({"_run_pwsh", "_pwsh_cell"})
+
+
+def _module_functions() -> dict[str, ast.FunctionDef]:
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    return {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+
+
+def _body_nodes(function: ast.FunctionDef) -> list[ast.AST]:
+    """Every node of *function*'s body; its decorators (``@_pwsh_cell``) are not its code."""
+    return [node for statement in function.body for node in ast.walk(statement)]
+
+
+def _cells_that_start_pwsh(functions: dict[str, ast.FunctionDef]) -> set[str]:
+    """Test cells whose body reaches ``_run_pwsh`` through module functions."""
+    calls = {
+        name: {
+            node.func.id
+            for node in _body_nodes(function)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        for name, function in functions.items()
     }
-)
+    reach = {"_run_pwsh"}
+    while grown := {name for name, called in calls.items() if called & reach} - reach:
+        reach |= grown
+    return {name for name in reach if name.startswith("test_")} - _STUB_PWSH_CELLS
+
+
+def _finds_or_runs_pwsh(node: ast.AST) -> bool:
+    """``which("pwsh")``, or ``"pwsh"`` as an argv element: a way to start it."""
+    if isinstance(node, ast.Call):
+        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+        args = node.args
+    elif isinstance(node, (ast.List, ast.Tuple)):
+        name, args = "argv", node.elts
+    else:
+        return False
+    named = any(isinstance(arg, ast.Constant) and arg.value == "pwsh" for arg in args)
+    return named and name in ("which", "argv")
 
 
 def test_every_cell_that_runs_pwsh_runs_one_at_a_time() -> None:
-    """Each cell that starts pwsh carries the module's xdist group (see _pwsh_cell)."""
-    cells = {
-        name: cell
-        for name, cell in globals().items()
-        if name.startswith("test_") and callable(cell) and name not in _STUB_PWSH_CELLS
-    }
-    runs_pwsh = {name for name, cell in cells.items() if "pwsh" in inspect.getsource(cell)}
+    """Each cell that starts pwsh, directly or through a helper, carries the module's
+    xdist group (see _pwsh_cell); and only _run_pwsh starts it."""
+    functions = _module_functions()
+    stray = sorted(
+        name
+        for name, function in functions.items()
+        if name not in _NAMES_PWSH
+        and any(_finds_or_runs_pwsh(node) for node in _body_nodes(function))
+    )
+    assert stray == [], f"{stray} start pwsh outside _run_pwsh"
+    runs_pwsh = _cells_that_start_pwsh(functions)
     assert runs_pwsh, "no cell starts pwsh; the check would pass vacuously"
     ungrouped = sorted(
         name
         for name in runs_pwsh
         if not any(
             mark.name == "xdist_group" and mark.kwargs.get("name") == "copilot_pin_pwsh"
-            for mark in getattr(cells[name], "pytestmark", [])
+            for mark in getattr(globals()[name], "pytestmark", [])
         )
     )
     assert ungrouped == []
