@@ -43,7 +43,7 @@ from .hook_keeps import (
     _warn_emptied_hook_files_kept,
     note_kept_hook_path,
 )
-from .local_bundle import absent_package_line, local_bundle_truth
+from .local_bundle import _local_keys_only, absent_package_line, local_bundle_truth
 from .local_survivors import (
     _reintegration_error_detail,
     _surviving_local_refs_at_install_path,
@@ -782,52 +782,6 @@ def manifest_dependency_entries(manifest: object) -> list:
         if isinstance(apm_entries, list):
             entries.extend(apm_entries)
     return entries
-
-
-def _local_keys_only(packages) -> bool:
-    """Every argument is a ``_local/`` key, not a path on disk (a bundle path such as
-    ``_local/demo`` goes to the bundle selector)."""
-    return bool(packages) and all(
-        str(p).startswith("_local/") and not Path(p).exists() for p in packages
-    )
-
-
-def announce_uninstall(logger, scope, manifest_path: Path, packages):
-    """Print the uninstall progress lines now, or return a callable printing them later.
-
-    A request naming only ``_local/`` keys is announced after
-    :func:`refuse_absent_local_keys` passes it, so a refused absent key prints
-    one line (#7534); every other request is announced at once, as before.
-    """
-    from ...core.scope import InstallScope
-
-    def announce() -> None:
-        if scope is InstallScope.USER:
-            logger.progress(f"Uninstalling from user scope ({manifest_path.parent}/)")
-        logger.start(f"Uninstalling {_count_noun(len(packages), 'package')}...")
-
-    if _local_keys_only(packages):
-        return announce
-    announce()
-    return lambda: None
-
-
-def refuse_absent_local_keys(packages, current_deps: list, lockfile, logger) -> None:
-    """Exit 1 with one line per key when every *package* is a ``_local/`` key nothing knows.
-
-    Judged on the command's own parsed manifest, inside its host and contract
-    scopes, and its lockfile: neither apm.yml (selection or local alias) nor the
-    lockfile (any row) answers to it, so there is nothing to map, retry or repair
-    and no progress line, remedy or retry summary is printed (#7534). Any other
-    request falls through to the normal selection.
-    """
-    if not _local_keys_only(packages) or any(
-        local_key_known(package, current_deps, lockfile) for package in packages
-    ):
-        return
-    for package in dict.fromkeys(packages):
-        logger.error(absent_package_line(package))
-    raise SystemExit(1)
 
 
 def select_installed_lock_key(

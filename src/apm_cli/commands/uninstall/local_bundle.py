@@ -222,7 +222,7 @@ def local_bundle_truth(package: str) -> str | None:
     It never says "not installed": a bundle from a path is tracked only by its hooks,
     so ``apm uninstall <name>`` is the step only for a bundle with hooks of that name.
     """
-    from ...core.remediation import LOCAL_BUNDLE_UNINSTALL_BY_NAME, bound_user_scope
+    from ...core.remediation import bound_user_scope
     from ...core.scope import InstallScope, get_apm_dir, get_manifest_path
     from ...install.local_bundle_hook_trust import local_bundle_paths
 
@@ -231,7 +231,9 @@ def local_bundle_truth(package: str) -> str | None:
     if bound_user_scope() or not local_bundle_paths(get_apm_dir(scope)):
         return None
     bundle_scope = _resolve_scope(scope, get_manifest_path(scope), None)
-    hooked = set() if isinstance(bundle_scope, str) else _installed_slugs(bundle_scope)
+    if isinstance(bundle_scope, str):  # hook targets unresolved: hooks cannot be ruled out
+        return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS}"
+    hooked = _installed_slugs(bundle_scope)
     # ``_local/<name>-<version>``: the name, then a version starting with a digit.
     rest = package.removeprefix("_local/")
     names = [
@@ -244,7 +246,9 @@ def local_bundle_truth(package: str) -> str | None:
             f"{package} is not an APM dependency, and no local bundle with hooks has that "
             f"name. {_TRACKED_BY_HOOKS}"
         )
-    step = LOCAL_BUNDLE_UNINSTALL_BY_NAME.with_command(f"apm uninstall {max(names, key=len)}")
+    # The by-name remedy (local-bundle-uninstall-by-name), naming this bundle.
+    step = _by_name_remedy(scope)
+    step = step.with_command(step.command.replace("<installed-name>", max(names, key=len)))
     return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS} {step.sentence()}"
 
 
@@ -255,6 +259,57 @@ def absent_package_line(package: str) -> str:
 
     where = "in the user scope" if bound_user_scope() else "in this project"
     return local_bundle_truth(package) or f"{package} is not installed {where}."
+
+
+def _local_keys_only(packages) -> bool:
+    """Every argument is a ``_local/`` key, not a path on disk (a bundle path such as
+    ``_local/demo`` goes to the bundle selector)."""
+    return bool(packages) and all(
+        str(p).startswith("_local/") and not Path(p).exists() for p in packages
+    )
+
+
+def announce_uninstall(logger, scope, manifest_path: Path, packages):
+    """Print the uninstall progress lines now, or return a callable printing them later.
+
+    A request naming only ``_local/`` keys is announced after
+    :func:`refuse_absent_local_keys` passes it, so a refused absent key prints
+    one line (#7534); every other request is announced at once, as before.
+    """
+    from ...core.scope import InstallScope
+    from .engine_support import _count_noun
+
+    def announce() -> None:
+        if scope is InstallScope.USER:
+            logger.progress(f"Uninstalling from user scope ({manifest_path.parent}/)")
+        logger.start(f"Uninstalling {_count_noun(len(packages), 'package')}...")
+
+    if _local_keys_only(packages):
+        return announce
+    announce()
+    return lambda: None
+
+
+def refuse_absent_local_keys(packages, current_deps: list, lockfile, logger, announce) -> None:
+    """Exit 1 with one line per key when every *package* is a ``_local/`` key nothing knows.
+
+    Judged on the command's own parsed manifest, inside its host and contract
+    scopes, and its lockfile: neither apm.yml (selection or local alias) nor the
+    lockfile (any row) answers to it, so there is nothing to map, retry or repair
+    and no progress line, remedy or retry summary is printed (#7534). Any other
+    request is *announce*d (:func:`announce_uninstall`) and falls through to the
+    normal selection.
+    """
+    from ...models.dependency.selection import local_key_known
+
+    if not _local_keys_only(packages) or any(
+        local_key_known(package, current_deps, lockfile) for package in packages
+    ):
+        announce()
+        return
+    for package in dict.fromkeys(packages):
+        logger.error(absent_package_line(package))
+    raise SystemExit(1)
 
 
 def select_local_bundles(
