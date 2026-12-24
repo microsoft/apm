@@ -624,6 +624,10 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     from .phases import resolve as _resolve_phase
 
     check_before_resolve(ctx, _early_lockfile)
+    if ctx.apm_package.registries:  # loaded only here: a no-op has a module budget
+        from .split_registry_id import warn_split_ids_on_install
+
+        warn_split_ids_on_install(ctx)  # resolving the shorter id can fail (#7758)
     refused = False
     ctx.tui.__enter__()
     try:
@@ -927,7 +931,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
             with held_until_released():  # personal state waits for the release gate
                 _run_phase("post_deps_local", _post_deps_local_phase, ctx)
-                check_before_release(ctx, LockFile.read(get_lockfile_path(ctx.apm_dir)))
+                ctx.final_lockfile = LockFile.read(get_lockfile_path(ctx.apm_dir))
+                check_before_release(ctx, ctx.final_lockfile)
             if materialization_session is not None:
                 after_lockfile_commit(
                     lambda: materialization_session.bind_committed_claims(

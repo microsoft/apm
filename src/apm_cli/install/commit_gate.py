@@ -22,8 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
-# The unmanaged-files gate lives in its sibling; re-exported for existing callers.
-from .gated_primitives import GATED_PRIMITIVES, gated_primitives
+# The unmanaged-files gate lives in its sibling; used here and re-exported.
 from .unmanaged_files_gate import (
     judges_unmanaged_files,
     refuse_unmanaged_files,
@@ -782,6 +781,7 @@ def _gated_dest_dirs_empty(ctx: InstallContext, write_plan: Sequence[PlannedPack
     import os
 
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.gated_primitives import gated_primitives
 
     if ctx.scope is InstallScope.USER or ctx.project_root is None:
         return False
@@ -841,6 +841,7 @@ def _planned_keeps(
     from apm_cli.copilot_plugins.capability import admits_native_plugin
     from apm_cli.core.deployment_ledger import recorded_writes
     from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.gated_primitives import GATED_PRIMITIVES, gated_primitives
     from apm_cli.integration import write_seam
     from apm_cli.integration.dispatch import get_dispatch_table
     from apm_cli.utils.diagnostics import DiagnosticCollector

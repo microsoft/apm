@@ -193,7 +193,7 @@ def test_transport_redeclaration_preserves_unowned_state(scenario: _Scenario, in
     before_frozen = scenario.snapshot(scenario.user_scope)
     frozen = scenario.install("--frozen")
     assert frozen.returncode != 0
-    assert f"MCP server '{_SERVER}' config differs" in frozen.stdout
+    assert f"MCP server '{_SERVER}' config differs" in frozen.stderr
     assert scenario.snapshot(scenario.user_scope) == before_frozen
     assert scenario.snapshot(not scenario.user_scope) == opposite
 

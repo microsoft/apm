@@ -9,6 +9,7 @@ persona: consumer
 title: Deploy a bundle
 docs: [consumer/install-packages.md, reference/cli/unpack.md]
 world:
+  policy: deny-pkg  # blocking; governs ../receiver and ../declared by the same git remote
   setup:
     - "python -c \"from pathlib import Path as P; P('apm.yml').write_text('name: my-pkg\\nversion: 1.0.0\\ndescription: My package.\\nlicense: MIT\\ntargets: [copilot]\\ndependencies:\\n  apm:\\n    - lifecycle/p-skill#v1.0.0\\n'); d = P('.apm/skills/review'); d.mkdir(parents=True); (d / 'SKILL.md').write_text('---\\nname: review\\ndescription: Review code.\\n---\\n\\nReview the change.\\n')\""
     - apm install
@@ -19,6 +20,13 @@ world:
     - python -m zipfile -c bundle-without-lock.zip nolock/my-pkg-1.0.0
     - rm -rf .apm .agents .github apm_modules apm.lock.yaml .gitignore nolock apm.yml
     - "python -c \"from pathlib import Path as P; P('apm.yml').write_text('name: consumer\\nversion: 1.0.0\\ntargets: [copilot]\\ndependencies:\\n  apm: []\\n')\""
+    - mkdir ../receiver ../declared
+    - cp -r .git ../receiver/.git
+    - cp -r .git ../declared/.git
+    - cp apm.yml ../receiver/apm.yml
+    - cp apm.yml ../declared/apm.yml
+    - python -m zipfile -e dist/my-pkg-1.0.0.zip ../receiver/received
+    - python -m zipfile -e dist/my-pkg-1.0.0.zip ../declared/received
 steps:
   - n: 1
     run: [apm install ./dist/my-pkg-1.0.0.zip --target copilot]
@@ -27,7 +35,7 @@ steps:
     key_lines:
       - "[>] Installing local bundle from ./dist/my-pkg-1.0.0.zip"
       - "[*] Installed 2 file(s) from local bundle"
-    forbidden_lines: [file exists with different content, "[!]", "[x]"]
+    forbidden_lines: [file exists with different content, skipping integrity check, "[x]"]
   - n: 2
     run: [apm install ./bundle-without-lock.zip]
     exit: 0
@@ -41,7 +49,7 @@ steps:
   - n: 4
     run: [apm audit --ci, apm install --frozen]
     exit: 0
-    key_lines: ["[*] All 16 check(s) passed", "[+] No drift detected", "[i] No changes -- install state already up to date"]
+    key_lines: ["[*] All 40 check(s) passed", "[+] No drift detected", "[i] No changes -- install state already up to date"]
   - n: 5
     run: [apm unpack ./build/my-pkg-1.0.0.zip]
     exit: 0
@@ -51,4 +59,60 @@ steps:
     key_lines:
       - "[!] 'apm unpack' is deprecated and will be removed in a future release. Repack with the default plugin format, then run 'apm install <bundle-path>' to install the bundle."
     forbidden_lines: ["[!] No files were unpacked"]
+  # Steps 6-9: a received bundle changed after it was packed is refused with a step its
+  # consumer can take (#7593): put a fresh copy in its place (the edit restores the packed
+  # bytes), then run the printed command. By path in ../receiver, then declared in the
+  # apm.yml of ../declared; neither project has anything installed before.
+  - n: 6
+    cwd: ../receiver
+    edit:
+      - {replace: ../receiver/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Review the change., new: Changed.}
+    run: [apm install ./received/my-pkg-1.0.0]
+    exit: 1
+    files: []
+    key_lines:
+      - "[x] Bundle integrity check failed:"
+      - Delete this copy and get the bundle again from where you got it
+    forbidden_lines: [apm pack]
+  - n: 7
+    cwd: ../receiver
+    edit:
+      - {replace: ../receiver/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Changed., new: Review the change.}
+    hint:
+      from: 6
+      advice: apm install ./received/my-pkg-1.0.0
+      outcome: {has: {../receiver/.agents/skills/review/SKILL.md: [Review the change.]}}
+    run: [apm install ./received/my-pkg-1.0.0, apm audit --ci]
+    exit: 0
+    files: []
+    key_lines: ["[!] Policy: org:policy-deny-pkg/.github"]
+    forbidden_lines: ["[x]"]
+  - n: 8
+    cwd: ../declared
+    edit:
+      - {replace: ../declared/apm.yml, old: "apm: []", new: "apm: [./received/my-pkg-1.0.0]"}
+      - {replace: ../declared/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Review the change., new: Changed.}
+    run: [apm install]
+    exit: 1
+    files: []
+    key_lines:
+      - "[x] Bundle integrity check failed:"
+      - Delete this copy and get the bundle again from where you got it
+    forbidden_lines: [apm pack]
+  - n: 9
+    cwd: ../declared
+    edit:
+      - {replace: ../declared/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Changed., new: Review the change.}
+    hint:
+      from: 8
+      advice: apm install
+      outcome:
+        has:
+          ../declared/apm.lock.yaml: [./received/my-pkg-1.0.0]
+          ../declared/.agents/skills/review/SKILL.md: [Review the change.]
+    run: [apm install, apm audit --ci]
+    exit: 0
+    files: []
+    key_lines: ["[!] Policy: org:policy-deny-pkg/.github"]
+    forbidden_lines: ["[x]"]
 known_cells:
