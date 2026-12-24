@@ -8,7 +8,7 @@ sidebar:
 ## Synopsis
 
 ```bash
-apm doctor [--verbose]
+apm doctor [--verbose] [--format text|json]
 ```
 
 ## Description
@@ -42,6 +42,7 @@ it or report its installation as a separate check.
 | Flag | Description |
 |---|---|
 | `-v`, `--verbose` | Show detailed diagnostic logging. |
+| `-f`, `--format` | Output format: `text` (default) or `json`. `json` writes one versioned document to stdout with `passed` and `checks` (`name`, `passed`, `critical`, `detail`) in the shared envelope. |
 
 ## Exit codes
 

@@ -133,12 +133,10 @@ def _executable_trust_drift_check(
     )
 
 
-def run_doctor(verbose: bool, *, logger_name: str = "doctor") -> int:
-    """Execute the doctor diagnostics and return an exit code.
-
-    Called by the top-level ``apm doctor`` command.
-    Returns ``0`` if all critical checks pass, ``1`` otherwise.
-    """
+def collect_doctor_checks(
+    verbose: bool, *, logger_name: str = "doctor"
+) -> tuple[list[_DoctorCheck], int]:
+    """Run all doctor diagnostic checks and return ``(checks, exit_code)``."""
     logger = CommandLogger(logger_name, verbose=verbose)
     checks = []
 
@@ -357,10 +355,39 @@ def run_doctor(verbose: bool, *, logger_name: str = "doctor") -> int:
     if drift_check is not None:
         checks.append(drift_check)
 
-    _render_doctor_table(logger, checks)
-
     # Exit: 0 if checks 1-2 pass; config checks are informational
     critical_checks = [c for c in checks if not c.informational]
-    if any(not c.passed for c in critical_checks):
-        return 1
-    return 0
+    exit_code = 1 if any(not c.passed for c in critical_checks) else 0
+    return checks, exit_code
+
+
+def build_doctor_report(checks: list[_DoctorCheck], *, exit_code: int) -> dict:
+    """Build the ``apm doctor --format json`` document using the shared envelope."""
+    from ...core.json_envelope import report, safe_text
+
+    ok = exit_code == 0
+    data = {
+        "passed": ok,
+        "checks": [
+            {
+                "name": safe_text(check.name) or "",
+                "passed": bool(check.passed),
+                "critical": not bool(check.informational),
+                "detail": safe_text(check.detail) or "",
+            }
+            for check in checks
+        ],
+    }
+    return report("doctor", ok=ok, data=data, schema_version=1)
+
+
+def run_doctor(verbose: bool, *, logger_name: str = "doctor") -> int:
+    """Execute the doctor diagnostics and return an exit code.
+
+    Called by the top-level ``apm doctor`` command.
+    Returns ``0`` if all critical checks pass, ``1`` otherwise.
+    """
+    checks, exit_code = collect_doctor_checks(verbose, logger_name=logger_name)
+    logger = CommandLogger(logger_name, verbose=verbose)
+    _render_doctor_table(logger, checks)
+    return exit_code

@@ -76,3 +76,68 @@ def test_apm_doctor_runs_diagnostics(mock_subprocess_success):
     # Network check may legitimately fail in sandboxed test env -> non-zero ok.
     assert result.exit_code in (0, 1)
     assert "git" in result.output.lower()
+
+
+def test_apm_doctor_json_success(mock_subprocess_success):
+    """``apm doctor --format json`` emits the shared envelope with checks and overall result."""
+    import json
+
+    runner = CliRunner()
+    with patch("apm_cli.utils.git_env.git_remote_refs") as mock_remote:
+        mock_remote.return_value.returncode = 0
+        mock_remote.return_value.stderr = ""
+        result = runner.invoke(cli, ["doctor", "--format", "json"])
+
+    assert result.exit_code == 0
+    assert result.stdout.isascii()
+    assert "\x1b[" not in result.stdout
+    doc = json.loads(result.stdout)
+    assert doc["schema_version"] == 1
+    assert doc["command"] == "doctor"
+    assert isinstance(doc["apm_version"], str) and doc["apm_version"]
+    assert doc["ok"] is True
+    assert doc["data"]["passed"] is True
+    checks = doc["data"]["checks"]
+    assert len(checks) >= 4
+    for entry in checks:
+        assert set(entry.keys()) == {"name", "passed", "critical", "detail"}
+        assert isinstance(entry["name"], str)
+        assert isinstance(entry["passed"], bool)
+        assert isinstance(entry["critical"], bool)
+        assert isinstance(entry["detail"], str)
+    by_name = {entry["name"]: entry for entry in checks}
+    assert by_name["git"]["passed"] is True
+    assert by_name["git"]["critical"] is True
+    assert by_name["auth"]["critical"] is False
+
+
+def test_apm_doctor_json_critical_failure_exits_nonzero():
+    """Critical check failure exits 1 in JSON mode with ok=False."""
+    import json
+
+    runner = CliRunner()
+    with patch("subprocess.run", side_effect=FileNotFoundError("git missing")):
+        result = runner.invoke(cli, ["doctor", "-f", "json"])
+
+    assert result.exit_code == 1
+    assert result.stdout.isascii()
+    assert "\x1b[" not in result.stdout
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False
+    assert doc["data"]["passed"] is False
+    git_check = next(c for c in doc["data"]["checks"] if c["name"] == "git")
+    assert git_check["passed"] is False
+    assert git_check["critical"] is True
+
+
+def test_apm_doctor_text_flag_matches_default(mock_subprocess_success):
+    """``apm doctor --format text`` matches ``apm doctor`` without the flag."""
+    runner = CliRunner()
+    with patch("apm_cli.utils.git_env.git_remote_refs") as mock_remote:
+        mock_remote.return_value.returncode = 0
+        mock_remote.return_value.stderr = ""
+        default_result = runner.invoke(cli, ["doctor"])
+        text_result = runner.invoke(cli, ["doctor", "--format", "text"])
+
+    assert default_result.exit_code == text_result.exit_code
+    assert default_result.output == text_result.output
