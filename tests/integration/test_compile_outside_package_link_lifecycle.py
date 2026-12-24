@@ -223,10 +223,13 @@ def test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_
     ], _evidence(linked)
 
 
-def _compile_with_and_without(world: _World, add, remove) -> tuple[CommandResult, list[str]]:
+def _compile_with_and_without(
+    world: _World, add, remove, extra: tuple[str, ...] = ()
+) -> tuple[CommandResult, list[str]]:
     """Compile with the links *add* makes and again after *remove*; return the linked
     run and its 'Skipped' lines after asserting rc, output files and every other line
-    equal the plain compile and no outside content is rendered."""
+    equal the plain compile and no outside content is rendered. Each *extra* line is
+    one the linked run alone prints, exactly once."""
     add()
     linked = world.apm("compile")
     linked_outputs = world.outputs()
@@ -238,7 +241,9 @@ def _compile_with_and_without(world: _World, add, remove) -> tuple[CommandResult
     assert linked_outputs == world.outputs(), _evidence(linked)
     for content in linked_outputs.values():
         assert b"OUTSIDE-SECRET" not in content, _evidence(linked)
-    others = [line for line in output.splitlines() if "Skipped " not in line]
+    for line in extra:
+        assert output.splitlines().count(line) == 1, _evidence(linked)
+    others = [line for line in output.splitlines() if "Skipped " not in line and line not in extra]
     plain_lines = (plain.stdout + plain.stderr).splitlines()
     assert [line for line in others if "time:" not in line] == [
         line for line in plain_lines if "time:" not in line
@@ -325,8 +330,10 @@ def test_compile_skips_a_looping_package_link_unnamed_as_before(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     """A package instruction and an instructions root that are links looping onto
-    themselves resolve nowhere: compile skips them unread and unnamed, as before
-    #7535, and every output and line equals the same compile without them."""
+    themselves resolve nowhere: compile skips them, and no 'Skipped' line names them
+    (#7535). The instruction folder holding the loop cannot be read, so #7883's one
+    warning says so, exactly once; compile succeeds, and every output and every other
+    line equals the same compile without them (QL ruling (b))."""
     world = _World(tmp_path, apm_binary_path, target)
     installed = world.apm("install")
     assert installed.returncode == 0, _evidence(installed)
@@ -342,7 +349,8 @@ def test_compile_skips_a_looping_package_link_unnamed_as_before(
         loop.unlink()
         root.unlink()
 
-    linked, skipped = _compile_with_and_without(world, add, remove)
+    unread = "[!] could not read _local/shared/.apm/instructions; its files were not counted"
+    linked, skipped = _compile_with_and_without(world, add, remove, extra=(unread,))
     assert skipped == [], _evidence(linked)
 
 
