@@ -248,7 +248,8 @@ def sync_markers_for_lockfile(
                 _rich_warning(
                     f"cache-pin: remote dep {repo!r} has no resolved_commit; "
                     "drift cannot verify its cache freshness. "
-                    f"{REMOTE_DEPENDENCY_UNPINNED.sentence()}"
+                    f"{REMOTE_DEPENDENCY_UNPINNED.sentence()}",
+                    symbol="warning",
                 )
 
     written = 0

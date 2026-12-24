@@ -252,6 +252,8 @@ dependencies:
 | `alias` | no | Local alias (controls install directory name). |
 | `skills` | no | Names of the skills to install from the package. Omit to install all of them. |
 
+With `path:`, APM downloads the published package and installs only the file or directory you name. The directory must itself be a skill or a package; a folder of loose files such as `.apm/instructions` is refused, and so is a path the package does not hold. A lockfile written by APM 1.0.1 or earlier recorded the whole package, so it keeps installing the whole package until you run `apm update`.
+
 ### Version selectors
 
 Registry-routed entries must include a version selector. Semver selectors
