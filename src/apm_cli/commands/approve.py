@@ -43,7 +43,12 @@ from ..models.manifest_io import InvalidManifestError
 from ..policy.outcome_routing import resolve_trust_policy
 from ..policy.schema import ApmPolicy
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
-from .approve_unlocked import is_known_package, unlocked_packages_remedy, unread_packages
+from .approve_unlocked import (
+    expands_local,
+    is_known_package,
+    unlocked_packages_remedy,
+    unread_packages,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -2040,7 +2045,8 @@ def scan_installed_executable_packages(manifest: Path) -> list:
                 continue
             # Recurse into _local/ (local path dependencies)
             if pkg_dir.name == "_local":
-                _scan_dir(pkg_dir)
+                if expands_local(pkg_dir):  # else unread_packages names it (5046359719)
+                    _scan_dir(pkg_dir)
                 continue
             if not is_known_package(pkg_dir, _unlocked_declaration):
                 continue  # unread_packages names what it holds

@@ -46,14 +46,23 @@ def unread_packages(manifest: Path, read: ReadPackage) -> list[str]:
         return []
     local = apm_modules / "_local"
     entries = [entry for entry in sorted(apm_modules.iterdir()) if entry != local]
-    if local.is_dir():
+    held = local.is_dir() or local.is_symlink()
+    if expands_local(local):
         entries += sorted(local.iterdir())
-    return [
+    # A _local the scan cannot read as the path-dependency folder (5046359719).
+    unread = [f"_local: {_UNCHECKED}"] if held and not expands_local(local) else []
+    return unread + [
         f"{folder.relative_to(apm_modules).as_posix()}: {found}"
         for entry in entries
         if entry.is_dir() and (entry.name.startswith(".") or not is_known_package(entry, read))
         for folder, found in _unread_in(entry, read)
     ]
+
+
+def expands_local(folder: Path) -> bool:
+    """Whether ``apm_modules/_local`` reads as the folder of path dependencies: a folder in
+    place holding no package-root file of its own (5046359719)."""
+    return folder.is_dir() and not folder.is_symlink() and not _has_root_file(folder)
 
 
 def unlocked_packages_remedy(install_command: str) -> str:
