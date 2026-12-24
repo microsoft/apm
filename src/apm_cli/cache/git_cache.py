@@ -36,6 +36,7 @@ import os
 import re
 import stat
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -459,7 +460,8 @@ class GitCache:
         self._moved: dict[str, str] = {}
         # A key URL contacted through another URL this run, such as its SSH URL
         # under --ssh (#7754); the bare keeps the key URL as its origin.
-        self._contacts: dict[str, str] = {}
+        # Per thread: parallel checkout requests never see each other's contact.
+        self._local = threading.local()
         self._db_root = get_git_db_path(cache_root)
         self._checkouts_root = get_git_checkouts_path(cache_root)
         self._checkouts_real_memo: str | None = None
@@ -485,6 +487,14 @@ class GitCache:
         if self._checkouts_real_memo is None:
             self._checkouts_real_memo = os.path.normcase(os.path.realpath(self._checkouts_root))
         return self._checkouts_real_memo
+
+    @property
+    def _contacts(self) -> dict[str, str]:
+        """Key URL -> contact URL for this thread's checkout request (#7754)."""
+        contacts = getattr(self._local, "contacts", None)
+        if contacts is None:
+            contacts = self._local.contacts = {}
+        return contacts
 
     def get_checkout(
         self,
@@ -1122,7 +1132,8 @@ class GitCache:
                 ],
                 capture_output=True,
                 timeout=10,
-                env=cached_repo_env(git_subprocess_env(env)),
+                # Offline: a partial clone would lazy-fetch from its key origin, not the contact.
+                env=cached_repo_env(git_subprocess_env(env), offline=True),
                 stdin=subprocess.DEVNULL,
             )
             if probe.returncode != 0 or "commit" not in probe.stdout:

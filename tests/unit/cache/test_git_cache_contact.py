@@ -136,3 +136,54 @@ def test_a_sparse_checkout_whose_promisor_is_the_contact_is_trusted(tmp_path: Pa
         cache._contacts[_KEY] = _CONTACT
         assert origin_ok(_CONTACT)
         assert not origin_ok("git@gitlab.com:other/tools.git")
+
+
+def test_a_parallel_request_without_a_contact_leaves_the_other_threads_contact(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    cache = GitCache(tmp_path)
+    registered, other_done = threading.Event(), threading.Event()
+    seen: list[str] = []
+
+    def _with_contact(url, *args, **kwargs):
+        registered.set()
+        other_done.wait(5)
+        seen.append(cache._contact(url))
+        raise RuntimeError("stop")
+
+    def _ssh_request() -> None:
+        with suppress(RuntimeError):
+            cache.get_checkout(_KEY, "main", contact_url=_CONTACT)
+
+    with patch.object(cache, "_get_checkout", side_effect=_with_contact):
+        worker = threading.Thread(target=_ssh_request)
+        worker.start()
+        assert registered.wait(5)
+        with patch.object(cache, "_get_checkout", side_effect=RuntimeError("stop")):
+            with suppress(RuntimeError):
+                cache.get_checkout(_KEY, "main")
+        other_done.set()
+        worker.join(5)
+    assert seen == [_CONTACT]
+
+
+def test_the_tag_only_commit_probe_never_lazy_fetches(tmp_path: Path) -> None:
+    import subprocess
+
+    cache = GitCache(tmp_path)
+    cache._contacts[_KEY] = _CONTACT
+    staged = tmp_path / "staged"
+    subprocess.run(["git", "init", "-q", "--bare", str(staged)], check=True)
+    envs: list[dict[str, str]] = []
+
+    def _fake_run(*args, **kwargs):
+        envs.append(kwargs.get("env") or {})
+        return MagicMock(returncode=0, stdout="commit\n", stderr="")
+
+    with patch("subprocess.run", side_effect=_fake_run):
+        cache._fetch_tag_only_commit(staged, _KEY, _SHA)
+    assert envs, "the probe ran no git"
+    assert envs[-1]["GIT_NO_LAZY_FETCH"] == "1"
+    assert envs[-1]["GIT_ALLOW_PROTOCOL"] == "none"
