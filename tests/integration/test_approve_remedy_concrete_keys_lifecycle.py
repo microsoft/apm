@@ -45,9 +45,11 @@ pytestmark = [
 _POLICY = 'name: org\nversion: "1.0"\nenforcement: block\n'
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, executables: dict, policy: str):
+def _world(tmp_path: Path, apm_binary_path: Path, executables: dict, policy: str, edit=None):
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     source = _hooked_package(world.isolated.work_root / "gitpkg-src", "gitpkg", "Read", "gs")
+    if edit is not None:
+        edit(source)
     world.publish("gitpkg", source)
     consumer = world.consumer(
         "remedy-consumer", targets=("claude",), deps=[{"git": remote_url("gitpkg")}]
@@ -371,3 +373,151 @@ def test_the_printed_approve_runs_as_printed_and_the_next_install_deploys(
     world.apm(cwd, "install", *flag, *target)
     after = (root / "apm.yml").read_bytes(), (deploy / ".claude" / "settings.json").read_bytes()
     assert after == pinned  # I2: the converged install changes no byte
+
+
+# -- The printed approve is the command approve accepts (#7566 review threads) --------
+#
+# One predicate decides whether `apm approve <key>` would exit 0, and every printer
+# reads it: the full org policy (bin_deploy included), each package's declared types,
+# the dependency policy, and whether the installed bytes still match the lock. Each
+# cell runs every printed step verbatim and asserts it converges (S174).
+
+_KEY = "git.example.invalid/acme/gitpkg"
+_REQUIRE = _POLICY + f'executables:\n  require:\n    - "{_KEY}"\n'
+
+
+def _required_message(world, root: Path) -> str:
+    audit = world.apm(root, "audit", "--ci", "--no-fail-fast", "-f", "json", expect=1)
+    checks = {c.get("name"): c for c in json.loads(audit.stdout).get("checks", [])}
+    assert "required-executable-untrusted" in checks, audit.stdout
+    return json.dumps(checks["required-executable-untrusted"])
+
+
+def _printed_commands(message: str) -> list[str]:
+    return re.findall(r"`(apm approve [^`]+)`", message)
+
+
+def _personal_deny(world, root: Path, exec_type: str) -> None:
+    """A --user deny of gitpkg for one executable type only."""
+    world.apm(root, "deny", "--user", _KEY)
+    config = world.isolated.config_root / "config.json"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    deny = data["executables"]["deny"]
+    (key,) = deny
+    deny[key] = {exec_type: True}
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_list_names_the_restore_step_before_approving_modified_content(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215618: a pinned hook whose installed bytes were edited is listed
+    [x]; approve refuses it (installed files differ), so the listed remedy restores
+    the files first: every printed step run verbatim exits 0 and the hook is trusted."""
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _POLICY)
+    world.apm(consumer, "install", expect=None)
+    _run_twice(world, consumer, f"apm approve {_KEY}")
+    world.apm(consumer, "install")
+    (script,) = (consumer / "apm_modules").rglob("hooks/scripts/x.sh")
+    script.write_text("#!/bin/sh\necho tampered\n", encoding="utf-8")
+
+    listed = world.apm(consumer, "approve", "--list", expect=None)
+
+    text = output(listed)
+    steps = re.findall(r"'(apm (?:install|approve)[^']*)'", text)
+    assert steps, text
+    for step in steps:
+        ran = world.apm(consumer, *shlex.split(step)[1:], expect=None)
+        assert ran.returncode == 0, f"printed {step!r} -> rc {ran.returncode}\n{output(ran)}"
+    after = output(world.apm(consumer, "approve", "--list", expect=None))
+    assert "[x" not in after, after
+
+
+def test_audit_omits_a_key_the_bin_deploy_ceiling_denies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215686: org bin_deploy.deny denies the required package's bin, which
+    approving cannot lift: audit prints no approve command (approve exits 1 on it)
+    and names the org policy."""
+    policy = _REQUIRE + f'bin_deploy:\n  deny:\n    - "{_KEY}"\n'
+    world, consumer = _world(
+        tmp_path,
+        apm_binary_path,
+        {},
+        policy,
+        lambda root: write(root / "bin" / "tool", "#!/bin/sh\n"),
+    )
+    world.apm(consumer, "install", expect=None)
+
+    message = _required_message(world, consumer)
+
+    for command in _printed_commands(message):
+        ran = world.apm(consumer, *shlex.split(command)[1:], expect=None)
+        assert ran.returncode == 0, f"printed {command!r} -> rc {ran.returncode}\n{output(ran)}"
+    assert "org policy denies it" in message, message
+
+
+def test_audit_names_the_approve_a_deny_on_an_undeclared_type_leaves_valid(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215714: a --user deny of bin on a hooks-only required package does
+    not block approving it (approve judges the declared types): audit names the
+    command, and it exits 0 as printed."""
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _REQUIRE)
+    world.apm(consumer, "install", expect=None)
+    _personal_deny(world, consumer, "bin")
+
+    message = _required_message(world, consumer)
+
+    commands = _printed_commands(message)
+    assert commands, f"no approve printed; `apm approve {_KEY}` would pin it: {message}"
+    _run_twice(world, consumer, commands[0])
+
+
+def test_audit_omits_a_key_the_dependency_policy_now_denies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215757: an installed, untrusted required package the org's
+    dependencies.deny now blocks: approve refuses it, so audit prints no approve
+    command and names the dependency policy instead."""
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _REQUIRE)
+    world.apm(consumer, "install", expect=None)
+    write(
+        world.isolated.root / "org.yml",
+        _REQUIRE + 'dependencies:\n  deny:\n    - "acme/gitpkg"\n',
+    )
+
+    message = _required_message(world, consumer)
+
+    for command in _printed_commands(message):
+        ran = world.apm(consumer, *shlex.split(command)[1:], expect=None)
+        assert ran.returncode == 0, f"printed {command!r} -> rc {ran.returncode}\n{output(ran)}"
+    assert "dependency-denylist" in message, message
+
+
+def test_install_pin_hint_omits_a_key_a_deny_on_another_type_blocks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215794: a content-blind hooks grant deploys, but a --user deny on the
+    package's MCP server blocks approving it: install's 'Pin:' hint leaves the key
+    out (approve exits 1 on it), and every printed approve runs as printed."""
+
+    def _with_mcp(root: Path) -> None:
+        data = load_yaml(root / "apm.yml")
+        server = {"name": "gs-srv", "registry": False, "transport": "stdio", "command": "echo"}
+        data["dependencies"]["mcp"] = [server]
+        dump_yaml(data, root / "apm.yml")
+
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _POLICY, _with_mcp)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {"allow": {_KEY: {"hooks": True}}}
+    dump_yaml(manifest, consumer / "apm.yml")
+    world.apm(consumer, "install", expect=None)
+    _personal_deny(world, consumer, "mcp")
+
+    installed = world.apm(consumer, "install", expect=None)
+
+    text = output(installed)
+    for command in re.findall(r"Pin: (apm approve \S+)", text):
+        ran = world.apm(consumer, *shlex.split(command)[1:], expect=None)
+        assert ran.returncode == 0, f"printed {command!r} -> rc {ran.returncode}\n{output(ran)}"
