@@ -953,10 +953,9 @@ def diff_scratch_against_project(
             if claims.unclaimed(rel) and (project_root / rel).is_file():
                 findings.append(DriftFinding(path=rel, kind="unmanaged-conflict", package=""))
                 continue
-            if tracked_files is not None and rel not in tracked_files:
+            untracked = tracked_files is not None and rel not in tracked_files
+            if untracked or hook_records.expects_none(rel):  # each hook left unowned (#7843)
                 continue
-            if rel in merge_sidecar_paths and hook_records.expects_none(rel):
-                continue  # every replayed hook is an entry APM left unowned (#7843)
             findings.append(
                 DriftFinding(
                     path=rel,
@@ -986,7 +985,8 @@ def diff_scratch_against_project(
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
 
-                s_bytes = canonicalize_hook_sidecar(hook_records.expected_record(rel))
+                s_bytes = hook_records.expected_record(rel)
+                s_bytes = canonicalize_hook_sidecar(s_bytes)
                 p_bytes = canonicalize_hook_sidecar(p_bytes)
                 s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)
         except (OSError, ValueError) as exc:

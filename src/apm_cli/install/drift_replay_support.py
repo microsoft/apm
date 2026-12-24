@@ -253,6 +253,8 @@ class HookRecordReplay:
 
     def expects_none(self, rel: str) -> bool:
         """Whether *rel* is a record rightly missing: unowned entries satisfy every row."""
+        if all(rel != record for record, _ in self.specs.values()):
+            return False
         try:
             return self.expected_record(rel) == b"{}"
         except (OSError, ValueError, TypeError):
@@ -267,9 +269,8 @@ class HookRecordReplay:
         recorded = read_hook_object(self.project_root / sidecar_rel)  # {} when missing
         live = read_hook_object(self.project_root / config_rel).get(container)
         rendered = read_hook_object(self.scratch_root / config_rel).get(container)
-        recorded_owners = {
-            row.get("_apm_source") for event in recorded for row in _hook_rows(recorded, event)
-        }
+        rows = [row for event in recorded for row in _hook_rows(recorded, event)]
+        recorded_owners = {o for row in rows if isinstance(o := row.get("_apm_source"), str)}
         adopts = self._adoption(config_rel, recorded_owners)
         left = {}
         for event, entries in replayed.items():
@@ -289,10 +290,8 @@ class HookRecordReplay:
         return json.dumps(left).encode()
 
     def _adoption(self, config_rel: str, recorded_owners: set):
-        """Whether install adopts an exact twin of a row: its owner has no record at all
-        and the row runs a script the lockfile claims for that same package (R135, R163)."""
-        from apm_cli.integration.hook_command_paths import hook_scripts_parent
-        from apm_cli.integration.hook_merge_keeps import runs_script, script_pattern
+        """Whether install adopts an exact twin of a row, by its own rule: adoption_pattern."""
+        from apm_cli.integration.hook_merge_keeps import adoption_pattern, runs_script
         from apm_cli.integration.hook_ownership import (
             dependency_hook_source_marker,
             target_user_scope,
@@ -300,7 +299,7 @@ class HookRecordReplay:
 
         root, path = self.project_root, os.path.abspath(self.project_root / config_rel)
         target = next(t for t in self.targets if path in merged_config_paths(root, [t]))
-        parent = hook_scripts_parent(target.name, target.root_dir)
+        user_scope = target_user_scope(target)
         folders = {}
         for locked in self.lockfile.get_package_dependencies():
             ref = locked.to_dependency_ref()
@@ -309,16 +308,17 @@ class HookRecordReplay:
 
         def adopts(event: str, row: dict) -> bool:
             owner = row.get("_apm_source")
-            if not isinstance(owner, str) or owner in recorded_owners:
+            if not isinstance(owner, str):
                 return False
             if owner not in patterns:
                 # A root-local owner is "_local" or "_local/<project name>".
-                scripts = f"{parent}{folders.get(owner, owner.rpartition('/')[2])}/"
-                claimed = {rel for rel in self.tracked if rel.startswith(scripts)}
-                patterns[owner] = claimed and script_pattern(
-                    claimed, target, root, target_user_scope(target)
+                name = folders.get(owner, owner.rpartition("/")[2])
+                recorded = owner in recorded_owners
+                patterns[owner] = adoption_pattern(
+                    recorded, self.tracked, name, target, root, user_scope
                 )
-            return bool(patterns[owner]) and runs_script(event, row, patterns[owner])
+            pattern = patterns[owner]
+            return pattern is not None and runs_script(event, row, pattern)
 
         return adopts
 

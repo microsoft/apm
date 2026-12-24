@@ -22,10 +22,11 @@
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_an_unreadable_record_is_refused",
     "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_hook_running_another_packages_script_is_kept_and_passes_audit",
     "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_script_hook_missing_from_a_readable_record_is_not_duplicated",
+    "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_script_hook_under_a_relocated_root_is_kept_and_passes_audit",
     "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_script_hook_with_reordered_keys_is_kept_and_passes_audit",
     "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_twin_whose_own_script_is_unclaimed_is_not_adopted",
     "tests/integration/test_hook_duplicate_record_lifecycle.py::test_a_twin_no_record_covers_is_kept_and_named"
   ],
   "why_missed": "The #5642 cells pinned the second copy of a plain-command hook as correct (test_exact_twin_without_a_claimed_script_is_not_adopted asserted two), and every other lost-record cell used a hook that runs a packaged script, which is adopted.",
-  "negative_control": "test_unowned_identical_hook_lifecycle.py, test_an_unreadable_record_is_refused, test_twin_whose_own_script_is_unclaimed_is_not_adopted and test_a_twin_no_record_covers_is_kept_and_named run against the f37e5810 source: 55 failed, 15 passed. The passes are the controls (a packaged-script hook and one running a companion script are adopted, a near match still fails audit) and the unreadable cells Cursor already refused. All pass at the head."
+  "negative_control": "test_unowned_identical_hook_lifecycle.py, test_an_unreadable_record_is_refused, test_twin_whose_own_script_is_unclaimed_is_not_adopted and test_a_twin_no_record_covers_is_kept_and_named run against the f37e5810 source: 57 failed, 15 passed. The passes are the controls (a packaged-script hook and one running a companion script are adopted, a near match still fails audit) and the unreadable cells Cursor already refused. All pass at the head."
 }

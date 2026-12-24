@@ -474,30 +474,20 @@ def name_merge_kept_entries(
     those kept twins (:func:`yield_to_identical_entries`).
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
-    from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
     if target is None or not isinstance(hooks, dict):  # None: deprecated entry points
         return []
     shown = f"{target.root_dir}/{config.config_filename}"
-    scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
     json_path = project_root / target.root_dir / config.config_filename
-    # Exact script files this package claims (lock rows, or this run's deployments);
-    # scanned only when a twin exists, so a healthy merge never walks managed_files.
-    # A readable record of the package already proved its entry (R163): a twin
-    # beside it is the user's, so only an unrecorded twin is adopted (R135).
-    claimed = (
-        _has_twin(hooks, marker)
-        and not _recorded(json_path, markers)
-        and {
-            path
-            for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
-            if path.startswith(scripts)
-        }
-    )
     adopted: list = []
-    if claimed:
-        pattern = script_pattern(claimed, target, project_root, user_scope)
-        adopted = _adopt_identical_twins(hooks, marker, pattern)
+    # Claims are scanned only when a twin exists, so a healthy merge never walks managed_files.
+    if _has_twin(hooks, marker):
+        claims = (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
+        pattern = adoption_pattern(
+            _recorded(json_path, markers), claims, name, target, project_root, user_scope
+        )
+        if pattern is not None:
+            adopted = _adopt_identical_twins(hooks, marker, pattern)
     yielded = yield_to_identical_entries(hooks, marker, proven)
     name_yielded(yielded, name, shown, diagnostics)
     if diagnostics is None or not _holds_unmarked(hooks):
@@ -524,6 +514,25 @@ def name_merge_kept_entries(
     for line in lines:
         diagnostics.warn(line)
     return yielded
+
+
+def adoption_pattern(
+    recorded: bool, claims, name: str, target, project_root: Path, user_scope: bool
+) -> re.Pattern[str] | None:
+    """The scripts an exact twin must run for APM to adopt it, or None to adopt nothing.
+
+    The one adoption rule, for install and for the audit replay. A readable
+    record of the package already proved its entry (*recorded*, R163), so a twin
+    beside it is the user's. An unrecorded twin is adopted only when it runs an
+    exact script file *claims* holds for the package *name* (R135).
+    """
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    if recorded:
+        return None
+    scripts = f"{hook_scripts_parent(target.name, target.root_dir)}{name}/"
+    claimed = {path for path in claims if path.startswith(scripts)}
+    return script_pattern(claimed, target, project_root, user_scope) if claimed else None
 
 
 def owned_contents(hooks: dict, markers) -> frozenset[tuple[str, str]]:

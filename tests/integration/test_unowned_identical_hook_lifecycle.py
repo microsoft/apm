@@ -315,6 +315,30 @@ def test_a_hook_running_a_companion_script_is_adopted_again(
     world.run("audit", "--ci")
 
 
+@pytest.mark.parametrize(
+    ("target", "variable"), [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")]
+)
+def test_a_script_hook_under_a_relocated_root_is_kept_and_passes_audit(
+    tmp_path: Path, apm_binary_path: Path, target: str, variable: str
+) -> None:
+    """Install adopts no script hook under a relocated root, so audit asks for no record."""
+    world = _world(tmp_path, apm_binary_path, target, "./run.sh")
+    relocated = tmp_path / "relocated"
+    relocated.mkdir()
+    world.env[variable] = str(relocated)
+    world.run("install", "-g", str(world.root.parent / "hookpkg"), "--target", target)
+    config = relocated / _MERGE_HOOK_TARGETS[target].config_filename
+    before = config.read_bytes()
+    assert before.count(b"run.sh") == 1
+    (relocated / _APM_HOOKS_SIDECAR).unlink()
+
+    kept = world.kept_lines(world.run("install", "-g"))
+
+    assert len(kept) == 1 and "it is identical to hookpkg's hook" in kept[0]
+    assert config.read_bytes() == before
+    replace(world, root=Path(world.env["HOME"]) / ".apm").run("audit", "--ci")
+
+
 @pytest.mark.parametrize("target", _TARGETS)
 def test_a_script_hook_missing_from_a_readable_record_is_not_duplicated(
     tmp_path: Path, apm_binary_path: Path, target: str
