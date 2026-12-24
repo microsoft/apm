@@ -2,7 +2,7 @@
   "issue": 7911,
   "pr": 7918,
   "fixed_in": "Unreleased",
-  "summary": "On the personal-harness path, editing one file of a skill (guide.md) kept the folder as the developer's, and the next apm install removed the skill's unedited, still-shipped SKILL.md ('Removed 1 personal file APM no longer deploys'). The members the run kept on disk (ctx.kept_deployed_values) were ignored by the personal retirement (harness_overlay publish -> retire_personal) and by the receipt-orphan cleanup; both now read them. Present in v1.0.1.",
+  "summary": "On the personal-harness path, editing one file of a skill (guide.md) kept the folder as the developer's, and the next apm install removed the skill's unedited, still-shipped SKILL.md ('Removed 1 personal file APM no longer deploys'). The members the run kept on disk (ctx.kept_deployed_values) were ignored by the personal retirement (harness_overlay publish -> retire_personal) and by the receipt-orphan cleanup; both now read them; retire_personal takes them as kept (never deleted, still named when git cannot say what it tracks). Present in v1.0.1.",
   "failure_modes": [
     "cleanup",
     "ownership"
@@ -17,5 +17,5 @@
     "tests/lifecycle/journeys/test_journeys.py::test_journey[J39]"
   ],
   "why_missed": "#7697's rows and the overlay journeys (J35, J36, J38) used single-file skills, so no cell edited one file of a personal skill while a sibling stayed unedited; the kept-member path was only exercised on the team side.",
-  "negative_control": "PROOF v1.0.1 9e2e36cb and main e843f17f: the repro cell fails (SKILL.md removed on the first reinstall). J39 on main e843f17f fails at step 2 (FORBID 'Removed', O9 unexpected change .agents/skills/review/SKILL.md). Mutations, each killed: harness_overlay publish ignores kept members; the receipt-orphan cleanup ignores kept members."
+  "negative_control": "PROOF v1.0.1 9e2e36cb and main e843f17f: the repro cell fails (SKILL.md removed on the first reinstall). J39 on main e843f17f fails at step 2 (FORBID 'Removed', O9 unexpected change .agents/skills/review/SKILL.md). Mutations, each killed: harness_overlay publish passes no kept members; the receipt-orphan cleanup ignores kept members; kept members join retire_personal's keep set, which silences the unknown-tracking line (test_unknown_tracking_never_lets_a_receipted_personal_file_be_overwritten fails)."
 }

@@ -843,8 +843,10 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local). A member
         # this run kept on disk unwritten (its folder kept for an edit) is still shipped (#7911).
-        kept = {*getattr(ctx, "kept_edits", ()), *getattr(ctx, "kept_deployed_values", ())}
-        retired = retire_personal(root, keep | local | {*produced, *kept})
+        kept = getattr(ctx, "kept_deployed_values", None) or ()
+        retired = retire_personal(
+            root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())}, kept=kept
+        )
         name_kept_personal(ctx, retired)
         from apm_cli.core.receipt_orphans import release_team_replaced
 
