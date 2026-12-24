@@ -31,6 +31,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from apm_cli.install.retired_render_sources import _referenced_file_exists, _source_texts
+
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.drift import DriftFinding
@@ -406,23 +408,6 @@ def _spellings(path: str, prefixes: list[tuple[str, str]]) -> set[str]:
     return found
 
 
-def _referenced_file_exists(named: str, pinned_modules: Path | None) -> bool:
-    """The file *named* (live coordinates) exists where the proof may look.
-
-    With a pinned replay copy, a package file is checked there, not in the
-    live tree: on a cold CI checkout there is no live ``apm_modules`` at
-    all, and an unverified live cache must not prove the claim either
-    (#7707 review). A file outside ``apm_modules`` has no pinned copy and
-    is checked live, as before.
-    """
-    if pinned_modules is not None:
-        parts = Path(named).parts
-        if "apm_modules" in parts:
-            index = parts.index("apm_modules")
-            return pinned_modules.joinpath(*parts[index + 1 :]).is_file()
-    return os.path.isfile(named)
-
-
 def _earlier_links(
     rendered: str,
     deployed: str,
@@ -471,128 +456,6 @@ def _earlier_links(
         if links.setdefault(new, old) != old:
             return None
     return (links, parenthesised) if links else None
-
-
-def _source_folders(root: Path, live: Path) -> list[tuple[Path, bool]]:
-    """``(folder, root_skill)`` source folders *live* could deploy from, under *root*.
-
-    Install rewrites links with the same pattern for every primitive, so the
-    folder is rebuilt from *live*'s own layout, preserving its primitive
-    directory and member subdirectory: a skill member from
-    ``.apm/skills/<name>`` (or a root ``skills/`` bundle, or the package root
-    itself for a root ``SKILL.md``), an agent from ``.apm/agents``, a command
-    from ``.apm/prompts``, an instruction from ``.apm/instructions``.
-    """
-    parts = live.parts
-    primitives = {
-        "agents": "agents",
-        "commands": "prompts",
-        "prompts": "prompts",
-        "instructions": "instructions",
-        "rules": "instructions",
-    }
-    # The layout comes from the path below the deployment root: the
-    # primitive directory sits directly under the harness folder
-    # (.claude/commands, .agents/skills, ...), so an ancestor folder that
-    # happens to be named agents/commands/... above the root is not the
-    # layout (#7707 review). Without a harness folder, the last primitive
-    # segment is the closest one to the file.
-    anchored = [
-        index
-        for index in range(1, len(parts) - 1)
-        if parts[index] in primitives or parts[index] == "skills"
-    ]
-    index = next(
-        (i for i in reversed(anchored) if parts[i - 1].startswith(".")),
-        anchored[-1] if anchored else None,
-    )
-    if index is not None and parts[index] == "skills" and index + 2 < len(parts):
-        name, member = parts[index + 1], parts[index + 2 : -1]
-        return [
-            (root.joinpath(".apm", "skills", name, *member), False),
-            (root.joinpath("skills", name, *member), False),
-            (root.joinpath(*member), True),
-        ]
-    if index is not None and parts[index] in primitives:
-        member = parts[index + 1 : -1]
-        return [(root.joinpath(".apm", primitives[parts[index]], *member), False)]
-    return [(root / ".apm" / "skills" / live.parent.name, False)]
-
-
-def _source_texts(named: str, live: Path, pinned_modules: Path | None = None) -> list[str]:
-    """The link targets *live*'s actual source file contains, verbatim, in order.
-
-    The source folder is rebuilt from the package root inside *named* --
-    below ``apm_modules/<owner>/<package>``, or above its last ``.apm`` --
-    and from the scope root above *live* (a local primitive), in each case
-    at the layout :func:`_source_folders` derives from *live*. The source
-    file is the single file in that folder whose name starts with the
-    deployed stem plus a dot -- a command's ``x.prompt.md``, a rule's
-    ``x.instructions.md`` and an agent's ``x.agent.md`` deploy as ``x.md``;
-    zero or several matches claim nothing. Only targets that file actually
-    wrote are returned: a bare-name link resolved through the context
-    registry is claimed as written, and a computed relative path the
-    source never contained is not.
-    """
-    parts = Path(named).parts
-    roots = []
-    if pinned_modules is not None:
-        # Audit replayed a pinned copy in scratch because the live
-        # ``apm_modules`` was rejected unverified (#7707 review): the
-        # source is read from that pinned copy only, and a package the
-        # pinned copy does not hold claims nothing -- never the live file.
-        if "apm_modules" not in parts:
-            return []
-        index = parts.index("apm_modules")
-        if index + 2 >= len(parts):
-            return []
-        roots.append(pinned_modules.joinpath(*parts[index + 1 : index + 3]))
-    else:
-        if "apm_modules" in parts:
-            index = parts.index("apm_modules")
-            roots.append(Path(*parts[: index + 3]))
-        if ".apm" in parts:
-            index = len(parts) - 1 - parts[::-1].index(".apm")
-            roots.append(Path(*parts[:index]))
-        if ".agents" in live.parts:
-            roots.append(Path(*live.parts[: live.parts.index(".agents")]))
-    folders = [(root, *folder) for root in roots for folder in _source_folders(root, live)]
-    # Only layouts that exist on disk are real source folders: a root-skill
-    # layout needs its ``SKILL.md``, the others their folder.
-    real = [
-        folder
-        for root, folder, root_skill in folders
-        if ((root / "SKILL.md").is_file() if root_skill else folder.is_dir())
-    ]
-    # Exactly one candidate folder must exist. More than one (e.g. a root
-    # SKILL.md beside .apm/skills/<name>) means the proof is no longer
-    # "only the exact earlier render"; none means an unknown layout, since
-    # the proof only runs when today's render exists. Either way claim
-    # nothing: a rare false drift is fine; a false claim is not.
-    if len(set(real)) != 1:
-        return []
-    try:
-        matches = [
-            entry
-            for entry in real[0].iterdir()
-            if entry.is_file() and entry.name.startswith(f"{live.stem}.")
-        ]
-    except OSError:
-        return []
-    if len(matches) != 1:
-        return []
-    from apm_cli.utils.sealed_probe import read_package_text, reraise_integrity
-
-    try:
-        # A package source: read through the sealed probe, so a member
-        # changed after its seal is refused instead of proving a claim
-        # from edited bytes (#6704). An unreadable source claims nothing;
-        # the integrity refusal itself propagates.
-        text = read_package_text(matches[0])
-    except (OSError, UnicodeDecodeError) as exc:
-        reraise_integrity(exc)
-        return []
-    return _link_target().split(text)[1::2]
 
 
 def _unrewritten_parenthesised(
