@@ -1,0 +1,25 @@
+{
+  "issue": 7843,
+  "pr": 0,
+  "fixed_in": "Unreleased",
+  "summary": "Install wrote a second copy of a plain-command hook when the merged config already held an identical entry APM could not prove it wrote (apm-hooks.json missing or unreadable, a clone without it, or an entry the user wrote), so the hook ran twice. Install now leaves the one entry, unowned and named; audit counts it as the hook; uninstall names it as kept. An unreadable apm-hooks.json refuses the install on every target, as it did on Cursor.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_missing_record_leaves_one_unowned_entry",
+    "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_clone_without_the_record_leaves_one_unowned_entry",
+    "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_user_written_identical_entry_survives_uninstall",
+    "tests/integration/test_unowned_identical_hook_lifecycle.py::test_the_step_the_kept_line_prints_hands_the_entry_to_apm",
+    "tests/integration/test_unowned_identical_hook_lifecycle.py::test_an_unreadable_record_refuses_and_the_printed_step_converges",
+    "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_record_that_is_no_regular_file_is_refused_without_blocking",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_an_unreadable_record_is_refused"
+  ],
+  "why_missed": "The #5642 cells pinned the second copy of a plain-command hook as correct (test_exact_twin_without_a_claimed_script_is_not_adopted asserted two), and every other lost-record cell used a hook that runs a packaged script, which is adopted.",
+  "negative_control": "test_unowned_identical_hook_lifecycle.py and test_an_unreadable_record_is_refused run against the f37e5810 source: 37 failed, 10 passed. The passes are the controls (a packaged-script hook is adopted, a near match still fails audit) and the unreadable cells Cursor already refused. All pass at the head."
+}

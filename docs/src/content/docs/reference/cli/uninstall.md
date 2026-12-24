@@ -271,7 +271,8 @@ refused the same way when it is a link.
 
 When APM cannot prove it wrote a hook, uninstall either refuses and changes
 nothing, as described below, or completes and names the hook it kept, with the
-step to remove it. Uninstall does not name two kinds of hook it leaves: one you
+step to remove it. A hook entry identical to the package's hook that APM has no
+record of writing is one it keeps and names with an `[i]` line. Uninstall does not name two kinds of hook it leaves: one you
 edited or moved so that APM no longer recognizes it, and one for a tool you have
 since removed from `targets`. Such a hook can still run. Remove it from the
 tool's config yourself.

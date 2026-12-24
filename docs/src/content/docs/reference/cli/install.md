@@ -195,6 +195,16 @@ still cleans up its managed files, subject to the usual user-edit protections.
   .claude/apm-hooks.json`), and each MCP server line names the config file it
   wrote (`+- wrote: .cursor/mcp.json (Cursor)`). An install that changes
   neither names neither.
+- **Hook entries are never written twice.** When a merged hook config already
+  holds an entry identical to a package's hook, and APM has no record of
+  writing it, install leaves that entry alone, does not own it, and names it
+  with one `[i] Kept` line. This happens when you wrote the entry yourself, or
+  when `apm-hooks.json` is missing, for example in a clone that does not commit
+  it. To let APM manage the hook, remove the entry and run `apm install` again.
+  An entry that runs a script the package ships is adopted instead.
+- **An unreadable `apm-hooks.json` stops the install.** APM cannot tell its own
+  entries from yours without it, so install changes nothing in that config and
+  exits 1. Fix or remove the file, then run `apm install` again.
 - **Unmanaged skill conflicts fail by default.** A differing user-owned file
   at any selected skill destination refuses the complete selected deployment
   plan before native writes, success-shaped manifest/lock updates, or cleanup.
