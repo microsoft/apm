@@ -7,7 +7,7 @@ template: run verbatim it pins (rc 0) and a rerun changes no byte (source: recor
 https://github.com/microsoft/apm/issues/7541#issuecomment-7918177671).
 CELL: OP=install, audit --ci, approve SRC=git PRIM=hooks SCOPE=project GATE=on,
 policy enforcement on.
-OWNER: security/trust.approve_keys_command (shared with apm approve's _approve_line).
+OWNER: security/approve_remedy.approve_keys_command (shared with apm approve's _approve_line).
 """
 
 from __future__ import annotations
@@ -26,7 +26,13 @@ from tests.integration._marketplace_pack_kit import (
     remote_url,
     write,
 )
-from tests.integration.test_local_bundle_hooks_lifecycle import _hooked_package
+from tests.integration.test_local_bundle_hooks_lifecycle import (
+    _hook_entries,
+    _hooked_package,
+    _packed_bundle,
+    _run_hook,
+)
+from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -39,9 +45,11 @@ pytestmark = [
 _POLICY = 'name: org\nversion: "1.0"\nenforcement: block\n'
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, executables: dict, policy: str):
+def _world(tmp_path: Path, apm_binary_path: Path, executables: dict, policy: str, edit=None):
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     source = _hooked_package(world.isolated.work_root / "gitpkg-src", "gitpkg", "Read", "gs")
+    if edit is not None:
+        edit(source)
     world.publish("gitpkg", source)
     consumer = world.consumer(
         "remedy-consumer", targets=("claude",), deps=[{"git": remote_url("gitpkg")}]
@@ -89,6 +97,27 @@ def test_install_names_the_command_that_pins_a_content_blind_grant(
     # All-pinned control: no grant left to pin, so no approve line at all (== main).
     assert "not pinned to content" not in output(after), output(after)
     assert "apm approve" not in output(after), output(after)
+
+
+def test_control_a_pinned_grant_install_prints_no_approve_remedy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control (green on main and here): the user approves the package by its concrete
+    key, so every grant is pinned to content; the next install prints no approve
+    remedy and no placeholder, and a second install changes no apm.yml byte."""
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _POLICY)
+    world.apm(consumer, "install", expect=None)
+    _run_twice(world, consumer, "apm approve git.example.invalid/acme/gitpkg")
+
+    installed = world.apm(consumer, "install")
+
+    text = output(installed)
+    assert not re.search(r"<\w+>", installed.stdout + installed.stderr), text
+    assert "not pinned to content" not in text, text
+    assert "apm approve" not in text, text
+    pinned = (consumer / "apm.yml").read_bytes()
+    world.apm(consumer, "install")
+    assert (consumer / "apm.yml").read_bytes() == pinned
 
 
 def test_audit_names_the_command_that_trusts_a_required_executable(
@@ -263,3 +292,232 @@ def test_audit_names_the_layer_that_denies_an_unliftable_key(
     assert cause in message, message
     if layer != "org":
         assert "org policy" not in message.lower(), message
+
+
+def _printed_approve(text: str, owner: str) -> str:
+    """The one approve command an install printed for its parked hooks."""
+    if owner == "bundle":
+        found = re.findall(r"run: (apm approve (?:-g )?'[^']+')", text)
+    else:
+        found = re.findall(r"Run '(apm approve [^']+)'", text)
+        found += re.findall(r"Trust one: (apm approve (?:-g )?\S+)", text)
+    assert found and len(set(found)) == 1, text
+    return found[0]
+
+
+_RUN_WITHOUT_LOCK = KnownFailure(
+    "#7756",
+    "with apm.lock.yaml gone, approve finds no installed git package that apm_modules holds",
+    r"not found in installed packages",
+)
+
+
+@pytest.mark.parametrize("lock", ["present", "missing-at-print", "missing-at-run"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("owner", ["package", "bundle"])
+def test_the_printed_approve_runs_as_printed_and_the_next_install_deploys(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    apm_binary_path: Path,
+    owner: str,
+    scope: str,
+    lock: str,
+) -> None:
+    """QL rows (#7566): per owner kind (git package, local bundle) x scope (project,
+    -g user) x lock state (apm.lock.yaml present; missing when the remedy is printed;
+    missing again when it runs), the approve command install prints for parked hooks is
+    concrete; run as printed it exits 0 and a rerun changes no byte; the next install
+    (the same command) exits 0, deploys the hooks, keeps the skill on disk, prints no
+    approve remedy, and a further install changes no manifest or settings byte. A git
+    package approved with no lock left is a known failure (#7756)."""
+    if owner == "package" and lock == "missing-at-run":
+        request.applymarker(_RUN_WITHOUT_LOCK.mark())
+    if scope == "user":
+        world, root = _user_world(tmp_path, apm_binary_path, {}, _POLICY)
+        cwd, flag, deploy = world.isolated.work_root, ("-g",), world.isolated.home
+    else:
+        world, root = _world(tmp_path, apm_binary_path, {}, _POLICY)
+        cwd, flag, deploy = root, (), root
+    target: tuple[str, ...] = ()
+    matcher, skill, echoed = "Read", "gs", "gitpkg\n"
+    if owner == "bundle":
+        policy = world.env.pop("APM_POLICY_SOURCE")
+        _producer, bundle, _key = _packed_bundle(world, tmp_path)
+        world.env["APM_POLICY_SOURCE"] = policy
+        manifest = load_yaml(root / "apm.yml")
+        manifest["dependencies"] = {"apm": []}
+        dump_yaml(manifest, root / "apm.yml")
+        target, matcher, skill, echoed = (str(bundle),), "Bash", "hs", "hookpkg\n"
+    lockfile = root / "apm.lock.yaml"
+    world.apm(cwd, "install", *flag, *target)
+    if lock != "present":
+        lockfile.unlink()
+
+    printed = world.apm(cwd, "install", *flag, *target)
+
+    text = output(printed)
+    assert _hook_entries(deploy) == {}, text  # parked, not deployed
+    command = _printed_approve(text, owner)
+    assert ("-g" in shlex.split(command)) == (scope == "user"), command
+    assert not re.search(r"<\w+>", command), command
+    if lock == "missing-at-run":
+        lockfile.unlink()
+    _run_twice(world, cwd, command, root / "apm.yml")
+    installed = world.apm(cwd, "install", *flag, *target)
+    assert "apm approve" not in output(installed), output(installed)
+    assert _hook_entries(deploy) == {"PreToolUse": [matcher]}, output(installed)
+    assert _run_hook(world, deploy, matcher) == echoed
+    assert (deploy / ".claude" / "skills" / skill / "SKILL.md").is_file()
+    assert lockfile.is_file()
+    pinned = (root / "apm.yml").read_bytes(), (deploy / ".claude" / "settings.json").read_bytes()
+    world.apm(cwd, "install", *flag, *target)
+    after = (root / "apm.yml").read_bytes(), (deploy / ".claude" / "settings.json").read_bytes()
+    assert after == pinned  # I2: the converged install changes no byte
+
+
+# -- The printed approve is the command approve accepts (#7566 review threads) --------
+#
+# One predicate decides whether `apm approve <key>` would exit 0, and every printer
+# reads it: the full org policy (bin_deploy included), each package's declared types,
+# the dependency policy, and whether the installed bytes still match the lock. Each
+# cell runs every printed step verbatim and asserts it converges (S174).
+
+_KEY = "git.example.invalid/acme/gitpkg"
+_REQUIRE = _POLICY + f'executables:\n  require:\n    - "{_KEY}"\n'
+
+
+def _required_message(world, root: Path) -> str:
+    audit = world.apm(root, "audit", "--ci", "--no-fail-fast", "-f", "json", expect=1)
+    checks = {c.get("name"): c for c in json.loads(audit.stdout).get("checks", [])}
+    assert "required-executable-untrusted" in checks, audit.stdout
+    return json.dumps(checks["required-executable-untrusted"])
+
+
+def _printed_commands(message: str) -> list[str]:
+    return re.findall(r"`(apm approve [^`]+)`", message)
+
+
+def _personal_deny(world, root: Path, exec_type: str) -> None:
+    """A --user deny of gitpkg for one executable type only."""
+    world.apm(root, "deny", "--user", _KEY)
+    config = world.isolated.config_root / "config.json"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    deny = data["executables"]["deny"]
+    (key,) = deny
+    deny[key] = {exec_type: True}
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_list_names_the_restore_step_before_approving_modified_content(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215618: a pinned hook whose installed bytes were edited is listed
+    [x]; approve refuses it (installed files differ), so the listed remedy restores
+    the files first: every printed step run verbatim exits 0 and the hook is trusted."""
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _POLICY)
+    world.apm(consumer, "install", expect=None)
+    _run_twice(world, consumer, f"apm approve {_KEY}")
+    world.apm(consumer, "install")
+    (script,) = (consumer / "apm_modules").rglob("hooks/scripts/x.sh")
+    script.write_text("#!/bin/sh\necho tampered\n", encoding="utf-8")
+
+    listed = world.apm(consumer, "approve", "--list", expect=None)
+
+    text = output(listed)
+    steps = re.findall(r"'(apm (?:install|approve)[^']*)'", text)
+    assert steps, text
+    for step in steps:
+        ran = world.apm(consumer, *shlex.split(step)[1:], expect=None)
+        assert ran.returncode == 0, f"printed {step!r} -> rc {ran.returncode}\n{output(ran)}"
+    after = output(world.apm(consumer, "approve", "--list", expect=None))
+    assert "[x" not in after, after
+
+
+def test_audit_omits_a_key_the_bin_deploy_ceiling_denies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215686: org bin_deploy.deny denies the required package's bin, which
+    approving cannot lift: audit prints no approve command (approve exits 1 on it)
+    and names the org policy."""
+    policy = _REQUIRE + f'bin_deploy:\n  deny:\n    - "{_KEY}"\n'
+    world, consumer = _world(
+        tmp_path,
+        apm_binary_path,
+        {},
+        policy,
+        lambda root: write(root / "bin" / "tool", "#!/bin/sh\n"),
+    )
+    world.apm(consumer, "install", expect=None)
+
+    message = _required_message(world, consumer)
+
+    for command in _printed_commands(message):
+        ran = world.apm(consumer, *shlex.split(command)[1:], expect=None)
+        assert ran.returncode == 0, f"printed {command!r} -> rc {ran.returncode}\n{output(ran)}"
+    assert "org policy denies it" in message, message
+
+
+def test_audit_names_the_approve_a_deny_on_an_undeclared_type_leaves_valid(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215714: a --user deny of bin on a hooks-only required package does
+    not block approving it (approve judges the declared types): audit names the
+    command, and it exits 0 as printed."""
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _REQUIRE)
+    world.apm(consumer, "install", expect=None)
+    _personal_deny(world, consumer, "bin")
+
+    message = _required_message(world, consumer)
+
+    commands = _printed_commands(message)
+    assert commands, f"no approve printed; `apm approve {_KEY}` would pin it: {message}"
+    _run_twice(world, consumer, commands[0])
+
+
+def test_audit_omits_a_key_the_dependency_policy_now_denies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215757: an installed, untrusted required package the org's
+    dependencies.deny now blocks: approve refuses it, so audit prints no approve
+    command and names the dependency policy instead."""
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _REQUIRE)
+    world.apm(consumer, "install", expect=None)
+    write(
+        world.isolated.root / "org.yml",
+        _REQUIRE + 'dependencies:\n  deny:\n    - "acme/gitpkg"\n',
+    )
+
+    message = _required_message(world, consumer)
+
+    for command in _printed_commands(message):
+        ran = world.apm(consumer, *shlex.split(command)[1:], expect=None)
+        assert ran.returncode == 0, f"printed {command!r} -> rc {ran.returncode}\n{output(ran)}"
+    assert "dependency-denylist" in message, message
+
+
+def test_install_pin_hint_omits_a_key_a_deny_on_another_type_blocks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5040215794: a content-blind hooks grant deploys, but a --user deny on the
+    package's MCP server blocks approving it: install's 'Pin:' hint leaves the key
+    out (approve exits 1 on it), and every printed approve runs as printed."""
+
+    def _with_mcp(root: Path) -> None:
+        data = load_yaml(root / "apm.yml")
+        server = {"name": "gs-srv", "registry": False, "transport": "stdio", "command": "echo"}
+        data["dependencies"]["mcp"] = [server]
+        dump_yaml(data, root / "apm.yml")
+
+    world, consumer = _world(tmp_path, apm_binary_path, {}, _POLICY, _with_mcp)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {"allow": {_KEY: {"hooks": True}}}
+    dump_yaml(manifest, consumer / "apm.yml")
+    world.apm(consumer, "install", expect=None)
+    _personal_deny(world, consumer, "mcp")
+
+    installed = world.apm(consumer, "install", expect=None)
+
+    text = output(installed)
+    for command in re.findall(r"Pin: (apm approve \S+)", text):
+        ran = world.apm(consumer, *shlex.split(command)[1:], expect=None)
+        assert ran.returncode == 0, f"printed {command!r} -> rc {ran.returncode}\n{output(ran)}"

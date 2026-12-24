@@ -1316,16 +1316,18 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_preserves_registry_identity_on_structured_rewrite"
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_preserves_registry_identity_on_structured_rewrite",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_skill_pin_keeps_registry_entry_despite_host_casing"
       ],
       "conformance_class": "consumer",
       "id": "req-mf-024",
       "keyword": "MUST",
       "section": "4.3.2",
       "status": "active",
-      "test_count": 1,
+      "test_count": 2,
       "tests": [
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_preserves_registry_identity_on_structured_rewrite"
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_preserves_registry_identity_on_structured_rewrite",
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_skill_pin_keeps_registry_entry_despite_host_casing"
       ]
     },
     {

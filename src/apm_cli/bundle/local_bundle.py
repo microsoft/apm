@@ -226,6 +226,8 @@ def _extract_pack_targets(lockfile: dict[str, Any] | None) -> list[str]:
     if not lockfile:
         return []
     pack = lockfile.get("pack") or {}
+    if not isinstance(pack, dict):
+        raise ValueError("Bundle apm.lock.yaml has an invalid 'pack' block: expected a mapping")
     target = pack.get("target")  # architecture-authority-exempt: bundle-pack-metadata
     if target is None:
         return []

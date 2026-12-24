@@ -490,6 +490,7 @@ def _check_required_executable_untrusted(
     exec_policy: ExecutablesPolicy,
     *,
     dep_names: set[str] | DependencyPolicyIndex | None = None,
+    policy: ApmPolicy | None = None,
 ) -> CheckResult:
     """Check 4b: required-executable packages must be TRUSTED, not parked.
 
@@ -540,28 +541,10 @@ def _check_required_executable_untrusted(
             message="All required executables are trusted",
         )
     messages: list[str] = []
-    # The concrete command for the keys an approval can pin, through the one
-    # liftability predicate approve and install use: a deny in any layer it cannot
-    # lift leaves the key out (#7541).
-    from ..security.approve_remedy import deny_cause, remedy_user_scope, unliftable_layers
-    from ..security.trust import approve_keys_command
+    from ..security.approve_remedy import untrusted_remedy
 
-    layers = unliftable_layers(untrusted, exec_policy)
-    liftable = [pkg for pkg in untrusted if layers.get(pkg) is None]
+    remedy, reasons = untrusted_remedy(untrusted, exec_policy, policy=policy)
     if untrusted:
-        recommend = set(exec_policy.recommend or ())
-        command = approve_keys_command(liftable, user_scope=remedy_user_scope())
-        remedy = (
-            f"Trust them to deploy: `{command}`."
-            if command
-            else "Approving cannot lift their denies: "
-            + "; ".join(f"{pkg}: {deny_cause(layers[pkg])}" for pkg in untrusted)
-            + "."
-        )
-        if any(pkg in recommend for pkg in untrusted):
-            remedy += (
-                " Org-recommended packages can be bulk-trusted with `apm approve --recommended`."
-            )
         messages.append(f"{len(untrusted)} required executable(s) present but untrusted. {remedy}")
     if misnamed:
         messages.append(
@@ -570,12 +553,7 @@ def _check_required_executable_untrusted(
         )
     subjects = [
         PolicySubject(
-            pkg,
-            f"required executable present but untrusted -- trust it with "
-            f"`{approve_keys_command([pkg], user_scope=remedy_user_scope())}`"
-            if pkg in liftable
-            else f"required executable present but untrusted -- {deny_cause(layers[pkg])}",
-            remedy=None,
+            pkg, f"required executable present but untrusted -- {reasons[pkg]}", remedy=None
         )
         for pkg in untrusted
     ] + misnamed
@@ -1542,8 +1520,7 @@ def _check_pinned_constraints(
 
 
 def _check_dependency_content_hashes(
-    lockfile,
-    policy: IntegrityPolicy,
+    lockfile, policy: IntegrityPolicy, *, project_root: Path | None = None
 ) -> CheckResult:
     """Check that persisted non-local dependencies carry required hashes.
 
@@ -1554,16 +1531,20 @@ def _check_dependency_content_hashes(
     a project with no lockfile dependencies satisfies this rule vacuously.
     """
     check_name = "dependency-content-hashes"
+    from apm_cli.install.bundle_admission import locked_local_bundle_report
     from apm_cli.install.integrity import (
         enforce_require_hashes,
         require_hashes_enabled,
     )
 
+    root = project_root or Path.cwd()
     if not require_hashes_enabled(policy):
+        report = lockfile and locked_local_bundle_report(lockfile, root, require_hashes=False)
         return CheckResult(
             name=check_name,
             passed=True,
             message="Dependency content hashes not required by policy",
+            details=report.unchecked if report else [],
         )
     if lockfile is None:
         return CheckResult(
@@ -1593,10 +1574,19 @@ def _check_dependency_content_hashes(
             details=[str(exc)],
             rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
         )
+    report = locked_local_bundle_report(lockfile, root, require_hashes=True)
+    if report.refusals:
+        return CheckResult(
+            name=check_name,
+            passed=False,
+            message=report.refusals[0].splitlines()[0],
+            details=[line for refusal in report.refusals for line in refusal.splitlines()],
+            rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
+        )
     return CheckResult(
         name=check_name,
         passed=True,
-        message="All locked dependencies carry required content hashes",
+        message=report.summary or "All locked dependencies carry required content hashes",
     )
 
 
@@ -1765,9 +1755,9 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     mcp_list = list(mcp_deps) if mcp_deps is not None else []
 
     def _run(check: CheckResult) -> bool:
-        """Append check and return True if fail-fast should stop."""
+        """Append check and return True if fail-fast should stop (a named stop, #7358)."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # -- Dependency checks (1-6) -----------------------------------
     bundle = bundled_deps if isinstance(bundled_deps, LocalBundleSubjects) else None
@@ -1792,7 +1782,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         return result
     if _run(
         _check_required_executable_untrusted(
-            required, lockfile, policy.executables, dep_names=dep_names
+            required, lockfile, policy.executables, dep_names=dep_names, policy=policy
         )
     ):
         return result
@@ -2022,26 +2012,26 @@ def run_policy_checks(
     # Fail-closed checks run before any fail-fast exit: enforcement: warn
     # downgrades the earlier violations, never these (FAIL_CLOSED_POLICY_CHECKS).
     hash_check = _check_dependency_content_hashes(
-        lock,
-        policy.security.integrity,
+        lock, policy.security.integrity, project_root=project_root
     )
-    stop = fail_fast and not dep_result.passed
+    # A stop names the checks it skips as one report-level not-run part (#7358).
+    stop = result.stopped(next((c for c in dep_result.checks if not c.passed), None), fail_fast)
     if not stop and trust_check is not None:
         result.checks.append(trust_check)
-        stop = fail_fast and not trust_check.passed
+        stop = result.stopped(trust_check, fail_fast)
     if stop:
         if not hash_check.passed:
             result.checks.append(hash_check)
         return result
 
     result.checks.append(hash_check)
-    if fail_fast and not hash_check.passed:
+    if result.stopped(hash_check, fail_fast):
         return result
 
     def _run(check: CheckResult) -> bool:
         """Append check and return True if fail-fast should stop."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # -- Disk-level checks that only apply to full-project audits --
 
@@ -2081,8 +2071,8 @@ def run_policy_checks(
     if _run(_check_scripts_policy(raw_yml, policy.manifest)):
         return result
 
-    # Unmanaged files check (16)
-    _run(
+    # Unmanaged files check (16): the last one, so it appends without a stop (#7358).
+    result.checks.append(
         _check_unmanaged_files(
             project_root,
             lock,

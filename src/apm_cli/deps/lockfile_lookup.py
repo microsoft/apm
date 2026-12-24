@@ -15,7 +15,9 @@ if TYPE_CHECKING:
     from .lockfile import LockedDependency, LockFile
 
 
-def locked_row_for(lock: LockFile, dep_ref: DependencyReference) -> LockedDependency | None:
+def locked_row_for(
+    lock: LockFile, dep_ref: DependencyReference, *, marketplace_index: object = None
+) -> LockedDependency | None:
     """Return the row :meth:`LockedDependency.from_dependency_ref` wrote for *dep_ref*.
 
     An explicit proxy URL (``host/artifactory/...``) written without a
@@ -25,7 +27,7 @@ def locked_row_for(lock: LockFile, dep_ref: DependencyReference) -> LockedDepend
     """
     from .lockfile import LockedDependency
 
-    row = lock.get_dependency(dep_ref.get_unique_key())
+    row = lock.get_dependency(dep_ref.get_unique_key(), marketplace_index=marketplace_index)
     owner = getattr(dep_ref, "ownership_reference", dep_ref)
     if not getattr(owner, "artifactory_prefix", None) or (row and row.registry_prefix):
         return row

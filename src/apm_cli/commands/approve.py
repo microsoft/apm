@@ -29,7 +29,6 @@ from apm_cli.core.remediation import (
     EXECUTABLES_APPROVED,
     EXECUTABLES_DENIED,
     EXECUTABLES_UNAPPROVED,
-    INSTALLED_FILES_DIFFER,
     LOCKFILE_RECORDS_INCONSISTENT,
 )
 from apm_cli.core.scope import manifest_file
@@ -47,7 +46,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from ..install.local_bundle_pending import PendingBundle
-    from ..models.dependency.reference import DependencyReference
     from ..security.executables import ExecutableDeclaration
 
 
@@ -200,7 +198,6 @@ def _load_org_policy(project_root: Path, logger: CommandLogger | None = None) ->
 
     One command resolves its policy once (#4178): the result is memoized per
     command logger, so a miss is reported once however many trust readers ask.
-
     A blocking outcome raises :class:`PolicyViolationError`; an outcome that
     leaves no usable policy is reported and yields an empty policy.
     """
@@ -328,7 +325,8 @@ def approve_cmd(
         packages = _canonical_specs(manifest, packages) if packages else ()
         selected, missing = _select_packages(manifest, packages)
         # Refuse a still-denied package before any approval path writes (#4923).
-        _refuse_still_denied(manifest, user_scope, deny, selected, logger=logger)
+        declared = _replaced_names(manifest, deny)
+        _refuse_still_denied(manifest, user_scope, deny, selected, logger=logger, declared=declared)
         # The org dependency denylist blocks the package itself: approving cannot lift it (#5236).
         _refuse_policy_denied_dependencies(manifest, selected, logger=logger, bundles=bundles)
         if bundle_keys:
@@ -337,7 +335,9 @@ def approve_cmd(
                 return
             allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)
         if selected:
-            _record_and_save(manifest, user_scope, allow, deny, selected, logger=logger)
+            _record_and_save(
+                manifest, user_scope, allow, deny, selected, logger=logger, declared=declared
+            )
         if missing:
             sys.exit(1)
     except PolicyViolationError as exc:
@@ -378,7 +378,7 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
     """
     _reject_quoted_specs(packages, "deny", user_store=user_scope, global_scope=global_scope)
     manifest = _find_manifest(user_scope, global_scope)
-    packages = _canonical_specs(manifest, packages)
+    packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))
     allow, deny = _load_store(manifest, user_scope)
 
     declarations = _scan_installed_packages(manifest)
@@ -396,7 +396,7 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
     if unmatched:
         # Never record a deny that matches no installed package (#4189).
         for pkg in unmatched:
-            _report_not_found(declarations, pkg, manifest, verb="deny")
+            _report_not_found(declarations, pkg, manifest, verb="deny", user_store=user_scope)
         sys.exit(1)
 
     changed = 0
@@ -463,13 +463,7 @@ def explain_decision(package: str, *, logger: CommandLogger, global_scope: bool 
 
     Shows, per executable type the package declares, whether it is allowed,
     which precedence layer decided, and which lower-authority layers were
-    shadowed by that decision.
-
-    Backs the ``apm policy explain <pkg>`` subcommand.
-
-    Example:
-
-        apm policy explain owner/repo
+    shadowed by that decision. Backs ``apm policy explain <pkg>``.
     """
     manifest = _find_manifest(global_scope=global_scope)
     (package,) = _canonical_specs(manifest, (package,))
@@ -529,9 +523,16 @@ def _explain_next_step(manifest: Path, decl: ExecutableDeclaration, verdicts) ->
         return
     for layer, store in ((LAYER_PROJECT_DENY, "apm.yml"), (LAYER_USER_DENY, "--user config")):
         if layer in layers:
+            # The entry that denies it: another name of the package, or its own key.
+            denying = [v.deciding_key for v in verdicts if v.layer == layer and v.deciding_key]
+            entry = denying[0] if denying else identity
+            # Approving the installed package lifts every deny under any of its names.
+            command = _lift_deny_hint(
+                layer, decl.original_identity or identity, user_scope=user_scope
+            )
             _rich_info(
-                f"Denied in {store} (the executables.deny entry for {identity}). To lift it, "
-                f"remove that entry, or run '{_lift_deny_hint(layer, identity, user_scope=user_scope)}'.",
+                f"Denied in {store} (the executables.deny entry for {entry}). To lift it, "
+                f"remove that entry, or run: {command}",
                 symbol="info",
             )
             return
@@ -613,6 +614,7 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
     _echo_abbreviation_footer(abbreviated)
     # The keys are listed: each step names its concrete command, never a template (#7371).
     parked = [decl for decl, row in rows if any(not allowed for _t, (allowed, _l) in row)]
+    _echo_restore_first(declarations)
     if blocked_count:  # the legend whenever an [x] row prints
         trust = _approve_line(manifest, parked, logger=logger)
         layers = _approvable(manifest, parked, logger=logger)[1]
@@ -632,14 +634,21 @@ def _approvable(
     and the deny layers that block the rest, which approving cannot lift: the org
     dependency policy, and a deny approve's own refusal names (#7371)."""
     _allow, deny = _load_store(manifest, False, migrate_legacy=False)
-    blocked = {
-        id(d): layer
-        for d, layer in _unliftable_denies(manifest, False, deny, declarations, logger=logger)
-    }
+    unliftable = _unliftable_denies(manifest, False, deny, declarations, logger=logger)
+    blocked = {id(d): layer for d, layer in unliftable}
     denied = _policy_denials(manifest, list(declarations), logger=logger)
-    approvable = [d for d in declarations if id(d) not in blocked and _identity(d) not in denied]
+    held = set(blocked) | {id(d) for d in declarations if not d.content_verified}
+    approvable = [d for d in declarations if id(d) not in held and _identity(d) not in denied]
     layers = set(blocked.values()) | ({"org policy"} if denied else set())
     return approvable, sorted(layers)
+
+
+def _echo_restore_first(declarations: Sequence[ExecutableDeclaration]) -> None:
+    """Before any approve step, the restore approve needs for an edited package (#7566)."""
+    from ..security.approve_remedy import approve_blocker
+
+    for decl in (d for d in declarations if not d.content_verified):
+        _rich_info(f"{_identity(decl)}: {approve_blocker(None, _identity(decl), decl)}")
 
 
 def _approve_line(
@@ -650,7 +659,7 @@ def _approve_line(
     Keys shell-quoted, ``-g`` at user scope; a package org policy denies is left out,
     since approving cannot lift it, so the command runs verbatim (#7371).
     """
-    from ..security.trust import approve_keys_command
+    from ..security.approve_remedy import approve_keys_command
 
     keys = [_identity(d) for d in _approvable(manifest, declarations, logger=logger)[0]]
     return approve_keys_command(keys, user_scope=_install_command(manifest).endswith("-g"))
@@ -667,7 +676,8 @@ def _find_declaration(
     declaring a lookalike name. ``acme/hooky#1.0.0`` still finds a replaced
     ``acme/hooky``, but a partial name never matches, and a name that matches
     more than one installed package is refused rather than guessed: a wrong
-    match would grant or deny execution for another package.
+    match would grant or deny execution for another package. Rows sharing one approval
+    key (names a ``replace:`` rule points at one source) are one package to trust.
     """
 
     def _original_versioned(decl: ExecutableDeclaration) -> bool:
@@ -681,7 +691,7 @@ def _find_declaration(
     )
     for matches in tiers:
         found = list({id(d): d for d in declarations if matches(d)}.values())
-        if len(found) > 1:
+        if len({d.package_key for d in found}) > 1:
             names = ", ".join(sorted(d.package_key for d in found))
             _rich_error(f"{pkg!r} matches more than one installed package ({names}); name one.")
             sys.exit(1)
@@ -693,33 +703,9 @@ def _find_declaration(
 def _not_found_message(
     declarations: Sequence[ExecutableDeclaration], pkg: str, *, user_scope: bool = False
 ) -> str:
-    """Name the ported package a port-less name almost matched (#3967).
+    from ..security.approve_remedy import not_found_message
 
-    Grants never fall back across ports, so the message points at the exact
-    key to use instead of guessing.
-    """
-    from dataclasses import replace
-
-    from ..models.dependency.reference import DependencyReference
-
-    try:
-        wanted = DependencyReference.parse(pkg).get_unique_key()
-    except ValueError:
-        return f"{pkg}: not found in installed packages"
-    ported = []
-    for decl in declarations:
-        try:
-            ref = DependencyReference.parse(decl.package_key)
-        except ValueError:
-            continue
-        if ref.port is not None and replace(ref, port=None).get_unique_key() == wanted:
-            ported.append(decl.package_key)
-    if not ported:
-        return f"{pkg}: not found in installed packages"
-    from ..security.trust import approve_command
-
-    keys = " or ".join(f"'{approve_command(key, user_scope=user_scope)}'" for key in sorted(ported))
-    return f"{pkg}: not found in installed packages; it is installed with a port, run {keys}"
+    return not_found_message(declarations, pkg, user_scope=user_scope)
 
 
 def _find_matching_key(grant_map: dict[str, dict[str, bool]], pkg: str) -> str | None:
@@ -766,6 +752,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         _echo_abbreviation_footer(abbreviated)
         # The keys are known: name the command that pins them, never an <package> template
         # (#7371). A package org policy denies is left out: approving cannot lift it.
+        _echo_restore_first(pending)
         command = _approve_line(manifest, pending, logger=logger)
         if command:
             _rich_info(EXECUTABLES_UNAPPROVED.with_command(command).sentence(), symbol="info")
@@ -776,10 +763,8 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
 def _pending_set(manifest: Path, *, logger: CommandLogger) -> tuple:
     """The one pending set: what ``--pending`` lists is exactly what ``--all`` approves (#7371).
 
-    ``(declarations, local bundles, effective trust context, gate-on context)``:
-    the installed packages whose executables no trust layer admits, and the
-    installed local bundles whose parked executables are not approved under
-    their content-bound key, judged as if the gate were on.
+    ``(declarations, local bundles, effective trust context, gate-on context)``: packages no
+    trust layer admits and bundles unapproved under their content-bound key, gate on.
     """
     from dataclasses import replace
 
@@ -888,7 +873,11 @@ def _approve_all_pending(
         _rich_success("All packages with executables are already approved.")
         return
     if bundles:
-        bundles = _without_policy_denied_bundles(manifest, bundles, logger=logger)
+        bundles = [
+            b
+            for b in bundles
+            if not _report_policy_denied(manifest, [], logger=logger, bulk=True, bundles=(b,))
+        ]
         bundles = _without_denied_bundles(manifest, user_scope, deny, bundles, logger=logger)
     pending = _without_policy_denied(manifest, pending, logger=logger) if pending else []
     if pending or bundles:
@@ -965,8 +954,11 @@ def _approve_bundles(
     """Grant parked bundle executables under their exact key: the executables.allow entry."""
     if not bundles:
         return
+    from ..security.executables_support import store_denies_for
+
     keys = [bundle.approval_key for bundle in bundles]
-    cleared = [key for key in dict.fromkeys(keys) if key in deny]
+    # Every same-store deny for the bundle's names (its content key, name#version, name).
+    cleared = list(dict.fromkeys(k for key in keys for k in store_denies_for(deny, key)))
     remaining = {key: value for key, value in deny.items() if key not in cleared}
     # Decide another layer's deny against the store as it would be saved, and
     # refuse before any write: a failed approve changes nothing (#4933).
@@ -1040,7 +1032,7 @@ def _without_denied_bundles(
 
 
 def _bundles_still_denied(
-    manifest: Path, user_scope: bool, deny: dict, bundles: list, *, logger: CommandLogger
+    manifest: Path, user_scope: bool, deny: dict, bundles: list, *, logger: CommandLogger | None
 ) -> dict[str, str]:
     """Keys of *bundles* a deny blocks once the written store holds *deny*, with its layer.
 
@@ -1111,24 +1103,160 @@ def _reject_quoted_specs(
         sys.exit(1)
 
 
-def _local_bundle_keys(manifest: Path, pkg: str) -> list[str]:
-    """Exact-content keys of the installed local bundles *pkg* (or ``_local/<pkg>``) names."""
-    return sorted(bundle.approval_key for bundle in _local_bundles_named(manifest, pkg))
+def _bundle_paths_as_keys(
+    manifest: Path, specs: Sequence[str], user_store: bool = False
+) -> tuple[str, ...]:
+    """Each spec naming an installed local bundle by its path, as that bundle's recorded keys.
+
+    A bundle installed by path (``apm install ./dist/x``, a folder or an archive) is known
+    to the gate only by the key that binds its content, which the install recorded with
+    the path. A spec resolves to every key recorded for that path, so the deny reaches
+    the deployed bundle even after the bytes there changed or were removed; a record
+    without a path is matched by the content key the path holds now, or by its package
+    identity. A spec that also names an installed package is refused, naming both, and
+    any other spec is kept, so nothing unrecorded is denied (#4189).
+    """
+    from ..install.local_bundle_pending import recorded_bundles
+
+    recorded = recorded_bundles(manifest.parent)
+    resolved: list[str] = []
+    collisions: list[tuple[str, list[str]]] = []
+    for spec in specs:
+        keys = _recorded_bundle_keys(spec, recorded) if recorded else []
+        dependency = _package_meaning(manifest, spec, recorded) if keys else None
+        if dependency is not None:
+            collisions.append((spec, [dependency, *keys]))
+        resolved.extend(keys or [spec])
+    if collisions:
+        _refuse_ambiguous_specs(manifest, collisions, user_store)
+    return tuple(resolved)
 
 
-def _local_bundles_named(manifest: Path, pkg: str) -> list:
-    """The installed local bundles *pkg* (or ``_local/<pkg>``) names."""
+def _recorded_bundle_keys(spec: str, recorded: Sequence) -> list[str]:
+    """The recorded bundle keys *spec*'s path names (see :func:`_bundle_paths_as_keys`)."""
+    from ..install.local_bundle_handler import bundle_source
+    from .uninstall.local_bundle import _bundle_identity, _is_bundle_path
+
+    keys = [b.approval_key for b in recorded if b.source == bundle_source(spec)]
+    if keys or not _is_bundle_path(spec):
+        return keys
+    try:
+        package_id, key = _bundle_identity(Path(spec)) or ("", "")
+    except (OSError, ValueError) as exc:
+        # Unreadable (a link or special file inside): the miss path names every key.
+        _rich_warning(f"{spec}: the local bundle at this path cannot be read: {exc}")
+        return []
+    legacy = [b.approval_key for b in recorded if b.source is None]
+    if key in legacy:
+        return [key]
+    return [k for k in legacy if package_id and k.split("#", 1)[0] == package_id]
+
+
+def _refuse_ambiguous_specs(
+    manifest: Path, collisions: list[tuple[str, list[str]]], user_store: bool
+) -> None:
+    """Name both meanings of each spec that is an installed package and a bundle path; exit 1."""
+    user_scope = _install_command(manifest).endswith("-g")
+    for spec, keys in collisions:
+        commands = " or ".join(
+            _trust_command("deny", key, global_scope=user_scope, user_store=user_store)
+            for key in keys
+        )
+        _rich_error(
+            f"{spec}: names both an installed package and a local bundle installed from "
+            f"that path, so nothing was denied. Deny the one you mean. Run: {commands}",
+            symbol="error",
+        )
+    sys.exit(1)
+
+
+def _package_meaning(manifest: Path, spec: str, recorded: Sequence) -> str | None:
+    """The installed package *spec* also names, spelled to select only it, or ``None``.
+
+    A spec names a package as ``apm uninstall``'s selector does (a lock row) or as
+    the deny path does (``_find_declaration``: an installed package's own name).
+    """
+    dependency = _installed_dependency_spelling(manifest, spec, recorded)
+    if dependency is not None:
+        return dependency
+    declaration = _find_declaration(_scan_installed_packages(manifest), spec)
+    if declaration is None:
+        return None
+    identity = _identity(declaration)
+    return _installed_dependency_spelling(manifest, identity, recorded) or identity
+
+
+def _installed_dependency_spelling(manifest: Path, spec: str, recorded: Sequence) -> str | None:
+    """A spelling that selects the same ``apm.lock.yaml`` row as *spec* and no bundle path.
+
+    Tried in order: the row's repository URL, its lock key pinned to its ref (``#``
+    never names a recorded path), its lock key. The first that ``apm uninstall``'s
+    selector maps back to the same row and that names no recorded bundle is used;
+    the lock key otherwise. ``None`` when *spec* selects no installed package.
+    """
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from ..models.dependency.manifest_host import manifest_host_scope_for
+    from ..models.manifest_io import load_manifest
+    from ..utils.credential_rendering import display_ref
+    from .uninstall.engine import select_installed_lock_key
+
+    try:
+        data = load_manifest(manifest) if manifest.is_file() else None
+        lockfile = LockFile.read(get_lockfile_path(manifest.parent))
+        with manifest_host_scope_for(data):
+            selection = select_installed_lock_key(spec, data, lockfile)
+            if selection is None:
+                return None
+            row = lockfile.dependencies[selection.key]
+            pin = display_ref(row.resolved_ref) or row.resolved_commit
+            candidates = [
+                row.to_dependency_ref().to_github_url(),
+                f"{selection.key}#{pin}" if pin else selection.key,
+            ]
+            for candidate in candidates:
+                again = select_installed_lock_key(candidate, data, lockfile)
+                if (
+                    again is not None
+                    and again.key == selection.key
+                    and not _recorded_bundle_keys(candidate, recorded)
+                ):
+                    return candidate
+    except ValueError:
+        return None
+    return selection.key
+
+
+def _all_bundle_keys(manifest: Path) -> list[str]:
+    """Every installed local bundle's recorded key, to name when a deny matches nothing."""
+    from ..install.local_bundle_pending import recorded_bundles
+
+    return sorted(bundle.approval_key for bundle in recorded_bundles(manifest.parent))
+
+
+def _local_bundles(manifest: Path, pkg: str) -> list:
+    """The installed local bundles *pkg* (or ``_local/<pkg>``) names, by exact-content key."""
     from ..install.local_bundle_pending import pending_bundles
 
     name = pkg.split("#", 1)[0].removeprefix("_local/")
     # Treating nothing as approved lists every bundle an install recorded.
     recorded = pending_bundles(manifest.parent, lambda _key, _type: False)
-    return [
-        bundle for bundle in recorded if name in (bundle.slug, bundle.approval_key.split("#", 1)[0])
-    ]
+    return sorted(
+        (b for b in recorded if name in (b.slug, b.approval_key.split("#", 1)[0])),
+        key=lambda b: b.approval_key,
+    )
 
 
-def _report_not_found(declarations, pkg: str, manifest: Path, *, verb: str = "approve") -> None:
+def _org_denied_bundles(manifest: Path, bundles: list, *, user_scope: bool) -> set[str]:
+    """Keys of *bundles* an org rule denies: no approval lifts those."""
+    from ..security.executables import LAYER_PROJECT_DENY, LAYER_USER_DENY
+
+    blocked = _bundles_still_denied(manifest, user_scope, {}, bundles, logger=None)
+    return {k for k, layer in blocked.items() if layer not in (LAYER_PROJECT_DENY, LAYER_USER_DENY)}
+
+
+def _report_not_found(
+    declarations, pkg: str, manifest: Path, *, verb: str = "approve", user_store: bool = False
+) -> None:
     """Explain why *pkg* matched nothing and name the command that works."""
     from ..security.trust import approve_command
 
@@ -1139,19 +1267,45 @@ def _report_not_found(declarations, pkg: str, manifest: Path, *, verb: str = "ap
         command = approve_command(_identity(decl), user_scope=user_scope)
         _rich_error(f"{pkg}: approve the installed package by identity, not a ref: {command}")
         return
-    if verb == "approve":
-        denied = _policy_denials(
-            manifest, [], logger=None, bundles=_local_bundles_named(manifest, pkg)
-        )
+    bundles = _local_bundles(manifest, pkg)
+    if verb == "approve" and bundles:
+        denied = _policy_denials(manifest, [], logger=None, bundles=bundles)
         if denied:  # its key would only be refused: say why instead (#7371)
             for identity, reason in sorted(denied.items()):
                 _rich_error(f"{identity} is {reason}")
             return
-    bundle_keys = _local_bundle_keys(manifest, pkg)
+    org_denied = (
+        _org_denied_bundles(manifest, bundles, user_scope=user_scope)
+        if bundles and verb == "approve"
+        else set()
+    )
+    bundle_keys = [b.approval_key for b in bundles if b.approval_key not in org_denied]
+    if org_denied and not bundle_keys:
+        from ..security.executables_support import ORG_DENY_REMEDY
+
+        _rich_error(
+            f"{pkg}: not found in installed packages; it is a local bundle the org policy "
+            f"denies; {ORG_DENY_REMEDY}.",
+            symbol="error",
+        )
+        return
+    if not bundle_keys and verb == "deny" and (installed := _all_bundle_keys(manifest)):
+        # A deny that matches nothing never leaves a deployed bundle with no next step.
+        commands = " or ".join(
+            _trust_command(verb, key, global_scope=user_scope, user_store=user_store)
+            for key in installed
+        )
+        _rich_error(
+            f"{pkg}: not found in installed packages. Installed local bundles are denied "
+            f"by the key that binds their exact content. Run: {commands}",
+            symbol="error",
+        )
+        return
     if bundle_keys:
         # A bundle grant binds its exact content, so name the key rather than guess.
         commands = " or ".join(
-            _trust_command(verb, key, global_scope=user_scope) for key in bundle_keys
+            _trust_command(verb, key, global_scope=user_scope, user_store=user_store)
+            for key in bundle_keys
         )
         _rich_error(
             f"{pkg}: not found in installed packages; it is a local bundle whose key "
@@ -1275,14 +1429,12 @@ def _record_declaration(
     when the package was refused. Appends to *abbreviated* when a listed line
     was abbreviated.
     """
+    from ..security.approve_remedy import approve_blocker
     from ..security.trust import record_pins
 
     identity = _identity(decl)
     if not decl.content_verified:
-        _rich_error(
-            f"{identity}: installed files differ from apm.lock.yaml; not approved. "
-            f"{INSTALLED_FILES_DIFFER.sentence()}"
-        )
+        _rich_error(f"{identity}: {approve_blocker(None, identity, decl)}")
         return None
     pins = _pins_for(decl)
     if decl.native_plugin and decl.install_path:
@@ -1395,11 +1547,10 @@ def _record_and_save(
     logger: CommandLogger,
     bulk: bool = False,
     bundles: Sequence[PendingBundle] = (),
+    declared: dict | None = None,
 ) -> None:
-    """Record pinned approvals for *declarations* (and *bundles*' exact-key grants) and
-    persist the store once, after one first-approval impact check over all of them.
-
-    Naming a package clears its deny in the same store, mirroring how
+    """Pin *declarations* (and *bundles*' exact-key grants); save the store once, after one
+    first-approval impact check. Naming a package clears its deny in the same store, mirroring how
     ``apm deny`` drops the matching allow; ``--all`` and ``--recommended``
     (*bulk*) skip denied packages instead of lifting them. Callers refuse a
     named package another layer still denies before any write (#4923).
@@ -1423,8 +1574,10 @@ def _record_and_save(
         else {}
     )
     abbreviated: list[str] = []
+    if declared is None:
+        declared = _replaced_names(manifest, deny)
     for decl in declarations:
-        denied = _same_store_denies(deny, decl)
+        denied = _same_store_denies(deny, decl, declared)
         if bulk and not denied and id(decl) in layer_denied:
             layer = layer_denied[id(decl)]
             _rich_info(
@@ -1494,20 +1647,29 @@ def _user_flag(user_scope: bool) -> str:
     return "--user " if user_scope else ""
 
 
-def _same_store_denies(deny: dict, decl: ExecutableDeclaration) -> list[str]:
-    """Deny keys in the store being written that name *decl*'s package."""
-    from ..security.executables import _is_content_bound_key, canonical_exec_identity
+def _replaced_names(manifest: Path, deny: dict) -> dict:
+    """The names ``replace:`` rules point at each source, read once per command and
+    only when the store being written holds a deny (#7439)."""
+    if not deny or not manifest.is_file():
+        return {}
+    from ..models.manifest_io import load_manifest
+    from ..security.executables_support import replacement_deny_names
 
+    data = load_manifest(manifest)
+    return replacement_deny_names(data if isinstance(data, dict) else None)
+
+
+def _same_store_denies(deny: dict, decl: ExecutableDeclaration, declared: dict) -> list[str]:
+    """Deny keys in the store being written that hold for *decl*'s package under any of its
+    names: its keys, and every name a ``replace:`` rule points at its source (*declared*,
+    from :func:`_replaced_names`)."""
+    if not deny:
+        return []
+    from ..security.executables_support import store_denies_for
+
+    names = (decl.original_identity, *declared.get(decl.package_key.split("#", 1)[0], ()))
     keys = {decl.package_key, _identity(decl)}
-    # Same spellings the deny ladder matches (URL, host, case, version), so a
-    # deny that blocks the package is the deny approve clears.
-    identities = {canonical_exec_identity(key) for key in keys if not _is_content_bound_key(key)}
-    return [
-        key
-        for key in deny
-        if key in keys
-        or (not _is_content_bound_key(key) and canonical_exec_identity(key) in identities)
-    ]
+    return list(dict.fromkeys(k for key in keys for k in store_denies_for(deny, key, names)))
 
 
 def _unliftable_denies(
@@ -1517,20 +1679,27 @@ def _unliftable_denies(
     declarations: Sequence[ExecutableDeclaration],
     *,
     logger: CommandLogger,
+    declared: dict | None = None,
 ) -> list[tuple[ExecutableDeclaration, str]]:
     """The packages a deny blocks that approving them cannot lift, with the layer.
 
     Naming a package clears its deny in the store being written, so only the
     remaining deny keys count; an org deny or a deny in the other store stays.
-    The one decision approve's refusal and its printed commands share (#4923, #7371).
+    A same-store deny under any name of the package (its ``replace:`` names,
+    *declared*) is lifted too (#7439). The one decision approve's refusal and
+    its printed commands share (#4923, #7371).
     """
     from dataclasses import replace
 
+    from ..security.approve_remedy import unliftable_deny
     from ..security.executables import _deny_types
-    from ..security.trust import unliftable_deny
 
     if not declarations:
         return []
+    if declared is None:
+        declared = _replaced_names(manifest, deny)
+    lifted = {key for decl in declarations for key in _same_store_denies(deny, decl, declared)}
+    deny = {key: value for key, value in deny.items() if key not in lifted}
     store = "user_deny" if user_scope else "project_deny"
     ctx = replace(
         _effective_trust_context(manifest, logger=logger, migrate_user_legacy=False),
@@ -1552,6 +1721,7 @@ def _refuse_still_denied(
     declarations: list[ExecutableDeclaration],
     *,
     logger: CommandLogger,
+    declared: dict,
 ) -> None:
     """Exit 1 before any write when a deny the approval cannot lift blocks a package.
 
@@ -1559,7 +1729,9 @@ def _refuse_still_denied(
     remaining deny keys count. An org deny or a deny in the other store still
     blocks it, and a failed approve must leave every store unchanged (#4923).
     """
-    blocked = _unliftable_denies(manifest, user_scope, deny, declarations, logger=logger)
+    blocked = _unliftable_denies(
+        manifest, user_scope, deny, declarations, logger=logger, declared=declared
+    )
     if not blocked:
         return
     global_install = _install_command(manifest).endswith("-g")
@@ -1593,46 +1765,6 @@ def _without_policy_denied(
     return [decl for decl in declarations if _identity(decl) not in denied]
 
 
-def _without_policy_denied_bundles(
-    manifest: Path, bundles: Sequence[PendingBundle], *, logger: CommandLogger
-) -> list[PendingBundle]:
-    """The bulk bundle approvals the org dependency policy admits; each blocked one is named."""
-    return [
-        bundle
-        for bundle in bundles
-        if not _report_policy_denied(manifest, [], logger=logger, bulk=True, bundles=(bundle,))
-    ]
-
-
-def _unlocked_dependency_ref(
-    manifest: Path, declaration: ExecutableDeclaration
-) -> DependencyReference | None:
-    """Resolve a no-lockfile declaration only from its matching root dependency entry."""
-    if declaration.install_path is None:
-        return None
-    from ..models.apm_package import APMPackage
-
-    try:
-        package = APMPackage.from_apm_yml(manifest, create_config=False)
-        installed_path = Path(declaration.install_path).resolve()
-        modules_path = manifest.parent / "apm_modules"
-        references = {}
-        from ..models.dependency.replacement import project_manifest_dependencies
-
-        for reference in project_manifest_dependencies(package, modules_dir=modules_path):
-            try:
-                candidate_path = reference.ownership_reference.get_install_path(
-                    modules_path
-                ).resolve()
-            except (OSError, ValueError):
-                continue
-            if candidate_path == installed_path:
-                references[reference.get_unique_key()] = reference
-    except (OSError, ValueError):
-        return None
-    return next(iter(references.values())) if len(references) == 1 else None
-
-
 def _report_policy_denied(
     manifest: Path,
     declarations: list[ExecutableDeclaration],
@@ -1658,108 +1790,13 @@ def _policy_denials(
     logger: CommandLogger | None,
     bundles: Sequence[PendingBundle] = (),
 ) -> dict[str, str]:
-    """``{identity: reason}`` for each of *declarations* a blocking org dependency policy denies.
-
-    A dependency the deny list matches, or one outside a configured allow list,
-    is named with that check. The same dependency check install, compile and
-    audit apply (:func:`~apm_cli.install.exec_gate.policy_denied_dependencies`),
-    under the same enforcement: ``block`` denies, ``warn`` and ``off`` admit.
-    A no-lockfile scan uses a matching root-manifest reference when available;
-    otherwise restrictions fail closed because the source cannot be verified.
-    """
+    """``{identity: reason}`` for *declarations* and *bundles* org dependency policy denies."""
     if not declarations and not bundles:
         return {}
-    from ..deps.lockfile import LockFile, get_lockfile_path
-    from ..install.exec_gate import policy_denied_dependencies
+    from ..security.approve_remedy import approval_policy_denials
 
     policy = _load_org_policy(manifest.parent, logger=logger)
-    if getattr(policy, "enforcement", "block") != "block":
-        return {}
-    dependency_policy = getattr(policy, "dependencies", None)
-    allow = getattr(dependency_policy, "allow", None)
-    deny = getattr(dependency_policy, "deny", ()) or ()
-    if allow is None and not deny:
-        return {}
-
-    keyed = [decl for decl in declarations if decl.lock_key]
-    lockfile = LockFile.read(get_lockfile_path(manifest.parent)) if keyed else None
-    locked = (
-        {dep.get_unique_key(): dep for dep in lockfile.get_package_dependencies()}
-        if lockfile is not None
-        else {}
-    )
-    subjects = []
-    denied = {}
-    for declaration in declarations:
-        dependency = locked.get(declaration.lock_key) if declaration.lock_key else None
-        reference = (
-            dependency.to_dependency_ref()
-            if dependency is not None
-            else _unlocked_dependency_ref(manifest, declaration)
-        )
-        identity = _identity(declaration)
-        if reference is None:
-            denied[identity] = "org policy: no authoritative dependency reference is available"
-        else:
-            subjects.append((identity, reference))
-    denied.update(policy_denied_dependencies(subjects, policy))
-    from ..policy.matcher import dependency_policy_subject
-
-    bundle_names = []
-    bundle_packages = []
-    bundles_without_subjects = []
-    bundles_without_packages: list[str] = []
-    for bundle in bundles:
-        policy_subjects = bundle.policy_subjects
-        if policy_subjects is None:
-            bundles_without_subjects.append(bundle)
-            continue
-        bundle_names.extend(
-            (dependency_policy_subject(reference), reference) for reference in policy_subjects.names
-        )
-        bundle_packages.extend(
-            (dependency_policy_subject(reference), reference)
-            for reference in policy_subjects.packages
-        )
-        if not policy_subjects.packages and allow is not None:
-            bundle_identity = (
-                dependency_policy_subject(policy_subjects.names[0])
-                if policy_subjects.names
-                else bundle.approval_key
-            )
-            bundles_without_packages.append(bundle_identity)
-    denied_names = policy_denied_dependencies(bundle_names, policy)
-    denied.update(
-        {
-            identity: reason
-            for identity, reason in denied_names.items()
-            if "denied by pattern" in reason
-        }
-    )
-    denied.update(policy_denied_dependencies(bundle_packages, policy))
-    for bundle in bundles_without_subjects:
-        denied[bundle.approval_key] = (
-            "org policy: no authoritative dependency references are available"
-        )
-    for identity in bundles_without_packages:
-        denied[identity] = "org policy: bundle records no packages for dependencies.allow to match"
-    reasons = {}
-    for identity, reason in denied.items():
-        detail = reason.removeprefix("org policy: ")
-        check = (
-            "dependency-denylist"
-            if "denied by pattern" in detail or allow is None
-            else "dependency-allowlist"
-        )
-        remedy = (
-            "reinstall the bundle to refresh its policy subjects"
-            if "no authoritative dependency references" in detail
-            else "ask its owner to change apm-policy.yml"
-        )
-        reasons[identity] = (
-            f"denied by org policy ({check}: {detail}); approving cannot lift it: {remedy}"
-        )
-    return reasons
+    return approval_policy_denials(manifest, declarations, policy, bundles=bundles)
 
 
 def _still_denied(
@@ -1797,14 +1834,9 @@ def _still_denied(
 
 
 def _lift_deny_hint(layer: str, identity: str, *, user_scope: bool = False) -> str:
-    from ..security.executables import LAYER_PROJECT_DENY, LAYER_USER_DENY
-    from ..security.trust import approve_command
+    from ..security.executables_support import lift_deny_command
 
-    if layer == LAYER_USER_DENY:
-        return approve_command(identity, user_scope=user_scope, user_store=True)
-    if layer == LAYER_PROJECT_DENY:
-        return approve_command(identity, user_scope=user_scope)
-    return "the org policy denies it; ask its owner to change apm-policy.yml"
+    return lift_deny_command(layer, identity, user_scope=user_scope)
 
 
 def _item_states(ctx, decl: ExecutableDeclaration, pins: list) -> dict[tuple[str, str], str]:
@@ -1956,7 +1988,8 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             )
             native = _is_native_plugin(locked.package_type, package_dir)
             if native:
-                declaration = native_declaration(declaration, package_dir)
+                # Consent views judge skill frontmatter hooks, as the scan above does.
+                declaration = native_declaration(declaration, package_dir, skill_hooks=True)
             if declaration.has_executables:
                 results.append(
                     replace(
@@ -1964,7 +1997,9 @@ def scan_installed_executable_packages(manifest: Path) -> list:
                         install_path=str(package_dir),
                         lock_key=locked.get_unique_key(),
                         depth=locked.depth,
-                        content_verified=installed_content_matches_lock(locked, package_dir),
+                        content_verified=installed_content_matches_lock(
+                            locked, package_dir, lockfile
+                        ),
                         native_plugin=native,
                     )
                 )
@@ -2004,7 +2039,7 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             )
             native = _is_native_plugin(None, pkg_dir)
             if native:
-                decl = native_declaration(decl, pkg_dir)
+                decl = native_declaration(decl, pkg_dir, skill_hooks=True)
             if decl.has_executables:
                 results.append(
                     replace(

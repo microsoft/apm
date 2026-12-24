@@ -2,89 +2,89 @@
   "_about": "Measured lifecycle smoke shard walls (seconds) of real CI runs: the planner's serial seconds and longest serial unit (pole) per shard, the measured pytest wall and job wall. ci_sharding.lifecycle_calibration derives the effective parallelism and job overhead from them; re-record after a re-seed.",
   "runs": [
     {
-      "run": 48911830032,
-      "sha": "909a6ac4ce67f5caeef1260cb4ad51baec98c21f",
+      "run": 50855928232,
+      "sha": "daf1fb8673b1c0af710c460628fcc02154c1176d",
       "shard_count": 10,
       "shards": [
         {
           "shard": 1,
-          "serial": 1938,
-          "pole": 352,
-          "nodes": 588,
-          "pytest": 546.84,
-          "job": 587
+          "serial": 1582,
+          "pole": 339,
+          "nodes": 256,
+          "pytest": 607.58,
+          "job": 648
         },
         {
           "shard": 2,
-          "serial": 1314,
+          "serial": 2397,
           "pole": 93,
-          "nodes": 249,
-          "pytest": 351.0,
-          "job": 391
+          "nodes": 614,
+          "pytest": 625.63,
+          "job": 662
         },
         {
           "shard": 3,
-          "serial": 2042,
-          "pole": 104,
-          "nodes": 395,
-          "pytest": 538.23,
-          "job": 573
+          "serial": 2131,
+          "pole": 15,
+          "nodes": 887,
+          "pytest": 548.25,
+          "job": 582
         },
         {
           "shard": 4,
-          "serial": 2165,
-          "pole": 67,
-          "nodes": 600,
-          "pytest": 565.61,
-          "job": 604
+          "serial": 2682,
+          "pole": 154,
+          "nodes": 527,
+          "pytest": 700.64,
+          "job": 741
         },
         {
           "shard": 5,
-          "serial": 2306,
-          "pole": 37,
-          "nodes": 546,
-          "pytest": 603.43,
-          "job": 639
+          "serial": 2444,
+          "pole": 61,
+          "nodes": 442,
+          "pytest": 633.61,
+          "job": 673
         },
         {
           "shard": 6,
-          "serial": 1653,
-          "pole": 92,
-          "nodes": 311,
-          "pytest": 440.09,
-          "job": 477
+          "serial": 3174,
+          "pole": 50,
+          "nodes": 740,
+          "pytest": 819.32,
+          "job": 867
         },
         {
           "shard": 7,
-          "serial": 1686,
-          "pole": 79,
-          "nodes": 289,
-          "pytest": 456.07,
-          "job": 491
+          "serial": 2506,
+          "pole": 57,
+          "nodes": 476,
+          "pytest": 653.17,
+          "job": 694
         },
         {
           "shard": 8,
-          "serial": 2572,
-          "pole": 21,
-          "nodes": 872,
-          "pytest": 661.96,
-          "job": 696
+          "serial": 2726,
+          "pole": 31,
+          "nodes": 772,
+          "pytest": 704.17,
+          "job": 740
         },
         {
           "shard": 9,
-          "serial": 2281,
-          "pole": 86,
-          "nodes": 357,
-          "pytest": 628.27,
-          "job": 666
+          "serial": 1608,
+          "pole": 77,
+          "nodes": 503,
+          "pytest": 422.77,
+          "job": 458
         },
         {
           "shard": 10,
-          "serial": 1672,
-          "pole": 64,
-          "nodes": 451,
-          "pytest": 437.68,
-          "job": 479
+          "serial": 2967,
+          "pole": 66,
+          "nodes": 635,
+          "pytest": 735.1,
+          "job": 780
         }
       ]
     }

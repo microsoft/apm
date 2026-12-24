@@ -71,6 +71,9 @@ class PendingBundle:
     approval_key: str
     exec_types: tuple[str, ...]
     policy_subjects: StoredBundlePolicySubjects | None = None
+    # The resolved path the bundle was installed from, so a deny can name it after
+    # the bytes there changed or were removed.
+    source: str | None = None
 
 
 def _record_path(scope_dir: Path) -> Path:
@@ -104,6 +107,7 @@ def record_bundle_executables(
     exec_types: Iterable[str],
     *,
     policy_subjects: LocalBundleSubjects | None = None,
+    source: str | None = None,
 ) -> None:
     """Record (or, with no *exec_types*, clear) one installed bundle's key and types."""
     bundles = _read(scope_dir)
@@ -112,6 +116,8 @@ def record_bundle_executables(
         entry: dict[str, Any] = {"approval_key": approval_key, "exec_types": types}
         if policy_subjects is not None:
             entry["policy_subjects"] = _serialize_policy_subjects(policy_subjects)
+        if source is not None:
+            entry["source"] = source
         bundles[slug] = entry
     elif slug in bundles:
         del bundles[slug]
@@ -267,6 +273,7 @@ class BundleRecordStage:
     exec_types: tuple[str, ...]
     policy_subjects: LocalBundleSubjects | None = None
     committed: bool = False
+    source: str | None = None
 
     def commit(self) -> None:
         """Persist the staged entry once; later calls are no-ops."""
@@ -279,6 +286,7 @@ class BundleRecordStage:
             self.approval_key,
             self.exec_types,
             policy_subjects=self.policy_subjects,
+            source=self.source,
         )
 
 
@@ -291,15 +299,22 @@ def _recorded(scope_dir: Path) -> list[PendingBundle]:
         types = entry.get("exec_types")
         if not isinstance(key, str) or not isinstance(types, list):
             continue
+        source = entry.get("source")
         found.append(
             PendingBundle(
                 str(slug),
                 key,
                 tuple(str(t) for t in types),
                 _deserialize_policy_subjects(entry.get("policy_subjects")),
+                source if isinstance(source, str) else None,
             )
         )
     return found
+
+
+def recorded_bundles(scope_dir: Path) -> list[PendingBundle]:
+    """Every installed bundle an install recorded in the scope, approved or not."""
+    return _recorded(scope_dir)
 
 
 def recorded_bundle_slugs(scope_dir: Path) -> list[str]:

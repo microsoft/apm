@@ -29,31 +29,38 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
         ("return LOCKED_COPY_GIT_HEAD if head == commit else None", "let a readable HEAD decide"),
         ("verify_marker(package_path, commit)", "accept the .apm-pin locked commit"),
         (
-            "return package_path is not None and locked_copy_is_stale(locked_dep, package_path)",
+            "return package_path is not None and locked_copy_is_stale(locked_dep, package_path, "
+            "lockfile)",
             "keep the resolver gate behind the copy-validity owner",
         ),
     ),
-    DOWNLOAD: (("locked_copy_proof(_pd_locked_chk, _pd_path)", "consume the owner"),),
+    DOWNLOAD: (("_pd_proof = locked_copy_proof(", "consume the owner"),),
     INTEGRATE: (
         (
-            "else locked_copy_proof(locked_dep, install_path)",
+            "else locked_copy_proof(locked_dep, install_path, lockfile=ctx.existing_lockfile)",
             "consume the owner",
         ),
     ),
     CACHE_PIN: (
-        ("if not _copy_holds_locked_commit(dep, install_path):", "stamp only proven copies"),
-        ("return not locked_copy_is_stale(dep, install_path)", "prove copies via the owner"),
+        (
+            "if not _copy_holds_locked_commit(dep, install_path, lockfile):",
+            "stamp only proven copies",
+        ),
+        (
+            "return not locked_copy_is_stale(dep, install_path, lockfile)",
+            "prove copies via the owner",
+        ),
     ),
 }
 
 AUDIT_REPLAY = "src/apm_cli/install/audit_replay.py"
 REPLAY = "src/apm_cli/install/drift.py"
 _REQUIRED[AUDIT_REPLAY] = (
-    ("if locked_copy_is_stale(dep, path):", "decide warm audit copies through the owner"),
+    ("if locked_copy_is_stale(dep, path, lockfile):", "decide warm audit copies through the owner"),
     ("_live_copies_stale(project_root / APM_MODULES_DIR, lockfile_path)", "check warm copies"),
 )
 _REQUIRED[REPLAY] = (
-    ("if not locked_copy_holds_commit(lock_dep, candidate):", "prove replay copies"),
+    ("if not locked_copy_holds_commit(lock_dep, candidate, lockfile):", "prove replay copies"),
 )
 # Closed world (#3964): outside the owner modules, only these sites may touch
 # the copy evidence, each for a different decision.

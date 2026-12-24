@@ -612,6 +612,11 @@ def in_update_scope(dep_ref: DependencyReference, update_keys: Collection[str] |
     return update_keys is None or dep_ref.get_unique_key() in update_keys
 
 
+def locked_dependency(lockfile: LockFile | None, dep_ref: DependencyReference) -> Any:
+    """*dep_ref*'s row in *lockfile*, or ``None``."""
+    return lockfile.get_dependency(dep_ref.get_unique_key()) if lockfile else None
+
+
 def should_force_ref_recheck(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency | None,
@@ -619,6 +624,7 @@ def should_force_ref_recheck(
     update_refs: bool,
     package_path: Path | None = None,
     update_keys: set[str] | None = None,
+    lockfile: Any = None,
 ) -> bool:
     """Return whether an existing install path must reach the download owner.
 
@@ -681,7 +687,7 @@ def should_force_ref_recheck(
         return True
     # #3884: an unchanged manifest ref does not prove the copy on disk holds
     # the locked commit; a stale copy would resolve children from an old apm.yml.
-    return package_path is not None and locked_copy_is_stale(locked_dep, package_path)
+    return package_path is not None and locked_copy_is_stale(locked_dep, package_path, lockfile)
 
 
 LOCKED_COPY_GIT_HEAD = "git-head"
@@ -710,7 +716,7 @@ def _locked_commit(locked_dep: Any) -> str | None:
 
 
 def locked_copy_proof(
-    locked_dep: Any, package_path: Path, *, trust_marker: bool = False
+    locked_dep: Any, package_path: Path, *, trust_marker: bool = False, lockfile: Any = None
 ) -> str | None:
     """Return how the copy at *package_path* proves it holds *locked_dep*, else None.
 
@@ -721,7 +727,8 @@ def locked_copy_proof(
     commit, or copies without a marker). The marker only catches honest
     staleness, so by default only the git HEAD or the verified content hash
     prove a copy whose bytes may be deployed; *trust_marker* admits the
-    marker for resolution freshness (:func:`locked_copy_is_stale`).
+    marker for resolution freshness (:func:`locked_copy_is_stale`). *lockfile*
+    names the rows nested in this copy, which its content hash leaves out (#7330).
     """
     if locked_dep is None or not package_path.is_dir():
         return None
@@ -746,17 +753,20 @@ def locked_copy_proof(
                 pass
     from apm_cli.install.phases._redownload import _should_skip_redownload
 
-    if _should_skip_redownload(locked_dep, package_path):
+    if _should_skip_redownload(locked_dep, package_path, lockfile):
         return LOCKED_COPY_CONTENT_HASH
     return None
 
 
-def locked_copy_holds_commit(locked_dep: Any, package_path: Path) -> bool:
+def locked_copy_holds_commit(locked_dep: Any, package_path: Path, lockfile: Any = None) -> bool:
     """Whether a cached copy proves the locked commit for replay (marker admitted)."""
-    return locked_copy_proof(locked_dep, package_path, trust_marker=True) is not None
+    return (
+        locked_copy_proof(locked_dep, package_path, trust_marker=True, lockfile=lockfile)
+        is not None
+    )
 
 
-def locked_copy_is_stale(locked_dep: Any, package_path: Path) -> bool:
+def locked_copy_is_stale(locked_dep: Any, package_path: Path, lockfile: Any = None) -> bool:
     """Return whether an existing copy contradicts what *locked_dep* records.
 
     Only evidence can contradict a copy: a recorded content hash, an
@@ -766,7 +776,7 @@ def locked_copy_is_stale(locked_dep: Any, package_path: Path) -> bool:
     """
     if locked_dep is None or not package_path.is_dir():
         return False
-    if locked_copy_proof(locked_dep, package_path, trust_marker=True) is not None:
+    if locked_copy_proof(locked_dep, package_path, trust_marker=True, lockfile=lockfile):
         return False
     from apm_cli.install.cache_pin import MARKER_FILENAME
 

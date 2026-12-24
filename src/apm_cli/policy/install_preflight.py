@@ -129,6 +129,33 @@ def dry_run_refused() -> bool:
     return bool(shown and shown.get(_REFUSED))
 
 
+def record_dry_run_refusal(logger, line: str) -> None:
+    """Print a dry run's block verdict *line* once and record that the real run is refused.
+
+    Every gate that previews a refusal goes through here, so :func:`dry_run_refused`
+    sees each one and the summary never promises an install the real run refuses (#7426).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo(_DRY_RUN_VERDICTS_MEMO)
+    if shown is not None:
+        shown[_REFUSED] = True
+        if line in shown:
+            return
+        shown[line] = True
+    logger.warning(line)
+
+
+def preview_transitive_refusals(logger, names) -> None:
+    """Preview the transitive MCP servers ``mcp.trust_transitive: false`` refuses."""
+    for name in names:
+        record_dry_run_refusal(
+            logger,
+            f"Would be blocked by policy: {name} -- transitive server not in "
+            "mcp.allow (mcp.trust_transitive: false)",
+        )
+
+
 def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
     """Render failed checks as a capped ``--dry-run`` preview per severity.
 
@@ -158,15 +185,13 @@ def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
                 block_lines.append(line)
             else:
                 warn_lines.append(line)
-    if block_lines and shown is not None:
-        shown[_REFUSED] = True
-
     for dep_ref, detail in block_lines[:_DRY_RUN_PREVIEW_LIMIT]:
-        warn_once(f"Would be blocked by policy: {dep_ref} -- {detail}")
+        record_dry_run_refusal(logger, f"Would be blocked by policy: {dep_ref} -- {detail}")
     overflow = len(block_lines) - _DRY_RUN_PREVIEW_LIMIT
     if overflow > 0:
-        warn_once(
-            f"... and {overflow} more would be blocked by policy. Run `apm audit` for full report."
+        record_dry_run_refusal(
+            logger,
+            f"... and {overflow} more would be blocked by policy. Run `apm audit` for full report.",
         )
 
     for dep_ref, detail in warn_lines[:_DRY_RUN_PREVIEW_LIMIT]:

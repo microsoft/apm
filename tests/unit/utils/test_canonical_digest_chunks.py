@@ -10,7 +10,12 @@ import hashlib
 
 import pytest
 
-from apm_cli.utils.content_hash import canonical_digest_of_chunks
+from apm_cli.utils.atomic_io import normalize_crlf_to_lf
+from apm_cli.utils.content_hash import (
+    canonical_digest_of_chunks,
+    content_hash_of_bytes,
+    text_write_hash,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
 
@@ -33,3 +38,12 @@ def test_every_two_chunk_split_digests_the_canonical_image(case: str) -> None:
     digests = {canonical_digest_of_chunks((raw[:i], raw[i:])) for i in range(len(raw) + 1)}
 
     assert digests == {expected}
+
+
+@pytest.mark.parametrize("text", ["a\nb\n", "a\r\nb\r\n", "a\rb\n", "a\x00b\r\n", "caf\u00e9\r\n"])
+def test_an_lf_text_write_hash_is_the_canonical_content_hash(text: str) -> None:
+    """#7410: write_seam's hash of an LF write is the lock's content hash of the same
+    text, so the frozen keep check reuses the writer's hash instead of hashing again."""
+    assert text_write_hash(text, lf=True) == content_hash_of_bytes(
+        normalize_crlf_to_lf(text).encode("utf-8")
+    )

@@ -29,6 +29,72 @@ class MovedWorktreeError(CheckoutError):
     """A linked worktree whose Git directory no longer points back at it: moved without
     git (``git worktree repair`` or ``git worktree move`` is git's fix)."""
 
+    @property
+    def reason(self) -> str:
+        return "this worktree was moved without git, so its link to the repository is broken"
+
+    @property
+    def remedy(self) -> str:
+        return "run 'git worktree repair' (or move it back and use 'git worktree move'), then rerun"
+
+
+class ForeignGitDirError(MovedWorktreeError):
+    """A ``.git`` file naming a Git directory that is not this checkout's: another
+    checkout's ``.git``, a copied submodule's, a bare repository, or a folder that is
+    no Git directory."""
+
+    @property
+    def reason(self) -> str:
+        return str(self)
+
+    @property
+    def remedy(self) -> str:
+        return "correct or remove that .git file, then rerun"
+
+
+class UnreadGitConfigError(ForeignGitDirError):
+    """A ``.git`` file naming a Git directory whose ``config`` APM cannot fully read
+    and evaluate (an ``[include]`` or ``[includeIf]`` section, a line Git rejects, or
+    over the size limit): whether it is this checkout's own stays unknown, so only the
+    personal layer is off. Its arguments are the reason and the remedy."""
+
+    def __str__(self) -> str:
+        return self.args[0]
+
+    @property
+    def remedy(self) -> str:
+        return self.args[1]
+
+
+_PERSONAL_OFF = "only personal settings are off for this checkout; the team install is complete"
+
+
+def _unread_config(config: Path, include: str | None) -> UnreadGitConfigError:
+    """Why *config* leaves its Git directory unproven, and the step that settles it."""
+    if include is not None:
+        from apm_cli.utils.credential_rendering import mask_text_userinfo
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        # An includeIf condition may carry a credential URL or a terminal escape.
+        shown = printable_ascii_text(mask_text_userinfo(include))
+        return UnreadGitConfigError(
+            f"the Git config {config} includes other files ({shown}), so APM cannot tell "
+            f"whether its Git directory is this checkout's; {_PERSONAL_OFF}",
+            f"to use personal settings here, remove every [include] and [includeIf] section "
+            f"from {config} (copy the settings the included files set into that file first), "
+            "then rerun",
+        )
+    from apm_cli.policy._remote import command_path_argument
+
+    quoted = command_path_argument(str(config))
+    rejects = f"`git config --file {quoted} --list`" if quoted else "Git's config parser"
+    return UnreadGitConfigError(
+        f"the Git config {config} is over 64 KiB or has a line APM cannot read, so APM "
+        f"cannot tell whether its Git directory is this checkout's; {_PERSONAL_OFF}",
+        f"to use personal settings here, keep {config} under 64 KiB with no line "
+        f"{rejects} rejects, then rerun",
+    )
+
 
 @dataclass(frozen=True)
 class GitCheckout:
@@ -53,7 +119,10 @@ def _linked_marker(path: Path) -> bool:
         return False
 
 
-def read_small(path: Path, limit: int = 1 << 16) -> str:
+_SMALL_LIMIT = 1 << 16
+
+
+def read_small(path: Path, limit: int = _SMALL_LIMIT) -> str:
     """Text of a regular file, never blocking on a FIFO or following a link."""
     from apm_cli.utils.path_security import open_regular_file
 
@@ -61,8 +130,142 @@ def read_small(path: Path, limit: int = 1 << 16) -> str:
         return handle.read(limit).decode("utf-8", errors="replace")
 
 
+def _read_whole_small(path: Path, limit: int = _SMALL_LIMIT) -> str | None:
+    """Text of a regular file of at most *limit* bytes, or ``None`` when it is longer
+    (a cut-off read could miss a later setting)."""
+    from apm_cli.utils.path_security import open_regular_file
+
+    with open_regular_file(path) as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+_CONFIG_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+_CONFIG_HEADER = re.compile(r'([A-Za-z0-9.-]+)(?:[ \t]+"(?:[^"\\\n]|\\[^\n])*")?\]')
+# Git's own isspace(): no form feed, vertical tab or non-ASCII space.
+_GIT_SPACE = frozenset(" \t\n\r")
+_CONFIG_ESCAPES = {'"': '"', "\\": "\\", "n": "\n", "t": "\t", "b": "\b"}
+
+
+def _config_value(text: str, at: int) -> tuple[str | None, int]:
+    """The Git config value starting at *at*, decoded as Git does, and where it ends:
+    whitespace outside quotes trimmed at both ends, ``#`` or ``;`` outside quotes
+    starting a comment, double quotes removed, Git's five escapes decoded and a final
+    backslash continuing the line. ``None`` where Git rejects it (an unknown escape,
+    an unclosed quote)."""
+    value, quoted, comment, space = "", False, False, 0
+    while True:
+        char = text[at] if at < len(text) else "\n"
+        at += 1
+        if char == "\n":
+            return (None if quoted else value), at
+        if comment:
+            continue
+        if char in _GIT_SPACE and not quoted:
+            space += 1 if value else 0
+            continue
+        if char in "#;" and not quoted:
+            comment = True
+            continue
+        value, space = value + " " * space, 0
+        if char == "\\":
+            char = text[at] if at < len(text) else "\n"
+            at += 1
+            if char == "\n":
+                continue
+            if char not in _CONFIG_ESCAPES:
+                return None, at
+            value += _CONFIG_ESCAPES[char]
+        elif char == '"':
+            quoted = not quoted
+        else:
+            value += char
+
+
+def _core_settings(text: str) -> dict[str, str | None] | str | None:
+    """The last value each ``core.<key>`` of a Git config file sets (``None`` for a key
+    written without ``=``, which Git reads as true); ``None`` when any line or section
+    header is one Git rejects; the header of the first ``[include]`` or ``[includeIf]``
+    section, whose files may set ``core`` keys this text does not show."""
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    section, found, at = "", {}, 0
+    while at < len(text):
+        char = text[at]
+        if char in _GIT_SPACE:
+            at += 1
+        elif char in "#;":
+            end = text.find("\n", at)
+            at = len(text) if end < 0 else end
+        elif char == "[":
+            header = _CONFIG_HEADER.match(text, at + 1)
+            if header is None:
+                return None
+            if header.group(1).lower() in ("include", "includeif"):
+                return text[at : header.end()]
+            section, at = header.group()[:-1].lower(), header.end()
+        elif (key := _CONFIG_KEY.match(text, at)) is None:
+            return None
+        else:
+            at = key.end()
+            while text[at : at + 1] in (" ", "\t"):
+                at += 1
+            value: str | None = None
+            if text[at : at + 1] not in ("", "\n"):
+                if text[at] != "=":
+                    return None
+                value, at = _config_value(text, at + 1)
+                if value is None:
+                    return None
+            if section == "core":
+                # Git reads a value as a C string: it ends at the first NUL.
+                found[key.group().lower()] = None if value is None else value.split("\0")[0]
+    return found
+
+
+_GIT_FALSE = frozenset({"false", "no", "off", "0", ""})
+
+
+def _is_own_git_dir(git_dir: Path, root: Path) -> bool:
+    """Whether *git_dir* (no ``commondir``) is *root*'s own Git directory: a submodule's,
+    whose ``core.worktree`` resolves to *root* (relative to *git_dir*, as Git reads it),
+    or one ``--separate-git-dir`` made, which sets no ``core.worktree``, holds ``HEAD``
+    and ``objects/``, is not named ``.git`` (another checkout's) and is not bare.
+
+    Raises :class:`UnreadGitConfigError` when its config is not fully read and
+    evaluated: such a Git directory is never taken as this checkout's."""
+    config = git_dir / "config"
+    try:
+        text = _read_whole_small(config)
+    except OSError:
+        return False
+    core = None if text is None else _core_settings(text)
+    if not isinstance(core, dict):
+        raise _unread_config(config, core)
+    if "worktree" not in core:
+        bare = core.get("bare", "false")
+        return (
+            (git_dir / "HEAD").is_file()
+            and (git_dir / "objects").is_dir()
+            and os.path.normcase(Path(os.path.realpath(git_dir)).name) != ".git"
+            and bare is not None
+            and bare.lower() in _GIT_FALSE
+        )
+    value = core["worktree"]
+    if not value:
+        return False
+    try:
+        return norm_path(git_dir / value) == norm_path(root)
+    except (OSError, ValueError):
+        return False
+
+
 def _linked_worktree(candidate: Path, marker: Path) -> Path:
-    """The Git directory a ``.git`` file names, proven to point back at *marker*."""
+    """The Git directory a ``.git`` file names: one without ``commondir`` that is
+    *candidate*'s own (a submodule's or a ``--separate-git-dir`` one) taken as it is,
+    any other (a linked worktree's) proven to point back at *marker*; one with neither
+    proof and no ``commondir`` is not this checkout's (:class:`ForeignGitDirError`)."""
     try:
         text = read_small(marker)
     except OSError as exc:
@@ -75,13 +278,26 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
         target = candidate / target
     if _linked_marker(target) or not target.is_dir():
         raise CheckoutError(f"The Git directory {target} of this checkout is a link or missing.")
+    linked = os.path.lexists(target / "commondir")
+    unread = None
     try:
-        back = Path(read_small(target / "gitdir").strip())
-    except OSError:
+        if not linked and _is_own_git_dir(target, candidate):
+            return Path(os.path.realpath(target))
+    except UnreadGitConfigError as exc:
+        unread = exc
+    try:
+        back = norm_path(Path(read_small(target / "gitdir").strip()))
+    except (OSError, ValueError):
         back = None
-    if back is None or norm_path(back) != norm_path(marker):
-        raise MovedWorktreeError(f"The Git directory {target} does not belong to this checkout.")
-    return Path(os.path.realpath(target))
+    if back == norm_path(marker):
+        return Path(os.path.realpath(target))
+    if unread is not None:
+        raise unread
+    if not linked:
+        raise ForeignGitDirError(
+            f"the .git file names {target}, which is not this checkout's Git directory"
+        )
+    raise MovedWorktreeError(f"The Git directory {target} does not belong to this checkout.")
 
 
 def find_git_checkout(project: Path) -> GitCheckout | None:
@@ -99,7 +315,7 @@ def find_git_checkout(project: Path) -> GitCheckout | None:
     if memo is not None and key in memo:
         found = memo[key]
         if isinstance(found, CheckoutError):
-            raise type(found)(str(found))
+            raise type(found)(*found.args)
         return found
     try:
         found = _walk_to_checkout(project)
@@ -117,8 +333,10 @@ def _walk_to_checkout(project: Path) -> GitCheckout | None:
 
     A ``.git`` directory is the main worktree's Git directory; a ``.git`` file
     (``gitdir: <path>``) points a linked worktree at its own one, which must
-    point back at it. A ``.git`` that is a link is refused before anything is
-    resolved, so no checkout can reach another checkout's state.
+    point back at it, a submodule at one whose ``core.worktree`` names it, or a
+    ``--separate-git-dir`` checkout at its own non-bare Git directory. A
+    ``.git`` that is a link is refused before anything is resolved, so no
+    checkout can reach another checkout's state.
     """
     import stat
 
