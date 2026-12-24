@@ -140,8 +140,9 @@ selected for SSH connects to `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>`.
 
 The three SSH spellings behave the same. Under SSH, APM checks that the
 repository exists over SSH (a private github.com repository installs with an
-SSH key and no token), and the `--update` access check of a non-GitHub host
-runs over SSH too.
+SSH key and no token). `--update` also checks access before it changes
+anything: on a non-GitHub host that check runs over SSH; github.com has no
+such check.
 
 Same-host git `insteadOf` rewrites still apply; rewrites that add
 credentials, downgrade to `http://` or change host are refused. Use

@@ -476,6 +476,7 @@ def _resolve_package_references(
         elif denied:
             package_accessible = True
         else:
+            from ..install.errors import SshProbeConnectionError
             from ..utils.git_env import GitUrlRewriteError, GitUrlRewriteProbeError
 
             try:
@@ -488,7 +489,7 @@ def _resolve_package_references(
                     protocol_pref=protocol_pref,
                     allow_protocol_fallback=allow_protocol_fallback,
                 )
-            except (GitUrlRewriteError, GitUrlRewriteProbeError) as exc:
+            except (GitUrlRewriteError, GitUrlRewriteProbeError, SshProbeConnectionError) as exc:
                 reason = str(exc)
                 _reject(invalid_outcomes, logger, package, reason)
                 continue
