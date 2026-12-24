@@ -1157,7 +1157,7 @@ def _restore_installed_files_remedy(*, approve: str | None = None) -> str:
     remedy = INSTALLED_FILES_DIFFER
     if approve is not None:
         quote = delimiter(approve)
-        remedy = replace(remedy, then=f"run {quote}{approve}{quote}")
+        remedy = replace(remedy, then="run {approve}").bind(approve=f"{quote}{approve}{quote}")
     return remedy.sentence()
 
 

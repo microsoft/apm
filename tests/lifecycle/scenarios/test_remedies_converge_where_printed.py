@@ -28,6 +28,7 @@ from tests.lifecycle.world.contract import World
 from tests.lifecycle.world.packages import MCP_SERVER
 from tests.lifecycle.world.services import ORG
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -225,6 +226,48 @@ def test_first_approval_hint_pins_the_other_package(
         checked = driver.run(world, command)
         assert checked.returncode == 0, _output(checked)
         assert _tree(world, "project") == converged
+
+
+def test_first_approval_hint_keeps_a_braced_local_path_as_data(
+    lifecycle_world: World, tmp_path: Path
+) -> None:
+    """P-LAW-outcome.printed_remedy_converges: a parked local package at
+    ./pkgs/{profile} beside a drifted p-exec does not break the first approval of
+    p-lsp: it is saved and the restore hint names the braced path verbatim. Red on
+    21e95868: rendering the hint raised (unbound placeholders) and nothing was saved."""
+    world = lifecycle_world
+    use_policy(world, "explicit-targets")
+    braced = "./pkgs/{profile}"
+    factory = LocalPackageFactory(tmp_path / "sources")
+    local = factory.create("p-profile", version="1.0.0")
+    entry = {"type": "command", "command": "echo p-profile"}
+    factory.add_hook(local, "profile", {"hooks": {"SessionStart": [{"hooks": [entry]}]}})
+    shutil.copytree(local.root, world.project / braced)
+    package = identity(world, "p-exec:git")
+    _declare(world, "project", "p-lsp:git", "p-exec:git")
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    del manifest["executables"]
+    manifest["dependencies"]["apm"].append(braced)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    installed = driver.run(world, "apm install")
+    assert installed.returncode == 0, _output(installed)
+    hook = world.project / "apm_modules" / package / ".apm" / "hooks" / "session.json"
+    original = hook.read_bytes()
+    hook.write_bytes(original.replace(b"echo p-exec", b"echo drifted"))
+
+    before = _tree(world, "project")
+    first = driver.run(world, ["approve", identity(world, "p-lsp:git")])
+    assert first.returncode == 0, _output(first)
+    assert _tree(world, "project") == {**before, "apm.yml": manifest_path.read_bytes()}
+    allow = yaml.safe_load(manifest_path.read_bytes())["executables"]["allow"]
+    assert set(allow) == {identity(world, "p-lsp:git")}
+    approve = f"apm approve '{braced}' {package}"
+    (hint,) = re.findall(r"Approve them: (.+)", first.stdout)
+    assert hint == (
+        "Run 'apm install' to restore the installed files from apm.lock.yaml, "
+        f'then run "{approve}".'
+    )
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
