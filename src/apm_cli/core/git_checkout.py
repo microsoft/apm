@@ -265,7 +265,9 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
     """The Git directory a ``.git`` file names: one without ``commondir`` that is
     *candidate*'s own (a submodule's or a ``--separate-git-dir`` one) taken as it is,
     any other (a linked worktree's) proven to point back at *marker*; one with neither
-    proof and no ``commondir`` is not this checkout's (:class:`ForeignGitDirError`)."""
+    proof and no ``commondir`` is not this checkout's (:class:`ForeignGitDirError`),
+    and one without ``commondir`` whose config is unread is refused first
+    (:class:`UnreadGitConfigError`), whatever ``gitdir`` file it holds."""
     try:
         text = read_small(marker)
     except OSError as exc:
@@ -279,20 +281,16 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
     if _linked_marker(target) or not target.is_dir():
         raise CheckoutError(f"The Git directory {target} of this checkout is a link or missing.")
     linked = os.path.lexists(target / "commondir")
-    unread = None
-    try:
-        if not linked and _is_own_git_dir(target, candidate):
-            return Path(os.path.realpath(target))
-    except UnreadGitConfigError as exc:
-        unread = exc
+    # An unread config is refused before the back-pointer: Git writes one only
+    # beside commondir, so a non-linked Git directory's is hand-made (#7798).
+    if not linked and _is_own_git_dir(target, candidate):
+        return Path(os.path.realpath(target))
     try:
         back = norm_path(Path(read_small(target / "gitdir").strip()))
     except (OSError, ValueError):
         back = None
     if back == norm_path(marker):
         return Path(os.path.realpath(target))
-    if unread is not None:
-        raise unread
     if not linked:
         raise ForeignGitDirError(
             f"the .git file names {target}, which is not this checkout's Git directory"

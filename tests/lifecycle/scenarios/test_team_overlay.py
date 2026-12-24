@@ -2698,7 +2698,10 @@ def _apply_printed_step(bob, said: str, config: Path, shape: str) -> None:
 
 
 @pytest.mark.parametrize("shape", sorted(_UNREAD_SHAPES))
-@pytest.mark.parametrize("layout", ["separate-git-dir", "spaced-separate-git-dir", "submodule"])
+@pytest.mark.parametrize(
+    "layout",
+    ["separate-git-dir", "spaced-separate-git-dir", "back-pointer-separate-git-dir", "submodule"],
+)
 def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step(
     tmp_path: Path, layout: str, shape: str
 ) -> None:
@@ -2707,7 +2710,9 @@ def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed
     # personal layer, with one safe step. Run as printed, that step turns personal
     # settings back on and leaves the team files, the lock, the settings the included
     # file set and (for a submodule) the parent's index as they were. A Git directory
-    # path with a space proves the printed command runs as printed in a shell.
+    # path with a space proves the printed command runs as printed in a shell. A
+    # hand-made gitdir back-pointer to this checkout in a Git directory that is not
+    # linked (Git writes one only beside commondir) does not bypass the refusal (#7798).
     world = TeamWorld(tmp_path / "team")
     _team_project(world)
     bob = world.dev("bob", harness="claude")
@@ -2715,6 +2720,8 @@ def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed
     if layout.endswith("separate-git-dir"):
         git_dir = tmp_path / ("bob git" if layout.startswith("spaced") else "bob-git")
         bob.git("init", "--quiet", f"--separate-git-dir={git_dir}")
+        if layout.startswith("back-pointer"):
+            (git_dir / "gitdir").write_text(f"{bob.project / '.git'}\n", encoding="utf-8")
     else:
         bob.git_in(tmp_path, "init", "--quiet", str(parent))
         add = ("-c", "protocol.file.allow=always", "submodule", "add", str(bob.project), "sub")
