@@ -1,0 +1,21 @@
+{
+  "issue": 7798,
+  "pr": 7798,
+  "fixed_in": "Unreleased",
+  "summary": "After #7753, a Git directory without commondir whose config APM cannot fully read (an [include]/[includeIf], an over-limit file or a line Git rejects) still passed as this checkout's when it also held a hand-made gitdir back-pointer to the checkout's .git file: git_checkout._linked_worktree saved the UnreadGitConfigError and checked the back-pointer first. Git writes a gitdir back-pointer only beside commondir, so for a non-linked Git directory the unread-config refusal is now raised before the back-pointer is read: only personal settings are off, with the same [!] line and printed step, and the team install and apm.lock.yaml are unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[back-pointer-separate-git-dir-include]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[back-pointer-separate-git-dir-includeIf]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[back-pointer-separate-git-dir-malformed-header]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[back-pointer-separate-git-dir-over-limit]"
+  ],
+  "why_missed": "Every unread-config cell used a Git directory with no gitdir file, so the order of the unread-config refusal and the back-pointer proof in _linked_worktree was never exercised for a non-linked Git directory.",
+  "negative_control": "The four back-pointer-separate-git-dir rows are red 4 failed on c2f10061 (plan102/train-L2): install exits 0 with no [!] refusal and writes .agents/skills/review/SKILL.md. All 16 rows of the cell pass on the fix; the existing separate-git-dir, spaced and submodule rows are the control, green on both."
+}
