@@ -833,13 +833,14 @@ def _approve_all_pending(
     logger: CommandLogger,
 ) -> None:
     """Approve all installed packages with unapproved or changed executables."""
+    if remedy := unlocked_packages_remedy(
+        manifest, _install_command(manifest), _unlocked_declaration
+    ):
+        _rich_error(remedy)
+        sys.exit(1)
     pending = _pending_declarations(manifest, logger=logger)
-    remedy = unlocked_packages_remedy(manifest, _install_command(manifest), _unlocked_declaration)
-    if remedy is not None:
-        _rich_warning(remedy)
     if not pending:
-        if remedy is None:
-            _rich_success("All packages with executables are already approved.")
+        _rich_success("All packages with executables are already approved.")
         return
     pending = _without_policy_denied(manifest, pending, logger=logger)
     if pending:

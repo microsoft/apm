@@ -22,12 +22,13 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
-from tests.lifecycle.scenarios._kit import identity
+from tests.lifecycle.scenarios._kit import identity, serve_repository
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
 from tests.lifecycle.world.packages import MCP_SERVER
 from tests.lifecycle.world.services import ORG
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -39,6 +40,10 @@ pytestmark = [
 
 _APPROVED = re.compile(r"Run '(apm install[^']*)' to deploy the approved executables")
 _QUOTED = re.compile(r"'(apm [^']*)'")
+_HOOKY = (
+    "---\nname: hooky\ndescription: d\nhooks:\n  PreToolUse:\n    - matcher: Bash\n"
+    "      hooks:\n        - type: command\n          command: echo hi\n---\nbody\n"
+)
 
 
 def _output(result) -> str:
@@ -139,7 +144,9 @@ def test_approve_without_the_lockfile_prints_steps_that_reach_approval(
     if scope == "user":
         views = [f"{view} {flag}" for view in views for flag in ("-g", "--user")]
     for view in views:
-        shown = _output(_run_verbatim(world, view, scope))
+        result = _run_verbatim(world, view, scope)
+        shown = _output(result)
+        assert result.returncode == (1 if "--all" in view else 0), shown
         assert "approved." not in shown, shown
         assert _QUOTED.findall(shown) == [install], shown
     refused = _run_verbatim(world, approve, scope)
@@ -157,6 +164,49 @@ def test_approve_without_the_lockfile_prints_steps_that_reach_approval(
     deployed = _run_verbatim(world, install, scope)
     assert deployed.returncode == 0, _output(deployed)
     assert _surfaces(world, scope), _output(deployed)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_approve_all_without_the_lockfile_never_grants_the_owner_folder(
+    lifecycle_world: World, scope: str
+) -> None:
+    """A skill with hooks in ``apm_modules/acme/hooky`` and no apm.lock.yaml: ``--all``
+    writes nothing and exits 1, and its printed install followed by ``--all`` grants
+    ``acme/hooky``, never ``acme``. Red on main 007144dd: ``--all`` grants ``acme``
+    (#7800)."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    tree = world.root / "authored-hooky"
+    tree.mkdir()
+    (tree / "SKILL.md").write_text(_HOOKY, encoding="ascii")
+    repos = LocalGitRepositoryFactory(world.root / "hooky-repos", env=world.env)
+    repository = repos.create("hooky", source_tree=tree)
+    repos.commit(repository, message="hooky")
+    serve_repository(world, "acme/hooky", repository.origin)
+    _declare(world, scope, "p-exec:git")
+    manifest = _root(world, scope) / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = ["acme/hooky"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    flag = " -g" if scope == "user" else ""
+    install, approve_all = f"apm install{flag}", f"apm approve --all{flag}"
+    installed = _run_verbatim(world, install, scope)
+    assert installed.returncode == 0, _output(installed)
+    assert (_root(world, scope) / "apm_modules" / "acme" / "hooky" / "SKILL.md").is_file()
+    before = manifest.read_bytes()
+    (_root(world, scope) / "apm.lock.yaml").unlink()
+
+    refused = _run_verbatim(world, approve_all, scope)
+    assert refused.returncode == 1, _output(refused)
+    assert _QUOTED.findall(_output(refused)) == [install], _output(refused)
+    assert manifest.read_bytes() == before, _output(refused)
+
+    reinstalled = _run_verbatim(world, install, scope)
+    assert reinstalled.returncode == 0, _output(reinstalled)
+    approved = _run_verbatim(world, approve_all, scope)
+    assert approved.returncode == 0, _output(approved)
+    allowed = yaml.safe_load(manifest.read_text(encoding="utf-8"))["executables"]["allow"]
+    assert [key.split("#", 1)[0] for key in allowed] == ["acme/hooky"], allowed
 
 
 @pytest.mark.parametrize("ci", [True, False], ids=["ci", "no-ci"])

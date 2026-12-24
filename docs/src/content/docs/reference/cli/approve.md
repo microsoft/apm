@@ -223,7 +223,9 @@ first-approval prompt (`Nothing written.`), so a script never commits an
 approval that was not recorded. It also exits 1, writing nothing, when the
 org policy outcome blocks, exactly as `apm install` would (for example an
 unreachable policy under `policy.fetch_failure_default: block`); run
-`apm policy status --no-cache` to diagnose. When a blocking org policy denies
+`apm policy status --no-cache` to diagnose. `apm approve --all` also exits 1 and
+writes nothing when `apm.lock.yaml` is missing and `apm_modules/` holds packages
+it cannot identify: run `apm install`, then retry. When a blocking org policy denies
 the package itself (its dependency deny list or allow list), approve names the
 package and the check, says approving cannot lift it, and exits 1 writing
 nothing. If a scanned package has no lockfile reference, approve uses a

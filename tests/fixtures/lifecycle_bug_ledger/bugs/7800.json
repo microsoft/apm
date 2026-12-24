@@ -1,0 +1,18 @@
+{
+  "issue": 7800,
+  "pr": 7769,
+  "fixed_in": "Unreleased",
+  "summary": "With apm.lock.yaml missing, the fallback scan of apm_modules/ read the owner folder of apm_modules/acme/hooky as a package, so 'apm approve --all' granted 'acme' and 'apm deny acme' denied it, while acme/hooky stayed unapproved. The scan now skips an owner folder (commands/approve_unlocked.py is_namespace), and '--all' names the scope's 'apm install', writes nothing and exits 1 before it saves anything.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_executables_gate_integration.py::TestApproveDenyCommandsIntegration::test_no_grant_for_an_owner_folder_without_lockfile",
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_approve_all_without_the_lockfile_never_grants_the_owner_folder"
+  ],
+  "why_missed": "No cell ran 'apm approve --all' on an owner/repo package whose executables come from a skill after the lockfile was deleted; the no-lockfile tests used packages directly under apm_modules/.",
+  "negative_control": "On main 007144dd '--all' exits 0 and writes a grant for acme, and 'deny acme' records a denial. Mutation: return False from is_namespace; the approve and deny cells go red again."
+}

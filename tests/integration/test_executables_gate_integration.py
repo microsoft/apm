@@ -967,12 +967,16 @@ class TestApproveDenyCommandsIntegration:
         skill = tmp_path / "apm_modules" / "acme" / "hooky" / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text(_SKILL_WITH_HOOKS["SKILL.md"])
+        flat = tmp_path / "apm_modules" / "flat" / "SKILL.md"
+        flat.parent.mkdir()
+        flat.write_text(_SKILL_WITH_HOOKS["SKILL.md"])
         monkeypatch.chdir(tmp_path)
         runner = CliRunner()
 
         result = runner.invoke({"approve": approve_cmd, "deny": deny_cmd}[args[0]], args[1:])
         pending = runner.invoke(approve_cmd, ["--pending"])
 
+        assert result.exit_code == 1, result.output
         assert manifest.read_bytes() == before, result.output
         assert "Run 'apm install' to generate apm.lock.yaml" in " ".join(result.output.split())
         assert "acme:" not in pending.output, pending.output

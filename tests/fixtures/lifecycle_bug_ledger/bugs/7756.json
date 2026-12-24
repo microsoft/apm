@@ -2,7 +2,7 @@
   "issue": 7756,
   "pr": 7769,
   "fixed_in": "Unreleased",
-  "summary": "With apm.lock.yaml missing after an install parked a package's hooks, 'apm approve <key>' said the package was not installed and named 'apm approve --pending', which said every package was approved while the hooks stayed parked. commands/approve_unlocked.py now tells an owner folder from a package without the lockfile: 'approve <key>', '--pending' and '--all' name the scope's 'apm install', which writes the lockfile and prints the approve step that works, and an owner folder is never listed or granted as a package.",
+  "summary": "With apm.lock.yaml missing after an install parked a package's hooks, 'apm approve <key>' said the package was not installed and named 'apm approve --pending', which said every package was approved while the hooks stayed parked. commands/approve_unlocked.py now tells an owner folder from a package without the lockfile: 'approve <key>', '--pending' and '--all' name the scope's 'apm install', which writes the lockfile and prints the approve step that works.",
   "failure_modes": [
     "outcome"
   ],
@@ -12,8 +12,7 @@
   "regression_tests": [
     "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_approve_without_the_lockfile_prints_steps_that_reach_approval",
     "tests/lifecycle/journeys/test_journeys.py::test_journey[E02]",
-    "tests/integration/test_executables_gate_integration.py::TestApproveDenyCommandsIntegration::test_approve_pending_without_lockfile_by_package_layout",
-    "tests/integration/test_executables_gate_integration.py::TestApproveDenyCommandsIntegration::test_no_grant_for_an_owner_folder_without_lockfile"
+    "tests/integration/test_executables_gate_integration.py::TestApproveDenyCommandsIntegration::test_approve_pending_without_lockfile_by_package_layout"
   ],
   "why_missed": "Printed-remedy cells ran approve only with the lockfile the install had written; no cell deleted it between the parked install and the printed approve.",
   "negative_control": "On main 791e116e both scope cells fail: '--pending' prints 'All packages with executables are approved.' Mutation: return None from unlocked_packages_remedy; both cells go red again."
