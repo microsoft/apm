@@ -3,6 +3,8 @@ repeats a credential its argument carried; it names ``<your-package>`` instead."
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 pytestmark = [
@@ -75,3 +77,59 @@ def test_an_ado_package_cmd_would_expand_prints_as_a_package_placeholder(
     assert 'apm install --verbose "<your-package>"' in reason, reason
     assert "Type the package you gave in place of <your-package>." in reason, reason
     assert "%20" not in reason, reason
+
+
+def test_a_root_a_windows_shell_would_expand_prints_its_relative_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5050152709: on Windows a --root whose absolute path a shell would expand inside
+    double quotes prints the relative spelling that runs from the cwd. Red at b375226b:
+    it printed the absolute path as "<path>"."""
+    import os
+
+    from apm_cli.install.root_redirect import _remedy_root_word
+
+    cwd = tmp_path / "a$HOME"
+    monkeypatch.setattr(os, "name", "nt")
+
+    assert _remedy_root_word(cwd / "deploy", cwd) == ("deploy", None)
+
+
+def test_a_root_no_spelling_keeps_literal_prints_the_placeholder_and_its_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5050152709: when every spelling of the root would expand on Windows, the remedy
+    prints <deploy-root> and the step before it says what to type there."""
+    import os
+
+    from apm_cli.install.root_redirect import _remedy_root_word
+
+    monkeypatch.setattr(os, "name", "nt")
+
+    word, step = _remedy_root_word(tmp_path / "$HOME" / "deploy", tmp_path)
+
+    assert word == "<deploy-root>"
+    assert step is not None and step.startswith("replace <deploy-root> with the path of ")
+    assert "a Windows shell would expand its name" in step
+
+
+def test_the_vcs_metadata_remedy_under_root_repeats_the_bound_root_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5050152709: frozen_retirement's remedy under --root uses the redirect's bound root
+    word (relative spelling first, else <deploy-root> with its step). Red at b375226b: it
+    printed the absolute cwd."""
+    from apm_cli.core.remediation import bound_remedy_root
+    from apm_cli.core.scope import set_source_root_override
+    from apm_cli.install.frozen_retirement import vcs_metadata_remedy
+
+    monkeypatch.chdir(tmp_path)
+    set_source_root_override(tmp_path.parent)
+    try:
+        with bound_remedy_root("deploy"):
+            sentence = vcs_metadata_remedy(user_scope=False).sentence()
+    finally:
+        set_source_root_override(None)
+
+    assert "apm install --root deploy --no-frozen" in sentence, sentence
+    assert str(tmp_path) not in sentence, sentence

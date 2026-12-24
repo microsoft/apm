@@ -45,6 +45,11 @@ _CASES = [
     (f"https://github.com/owner/repo%3Fsig%3D{_SECRET}", _SECRET),  # an encoded "?"
     (f"owner/repo%23sig%3D{_SECRET}", _SECRET),  # an encoded "#"
     (f"git:{_SECRET}@github.com:owner/repo/docs/https://example.test/x", _SECRET),  # later ://
+    (f"owner/repo#release_{_TOKEN_SHAPED}", _TOKEN_SHAPED),  # a token inside a ref
+    (f"owner/repo/skills/deploy_{_TOKEN_SHAPED}", _TOKEN_SHAPED),  # inside a path segment
+    ("https://user:FAKE0 x@github.com/owner/repo", "FAKE0 x"),  # a short spaced password
+    ("git:FAKE0 x@github.com:owner/repo", "FAKE0 x"),  # scheme-less, short and spaced
+    (f"owner/repo/token={_SECRET}", _SECRET),  # a credential keyword outside a query
 ]
 # Userinfo without a password, long or token-shaped user: printed and recorded as typed.
 _AS_TYPED = [
@@ -97,6 +102,11 @@ def _said(logger: MagicMock) -> str:
         "encoded-query",
         "encoded-fragment",
         "later-scheme",
+        "token-in-ref",
+        "token-in-segment",
+        "spaced-password",
+        "spaced-scheme-less-password",
+        "keyword-in-path",
     ],
 )
 def test_the_record_and_its_advice_never_hold_the_credential(

@@ -1441,29 +1441,43 @@ def placeholder_refusal(packages: Any) -> str | None:
 _SCP_USER_RE = re.compile(r"^([^@/:\s]+)@[^@/:\s]+:")
 
 
+# A token shape inside a package word: SECRET_RE's shapes without its leading word
+# boundary, so one after "_" (a ref such as release_<token>) counts too (5050152586).
+# Package words only; the shared free-text rules keep their boundaries.
+_PACKAGE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:github_pat_[A-Za-z0-9_]{20,}|gh[psour]_[A-Za-z0-9_]{20,}|"
+    + gitlab_token_pattern()
+    + r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,})"
+)
+
+
 def holds_credential(word: str) -> bool:
     """Whether *word* carries a credential; the one rule for every package argument APM
     records or prints (#7874, #7891).
 
-    Userinfo counts by :data:`SECRET_RE`'s URL rules only (a password part, a long or
-    token-shaped user), scp-style ``user@host:path`` too, so ``git@host:o/r``,
-    ``ssh://git@host/o/r`` and ``https://user@host/o/r`` stay as typed. A token shape
-    anywhere, any query value and a ``key=value`` fragment count in every bounded decoded
-    form, and so does an encoding too deep to read.
+    By structure, whatever its characters: a password the URL parser finds (or a
+    scheme-less ``user:password@``), any query value, a ``key=value`` fragment, and an
+    encoding too deep to read. By shape: a long or token-shaped user (:data:`SECRET_RE`'s
+    URL rules, scp-style ``user@host:path`` too, so ``git@host:o/r`` stays as typed), a
+    token shape anywhere in the word, and a ``key=value`` with a credential keyword.
+    Each form is judged in every bounded decoded spelling.
     """
     if is_hostile_encoding(word):
         return True
     for form in _decodings(word):
         users = [schemeless_userinfo(form)]  # a later "://" never hides it
         users += [m.group(1) for m in [_SCP_USER_RE.match(form)] if m]
+        if any(user.partition(":")[2] for user in users):
+            return True  # a scheme-less password part (5050152674)
         for text in (form, *(f"://{user}@" for user in users if user)):
-            if redact_secrets(text) != text:
+            if redact_secrets(text) != text or _PACKAGE_TOKEN_RE.search(text):
                 return True
         try:
             parts = urlsplit(form)
+            password = parts.password  # the parser's own answer (5050152674)
         except ValueError:
             return True
-        if parts.query or "=" in parts.fragment:
+        if password or parts.query or "=" in parts.fragment:
             return True
     return False
 
@@ -1499,10 +1513,15 @@ _WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
 _EXPANDED_IN_QUOTES = re.compile(r"`|\$[A-Za-z0-9_:{($?^]|%[^%]+%")
 
 
+def expands_in_windows_quotes(word: str) -> bool:
+    """Whether cmd or PowerShell would change *word* even inside double quotes (#7887)."""
+    return _EXPANDED_IN_QUOTES.search(word) is not None
+
+
 def _windows_word(word: str, placeholder: str = "<path>") -> str:
     """Double-quote a word cmd or PowerShell would split or interpret; keep backslashes. A
     word no quoting keeps literal in both shells prints as *placeholder* (#7887's rule)."""
-    if _EXPANDED_IN_QUOTES.search(word):
+    if expands_in_windows_quotes(word):
         return f'"{placeholder}"'
     if word and not _WINDOWS_SPECIAL.intersection(word):
         return word

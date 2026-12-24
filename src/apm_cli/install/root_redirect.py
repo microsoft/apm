@@ -62,21 +62,25 @@ def _remedy_root_word(root: Path, cwd: Path) -> tuple[str, str | None]:
     Output stays printable ASCII, so a root whose path is not is never printed inside a
     command: its path relative to *cwd* when that one is printable ASCII (sources stay in
     the cwd, so the remedy still runs as printed there), else a ``<deploy-root>``
-    placeholder the step before it names.
+    placeholder the step before it names. On Windows a spelling a shell would expand
+    inside double quotes is not printed either (5050152709; TODO(#7887): its helper).
     """
+    from ..utils.credential_rendering import expands_in_windows_quotes
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
 
     words = [str(root)]
     with contextlib.suppress(ValueError):  # another drive on Windows: no relative path
         words.append(os.path.relpath(root, cwd))
+    expanded = os.name == "nt" and any(expands_in_windows_quotes(w) for w in words)
     for word in words:
-        if printable_ascii_text(word) == word:
+        if printable_ascii_text(word) == word and not (
+            os.name == "nt" and expands_in_windows_quotes(word)
+        ):
             return shell_words([word]), None
     shown = printable_ascii_text(str(root))
-    return "<deploy-root>", (
-        f"replace <deploy-root> with the path of {shown} (its name is not printable ASCII)"
-    )
+    why = "a Windows shell would expand its name" if expanded else "its name is not printable ASCII"
+    return "<deploy-root>", f"replace <deploy-root> with the path of {shown} ({why})"
 
 
 @contextmanager
