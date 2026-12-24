@@ -41,7 +41,6 @@ from apm_cli.core.target_catalog import (
     normalize_target_name,
 )
 from apm_cli.integration import write_seam
-from apm_cli.integration.hook_script_operands import strip_comments
 from apm_cli.integration.target_locators import (
     _decode_cowork_locator,
     _encode_copilot_app_locator,
@@ -240,6 +239,9 @@ def posix_shell_words(command: str) -> str | None:
     try:
         return " ".join(shlex.split(command)) if _posix_shell_host() else None
     except ValueError:  # a shell comment may hold a lone quote: read the words before it
+        # Lazy: keeps hook_script_operands off the install verb's import path.
+        from apm_cli.integration.hook_script_operands import strip_comments
+
         return " ".join(shlex.split(strip_comments(command)))
 
 
