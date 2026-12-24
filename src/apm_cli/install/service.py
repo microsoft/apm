@@ -352,19 +352,21 @@ class InstallService:
             InstallDisposition.PARTIAL_SUCCESS,
         }
 
-        # Only judge the withheld lockfile against an install that got far
-        # enough to be meaningful.  A failed pipeline has its own
-        # diagnostics and an unreliable ledger, so raising here would
-        # replace the real cause with a confusing lockfile complaint.
+        # Only judge the withheld lockfile against an install that got far enough to be
+        # meaningful. A failed pipeline has its own diagnostics and an unreliable ledger,
+        # so raising here would replace the real cause with a confusing lockfile complaint.
         if withheld is not None and install_worked:
             self._enforce_frozen_no_rewrite(request, withheld, result.active_package_keys)
-            withheld.accept()  # personal retire and publish wait for the verdict (I7)
+        # Personal retire and publish wait for the verdict (I7), the final one if later (#7570).
+        accept = withheld.accept if withheld is not None and install_worked else lambda: None
+        if not request.post_install_after_services:
+            accept()
 
         if install_worked:
             request.hold_deploy_evidence()  # before a post-install script resets the memos
             post_event = self._build_event("post-install", request)
             if request.post_install_after_services:
-                result.post_install = lambda: runner.fire("post-install", post_event)
+                result.post_install = lambda: (accept(), runner.fire("post-install", post_event))
             else:
                 runner.fire("post-install", post_event)
 

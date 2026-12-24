@@ -784,7 +784,13 @@ class TestFrozenRunEndToEnd:
             after_frozen_verdict(lambda: retired.append("personal"))
             return InstallResult(disposition=InstallDisposition.SUCCESS, exit_code=0)
 
-        with patch("apm_cli.install.pipeline.run_install_pipeline", new=_pipeline):
+        # The frozen lockfile judges pass: this cell is about when accept() runs.
+        with (
+            patch("apm_cli.install.pipeline.run_install_pipeline", new=_pipeline),
+            patch.object(InstallService, "enforce_frozen"),
+            patch.object(InstallService, "_enforce_frozen_deployed_hashes"),
+            patch.object(InstallService, "_enforce_frozen_no_rewrite"),
+        ):
             result = InstallService().run(request)
 
         assert retired == ([] if deferred else ["personal"])
