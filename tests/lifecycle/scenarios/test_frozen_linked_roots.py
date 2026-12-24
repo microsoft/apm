@@ -502,7 +502,7 @@ def test_a_locked_file_swapped_for_a_link_to_matching_bytes_is_refused(
     assert _tree(world.root) == before, output
 
 
-_UNRESOLVED = re.compile(r"^\s+- (\S+): unsafe or unresolved deployed path$", re.M)
+_UNRESOLVED = re.compile(r"^\s+- (\S.*?): unsafe or unresolved deployed path$", re.M)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file links")

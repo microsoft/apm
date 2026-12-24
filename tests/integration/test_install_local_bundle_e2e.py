@@ -2042,7 +2042,8 @@ class TestBundleMcpWiringE2E:
     def test_bundle_mcp_integrator_failure_fails_install(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """MCP wiring failures must fail rather than report partial success."""
+        """MCP wiring failures must fail rather than report partial success, and put
+        back what the deploy wrote: nothing records it (#7290)."""
         from apm_cli.integration.targets import KNOWN_TARGETS
 
         bundle = self._make_mcp_bundle(tmp_path)
@@ -2056,7 +2057,8 @@ class TestBundleMcpWiringE2E:
             result = _invoke_install(project, str(bundle), monkeypatch=monkeypatch)
 
         assert result.exit_code == 1
-        assert (project / ".agents" / "skills" / "coding" / "SKILL.md").is_file()
+        assert not (project / ".agents" / "skills" / "coding" / "SKILL.md").exists()
+        assert "Deployed files restored to their previous state." in result.output
         assert "integrator blew up" in result.output
 
     def test_bundle_mcp_dry_run_does_not_call_integrator(
