@@ -1539,6 +1539,36 @@ def _i8_exit_code(
     return found
 
 
+_SCREEN_CONTROL = re.compile(r"\r|\n|\x1b\[2K|\x1b\[(\d*)A")
+
+
+def _persistent_lines(text: str) -> list[str]:
+    """The lines a terminal keeps after the command ends. A Rich Live frame is
+    transient: it is overwritten after a carriage return, or erased (``ESC[2K``)
+    once the cursor moves back up (``ESC[<n>A``) to redraw. A pty writes
+    ``\r\n`` for a newline, so that pair still ends a line."""
+    rows, row, overwrite, at = [""], 0, False, 0
+    text = text.replace("\r\n", "\n")
+    for match in [*_SCREEN_CONTROL.finditer(text), None]:
+        chunk = text[at : match.start() if match else len(text)]
+        if chunk:
+            rows[row] = chunk if overwrite else rows[row] + chunk
+            overwrite = False
+        if match is None:
+            break
+        at, control = match.end(), match.group(0)
+        if control == "\n":
+            row, overwrite = row + 1, False
+            rows.extend([""] * (row + 1 - len(rows)))
+        elif control == "\r":
+            overwrite = True
+        elif control == "\x1b[2K":
+            rows[row] = ""
+        else:
+            row = max(0, row - int(match.group(1) or 1))
+    return [line for row_text in rows for line in row_text.splitlines()]
+
+
 def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list[Violation] | None:
     """One violation per distinct duplicated line, so a cell for one cause never hides another."""
     del before, after, model, op
@@ -1554,7 +1584,7 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
             if "Traceback (most recent call last)" in text
         ]
         return tracebacks or None
-    lines = [line.rstrip() for line in result.stdout.splitlines() if line.strip()]
+    lines = [line.rstrip() for line in _persistent_lines(result.stdout) if line.strip()]
     found = []
     consecutive = dict.fromkeys(
         first.strip() for first, second in itertools.pairwise(lines) if first == second

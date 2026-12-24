@@ -506,6 +506,55 @@ def test_i9_reports_one_violation_per_duplicated_cause(tmp_path: Path) -> None:
     assert found == ["duplicate 'integrated' line: '|-- 1 skill integrated'"]
 
 
+@pytest.mark.parametrize(
+    ("stdout", "expected"),
+    [
+        pytest.param(
+            # Bytes rich.live.Live writes for a one-row transient status, refreshed.
+            "[>] Resolving o/p...\n\x1b[?25l\x1b[36m  > resolve o/p\x1b[0m"
+            "\r\x1b[2K\x1b[36m  > resolve o/p\x1b[0m\r\x1b[2K\x1b[36m  > resolve o/p\x1b[0m"
+            "\n\x1b[?25h\r\x1b[1A\x1b[2K[+] Installed\n",
+            [],
+            id="erased-live-frames",
+        ),
+        pytest.param(
+            "[*] Resolving\n  > resolve o/p\r  > resolve o/p\r[+] Installed\n",
+            [],
+            id="overwritten-frames",
+        ),
+        pytest.param(
+            "[*] Resolving\r\n[....] 0% integrate\r\n\r\x1b[2K\x1b[1A\x1b[2K[i] staged\r\n"
+            "[....] 0% integrate\r\n\r\x1b[2K\x1b[1A\x1b[2K  [+] o/p\r\n"
+            "[....] 0% integrate\r\n\r\n\r\x1b[1A\x1b[2K\x1b[1A\x1b[2K[+] Installed\r\n",
+            [],
+            id="redrawn-progress-bar",
+        ),
+        pytest.param(
+            "[*] Resolving\r\n[i] a\r\n[i] a\r\n[+] Installed\r\n",
+            ["identical consecutive line: '[i] a'"],
+            id="persistent-repeat-on-a-pty",
+        ),
+        pytest.param(
+            "[i] a\n[....] 0%\n\r\x1b[2K\x1b[1A\x1b[2K[i] a\n",
+            ["identical consecutive line: '[i] a'"],
+            id="persistent-repeat-around-an-erased-frame",
+        ),
+        pytest.param(
+            "\x1b[2K  > resolve o/p\r[i] a\n[i] a\n",
+            ["identical consecutive line: '[i] a'"],
+            id="persistent-repeat-after-a-live-frame",
+        ),
+    ],
+)
+def test_i9_ignores_transient_live_frames_but_not_a_repeated_kept_line(
+    tmp_path: Path, stdout: str, expected: list[str]
+) -> None:
+    """Rich Live redraws one status line on a pty; only lines the terminal keeps are judged."""
+    result = CommandResult(("apm", "install"), 0, stdout, "", tmp_path)
+    found = [v.message for v in oracles._i9_no_noise(None, None, result, None, None)]
+    assert found == expected
+
+
 def test_i9_leaves_a_duplicate_owned_by_a_known_output_cell_to_the_global_hook(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
