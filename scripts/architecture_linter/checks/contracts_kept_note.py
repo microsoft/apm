@@ -28,13 +28,7 @@ RULE_ID = "contracts-tooling-kept-note-owner"
 _SRC = "src/apm_cli/"
 _OWNER = "src/apm_cli/core/remediation.py"
 # Catalog entries the owner imports and re-exports (move-only split of the owner).
-_OWNER_PARTS = frozenset(
-    {
-        _OWNER,
-        "src/apm_cli/core/remediation_install_policy.py",
-        "src/apm_cli/core/remediation_lockfile_state.py",
-    }
-)
+_OWNER_PARTS = frozenset({_OWNER, "src/apm_cli/core/remediation_install_policy.py"})
 _RAW_KEPT = re.compile(r"^\s*(?:\[!\]\s*)?(?:Kept|Would keep)\s")
 
 # Raw kept lines that predate the rule, per file. Shrink-only: migrate a site

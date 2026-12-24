@@ -270,10 +270,7 @@ _INSTALL_FORBIDDEN_PREFIXES = (
 # entries at module scope. Ratchet back to 290 if a later change makes the part lazy.
 # +1: #7573 install/scope_guards.py, the APM_HOME refusal both install entry points wrap
 # (stdlib + click only). Ratchet back to 291 if it moves into a module install loads.
-# +1: #7854 remediation catalog split (same code, +1 module object): the lockfile and
-# deployed-state part, apm_cli.core.remediation_lockfile_state, which core/remediation.py
-# imports in place. Ratchet back to 292 if a later change makes the part lazy.
-_INSTALL_APM_MODULE_BUDGET = 293
+_INSTALL_APM_MODULE_BUDGET = 292
 
 
 def test_importing_the_install_verb_stays_within_its_import_budget():

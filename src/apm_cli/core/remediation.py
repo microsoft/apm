@@ -460,49 +460,6 @@ def catalog() -> Mapping[str, Remediation]:
     return MappingProxyType(_CATALOG)
 
 
-# -- Lockfile and deployed state: catalog entries in remediation_lockfile_state.py --
-# Imported here so registration order is unchanged; re-exported as remediation.NAME.
-from .remediation_lockfile_state import (  # noqa: E402, F401 -- imported in place on purpose; re-exported
-    CLAUDE_MARKETPLACE_TRUST,
-    CLAUDE_SHARED_MARKETPLACE,
-    COMPILE_TARGETS_ALLOWED,
-    DEPLOYED_FILES_MISSING,
-    HOOK_RETIREMENTS_NOT_PREVIEWED,
-    INTERRUPTED_ADD_KEPT,
-    INTERRUPTED_ADD_ORPHANED,
-    INTERRUPTED_ADD_PENDING,
-    INTERRUPTED_ADD_RETRY,
-    INTERRUPTED_UPDATE_RETRY,
-    KEPT_ENTRY_RESTORE,
-    KEPT_FILE_RESTORE,
-    KEPT_HOOK_ENTRIES_REMOVE,
-    KEPT_HOOK_ENTRY_REMOVE,
-    KEPT_SKILL_REFRESH,
-    LEGACY_RENDER_MIGRATE,
-    LOCAL_IDENTITY_DUPLICATE,
-    LOCAL_SLOT_RESTORE,
-    LOCK_MIRROR_REWRITE,
-    LOCK_MIRROR_REWRITE_FROZEN,
-    LOCK_MIRROR_REWRITE_FROZEN_GLOBAL,
-    LOCK_MIRROR_REWRITE_GLOBAL,
-    LOCKFILE_LOCAL_UNRESOLVED,
-    LOCKFILE_MISSING,
-    ORPHANED_PACKAGES,
-    REF_MISMATCH_INSTALL,
-    REF_MISMATCH_UPDATE,
-    RESTORE_BUNDLE_EDITED,
-    RESTORE_EDITED,
-    RESYNC_AFTER_UNMANAGED_CONFLICT,
-    RESYNC_DEPLOYED,
-    RESYNC_UNRECORDED,
-    SSH_KEY_REMEDY,
-    STALE_RENDER_ADOPT,
-    STALE_RENDER_REFRESH,
-    TEAM_HARNESS_SHARE,
-    TEAM_TARGETS_DECLARE,
-    USER_TARGETS_SELECT,
-)
-
 # -- W2 (integration/, marketplace/, bundle/) --------------------------------
 # -- W2 integration --
 # Advice printed by src/apm_cli/integration. Keep W2 integration additions here.
@@ -980,21 +937,6 @@ UNPACK_CRITICAL_FINDINGS = _entry(
 )
 # -- end W2 bundle --
 # -- end W2 -------------------------------------------------------------------
-
-# Drift finding kind -> the remediation that clears it. A plain 'apm install'
-# keeps a local edit to a managed file, so an edited ("modified") finding is
-# restored only by moving it aside first (#3994, RA-044); re-sync covers the kinds that a
-# plain install repairs. Unmanaged conflicts belong to the user: APM cannot
-# repair them, so they map to no command.
-DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
-    {
-        "unmanaged-conflict": None,
-        "modified": RESTORE_EDITED,
-        "unintegrated": RESYNC_DEPLOYED,
-        "orphaned": RESYNC_DEPLOYED,
-        "unrecorded": RESYNC_UNRECORDED,
-    }
-)
 
 
 # -- commands/** (W1) ---------------------------------------------------------
@@ -1818,8 +1760,8 @@ def runnable_compile(
     return entry.with_command(" ".join([*words[:2], "--target", harness, *words[2:]]))
 
 
-# -- install/policy (W4): catalog entries in remediation_install_policy.py --
-# Imported last so registration order is unchanged; re-exported as remediation.NAME.
+# -- Lockfile and deployed state, install/policy (W4): catalog entries in
+# remediation_install_policy.py. Imported last; re-exported as remediation.NAME.
 from .remediation_install_policy import (  # noqa: E402, F401 -- imported last on purpose; re-exported
     _KEEP_SCOPE,
     ABSENCE_UNCONFIRMED,
@@ -1839,12 +1781,15 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     CACHED_CHECKOUT_TAMPERED,
     CANVAS_SKIPPED_UNAPPROVED,
     CASING_MIGRATION_SOURCE_MISSING,
+    CLAUDE_MARKETPLACE_TRUST,
     CLAUDE_NATIVE_SWITCH_LOOSE_HOOKS,
     CLAUDE_NATIVE_SWITCH_LOOSE_HOOKS_PROJECT,
     CLAUDE_PLUGIN_CACHE_INVALID,
+    CLAUDE_SHARED_MARKETPLACE,
     CODEX_ADMISSION_STALE,
     CODEX_NATIVE_LOOSE_FILES,
     COMPILE_DEPENDENCY_DENIED,
+    COMPILE_TARGETS_ALLOWED,
     CONTENT_HASH_CACHE_CLEAN,
     CONTENT_HASH_LOCK_RESTORE,
     CONTENT_HASH_LOCK_RESTORE_GLOBAL,
@@ -1857,6 +1802,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     COWORK_TARGET_USER_SCOPE,
     DEPENDENCY_NOT_ALLOWED,
     DEPENDENCY_SELECTION_CHANGED,
+    DEPLOYED_FILES_MISSING,
     DEPLOYMENT_OWNERSHIP_MISSING,
     DRIFT_CACHE_UNPOPULATED,
     EXECUTABLES_PARKED,
@@ -1875,11 +1821,23 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     FROZEN_TARGET_DROPPED,
     FROZEN_VCS_METADATA_DEPLOYED,
     HOOK_RECONCILE_INCOMPLETE,
+    HOOK_RETIREMENTS_NOT_PREVIEWED,
     HOOKS_SKIPPED_UNAPPROVED,
     HOOKS_UNAPPROVED,
+    INTERRUPTED_ADD_KEPT,
+    INTERRUPTED_ADD_ORPHANED,
+    INTERRUPTED_ADD_PENDING,
+    INTERRUPTED_ADD_RETRY,
+    INTERRUPTED_UPDATE_RETRY,
+    KEPT_ENTRY_RESTORE,
+    KEPT_FILE_RESTORE,
+    KEPT_HOOK_ENTRIES_REMOVE,
+    KEPT_HOOK_ENTRY_REMOVE,
     KEPT_MCP_CLAIM_STALE,
     KEPT_MCP_ENTRIES,
     KEPT_MCP_ENTRY_UNPROVEN,
+    KEPT_SKILL_REFRESH,
+    LEGACY_RENDER_MIGRATE,
     LOCAL_BUNDLE_EXECUTABLES_DENIED,
     LOCAL_BUNDLE_EXECUTABLES_PARKED,
     LOCAL_BUNDLE_EXECUTABLES_UNAPPROVED,
@@ -1888,9 +1846,17 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     LOCAL_BUNDLE_UPDATE,
     LOCAL_DEPENDENCY_GRAPH_CORRUPT,
     LOCAL_EDITS_EXPORT,
+    LOCAL_IDENTITY_DUPLICATE,
     LOCAL_PACKAGE_CONTENT_INVALID,
     LOCAL_PACKAGE_PATH_MISSING,
     LOCAL_PACKAGE_UNREADABLE,
+    LOCAL_SLOT_RESTORE,
+    LOCK_MIRROR_REWRITE,
+    LOCK_MIRROR_REWRITE_FROZEN,
+    LOCK_MIRROR_REWRITE_FROZEN_GLOBAL,
+    LOCK_MIRROR_REWRITE_GLOBAL,
+    LOCKFILE_LOCAL_UNRESOLVED,
+    LOCKFILE_MISSING,
     MANAGED_PATHS_UNRESOLVED,
     MATERIALIZED_MANIFEST_INVALID,
     MCP_REGISTRY_URL_INVALID,
@@ -1903,8 +1869,11 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     NATIVE_PLUGIN_CACHE_DIFFERS,
     NATIVE_PLUGIN_HASH_MISSING,
     NATIVE_PLUGIN_UPDATE_HELD,
+    ORPHANED_PACKAGES,
     PACKAGE_FILE_NOT_REGULAR,
     POLICY_FETCH_FAILURE_BLOCKED,
+    REF_MISMATCH_INSTALL,
+    REF_MISMATCH_UPDATE,
     REMOTE_DEPENDENCY_UNPINNED,
     RENDERING_CHANGED,
     REPLACEMENT_RULES_PARTIAL_INSTALL,
@@ -1914,6 +1883,11 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     REPLAY_CACHE_STALE,
     REPOSITORY_NOT_FOUND,
     REQUIRED_PACKAGE_UNLOCKED,
+    RESTORE_BUNDLE_EDITED,
+    RESTORE_EDITED,
+    RESYNC_AFTER_UNMANAGED_CONFLICT,
+    RESYNC_DEPLOYED,
+    RESYNC_UNRECORDED,
     ROOT_CONTEXT_COMPILE,
     RUN_DEPENDENCY_DENIED,
     SEALED_IMAGE_CHANGED,
@@ -1922,16 +1896,37 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     SHARED_MCP_ENTRY_MISSING,
     SKILL_PATH_MIGRATION_CONFLICT,
     SKILL_PATH_MIGRATION_LEGACY,
+    SSH_KEY_REMEDY,
+    STALE_RENDER_ADOPT,
+    STALE_RENDER_REFRESH,
+    TEAM_HARNESS_SHARE,
+    TEAM_TARGETS_DECLARE,
     UNMANAGED_FILE_TRACK,
     USER_PACKAGE_COPIES_STALE,
     USER_PACKAGE_MATERIALIZATION_MISSING,
     USER_POLICY_SOURCE_UNSET,
     USER_ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_DECLARE,
+    USER_TARGETS_SELECT,
     WITHHELD_HOOK_ENTRY_UNRECORDED,
     WITHHELD_HOOK_FILE_UNRECORDED,
     WITHHELD_HOOK_PATHS_UNCHECKED,
     claude_native_switch_loose_hooks,
+)
+
+# Drift finding kind -> the remediation that clears it. A plain 'apm install'
+# keeps a local edit to a managed file, so an edited ("modified") finding is
+# restored only by moving it aside first (#3994, RA-044); re-sync covers the kinds that a
+# plain install repairs. Unmanaged conflicts belong to the user: APM cannot
+# repair them, so they map to no command.
+DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
+    {
+        "unmanaged-conflict": None,
+        "modified": RESTORE_EDITED,
+        "unintegrated": RESYNC_DEPLOYED,
+        "orphaned": RESYNC_DEPLOYED,
+        "unrecorded": RESYNC_UNRECORDED,
+    }
 )
 
 __all__ = [
