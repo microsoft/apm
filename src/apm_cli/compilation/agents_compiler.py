@@ -20,7 +20,7 @@ from ..core.target_detection import (
     should_compile_gemini_md,
     target_without_compile_output,
 )
-from ..primitives.discovery import discover_for_compile
+from ..primitives.discovery import UnreadNotices, discover_for_compile
 from ..primitives.models import Instruction, PrimitiveCollection
 from ..utils.path_security import PathTraversalError, ensure_path_within
 from ..utils.paths import portable_relpath, resolve_base_and_source_dirs
@@ -332,6 +332,7 @@ class AgentsCompiler:
         primitives: PrimitiveCollection | None = None,
         logger=None,
         root_outputs: frozenset[str] | None = None,
+        notices: UnreadNotices | None = None,
     ) -> CompilationResult:
         """Compile AGENTS.md and/or CLAUDE.md based on target configuration.
 
@@ -339,6 +340,7 @@ class AgentsCompiler:
             config (CompilationConfig): Compilation configuration.
             primitives (Optional[PrimitiveCollection]): Primitives to use, or None to discover.
             root_outputs: Root artifact families to return. Defaults to all routed families.
+            notices: Shared with another compile of the same run. Defaults to this compile's own.
 
         Returns:
             CompilationResult: Result of the compilation.
@@ -368,6 +370,7 @@ class AgentsCompiler:
                     local_only=config.local_only,
                     exclude_patterns=config.exclude,
                     inventory=self._source_inventory,
+                    notices=notices or UnreadNotices(logger, self.warnings),
                 )
 
             if isinstance(config.target, frozenset):
