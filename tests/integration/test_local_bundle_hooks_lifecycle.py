@@ -31,6 +31,7 @@ from tests.integration._marketplace_pack_kit import (
 )
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
@@ -912,7 +913,9 @@ def test_uninstall_bundle_reaches_targets_outside_the_manifest(
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
     assert _copilot_hook_files(consumer), "copilot hooks were not deployed"
 
-    text = output(world.apm(consumer, "uninstall", str(bundle)))
+    result = world.apm(consumer, "uninstall", str(bundle), expect=None)
+    text = output(result)
+    assert result.returncode == 0, text
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert _hook_entries(consumer) == {}
     assert _copilot_hook_files(consumer) == []
@@ -1003,7 +1006,9 @@ def test_uninstall_bundle_path_without_dot_slash(tmp_path: Path, apm_binary_path
     world.apm(consumer, "install", rel)
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
 
-    text = output(world.apm(consumer, "uninstall", rel))
+    result = world.apm(consumer, "uninstall", rel, expect=None)
+    text = output(result)
+    assert result.returncode == 0, text
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert _hook_entries(consumer) == {}
 
@@ -1120,7 +1125,9 @@ def test_uninstall_user_bundle_ignores_an_unrelated_invalid_user_root(
     assert _hook_entries(home) == {"PreToolUse": ["Bash"]}
 
     world.env = {**world.env, "COPILOT_HOME": "relative-copilot-home"}
-    text = output(world.apm(world.isolated.work_root, "uninstall", "-g", "hookpkg"))
+    result = world.apm(world.isolated.work_root, "uninstall", "-g", "hookpkg", expect=None)
+    text = output(result)
+    assert result.returncode == 0, text
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert _hook_entries(home) == {}
 
@@ -1774,8 +1781,9 @@ def test_uninstall_bundle_removes_kiro_scripts_and_claims(
     assert not (consumer / ".kiro" / "hooks" / "hookpkg").exists()
 
 
+@pytest.mark.parametrize("by_path", [False, True], ids=["name", "path"])
 def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, by_path: bool
 ) -> None:
     """#4903 review: without its Kiro record, no kept hook file runs a deleted script."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
@@ -1795,15 +1803,22 @@ def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
     assert descriptors, sorted(hooks_dir.iterdir())
     (consumer / ".kiro" / "apm-hooks.json").unlink()
 
-    result = world.apm(consumer, "uninstall", "hookpkg", expect=None)
+    before = tree_bytes(consumer)
+    result = world.apm(consumer, "uninstall", str(bundle) if by_path else "hookpkg", expect=1)
     text = output(result)
-
+    assert tree_bytes(consumer) == before
+    assert result.stdout.isascii() and result.stderr.isascii()
+    assert result.stderr.strip() == (
+        "[x] Hooks from local bundle 'hookpkg' could not all be removed "
+        "(.kiro/hooks/hookpkg-hooks-pretooluse-1.json); they stay recorded. "
+        "Remove or repair those files, then retry."
+    )
     assert "Traceback" not in text, text
     claims = _claims(world, consumer)
-    for path in (p for p in descriptors if p.is_file()):
+    for path in descriptors:
         # A hook file left registered keeps every script it runs, and is named.
         assert all((consumer / c).is_file() and c in claims for c in runs(path)), text
-        assert result.returncode == 1 and path.name in text, text
+        assert text.count(path.name) == 1, text
         assert "Removed hooks from local bundle 'hookpkg'" not in text, text
 
 
@@ -1891,7 +1906,9 @@ def test_audit_refuses_a_copilot_sidecar_that_is_not_a_regular_file(
     else:
         sidecar.symlink_to(kept)
 
-    audited = output(world.apm(consumer, "audit", "--ci", "--no-policy", expect=1))
+    result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
+    audited = output(result)
+    assert result.returncode == 1, audited
 
     assert ".github/apm-hooks.json" in audited, audited
     assert "Traceback" not in audited, audited
@@ -2298,7 +2315,9 @@ def test_audit_names_a_bundle_record_whose_hook_files_is_not_a_list(
     record["hook_files"] = record["hook_files"][0]
     sidecar.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    text = output(world.apm(consumer, "audit", "--ci", "--no-policy", expect=1))
+    result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
+    text = output(result)
+    assert result.returncode == 1, text
 
     assert ".github/apm-hooks.json" in text, text
     assert "ownership record cannot be read" in text, text
