@@ -53,6 +53,12 @@ _RESTORED = "Deployed files restored to their previous state."
 _NOT_PUT_BACK = "Could not put"
 _OTHER = "nb-other"
 _AFTER_LOCK_STAGE = "apm_cli.install.local_bundle_handler:report_skill_read_overlap"
+_SENTINEL = "***REDACTED***"
+_KEPT_WARNING = "Bundle MCP config deploys ***REDACTED***"
+_RERUN_WARNING = (
+    "Bundle MCP config holds ***REDACTED***, the placeholder its packer wrote in place of"
+    " a value: nb-other-mcp.args[2]. When a rerun of this failed install succeeds"
+)
 
 
 def _mcp_targets() -> list[str]:
@@ -140,8 +146,8 @@ class _World:
         (bundle,) = sorted((src / "dist").iterdir())
         return bundle
 
-    def mcp_config(self) -> Path:
-        """The target's user-scope MCP config path under this HOME."""
+    def mcp_config(self, *, user_scope: bool = True) -> Path:
+        """The target's MCP config path under this HOME (or the project at *user_scope* False)."""
         saved = {key: os.environ.get(key) for key in ("HOME", "CODEX_HOME")}
         os.environ["HOME"] = str(self.home)
         if self.env.get("CODEX_HOME"):
@@ -150,7 +156,9 @@ class _World:
             os.environ.pop("CODEX_HOME", None)
         try:
             client = ClientFactory.create_client(
-                self.target, project_root=self.home, user_scope=True
+                self.target,
+                project_root=self.home if user_scope else self.cwd,
+                user_scope=user_scope,
             )
             return Path(client.peek_config_path())
         finally:
@@ -379,7 +387,8 @@ def _pack_other(world: _World) -> Path:
     src = world.isolated.work_root / "src-other"
     _write(src / ".apm/skills/o/SKILL.md", "---\nname: o\ndescription: other\n---\nO.\n")
     server = {"name": f"{_OTHER}-mcp", "registry": False, "transport": "stdio"}
-    server |= {"command": "node", "args": ["o.js"]}
+    # An older APM packed this value as its placeholder (#7314).
+    server |= {"command": "node", "args": ["o.js", "--token", _SENTINEL]}
     _write(
         src / "apm.yml",
         f"name: {_OTHER}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
@@ -440,17 +449,21 @@ def _approve_other_mcp(world: _World) -> None:
 
 # Where ``nb-other``'s install fails, and whether its own lockfile record was staged
 # by then (#7294): only that record commits what the install wrote.
+# The placeholder warning names only a server this run wrote (#7335): none when the
+# MCP stage fails first; otherwise its wording follows what stays on disk (#7294).
 _STOPS = {
-    "mcp-stage-fails": ({"APM_TEST_FAIL_PHASE": _MCP_STAGE}, False),
+    "mcp-stage-fails": ({"APM_TEST_FAIL_PHASE": _MCP_STAGE}, False, None),
     "lsp-fails-after-mcp": (
         {"APM_TEST_FAIL_PHASE": "apm_cli.install.local_bundle_handler:_wire_bundle_lsp_servers"},
         False,
+        _RERUN_WARNING,
     ),
     "mcp-owner-staged-then-raised": (
         {"APM_TEST_RAISE_PHASE": "apm_cli.install.mcp.integration:run_owned_mcp_integration"},
         False,
+        _RERUN_WARNING,
     ),
-    "after-its-lock-record": ({"APM_TEST_FAIL_PHASE": _AFTER_LOCK_STAGE}, True),
+    "after-its-lock-record": ({"APM_TEST_FAIL_PHASE": _AFTER_LOCK_STAGE}, True, _KEPT_WARNING),
 }
 
 
@@ -464,8 +477,9 @@ def test_a_failed_bundle_install_keeps_only_what_its_own_lock_record_commits(
     bundle re-checks the scope and retires them); ``nb-other``, MCP admitted, fails.
     Before its own lockfile record is staged nothing is recorded: the retirement,
     the MCP writes and the services the MCP owner staged go back, and the scope's
-    files, lock and receipts are byte-same. After it, the install commits."""
-    seams, recorded = _STOPS[stop]
+    files, lock and receipts are byte-same. After it, the install commits. Its MCP
+    value is a pack placeholder: the one warning says what stays on disk (#7294)."""
+    seams, recorded, warning = _STOPS[stop]
     world = _World(tmp_path, apm_binary_path, "copilot", user=user)
     lock = _install_admitted_hooks(world, deny=deny)
     _approve_other_mcp(world)
@@ -479,14 +493,27 @@ def test_a_failed_bundle_install_keeps_only_what_its_own_lock_record_commits(
     assert "injected failure" in stopped.stderr, _evidence(stopped)
     assert "Traceback" not in said, _evidence(stopped)
     assert _NOT_PUT_BACK not in said, _evidence(stopped)
+    words = " ".join(said.split())
+    for line in (_KEPT_WARNING, _RERUN_WARNING):
+        assert words.count(line) == (line == warning), _evidence(stopped)
+    config = world.mcp_config(user_scope=user)
     if not recorded:
         assert _RESTORED in said, _evidence(stopped)
         assert lock.read_bytes() == locked, _evidence(stopped)
         assert world.state() == before, _evidence(stopped)
+        # The printed next step, run as printed: the rerun deploys the placeholder.
+        rerun = world.run()
+        assert rerun.returncode == 0, _evidence(rerun)
+        assert " ".join((rerun.stdout + rerun.stderr).split()).count(_KEPT_WARNING) == 1, _evidence(
+            rerun
+        )
+        assert _SENTINEL in config.read_text(encoding="utf-8"), _evidence(rerun)
+        assert f"{_OTHER}-mcp" in lock.read_text(encoding="utf-8"), _evidence(rerun)
         return
     assert _RESTORED not in said, _evidence(stopped)
     record = lock.read_text(encoding="utf-8")
     assert "skills/o/SKILL.md" in record and f"{_OTHER}-mcp" in record, record
     assert ("start.sh" in record) is not deny, record
+    assert _SENTINEL in config.read_text(encoding="utf-8"), _evidence(stopped)
     claimed = _claimed_files(world.home)
     assert all(path.exists() for path in claimed), claimed

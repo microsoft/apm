@@ -60,10 +60,17 @@ class BundleRecord:
     hooks drops its rows) does not record this deploy (#7294).
     """
 
-    __slots__ = ("staged",)
+    __slots__ = ("notes", "staged")
 
     def __init__(self) -> None:
         self.staged = False
+        self.notes: list[Callable[[bool], None]] = []
+
+    def settle_notes(self, *, kept: bool) -> None:
+        """Run each note once with whether this deploy keeps its writes."""
+        notes, self.notes = self.notes, []
+        for note in notes:
+            note(kept)
 
 
 @contextlib.contextmanager
@@ -76,6 +83,20 @@ def local_bundle_deploy_journal(
         yield
     finally:
         _BUNDLE_JOURNAL.reset(token)
+
+
+def after_bundle_outcome(note: Callable[[bool], None]) -> None:
+    """Run *note* with whether the running local-bundle deploy keeps its writes.
+
+    :func:`_local_bundle_journal` decides once the deploy ends: a message about
+    those writes says what stays on disk, not what one stage saw (#7294). With no
+    journal active nothing puts the writes back, so they are kept.
+    """
+    active = _BUNDLE_JOURNAL.get()
+    if active is None:
+        note(True)
+    else:
+        active[1].notes.append(note)
 
 
 def note_bundle_recorded() -> None:
@@ -108,15 +129,15 @@ def restore_unrecorded_deploy(journal: DeployJournal, record: BundleRecord, seam
     """Put back a local-bundle deploy that failed before its lockfile record (#7229).
 
     Once the bundle's own lockfile record is staged, nothing is put back. Before
-    it, every journaled write goes back and nothing staged commits (#7294).
+    it, every journaled write goes back; :func:`_local_bundle_journal` then
+    commits nothing it staged (#7294).
     """
-    from apm_cli.deps.lockfile_write_authority import discard_staged_lockfile_writes
     from apm_cli.integration import write_seam
 
     write_seam.stop_listening(seam)
     if record.staged:
         return
-    discard_staged_lockfile_writes()
+    # What it staged is discarded once, where the failure reaches the journal's owner.
     _put_back(journal)
     # Copies kept after a partial restore stay for the user: settling never removes them.
     journal.store = None

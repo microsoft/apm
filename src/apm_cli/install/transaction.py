@@ -95,11 +95,14 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         if unrecorded:
             authority.discard_staged_lockfile_writes()
         commits = authority.commits_on_failure(error)
+        abandoned = unrecorded or not commits
+        record.settle_notes(kept=not abandoned)
         journals.bind_bundle_journal(
-            journal, settle, abandoned=unrecorded or not commits, announce=unrecorded and commits
+            journal, settle, abandoned=abandoned, announce=unrecorded and commits
         )
         raise
     write_seam.stop_listening(seam)
+    record.settle_notes(kept=True)
     journals.bind_bundle_journal(journal, settle)
 
 
