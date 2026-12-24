@@ -20,5 +20,5 @@
     "tests/unit/test_codex_native_registrar.py::test_only_an_absent_copy_starts_codex_repair"
   ],
   "why_missed": "The CI Codex version skipped the native tests (#7634). With a qualified CLI the existing deletion check itself hashed the missing directory before invoking APM. The file corruption cases left the directory in place.",
-  "negative_control": "On main 007144dd5a with Codex 0.163.0 the packaged CLI leaves a healthy copy untouched, but after fs/remove both install -g and install -g --frozen exit 1 with ENOENT. The interrupted case fails before recording a pending repair."
+  "negative_control": "On main 007144dd5acfc9f8ace946a4664b4e4d1f9c0c03 with Codex 0.163.0 the packaged CLI leaves a healthy copy untouched, but after fs/remove both install -g and install -g --frozen exit 1 with ENOENT. The interrupted case fails before recording a pending repair."
 }
