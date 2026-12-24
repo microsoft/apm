@@ -155,7 +155,11 @@ def render(
         project_root, manifest, lock, logger, policy_fetch, frozen_disposition=frozen_disposition
     )
     from apm_cli.install.native_replay import policy_warnings, route_notice
+    from apm_cli.primitives.discovery import unread_instruction_notices
 
+    # The finalize phase's warning, which the fast paths skip (#7574).
+    for line in unread_instruction_notices(project_root, manifest, lock):
+        logger.diagnostics.warn(line)
     for dep in locked:
         if dep.native_plugin is not None:
             # The claude_plugins phase's notice, after services (install/pipeline.py).

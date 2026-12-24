@@ -6,6 +6,7 @@ import fnmatch
 import logging
 import os
 import time
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -13,8 +14,9 @@ from apm_cli.core.scope import manifest_file
 
 from ..constants import DEFAULT_SKIP_DIRS
 from ..utils import perf_stats
+from ..utils.diagnostics import printable_ascii_text
 from ..utils.exclude import should_exclude, validate_exclude_patterns
-from ..utils.path_security import ensure_path_within
+from ..utils.path_security import ensure_path_within, has_symlink_component
 from ..utils.paths import portable_relpath, relative_to
 from .models import PrimitiveCollection
 from .parser import parse_primitive_file, parse_skill_file
@@ -139,12 +141,51 @@ def _named_by_agent_classifier(file_path: str | Path, base_dir: str) -> bool:
     )
 
 
+def describe_parse_failures(collection: PrimitiveCollection, base_dir: str | Path) -> list[str]:
+    """Return one ASCII line naming each project file that could not be parsed."""
+    from ..utils.diagnostics import printable_ascii_text
+
+    lines = []
+    for path, error in collection.parse_failures.items():
+        # The parsers wrap the fault in a message that repeats the absolute path.
+        reason = " ".join(str(error.__cause__ or error.__context__ or error).split())
+        name = portable_relpath(path, Path(base_dir))
+        lines.append(printable_ascii_text(f"{name}: could not be parsed: {reason}"))
+    return lines
+
+
+def discover_for_compile(
+    base_dir: str,
+    warnings: list[str],
+    *,
+    local_only: bool,
+    exclude_patterns: list[str] | None,
+    inventory: CompileInventory | None,
+    notices: UnreadNotices | None = None,
+) -> PrimitiveCollection:
+    """Discover what compile needs, adding each unparsed project file to *warnings*.
+
+    *notices* names each dependency whose instructions are partly unread.
+    """
+    discover = (
+        discover_primitives
+        if local_only
+        else partial(discover_primitives_with_dependencies, notices=notices)
+    )
+    collection = discover(
+        base_dir, exclude_patterns=exclude_patterns, inventory=inventory, report_failures=False
+    )
+    warnings.extend(describe_parse_failures(collection, base_dir))
+    return collection
+
+
 def discover_primitives(
     base_dir: str = ".",
     exclude_patterns: list[str] | None = None,
     inventory: CompileInventory | None = None,
     *,
     report_undecodable: bool = True,
+    report_failures: bool = True,
 ) -> PrimitiveCollection:
     """Find all APM primitive files in the project.
 
@@ -161,6 +202,8 @@ def discover_primitives(
         exclude_patterns (Optional[List[str]]): Glob patterns for paths to exclude.
         report_undecodable (bool): Print a warning for a file that is not valid
             UTF-8. Install passes False: its classification owner names the file.
+        report_failures (bool): Print parse failures. Pass False when the caller
+            reports ``collection.parse_failures`` itself.
 
     Returns:
         PrimitiveCollection: Collection of discovered and parsed primitives.
@@ -199,7 +242,8 @@ def discover_primitives(
                 primitive = parse_primitive_file(file_path, source="local")
                 collection.add_primitive(primitive)
             except Exception as e:
-                if (
+                collection.parse_failures[Path(file_path)] = e
+                if report_failures and (
                     report_undecodable
                     or not isinstance(e.__cause__, UnicodeDecodeError)
                     or not _named_by_agent_classifier(file_path, base_dir)
@@ -207,7 +251,9 @@ def discover_primitives(
                     print(f"Warning: Failed to parse {file_path}: {e}")
 
     # Discover SKILL.md at project root
-    _discover_local_skill(base_dir, collection, exclude_patterns=safe_patterns)
+    _discover_local_skill(
+        base_dir, collection, exclude_patterns=safe_patterns, report_failures=report_failures
+    )
 
     if inventory is None:
         _DISCOVERY_CACHE[cache_key] = collection
@@ -223,6 +269,9 @@ def discover_primitives_with_dependencies(
     base_dir: str = ".",
     exclude_patterns: list[str] | None = None,
     inventory: CompileInventory | None = None,
+    *,
+    report_failures: bool = True,
+    notices: UnreadNotices | None = None,
 ) -> PrimitiveCollection:
     """Enhanced primitive discovery including dependency sources.
 
@@ -234,6 +283,7 @@ def discover_primitives_with_dependencies(
     Args:
         base_dir (str): Base directory to search in. Defaults to current directory.
         exclude_patterns (Optional[List[str]]): Glob patterns for paths to exclude.
+        notices: Names each dependency whose instructions are partly unread.
 
     Returns:
         PrimitiveCollection: Collection of discovered and parsed primitives with source tracking.
@@ -247,15 +297,18 @@ def discover_primitives_with_dependencies(
         collection,
         exclude_patterns=safe_patterns,
         inventory=inventory,
+        report_failures=report_failures,
     )
 
     # Phase 1b: Local SKILL.md
-    _discover_local_skill(base_dir, collection, exclude_patterns=safe_patterns)
+    _discover_local_skill(
+        base_dir, collection, exclude_patterns=safe_patterns, report_failures=report_failures
+    )
 
     # Phase 2: Dependency primitives (lower priority, with conflict detection)
     # Plugins are normalized into standard APM packages during install
     # (apm.yml + .apm/ are synthesized), so scan_dependency_primitives handles them.
-    scan_dependency_primitives(base_dir, collection, inventory=inventory)
+    scan_dependency_primitives(base_dir, collection, inventory=inventory, notices=notices)
 
     return collection
 
@@ -265,6 +318,8 @@ def scan_local_primitives(
     collection: PrimitiveCollection,
     exclude_patterns: list[str] | None = None,
     inventory: CompileInventory | None = None,
+    *,
+    report_failures: bool = True,
 ) -> None:
     """Scan local .apm/ directory for primitives.
 
@@ -298,7 +353,9 @@ def scan_local_primitives(
                 primitive = parse_primitive_file(file_path, source="local")
                 collection.add_primitive(primitive)
             except Exception as e:
-                print(f"Warning: Failed to parse local primitive {file_path}: {e}")
+                collection.parse_failures[Path(file_path)] = e
+                if report_failures:
+                    print(f"Warning: Failed to parse local primitive {file_path}: {e}")
 
 
 def _is_under_directory(file_path: Path, directory: Path) -> bool:
@@ -322,12 +379,14 @@ def scan_dependency_primitives(
     base_dir: str,
     collection: PrimitiveCollection,
     inventory: CompileInventory | None = None,
+    notices: UnreadNotices | None = None,
 ) -> None:
     """Scan all dependencies in apm_modules/ with priority handling.
 
     Args:
         base_dir (str): Base directory to search in.
         collection (PrimitiveCollection): Collection to add primitives to.
+        notices: Names each dependency whose instructions are partly unread.
     """
     apm_modules_path = Path(base_dir) / "apm_modules"
     if not apm_modules_path.exists():
@@ -352,6 +411,167 @@ def scan_dependency_primitives(
                 source=f"dependency:{dep_name}",
                 inventory=inventory,
             )
+            if notices is not None:
+                notices.name(dep_path, dep_name)
+
+
+def unread_instructions(package: Path) -> dict[str, int]:
+    """Count the instruction files of *package* that dependency discovery does not read.
+
+    Maps ``.apm/instructions`` and ``.github/instructions`` to the number of files
+    below them that no dependency pattern matches: those in sub-folders (#7574).
+    Lists these folders only and opens no file. A link (a symbolic link or a Windows
+    junction) is neither followed nor counted, wherever it points.
+    """
+    return _unread_instruction_folders(package)[0]
+
+
+def _unread_instruction_folders(package: Path) -> tuple[dict[str, int], list[str]]:
+    """:func:`unread_instructions`, and the folders it could not read (5047455946).
+
+    A folder that can be listed but not searched raises from a stat; it is named, its
+    files are not counted, and the command goes on.
+    """
+    unread: dict[str, int] = {}
+    unreadable: list[str] = []
+    for base, patterns in (
+        (".apm", DEPENDENCY_PRIMITIVE_PATTERNS),
+        (".github", DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS),
+    ):
+        read = patterns["instruction"]
+        folder = package / base / "instructions"
+        try:
+            if not folder.is_dir() or has_symlink_component(package, folder):
+                continue
+            with os.scandir(folder) as children:
+                if not any(child.is_dir() for child in children):
+                    continue  # flat: do not load the compile package for an install
+            from ..compilation.inventory import CompileInventory
+
+            inventory = CompileInventory.collect(folder, skip_links=True)
+            count = _count_unread(package, folder, inventory, read, unreadable)
+        except (OSError, ValueError) as exc:  # a notice never fails the command
+            logger.debug("Not listing %s: %s", folder, exc)
+            if isinstance(exc, OSError):
+                unreadable.append(_unreadable_folder(package, folder, exc))
+            continue
+        if count:
+            unread[f"{base}/instructions"] = count
+    return unread, unreadable
+
+
+def _count_unread(
+    package: Path,
+    folder: Path,
+    inventory: CompileInventory,
+    read: list[str],
+    unreadable: list[str],
+) -> int:
+    """Nested instruction files under *folder* a flat read skips. A file it cannot stat
+    adds its folder to *unreadable* once; the readable files still count (5048093488)."""
+    count = 0
+    for path in inventory.files_within(inventory.root):
+        if not fnmatch.fnmatch(path.name, "*.instructions.md"):
+            continue
+        try:
+            if path.is_symlink():
+                continue
+        except OSError as exc:
+            if (named := _unreadable_folder(package, folder, exc)) not in unreadable:
+                unreadable.append(named)
+            continue
+        rel = relative_to(path, inventory.root).as_posix()
+        count += not _matches_any_pattern(f"instructions/{rel}", read)
+    return count
+
+
+def _unreadable_folder(package: Path, folder: Path, exc: OSError) -> str:
+    """The folder *exc* could not read, below *package*, as a printed path."""
+    named = Path(exc.filename) if isinstance(exc.filename, str) else folder
+    if named != folder and not named.is_relative_to(folder):
+        named = folder
+    if named.suffix == ".md":  # a file it could not stat: name the folder that holds it
+        named = named.parent
+    return relative_to(named, package).as_posix()
+
+
+def unread_instruction_notice(package: Path, name: str) -> str | None:
+    """The one line ``apm install`` and ``apm compile`` print for dependency *name*, or None.
+
+    Project scope only: ``apm compile -g`` reads a package's sub-folders
+    (``compilation/user_root_context.py``), so the line would be untrue there.
+    """
+    unread, unreadable = _unread_instruction_folders(package)
+    shown = printable_ascii_text(name)
+    parts = []
+    if unread:
+        parts.append(
+            f"{shown}: {sum(unread.values())} instruction file(s) in "
+            f"sub-folders of {' and '.join(unread)} were skipped; "
+            "dependency instructions are read from a flat layout"
+        )
+    if unreadable:
+        folders = " and ".join(f"{shown}/{printable_ascii_text(f)}" for f in unreadable)
+        parts.append(f"could not read {folders}; its files were not counted")
+    return "; ".join(parts) or None
+
+
+class UnreadNotices:
+    """One compile run's :func:`unread_instruction_notice` lines, each dependency's once.
+
+    The team and the personal compile of a run share one, so a dependency both read is
+    named once. Keyed by dependency, since two names can print alike in ASCII. Every
+    run, each watch rebuild included, makes its own.
+    """
+
+    def __init__(self, logger=None, warnings: list[str] | None = None) -> None:
+        """Lines go to *logger*, or without one to *warnings*, which the caller reports."""
+        self._logger = logger
+        self._warnings = [] if warnings is None else warnings
+        self._seen: set[str] = set()
+
+    def name(self, package: Path, name: str) -> None:
+        """Print dependency *name*'s line, if it has one and this run has not looked yet."""
+        if name in self._seen:
+            return
+        self._seen.add(name)
+        if line := unread_instruction_notice(package, name):
+            if self._logger is None:
+                self._warnings.append(line)
+            else:
+                self._logger.warning(line)
+
+    def name_all(self, root: Path) -> None:
+        """The same for every dependency of *root*, for a run whose own compile prints none:
+        a personal dry run renders nothing, and ``--check`` compiles without output.
+        Reads only; never fails the command."""
+        try:
+            names = get_dependency_declaration_order(str(root))
+        except (OSError, ValueError) as exc:
+            logger.debug("Not looking for unread instructions: %s", exc)
+            return
+        for name in names:
+            self.name(root.joinpath("apm_modules", *name.split("/")), name)
+
+
+def unread_instruction_notices(
+    root: Path, package: APMPackage | None, lock: LockFile | None
+) -> list[str]:
+    """Install's lines: one per affected dependency, in the order compile reads them.
+
+    *package* and *lock* are the manifest and lockfile the install already holds, so
+    neither is read again. Only packages they name count: a directory a removed
+    dependency left in *root*'s ``apm_modules`` is not reported.
+    """
+    modules = root / "apm_modules"
+    try:
+        ensure_path_within(modules, root)
+        names = _declaration_order(package, lock, modules)
+    except (OSError, ValueError) as exc:  # a notice never fails the command
+        logger.debug("Not looking for unread instructions: %s", exc)
+        return []
+    lines = (unread_instruction_notice(modules.joinpath(*n.split("/")), n) for n in names)
+    return [line for line in lines if line is not None]
 
 
 def get_dependency_declaration_order(
@@ -382,9 +602,20 @@ def get_dependency_declaration_order(
     ensure_path_within(modules_root, installed_root)
     apm_yml_path = manifest_file(project_root)
     ensure_path_within(apm_yml_path, project_root)
-    dependency_names: list[str] = []
+    package = None
     if apm_yml_path.exists() or apm_yml_path.is_symlink():
         package = APMPackage.from_apm_yml(apm_yml_path)
+    lockfile_path = resolve_lockfile_path_for_read(installed_root, read_only=True)
+    ensure_path_within(lockfile_path, installed_root)
+    return _declaration_order(package, LockFile.read(lockfile_path), modules_root)
+
+
+def _declaration_order(
+    package: APMPackage | None, lock: LockFile | None, modules_root: Path
+) -> list[str]:
+    """:func:`get_dependency_declaration_order` for a manifest and lockfile already read."""
+    dependency_names: list[str] = []
+    if package is not None:
         for dep in package.get_apm_dependencies():
             # Marketplace references acquire their source coordinates at install;
             # their resolved roots come from the lockfile below.
@@ -393,9 +624,6 @@ def get_dependency_declaration_order(
                     portable_relpath(dep.get_install_path(modules_root), modules_root)
                 )
 
-    lockfile_path = resolve_lockfile_path_for_read(installed_root, read_only=True)
-    ensure_path_within(lockfile_path, installed_root)
-    lock = LockFile.read(lockfile_path)
     if lock is not None:
         dependency_names.extend(lock.get_installed_paths(modules_root))
         # Local bundles stage primitives without adding a manifest dependency.
@@ -513,6 +741,8 @@ def _discover_local_skill(
     base_dir: str,
     collection: PrimitiveCollection,
     exclude_patterns: list[str] | None = None,
+    *,
+    report_failures: bool = True,
 ) -> None:
     """Discover SKILL.md at the project root.
 
@@ -530,7 +760,9 @@ def _discover_local_skill(
             skill = parse_skill_file(skill_path, source="local")
             collection.add_primitive(skill)
         except Exception as e:
-            print(f"Warning: Failed to parse SKILL.md: {e}")
+            collection.parse_failures[skill_path] = e
+            if report_failures:
+                print(f"Warning: Failed to parse SKILL.md: {e}")
 
 
 def _discover_skill_in_directory(

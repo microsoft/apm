@@ -411,7 +411,11 @@ class TestPolicyStatus:
         data = json.loads(result.output)
         assert "outcome" in data
         _, kwargs = mock_discover.call_args
-        assert kwargs == {"policy_override": None, "no_cache": False}
+        assert kwargs == {
+            "policy_override": None,
+            "no_cache": False,
+            "policy_flag": "--policy-source",
+        }
 
     def test_policy_status_table_output(self, runner: CliRunner) -> None:
         """``apm policy status`` renders a table by default."""
@@ -495,7 +499,11 @@ class TestPolicyStatus:
         assert result.exit_code == 0
         mock_discover.assert_called_once()
         _, kwargs = mock_discover.call_args
-        assert kwargs == {"policy_override": None, "no_cache": True}
+        assert kwargs == {
+            "policy_override": None,
+            "no_cache": True,
+            "policy_flag": "--policy-source",
+        }
 
     def test_policy_status_with_policy_source(self, runner: CliRunner) -> None:
         """``apm policy status --policy-source`` calls discover_policy with override."""
@@ -511,7 +519,11 @@ class TestPolicyStatus:
             )
         mock_discover.assert_called_once()
         _, kwargs = mock_discover.call_args
-        assert kwargs == {"policy_override": "org:myorg", "no_cache": False}
+        assert kwargs == {
+            "policy_override": "org:myorg",
+            "no_cache": False,
+            "policy_flag": "--policy-source",
+        }
 
 
 # ===========================================================================

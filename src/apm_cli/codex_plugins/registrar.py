@@ -34,7 +34,7 @@ from apm_cli.core.remediation import (
 )
 from apm_cli.core.scope import InstallScope
 from apm_cli.deps.plugin_parser import _bounded_read_json
-from apm_cli.utils.atomic_io import atomic_write_text
+from apm_cli.utils.atomic_io import atomic_write_text, lstat_identity
 from apm_cli.utils.content_hash import compute_native_bundle_hash
 from apm_cli.utils.path_security import ensure_path_within, has_symlink_component, safe_rmtree
 
@@ -507,6 +507,8 @@ def synchronize_codex_plugins(
                 and record.snapshot.path.is_dir()
                 and _table(config, "marketplaces").get(name) == _marketplace(record.snapshot)
                 and f"{record.name}@{name}" in _table(config, "plugins")
+                # An absent copy needs repair. Even a dangling link must reach the hash guard.
+                and lstat_identity(record.installed_root) is not None
                 and compute_native_bundle_hash(record.installed_root) == item.source_hash
             )
             if healthy:

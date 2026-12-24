@@ -447,6 +447,21 @@ class RegistryPackageResolver:
         return package_info
 
     # ------------------------------------------------------------------
+    def serves_package(self, registry_name: str | None, package: str) -> bool:
+        """Whether the configured registry lists a version of *package*.
+
+        For advisories only: a registry that refuses or fails to answer is False,
+        and so is one the client refuses to contact (``ValueError``, such as a
+        credential over HTTP).
+        """
+        try:
+            owner, repo = split_registry_identity(package)
+            client = self._build_client(registry_name, self._resolve_registry_url(registry_name))
+            return bool(client.list_versions(owner, repo))
+        except (RegistryError, RegistryResolutionError, ValueError):
+            return False
+
+    # ------------------------------------------------------------------
     def _lockfile_replay_client(
         self, dep_ref: DependencyReference, resolved_url: str, version: str
     ) -> tuple[RegistryClient, str]:

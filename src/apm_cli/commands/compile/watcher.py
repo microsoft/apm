@@ -187,9 +187,26 @@ class APMFileHandler:
         self.recheck = lifecycle_recheck()
 
     def on_modified(self, event: Any) -> None:
+        self._changed(event, getattr(event, "src_path", ""))
+
+    def on_created(self, event: Any) -> None:
+        # A new primitive, or an editor that saves by writing a fresh file (#7557).
+        self._arrived(event, getattr(event, "src_path", ""))
+
+    def on_moved(self, event: Any) -> None:
+        # An atomic save renames a temp file onto the target: judge where it landed (#7557).
+        self._arrived(event, getattr(event, "dest_path", ""))
+
+    def _arrived(self, event: Any, path: str) -> None:
+        # A path already gone again (a file moved away, as some platforms report it)
+        # carries no save to rebuild from.
+        if path and os.path.lexists(path):
+            self._changed(event, path)
+
+    def _changed(self, event: Any, src_path: str) -> None:
+        """One filter, debounce and rebuild for every event that leaves *src_path* changed."""
         if getattr(event, "is_directory", False):
             return
-        src_path = getattr(event, "src_path", "")
         # Smart filter: recompile only when the changed file is an APM
         # primitive (matches one of LOCAL_PRIMITIVE_PATTERNS' suffixes, a
         # SKILL.md basename, or the project manifest). Generic .md edits

@@ -22,7 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
-# The unmanaged-files gate lives in its sibling; re-exported for existing callers.
+# The unmanaged-files gate lives in its sibling; used here and re-exported.
 from .unmanaged_files_gate import (
     judges_unmanaged_files,
     refuse_unmanaged_files,
@@ -732,11 +732,6 @@ def _refuse_native_mcp_collisions(
 
 # (package_info, its PackageDeploymentPlan, the managed files it integrates with)
 PlannedPackage = tuple[Any, Any, "set[str] | None"]
-# The file primitives whose managed files OverwriteGate guards (#4360).
-_GATED_PRIMITIVES = ("prompts", "agents", "commands", "instructions")
-# Targets whose primitives deploy outside files (the Copilot App's SQLite
-# workflows): no OverwriteGate applies and planning them would write.
-_UNGATED_TARGETS = frozenset({"copilot-app"})
 
 
 def _refuse_unproven_overwrites(ctx: InstallContext, write_plan: Sequence[PlannedPackage]) -> None:
@@ -788,6 +783,7 @@ def _gated_dest_dirs_empty(ctx: InstallContext, write_plan: Sequence[PlannedPack
     import os
 
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.gated_primitives import gated_primitives
 
     if ctx.scope is InstallScope.USER or ctx.project_root is None:
         return False
@@ -801,7 +797,7 @@ def _gated_dest_dirs_empty(ctx: InstallContext, write_plan: Sequence[PlannedPack
     base = str(ctx.project_root)
     dirs: set[str] = set()
     for target in targets.values():
-        if getattr(target, "name", None) in _UNGATED_TARGETS:
+        if not gated_primitives(target):
             continue
         root_dir = getattr(target, "root_dir", None)
         primitives = getattr(target, "primitives", None)
@@ -812,7 +808,7 @@ def _gated_dest_dirs_empty(ctx: InstallContext, write_plan: Sequence[PlannedPack
             or getattr(target, "managed_deploy_root", None) is not None
         ):
             return False
-        for primitive in _GATED_PRIMITIVES:
+        for primitive in gated_primitives(target):
             mapping = primitives.get(primitive)
             if mapping is None:
                 continue
@@ -846,6 +842,8 @@ def _planned_keeps(
     """Plan one package's gated file writes; a package the plan cannot render is left to its run."""
     from apm_cli.copilot_plugins.capability import admits_native_plugin
     from apm_cli.core.deployment_ledger import recorded_writes
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.gated_primitives import GATED_PRIMITIVES, gated_primitives
     from apm_cli.integration import write_seam
     from apm_cli.integration.dispatch import get_dispatch_table
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -857,12 +855,15 @@ def _planned_keeps(
     targets = [t for t in plan.target_selection.targets if t in plan.projection_targets]
     table = get_dispatch_table()
     kept: list[tuple[str, Path, str | None]] = []
-    for primitive in _GATED_PRIMITIVES:
+    for primitive in (*GATED_PRIMITIVES, "hooks"):
         integrator = ctx.integrators.get(primitive.removesuffix("s"))
-        if integrator is None:
+        if integrator is None or (primitive == "hooks" and not plan.approvals[0]):
             continue
+        scoped = {"user_scope": is_user_scope(ctx.scope)} if primitive == "hooks" else {}
         for target in targets:
-            if target.primitives.get(primitive) is None or target.name in _UNGATED_TARGETS:
+            if target.primitives.get(primitive) is None:
+                continue
+            if primitive not in gated_primitives(target):
                 continue
             planned: list[tuple[Path, str | None]] = []
             integrator._overwrite_plan = planned
@@ -882,6 +883,7 @@ def _planned_keeps(
                         diagnostics=DiagnosticCollector(),
                         scope=ctx.scope,
                         source_plan=plan.source_plan,
+                        **scoped,
                     )
             except write_seam.PlannedWriteError:
                 raise
