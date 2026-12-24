@@ -42,7 +42,12 @@ steps:
     run: [apm policy status --check --json]
     exit: 0
     files: []
-    key_lines: ['"outcome": "found"', '"enforcement": "block"', '"compilation_targets_allowed": 2']
+    key_lines:
+      - '"outcome": "found"'
+      - '"enforcement": "block"'
+      - '"compilation_targets_allowed": 2'
+      - '"compilation_target_enforced": 1'
+      - '"enforced compilation target (copilot)"'
   # Step 2: a team target outside allow. The manifest edit succeeds; the install
   # refuses before any write and the audit fails (allow is judged beside enforce).
   - n: 2
@@ -183,6 +188,33 @@ steps:
       - "| Source          | test seam: <HOME>/admin/policy.yml + org:contoso/.github"
       - "project discovery: org:contoso/.github (found)"
     forbidden_lines: ["[x]"]
+  # Step 15: a personal harness whose deploy root is a symlink never fails the team
+  # install (#7633): the developer links .claude/skills to the team's skills folder and
+  # saves claude for this clone. APM refuses to write through the link, so claude is
+  # withheld under one [!] naming the link and its remedy; the team install passes.
+  - n: 15
+    run:
+      - "python -c \"import os; os.makedirs('.claude', exist_ok=True); os.symlink(os.path.join('..', '.agents', 'skills'), os.path.join('.claude', 'skills'), target_is_directory=True)\""
+      - apm targets add claude --local
+      - apm install
+    exit: 0
+    files: [.claude/*]
+    key_lines:
+      - "[!] Not deploying personal harness claude: .claude/skills is a symlink, so APM cannot write through it. Replace it with a regular directory, or run `apm targets remove claude --local`."
+    forbidden_lines: ["[x]"]
+    outcome:
+      has: {.git/apm/harness-overlay.json: ["\"choice\": [\n    \"claude\""]}
+  # Step 16 runs step 15's remedy as printed: the clone's saved choice drops claude and
+  # the next install deploys the team without the warning.
+  - n: 16
+    hint:
+      from: 15
+      advice: apm targets remove claude --local
+      outcome: {lacks: {.git/apm/harness-overlay.json: ["\"choice\": [\n    \"claude\""]}}
+    run: [apm targets remove claude --local, apm install]
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]", "Not deploying personal harness claude"]
 known_cells:
   # Fix groups: #6994 = G-EMPTY-TEAM (F3, fixes #6968), #6980 = G-OVERLAY-STATE-WRITES (P).
   # #6968: with compilation.target.enforce set, compilation.target.allow is never

@@ -50,6 +50,8 @@ MAX_DEPLOY_STORE_BYTES = 256 * 1024 * 1024
 MAX_DEPLOY_ENTRY_BYTES = 4 * 1024 * 1024
 RECORDS_DIR = "records"
 _RECORD_VERSION = 1
+# A record that also names each executable file's mode (#7352); a v1 reader skips it.
+_MODES_RECORD_VERSION = 2
 
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
 _RECORD_NAME_RE = re.compile(r"[0-9a-f]{64}\.json")
@@ -412,6 +414,82 @@ def plain_file_mode() -> int:
     return 0o666 & ~process_umask()
 
 
+def replayable_file_modes() -> frozenset[int]:
+    """The modes APM gives a non-executable deployed file in this process (#7351).
+
+    A file copied from the git cache keeps the ``0o644`` the cache wrote it with;
+    a file APM renders is a new file, ``0o666``; the umask applies to both. Under
+    umask 0022 they agree; under 0002 one package deploys both. A deploy record
+    binds only files with one of these modes; see :func:`replay_restores_files`.
+    """
+    mask = process_umask()
+    return frozenset({0o644 & ~mask, 0o666 & ~mask})
+
+
+def posix_file_modes() -> bool:
+    """Whether this platform keeps a file's POSIX permission bits (not Windows).
+
+    Windows keeps only a read-only flag, so every mode a replay writes there is
+    the mode the full run gives the file.
+    """
+    return os.name != "nt"
+
+
+def replay_restores_files(*, posix: bool | None = None) -> bool:
+    """Whether a replay may restore a missing deployed file from the store (#7351).
+
+    A restore writes :func:`plain_file_mode`, which is the mode the full run gives
+    every non-executable file only while :func:`replayable_file_modes` holds one
+    mode (umask 0022). Under umask 0002 a copied file deploys ``0o644`` and a
+    rendered one ``0o664``, and a record does not say which a missing file was, so
+    such a record serves only the no-op path: the full run restores the file.
+    Without POSIX modes (*posix*, default :func:`posix_file_modes`) a restore
+    always matches the full run.
+    """
+    if posix is None:
+        posix = posix_file_modes()
+    return not posix or len(replayable_file_modes()) == 1
+
+
+def executable_file_mode() -> int:
+    """The mode an executable file APM copies from the git cache gets in this process.
+
+    The cache checks such a file out 0o755 and the copy keeps it, less the umask.
+    """
+    return 0o755 & ~process_umask()
+
+
+def recordable_file_mode(mode: int | None) -> str | None:
+    """How a deployed file's *mode* enters a replay record: ``"plain"``, ``"exec"``, or
+    ``None`` when a replay could not reproduce it (that package takes the full run)."""
+    if mode in replayable_file_modes():
+        return "plain"
+    return "exec" if mode == executable_file_mode() else None
+
+
+def replay_mode_matches(
+    record: dict, rel: str, mode: int | None, *, posix: bool | None = None
+) -> bool:
+    """Whether a present deployed file's *mode* is the one its record recorded.
+
+    A file the record names as executable must still have exactly that mode, and
+    any other file a plain one: a mode the user changed takes the full run, and a
+    replay never changes a mode either way (#7352).
+    """
+    if not (posix_file_modes() if posix is None else posix):
+        return True  # no POSIX modes: a replay there judges bytes only, as before #7352
+    modes = record.get("modes") or {}
+    if rel in modes:
+        return mode == modes[rel]
+    return mode in replayable_file_modes()
+
+
+def replay_writes(record: dict, rel: str) -> bool:
+    """Whether a replay may write *rel* when it is missing: never an executable file,
+    so a replay can never give a file an executable bit (#7352)."""
+    return rel not in (record.get("modes") or {})
+
+
 def package_record_key(
     repo_url: str,
     resolved_commit: str,
@@ -485,8 +563,9 @@ def _printable_body(body: object) -> bool:
 
 def _valid_record(obj: object) -> dict | None:
     """Return a normalized record, or ``None`` for any malformed shape."""
-    if not isinstance(obj, dict) or obj.get("v") != _RECORD_VERSION:
+    if not isinstance(obj, dict) or obj.get("v") not in (_RECORD_VERSION, _MODES_RECORD_VERSION):
         return None
+    version = obj["v"]
     files, ascii_only, body = obj.get("files"), obj.get("ascii_only"), obj.get("body")
     if not isinstance(files, dict) or not files or not isinstance(ascii_only, bool):
         return None
@@ -497,12 +576,17 @@ def _valid_record(obj: object) -> dict | None:
             return None
     if body is not None and not _printable_body(body):
         return None
+    modes = _valid_modes(obj.get("modes"), files) if version == _MODES_RECORD_VERSION else {}
+    if modes is None or (version == _RECORD_VERSION and "modes" in obj):
+        return None
     record = {
-        "v": _RECORD_VERSION,
+        "v": version,
         "files": {rel: list(pair) for rel, pair in files.items()},
         "ascii_only": ascii_only,
         "body": list(body) if body is not None else None,
     }
+    if modes:
+        record["modes"] = modes
     # The effective-policy fingerprint the install gate used (drift replay binds to it).
     policy = obj.get("policy")
     if policy is not None:
@@ -510,6 +594,19 @@ def _valid_record(obj: object) -> dict | None:
             return None
         record["policy"] = policy
     return record
+
+
+def _valid_modes(modes: object, files: dict) -> dict[str, int] | None:
+    """A v2 record's modes: each names one of its files and is exactly the executable
+    mode of this process; anything else (a setuid, sticky or wider bit, a plain mode,
+    another umask's mode) makes the whole record invalid."""
+    if not isinstance(modes, dict) or not modes:
+        return None
+    exec_mode = executable_file_mode()
+    for rel, mode in modes.items():
+        if not (isinstance(rel, str) and rel in files and type(mode) is int and mode == exec_mode):
+            return None
+    return dict(modes)
 
 
 def record_matches(record: dict | None, lock_hashes: dict[str, str]) -> bool:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import textwrap
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1007,6 +1010,69 @@ class TestConfigConsistency:
         result = _check_config_consistency(manifest, lock)
         assert result.passed
 
+    @pytest.mark.parametrize("parked", (False, True))
+    def test_a_pass_claims_only_the_declarations_it_compared(self, tmp_path, parked):
+        """#7358: both passing lines (plain, and with a server parked because its
+        definition changed) say the declarations agree with the lockfile, never that
+        the deployed MCP configs match, and name the deployed files as not run."""
+        _write_apm_yml(tmp_path, mcp=["my-server"])
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies: []
+                mcp_configs:
+                  my-server:
+                    name: my-server
+            """),
+        )
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.policy.models import CIAuditResult
+
+        manifest = APMPackage.from_apm_yml(tmp_path / "apm.yml")
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        if parked:
+            lock.mcp_omissions = {"held": {"reason": "definition-changed", "declaration": "x"}}
+        result = _check_config_consistency(manifest, lock)
+
+        assert result.passed
+        assert result.message.startswith("MCP declarations agree with apm.lock.yaml")
+        assert "MCP configs match" not in result.message
+        assert ("parked" in result.message) is parked
+        (check,) = CIAuditResult(checks=[result]).to_json()["checks"]
+        assert check["not_run"] == [
+            {"subject": "deployed MCP config files", "reason": result.not_run[0].reason}
+        ]
+
+    def test_incomplete_primitive_coverage_makes_the_report_incomplete(self):
+        """#7607 review: a JSON report is complete only when no check left a part
+        unexamined, whether a not-run part or incomplete primitive coverage."""
+        from apm_cli.policy.models import CheckResult, CIAuditResult, NotRun
+        from apm_cli.security.file_scanner import CoverageEntry
+
+        partial = CoverageEntry(
+            file=".claude/settings.json",
+            target="claude",
+            kind="hooks",
+            pointer="",
+            tracked=True,
+            status="incomplete",
+            diagnostic="malformed JSON",
+        )
+        scanned = CheckResult(name="content-integrity", passed=True, message="ok")
+        cases = {
+            "clean": (scanned, True),
+            "incomplete-coverage": (replace(scanned, coverage=(partial,)), False),
+            "not-run": (replace(scanned, not_run=(NotRun("x", "y"),)), False),
+        }
+        for name, (check, complete) in cases.items():
+            report = CIAuditResult(checks=[check]).to_json()
+            assert report["complete"] is complete, name
+            executed = CIAuditResult(checks=[check]).to_sarif()["runs"][0]["invocations"][0]
+            assert executed["executionSuccessful"] is (name != "incomplete-coverage"), name
+
     def test_fail_mcp_config_drift(self, tmp_path):
         # Manifest declares server with transport override, lockfile has plain
         _write_apm_yml(
@@ -1376,6 +1442,389 @@ class TestContentIntegrity:
         result = _check_content_integrity(tmp_path, lock)
         assert not result.passed
         assert "unsafe or unresolved deployed path" in result.message
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
+    def test_hash_judges_a_file_below_a_linked_folder(self, tmp_path):
+        # #7480: at -g a dotfiles-linked folder is followed; the physical bytes are judged.
+        import os
+
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.content_hash import compute_file_hash
+        from apm_cli.utils.path_security import following_user_links
+
+        real = tmp_path / "dotfiles/prompts/linked.md"
+        _make_deployed_file(tmp_path, "dotfiles/prompts/linked.md", "Original\n")
+        (tmp_path / ".github").mkdir()
+        os.symlink(real.parent, tmp_path / ".github/prompts")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .github/prompts/linked.md
+                    deployed_file_hashes:
+                      .github/prompts/linked.md: '{compute_file_hash(real)}'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        with following_user_links([tmp_path]):
+            assert verify_deployed_file_hashes(tmp_path, lock) == ([], [])
+            real.write_text("Edited\n", encoding="utf-8")
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        assert [drift.path for drift in drifted] == [".github/prompts/linked.md"], drifted
+        assert drifted[0].actual == compute_file_hash(real)
+        assert unresolved == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
+    def test_hash_accepts_either_render_two_targets_lock_on_one_folder(self, tmp_path):
+        # #2655: two targets configured on one folder (CLAUDE_CONFIG_DIR ==
+        # COPILOT_HOME) claim one root-relative path; either locked render passes.
+        import hashlib
+        from dataclasses import replace
+
+        from apm_cli.deps.lockfile import LockFile
+        from apm_cli.integration.targets import KNOWN_TARGETS
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.path_security import following_user_links
+
+        shared = tmp_path / "shared"
+        live = shared / "skills/s/SKILL.md"
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"Shared\n")
+        rows = []
+        for name, data in (("claude", b"Shared\n"), ("copilot", b"Other render\n")):
+            rows.append(
+                f"- kind: target-relative\n  target: {name}\n  value: skills/s/SKILL.md\n"
+                "  scope: user\n  owners: [a]\n  active_owner: a\n"
+                f"  content_hash: sha256:{hashlib.sha256(data).hexdigest()}\n"
+            )
+        lock = LockFile.from_yaml("lockfile_version: '4'\ndeployments:\n" + "".join(rows))
+        targets = [
+            replace(KNOWN_TARGETS[name], resolved_deploy_root=shared)
+            for name in ("claude", "copilot")
+        ]
+        with following_user_links([tmp_path]):
+            assert verify_deployed_file_hashes(tmp_path, lock, targets) == ([], [])
+            live.write_bytes(b"Edited\n")
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock, targets)
+        assert len(drifted) == 2, drifted
+        assert unresolved == []
+
+    @pytest.mark.parametrize("scope", ["project", "user"])
+    @pytest.mark.parametrize("shape", ["hard-link", "linked-folder", "linked-other-folder"])
+    def test_hash_judges_each_claim_on_its_own_locked_hash(self, tmp_path, scope, shape):
+        # #7480: a claim whose path reaches another claim's file (same inode) is still
+        # judged against its own locked hash; it never borrows the other claim's.
+        import os
+        import shutil
+        from contextlib import nullcontext
+
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.content_hash import compute_file_hash
+        from apm_cli.utils.path_security import following_user_links
+
+        if sys.platform == "win32" and (shape != "hard-link" or scope == "user"):
+            pytest.skip("-g follows user links on POSIX only")
+        first = (
+            ".agents/skills/y/SKILL.md"
+            if shape == "linked-other-folder"
+            else ".agents/skills/x/SKILL.md"
+        )
+        second = ".claude/skills/x/SKILL.md"
+        _make_deployed_file(tmp_path, first, "First\n")
+        _make_deployed_file(tmp_path, second, "Second\n")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - {first}
+                      - {second}
+                    deployed_file_hashes:
+                      {first}: '{compute_file_hash(tmp_path / first)}'
+                      {second}: '{compute_file_hash(tmp_path / second)}'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        if shape == "hard-link":
+            (tmp_path / second).unlink()
+            os.link(tmp_path / first, tmp_path / second)
+        else:
+            shutil.rmtree(tmp_path / second.rsplit("/", 1)[0])
+            os.symlink((tmp_path / first).parent, tmp_path / ".claude/skills/x")
+        links = following_user_links([tmp_path]) if scope == "user" else nullcontext()
+        with links:
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        flagged = [drift.path for drift in drifted] + unresolved
+        assert flagged == [second], (drifted, unresolved)
+
+    @staticmethod
+    def _target_rows(rows):
+        """A lockfile of target-relative rows: (target, value, locked bytes)."""
+        import hashlib
+
+        from apm_cli.deps.lockfile import LockFile
+
+        text = "".join(
+            f"- kind: target-relative\n  target: {name}\n  value: {value}\n"
+            "  scope: user\n  owners: [a]\n  active_owner: a\n"
+            f"  content_hash: sha256:{hashlib.sha256(data).hexdigest()}\n"
+            for name, value, data in rows
+        )
+        return LockFile.from_yaml("lockfile_version: '4'\ndeployments:\n" + text)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
+    def test_hash_refuses_a_locked_file_replaced_by_a_link_to_matching_bytes(self, tmp_path):
+        # #7480 S2: the locator's own final component is judged before any resolve; a
+        # link there fails even when it reaches bytes that match the lock.
+        import os
+        from dataclasses import replace
+
+        from apm_cli.integration.targets import KNOWN_TARGETS
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.path_security import following_user_links
+
+        root = tmp_path / "claude"
+        (root / "skills" / "x").mkdir(parents=True)
+        (root / "skills" / "y").mkdir(parents=True)
+        (root / "skills" / "y" / "SKILL.md").write_bytes(b"Same\n")
+        os.symlink(root / "skills" / "y" / "SKILL.md", root / "skills" / "x" / "SKILL.md")
+        lock = self._target_rows([("claude", "skills/x/SKILL.md", b"Same\n")])
+        targets = [replace(KNOWN_TARGETS["claude"], resolved_deploy_root=root)]
+        with following_user_links([tmp_path]):
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock, targets)
+        assert drifted == []
+        assert unresolved == ["skills/x/SKILL.md"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="-g follows user links on POSIX only")
+    def test_hash_judges_two_roots_sharing_a_file_through_a_folder_link_apart(self, tmp_path):
+        # #7480 S3: claims group by their configured root, never by the root of the
+        # resolved file; another root reaching the same file keeps its own hash.
+        import os
+        from dataclasses import replace
+
+        from apm_cli.integration.targets import KNOWN_TARGETS
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.path_security import following_user_links
+
+        first, second = tmp_path / "first", tmp_path / "second"
+        (first / "skills" / "x").mkdir(parents=True)
+        (first / "skills" / "x" / "SKILL.md").write_bytes(b"Claude render\n")
+        second.mkdir()
+        os.symlink(first / "skills", second / "skills")
+        lock = self._target_rows(
+            [
+                ("claude", "skills/x/SKILL.md", b"Claude render\n"),
+                ("copilot", "skills/x/SKILL.md", b"Copilot render\n"),
+            ]
+        )
+        targets = [
+            replace(KNOWN_TARGETS["claude"], resolved_deploy_root=first),
+            replace(KNOWN_TARGETS["copilot"], resolved_deploy_root=second),
+        ]
+        with following_user_links([tmp_path]):
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock, targets)
+        assert [drift.path for drift in drifted] == ["skills/x/SKILL.md"], drifted
+        assert unresolved == []
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+        reason="POSIX permissions; root reads everything",
+    )
+    def test_hash_reports_an_unreadable_claim_unresolved(self, tmp_path):
+        # #7480 S1: only a missing file is left to deployed-files-present; any other
+        # stat failure fails closed as unresolved.
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+
+        _make_deployed_file(tmp_path, ".github/prompts/locked.md", "Locked\n")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .github/prompts/locked.md
+                    deployed_file_hashes:
+                      .github/prompts/locked.md: 'sha256:deadbeef'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        folder = tmp_path / ".github" / "prompts"
+        folder.chmod(0o000)
+        try:
+            drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        finally:
+            folder.chmod(0o755)
+        assert drifted == []
+        assert unresolved == [".github/prompts/locked.md"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator on Windows")
+    def test_hash_keeps_a_backslash_name_apart_from_a_folder_path(self, tmp_path):
+        # #7480: on POSIX `a\\b.md` is one file name, not `a/b.md`; the two claims are
+        # two places and never share locked hashes.
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        folder = tmp_path / ".github" / "prompts"
+        (folder / "a").mkdir(parents=True)
+        (folder / "a" / "b.md").write_text("Folder file\n", encoding="utf-8")
+        named = folder / "a\\b.md"
+        named.write_text("Named file\n", encoding="utf-8")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - '.github/prompts/a\\b.md'
+                      - .github/prompts/a/b.md
+                    deployed_file_hashes:
+                      '.github/prompts/a\\b.md': '{compute_file_hash(named)}'
+                      .github/prompts/a/b.md: '{compute_file_hash(folder / "a" / "b.md")}'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        assert verify_deployed_file_hashes(tmp_path, lock) == ([], [])
+        named.write_text("Folder file\n", encoding="utf-8")  # the other claim's bytes
+        drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        assert [drift.path for drift in drifted] == [".github/prompts/a\\b.md"], drifted
+        assert unresolved == []
+
+    def test_hash_refuses_a_file_swapped_between_its_stat_and_its_read(self, tmp_path, monkeypatch):
+        # #7480: the bytes are read through a handle whose identity must be the one
+        # the claim was judged on; a file swapped in between (here a hard link to
+        # another locked file) is unresolved, never hashed in its place.
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        first = tmp_path / ".github/prompts/first.md"
+        second = tmp_path / ".github/prompts/second.md"
+        _make_deployed_file(tmp_path, ".github/prompts/first.md", "First\n")
+        _make_deployed_file(tmp_path, ".github/prompts/second.md", "Second\n")
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .github/prompts/first.md
+                      - .github/prompts/second.md
+                    deployed_file_hashes:
+                      .github/prompts/first.md: '{compute_file_hash(first)}'
+                      .github/prompts/second.md: '{compute_file_hash(second)}'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        import io
+
+        swapped = []
+
+        def swap_first(path) -> None:
+            if (
+                not swapped
+                and isinstance(path, str | os.PathLike)
+                and os.fspath(path) == os.fspath(second)
+            ):
+                swapped.append(path)
+                second.unlink()
+                os.link(first, second)
+
+        real_os_open, real_io_open = os.open, io.open
+
+        def os_open(path, *args, **kwargs):
+            swap_first(path)
+            return real_os_open(path, *args, **kwargs)
+
+        def io_open(path, *args, **kwargs):
+            swap_first(path)
+            return real_io_open(path, *args, **kwargs)
+
+        # The swap lands at the read, after the claim was judged on its stat.
+        monkeypatch.setattr(os, "open", os_open)
+        monkeypatch.setattr(io, "open", io_open)
+        drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        monkeypatch.undo()
+        assert swapped, "the claim was never judged"
+        assert drifted == [], drifted
+        assert unresolved == [".github/prompts/second.md"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX hard links and inode identity")
+    def test_hash_refuses_an_alias_replaced_while_its_twin_is_read(self, tmp_path, monkeypatch):
+        # #7480: two locked paths hard-linked to one file share one read. An alias
+        # replaced while its twin is read is unresolved, never given the twin's hash.
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.policy.ci_checks import verify_deployed_file_hashes
+        from apm_cli.utils.content_hash import compute_file_hash
+
+        first = tmp_path / ".github/prompts/first.md"
+        second = tmp_path / ".github/prompts/second.md"
+        _make_deployed_file(tmp_path, ".github/prompts/first.md", "Same\n")
+        os.link(first, second)
+        locked = compute_file_hash(first)
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent(f"""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies:
+                  - repo_url: owner/repo
+                    deployed_files:
+                      - .github/prompts/first.md
+                      - .github/prompts/second.md
+                    deployed_file_hashes:
+                      .github/prompts/first.md: '{locked}'
+                      .github/prompts/second.md: '{locked}'
+            """),
+        )
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        import io
+
+        replaced = []
+
+        def replace_alias(path) -> None:
+            if (
+                not replaced
+                and isinstance(path, str | os.PathLike)
+                and os.fspath(path) == os.fspath(first)
+            ):
+                replaced.append(path)
+                second.unlink()
+                second.write_text("Other\n", encoding="utf-8")
+
+        real_os_open, real_io_open = os.open, io.open
+
+        def os_open(path, *args, **kwargs):
+            replace_alias(path)
+            return real_os_open(path, *args, **kwargs)
+
+        def io_open(path, *args, **kwargs):
+            replace_alias(path)
+            return real_io_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", os_open)
+        monkeypatch.setattr(io, "open", io_open)
+        drifted, unresolved = verify_deployed_file_hashes(tmp_path, lock)
+        monkeypatch.undo()
+        assert replaced, "the twin was never read"
+        assert drifted == [], drifted
+        assert unresolved == [".github/prompts/second.md"]
 
     def test_hash_covers_self_entry_local_files(self, tmp_path):
         # Local content lives in lock.local_deployed_files / hashes; the
@@ -2188,6 +2637,17 @@ class TestCheckDriftCacheMiss:
         assert check_result.name == "drift"
         assert "skipped" in check_result.message.lower()
         assert "apm install" in check_result.message
+        # #7358: a skipped drift replay is reported not run, never as examined.
+        assert [gap.subject for gap in check_result.not_run] == ["drift replay"]
+        report = CIAuditResult(checks=[check_result]).to_json()
+        assert report["complete"] is False
+        assert report["summary"] == {
+            "total": 1,
+            "passed": 1,
+            "failed": 0,
+            "warned": 0,
+            "not_run": 1,
+        }
 
     def test_cache_miss_does_not_block_other_checks(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2475,3 +2935,35 @@ def test_vcs_findings_with_windows_separators_name_their_folder_once() -> None:
     grouped = [finding.path for finding in _group_vcs_findings(findings)]
 
     assert grouped == ["C:/Users/me/.claude/skills/pkg/.git/", f"{live}\\SKILL.md"]
+
+
+@pytest.mark.parametrize("stop", ("fail-fast", "no-lockfile"))
+def test_a_stopped_audit_names_the_checks_it_did_not_run(tmp_path, stop) -> None:
+    """#7358: a fail-fast stop, or a lockfile refusal the rest needs, leaves the later
+    checks unexamined. The report names that once (never as a check, so total, passed
+    and failed stay the checks that ran) and is incomplete."""
+    _write_apm_yml(tmp_path, deps=["owner/repo"])
+    if stop == "fail-fast":
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies: []
+            """),
+        )
+
+    result = run_baseline_checks(tmp_path, fail_fast=True)
+
+    failed = [check.name for check in result.checks if not check.passed]
+    assert len(failed) == 1, failed
+    (gap,) = result.not_run
+    assert gap.subject == "checks after the first failure"
+    assert failed[0] in gap.reason
+    assert ("--no-fail-fast" in gap.reason) is (stop == "fail-fast")
+    report = result.to_json()
+    assert report["complete"] is False
+    assert report["not_run"] == [gap.to_json()]
+    assert report["summary"]["total"] == len(result.checks)
+    assert report["summary"]["failed"] == 1
+    assert report["summary"]["not_run"] == 1 + sum(len(c.not_run) for c in result.checks)

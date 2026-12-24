@@ -67,23 +67,15 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
         ("framed = verified_framed_digest(", "re-hash carried rows only from verified bytes"),
     ),
     "src/apm_cli/deps/carried_license.py": (("framed=framed", "verify in the row's stream"),),
-    "src/apm_cli/install/phases/_redownload.py": (
+    "src/apm_cli/install/nested_packages.py": (
         ('framed=getattr(locked_dep, "content_hash_framed", True)', "verify in the row's stream"),
-    ),
-    "src/apm_cli/install/phases/integrate.py": (
-        ("framed=_dep_locked_chk.content_hash_framed", "verify in the row's stream"),
+        ('framed = getattr(locked_dep, "content_hash_framed", True)', "verify in the row's stream"),
     ),
     "src/apm_cli/install/native_plugin_admission.py": (
         ("framed=lock_dep.content_hash_framed", "verify in the row's stream"),
     ),
     "src/apm_cli/install/local_content_verdict.py": (
         ("selected_source, framed=dependency.content_hash_framed", "verify in the row's stream"),
-    ),
-    "src/apm_cli/security/trust.py": (
-        (
-            'framed=getattr(locked_dependency, "content_hash_framed", True)',
-            "verify in the row's stream",
-        ),
     ),
 }
 

@@ -26,7 +26,7 @@ from ...core.deployment_ledger import DeploymentLedgerCodec
 from ...core.deprecations import deprecation_message
 from ...core.project_name import DEFAULT_BOOTSTRAP_PROJECT_NAME
 from ...core.target_catalog import target_all_exclusion_help, target_help_fragment
-from ...core.target_detection import TargetParamType
+from ...core.target_detection import TargetParamType, merge_repeated_target_option
 from ...deps.lock_parent_placement import installed_manifest_children, place_legacy_lock_parents
 from ...deps.lockfile import LockedDependency, LockfileConflictError
 from ...deps.lockfile_regular import LockfileNotRegularError
@@ -48,8 +48,10 @@ from .._helpers import (
 from ._inventory import (
     format_mcps,
     format_targets,
+    native_plugin_targets,
     package_mcp_count,
     package_targets,
+    scope_mcp_targets,
     targets_legend,
 )
 from ._utils import (
@@ -483,6 +485,12 @@ def _resolve_scope_deps(
         if inventory_lockfile is not None
         else None
     )
+    native_targets = (
+        native_plugin_targets(inventory_lockfile) if inventory_lockfile is not None else {}
+    )
+    scope_mcp = (
+        scope_mcp_targets(inventory_lockfile, owner_index) if inventory_lockfile is not None else {}
+    )
     installed_packages = []
     orphaned_packages = []
     for candidate, org_repo_name, has_apm_yml, _has_skill_md in scanned_candidates:
@@ -539,6 +547,8 @@ def _resolve_scope_deps(
                         mcp_count=mcps.count,
                         has_lsp=mcps.has_lsp,
                         has_primitives=mcps.has_other_content or any(primitives.values()),
+                        native_targets=native_targets.get(owner, ()) if owner else (),
+                        scope_mcp=scope_mcp.get(owner, ((), 0)) if owner else ((), 0),
                     ),
                     "mcps": mcps,
                     "path": str(candidate),
@@ -690,9 +700,10 @@ def _show_scope_deps(scope_label, apm_dir, logger, console, has_rich, insecure_o
         # Expand only when the table needs more room for its contents.
         measured_width = console.measure(table, options=console.options.update_width(sys.maxsize))
         console.print(table, width=max(console.width, measured_width.maximum), crop=False)
-        legend = targets_legend(pkg.get("recorded_targets") for pkg in installed_packages)
-        if legend:
-            console.print(legend, style="dim", markup=False, highlight=False)
+        for line in targets_legend(
+            (pkg["name"], pkg.get("recorded_targets")) for pkg in installed_packages
+        ):
+            console.print(line, style="dim", markup=False, highlight=False)
 
         # Show orphaned packages warning -- routed through CommandLogger
         # so output goes through the central STATUS_SYMBOLS prefix path
@@ -750,9 +761,10 @@ def _show_scope_deps(scope_label, apm_dir, logger, console, has_rich, insecure_o
                     f"{name:<30} {version:<10} {source:<12} {prompts:>7} {instructions:>7} "
                     f"{agents:>7} {skills:>7} {hooks:>7} {mcps:>4} {targets}"
                 )
-        legend = targets_legend(pkg.get("recorded_targets") for pkg in installed_packages)
-        if legend:
-            click.echo(legend)
+        for line in targets_legend(
+            (pkg["name"], pkg.get("recorded_targets")) for pkg in installed_packages
+        ):
+            click.echo(line)
 
         # Show orphaned packages warning -- route through CommandLogger
         # for consistency with the rich branch above and with prune.py.
@@ -1222,7 +1234,9 @@ def clean(dry_run: bool, yes: bool):
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         f"Target platform (comma-separated). {target_help_fragment('update')} "

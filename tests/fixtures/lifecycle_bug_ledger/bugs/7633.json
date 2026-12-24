@@ -1,0 +1,20 @@
+{
+  "issue": 7633,
+  "pr": 7663,
+  "fixed_in": "Unreleased",
+  "summary": "Since 1.0.0 apm install adds the harnesses it detects in HOME as personal harnesses. When a clone links .claude/skills -> ../.agents/skills and Claude is installed, the detected personal claude harness hit the deploy-time symlink refusal and failed the whole install (exit 1, nothing deployed to .agents/skills, no apm.lock.yaml), also with --target agent-skills, contradicting the docs' 'A personal harness never fails the team install'. The targets phase now withholds a detected personal harness whose own deploy root is a symlink, under one [!] line naming the link and apm targets remove <harness> --local; the team targets deploy and the lockfile is written. A root the team also deploys into, or a harness named by --target, keeps the refusal.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.unusable_personal_record_never_fails_team_install"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_harness_symlinked_root.py::test_a_symlinked_personal_root_is_withheld_and_the_team_installs[declared]",
+    "tests/lifecycle/scenarios/test_personal_harness_symlinked_root.py::test_a_symlinked_personal_root_is_withheld_and_the_team_installs[target-flag]",
+    "tests/lifecycle/scenarios/test_personal_harness_symlinked_root.py::test_the_printed_targets_remove_remedy_silences_the_warning",
+    "tests/lifecycle/scenarios/test_personal_harness_symlinked_root.py::test_the_printed_regular_directory_remedy_deploys_the_personal_harness"
+  ],
+  "why_missed": "The personal-overlay cells linked only a whole harness folder pointing outside the project (symlink-out, a writable target) and judged unusable personal records (receipt, saved selection), never a detected personal harness whose deploy root is a link the deployer refuses; no installed-CLI cell asserted that such a refusal leaves the team install at exit 0 with the lockfile written.",
+  "negative_control": "On main 66fd5903 src (harness_overlay.py and phases/targets.py checked out from main) the four regression cells fail at 'TEAM-INSTALL-FAILED by a personal harness' (exit 1, Refusing deployment through a symlinked path component: .claude/skills), both with targets: declared and with --target agent-skills. test_control_a_regular_claude_folder_deploys_the_personal_harness passes on main and on the fix: without the link the personal claude harness deploys into .claude/skills with no [!] line. Every cell runs under an enforced (block) org policy allowing agent-skills and claude. test_a_harness_named_by_target_flag_keeps_the_refusal passes on main and on the fix: install --target claude still exits 1 with the symlink refusal, writes no byte and no lockfile."
+}

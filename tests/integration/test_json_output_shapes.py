@@ -98,6 +98,8 @@ POLICY_WITH_RULES = {
         "mcp_deny": int,
         "mcp_allow": int,
         "mcp_transports_allowed": int,
+        "compilation_strategy_enforced": int,
+        "compilation_target_enforced": int,
         "compilation_targets_allowed": int,
         "manifest_required_fields": int,
         "unmanaged_files_directories": int,
@@ -252,6 +254,9 @@ _REMEDIATION = {"id": str, "command": str, "fixes": str, "before?": str, "then?"
 AUDIT_CI_REFUSAL = {
     **_V1,
     "passed": bool,
+    # False when a check or the audit left a part unexamined (#7358).
+    "complete": bool,
+    "not_run?": [{"subject": str, "reason": str}],
     "checks": [
         {
             "content_findings?": [(_PHYSICAL, _DECODED)],
@@ -263,9 +268,10 @@ AUDIT_CI_REFUSAL = {
             "details": [str],
             "remediation?": _REMEDIATION,
             "remediations?": [_REMEDIATION],
+            "not_run?": [{"subject": str, "reason": str}],
         },
     ],
-    "summary": {"total": int, "passed": int, "failed": int, "warned": int},
+    "summary": {"total": int, "passed": int, "failed": int, "warned": int, "not_run": int},
 }
 # One row per failed or warned policy violation and triggering rule (#6000).
 _POLICY_ATTRIBUTION = {

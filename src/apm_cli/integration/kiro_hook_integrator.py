@@ -98,6 +98,99 @@ def _kiro_hook_document(
     return {"version": "v1", "hooks": [hook]}
 
 
+def kiro_hook_docs(hooks: dict, package_name: str, hook_file: Path):
+    """Yield ``(file name, event, action, document)`` per Kiro hook doc *hooks* render.
+
+    The single owner of the Kiro hook file name: the writer and the read-only
+    :func:`kiro_hook_destinations` both name files here. *hooks* is the
+    target-representable hooks object of one rewritten source *hook_file*.
+    """
+    per_event_counts: dict[str, int] = {}
+    for raw_event_name, entries in hooks.items():
+        if not isinstance(entries, list):
+            continue
+        event_name = _KIRO_EVENT_MAP.get(raw_event_name, raw_event_name)
+        event_slug = _safe_hook_slug(event_name)
+        for binding in _entries_to_ir(entries, event_name).bindings:
+            matcher = _kiro_matcher(binding)
+            for handler in binding.handlers:
+                action = _kiro_action(handler)
+                if action is None:
+                    continue
+                per_event_counts[event_name] = per_event_counts.get(event_name, 0) + 1
+                index = per_event_counts[event_name]
+                doc = _kiro_hook_document(
+                    name=_kiro_hook_name(package_name, handler, event_name, index),
+                    event_name=event_name,
+                    matcher=matcher,
+                    action=action,
+                )
+                file_name = (
+                    f"{_safe_hook_slug(package_name)}-{_safe_hook_slug(hook_file.stem)}-"
+                    f"{event_slug}-{index}.json"
+                )
+                yield file_name, event_name, action, doc
+
+
+def _rewritten_kiro_source(
+    integrator: HookIntegrator,
+    package_info,
+    package_name: str,
+    hook_file: Path,
+    project_root: Path,
+    target,
+    user_scope: bool,
+):
+    """Parse and rewrite one Kiro hook source: ``(document, scripts)``, ``None`` if unparsable."""
+    data = integrator._parse_hook_json(hook_file)
+    if data is None:
+        return None
+    deploy_root_for_rewrite = integrator._deploy_root_for_hook_rewrite(project_root, user_scope)
+    return integrator._rewrite_hooks_data(
+        data,
+        package_info.install_path,
+        package_name,
+        "kiro",
+        hook_file_dir=hook_file.parent,
+        root_dir=target.root_dir if target else ".kiro",
+        deploy_root=deploy_root_for_rewrite,
+        home_reference=integrator._home_reference_for_hook_rewrite(target, user_scope),
+    )
+
+
+def kiro_hook_destinations(
+    integrator: HookIntegrator,
+    package_info,
+    project_root: Path,
+    target=None,
+    *,
+    user_scope: bool = False,
+) -> list[Path]:
+    """Every file :func:`integrate_kiro_hooks` would write for *package_info*.
+
+    Computed from the package's own hook sources through the read-only shared
+    selector (no routing refusal, no diagnostics); nothing is written.
+    """
+    root_dir = target.root_dir if target else ".kiro"
+    hooks_dir = project_root / root_dir / "hooks"
+    package_name = integrator._get_package_name(package_info, project_root)
+    hook_files = integrator.select_deployable_hook_sources(
+        package_info.install_path, ("kiro",)
+    ).descriptors_for("kiro")
+    paths: list[Path] = []
+    for hook_file in hook_files:
+        source = _rewritten_kiro_source(
+            integrator, package_info, package_name, hook_file, project_root, target, user_scope
+        )
+        if source is None:
+            continue
+        hooks, _ = representable_hooks(source[0], "kiro", _KIRO_EVENT_MAP)
+        paths.extend(
+            hooks_dir / name for name, *_ in kiro_hook_docs(hooks, package_name, hook_file)
+        )
+    return paths
+
+
 def _write_kiro_hook_docs(
     integrator: HookIntegrator,
     hook_file: Path,
@@ -118,82 +211,58 @@ def _write_kiro_hook_docs(
     files_adopted = 0
     hooks, _ = representable_hooks(rewritten, "kiro", _KIRO_EVENT_MAP, (package_name, hook_file))
     _emit_hook_event_diagnostics(list(hooks.keys()), "kiro", _KIRO_EVENT_MAP)
-    per_event_counts: dict[str, int] = {}
-    for raw_event_name, entries in hooks.items():
-        if not isinstance(entries, list):
+    for target_filename, event_name, action, doc in kiro_hook_docs(hooks, package_name, hook_file):
+        target_path = hooks_dir / target_filename
+        ensure_path_within(target_path, hooks_dir)
+        # A -g write through a linked ~/.kiro keys by the path the user spelled (#5578).
+        rel_path = user_link_relpath(target_path, project_root) or portable_relpath(
+            target_path, project_root
+        )
+        rendered = json.dumps(doc, indent=2) + "\n"
+
+        existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)
+        if existing is not None and existing == rendered.encode("utf-8"):
+            write_seam.chmod(target_path, 0o600)
+            files_adopted += 1
+            target_paths.append(target_path)
             continue
-        event_name = _KIRO_EVENT_MAP.get(raw_event_name, raw_event_name)
-        event_slug = _safe_hook_slug(event_name)
-        document = _entries_to_ir(entries, event_name)
-        for binding in document.bindings:
-            matcher = _kiro_matcher(binding)
-            for handler in binding.handlers:
-                action = _kiro_action(handler)
-                if action is None:
-                    continue
-                per_event_counts[event_name] = per_event_counts.get(event_name, 0) + 1
-                index = per_event_counts[event_name]
-                doc = _kiro_hook_document(
-                    name=_kiro_hook_name(package_name, handler, event_name, index),
-                    event_name=event_name,
-                    matcher=matcher,
-                    action=action,
-                )
-                target_filename = (
-                    f"{_safe_hook_slug(package_name)}-{_safe_hook_slug(hook_file.stem)}-"
-                    f"{event_slug}-{index}.json"
-                )
-                target_path = hooks_dir / target_filename
-                ensure_path_within(target_path, hooks_dir)
-                # A -g write through a linked ~/.kiro keys by the path the user spelled (#5578).
-                rel_path = user_link_relpath(target_path, project_root) or portable_relpath(
-                    target_path, project_root
-                )
-                rendered = json.dumps(doc, indent=2) + "\n"
+        if integrator.check_collision(
+            target_path,
+            rel_path,
+            managed_files,
+            force,
+            diagnostics=diagnostics,
+        ):
+            files_skipped += 1
+            continue
+        if integrator.keeps_edited_output(
+            target_path,
+            hook_file,
+            rel_path,
+            force,
+            diagnostics,
+            target_paths,
+            expected_content=rendered,
+        ):
+            files_skipped += 1
+            continue
 
-                existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)
-                if existing is not None and existing == rendered.encode("utf-8"):
-                    write_seam.chmod(target_path, 0o600)
-                    files_adopted += 1
-                    target_paths.append(target_path)
-                    continue
-                if integrator.check_collision(
-                    target_path,
-                    rel_path,
-                    managed_files,
-                    force,
-                    diagnostics=diagnostics,
-                ):
-                    files_skipped += 1
-                    continue
-                if integrator.keeps_edited_output(
-                    target_path,
-                    hook_file,
-                    rel_path,
-                    force,
-                    diagnostics,
-                    target_paths,
-                    expected_content=rendered,
-                ):
-                    files_skipped += 1
-                    continue
-
-                atomic_write_text(target_path, rendered, new_file_mode=0o600)
-                integrator.note_rendered_write(target_path)
-                # Keep existing hook files private after updates too.
-                write_seam.chmod(target_path, 0o600)
-                files_integrated += 1
-                target_paths.append(target_path)
-                display_payloads.append(
-                    _display_payload(
-                        integrator,
-                        target_filename,
-                        hook_file,
-                        event_name,
-                        action,
-                        rendered,
-                    )
-                )
+        atomic_write_text(target_path, rendered, new_file_mode=0o600)
+        integrator.note_rendered_write(target_path)
+        # Keep existing hook files private after updates too.
+        write_seam.chmod(target_path, 0o600)
+        files_integrated += 1
+        target_paths.append(target_path)
+        display_payloads.append(
+            _display_payload(
+                integrator,
+                target_filename,
+                hook_file,
+                event_name,
+                action,
+                rendered,
+            )
+        )
     return files_integrated, files_skipped, files_adopted
 
 
@@ -286,9 +355,6 @@ def integrate_kiro_hooks(
 
     hooks_dir = target_dir / "hooks"
     write_seam.mkdir(hooks_dir, parents=True, exist_ok=True)
-    deploy_root_for_rewrite = integrator._deploy_root_for_hook_rewrite(project_root, user_scope)
-    home_reference = integrator._home_reference_for_hook_rewrite(target, user_scope)
-
     files_integrated = 0
     files_skipped = 0
     files_adopted = 0
@@ -298,20 +364,12 @@ def integrate_kiro_hooks(
     display_payloads: list = []
 
     for hook_file in hook_files:
-        data = integrator._parse_hook_json(hook_file)
-        if data is None:
-            continue
-
-        rewritten, scripts = integrator._rewrite_hooks_data(
-            data,
-            package_info.install_path,
-            package_name,
-            "kiro",
-            hook_file_dir=hook_file.parent,
-            root_dir=root_dir,
-            deploy_root=deploy_root_for_rewrite,
-            home_reference=home_reference,
+        source = _rewritten_kiro_source(
+            integrator, package_info, package_name, hook_file, project_root, target, user_scope
         )
+        if source is None:
+            continue
+        rewritten, scripts = source
         written, skipped, adopted = _write_kiro_hook_docs(
             integrator,
             hook_file,
