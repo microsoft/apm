@@ -201,6 +201,69 @@ def clean_source_entries(
         user_config.note_cleanup_failure(stats, exc)
 
 
+def sidecar_claims_for(sidecar: dict[str, Any], markers: frozenset[str]) -> bool:
+    """Whether the shared ownership sidecar holds any claim belonging to *markers*."""
+    from apm_cli.integration.hook_merge_keeps import owned_by
+
+    def claims(value: Any) -> bool:
+        if isinstance(value, dict):
+            return owned_by(value, markers) or any(claims(item) for item in value.values())
+        if isinstance(value, list):
+            return any(claims(item) for item in value)
+        return False
+
+    return claims(sidecar)
+
+
+def empty_hook_write_suppressed(
+    hooks_integrated: int,
+    owned_before: OwnedHooks,
+    sidecar_data: dict[str, Any],
+    owned_markers: frozenset[str],
+) -> bool:
+    """Whether a merge contributed and owned nothing, so its config write must be skipped (#7190).
+
+    A package whose hook files contribute zero entries for a target must leave that
+    target's settings file alone instead of materializing or rewriting an empty hooks
+    container; an existing reserved empty container is left byte-identical too. Only
+    sidecar claims belonging to this package keep the old cleanup write path (#5551);
+    a shared sidecar holding another package's live claims does not.
+    """
+    return not (
+        hooks_integrated or owned_before[0] or sidecar_claims_for(sidecar_data, owned_markers)
+    )
+
+
+def suppressed_hook_result(
+    target_paths: list[Path], scripts_copied: int, files_adopted: int
+) -> Any:
+    """Result for a skipped settings write that still reports copied hook scripts."""
+    from apm_cli.integration.hook_integrator import HookIntegrationResult
+
+    return HookIntegrationResult(
+        files_integrated=0,
+        files_updated=0,
+        files_skipped=0,
+        target_paths=target_paths,
+        scripts_copied=scripts_copied,
+        files_adopted=files_adopted,
+    )
+
+
+def inject_defaults(
+    json_config: dict[str, Any], config_filename: str, defaults: dict[str, Any], log: Any
+) -> list[str]:
+    """Inject missing native defaults (for example Cursor's ``version``) without overwriting user fields."""
+    injected: list[str] = []
+    for key, value in defaults.items():
+        if key not in json_config:
+            json_config[key] = value
+            injected.append(key)
+    if injected:
+        log.debug("Injected top_level_defaults into %s: %s", config_filename, injected)
+    return injected
+
+
 def _name_recorded_edits(hooks: dict, sidecar: dict, leaves: frozenset[str], keep) -> None:
     """Name each edited copy only a *leaves* record identifies, by the leaf verdict.
 
