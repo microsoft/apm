@@ -1559,9 +1559,7 @@ def _check_drift(
             lockfile,
             resolved_targets,
             user_scope=user_scope,
-            # A prepared replay means audit rejected the live apm_modules
-            # unverified and replayed the pinned copy in scratch: the
-            # stale-render proof reads its source there, not live (#7707).
+            # Proof reads the pinned replay copy, not live apm_modules (#7707).
             pinned_modules=(prepared_replay.modules_root if prepared_replay is not None else None),
         )
     )
