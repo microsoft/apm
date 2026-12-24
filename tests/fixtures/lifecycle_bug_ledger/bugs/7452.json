@@ -1,0 +1,18 @@
+{
+  "issue": 7452,
+  "pr": 7494,
+  "fixed_in": "1.0.2",
+  "summary": "The cache-pin warning for an unpinned remote dependency printed without the [!] warning prefix.",
+  "why_missed": "The cell checked the warning's words, not the status symbol that marks it as a warning.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_cache_pin.py::test_sync_markers_warns_on_remote_unpinned_dep"
+  ],
+  "negative_control": "tests/integration/test_cache_pin.py::test_sync_markers_warns_on_remote_unpinned_dep",
+  "component_only": "pure-function: one warning call in cache_pin's marker sync; the integration cell asserts the exact printed line through the real logger, so an installed-CLI replay would model nothing more"
+}
