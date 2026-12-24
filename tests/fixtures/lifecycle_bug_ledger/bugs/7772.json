@@ -1,5 +1,6 @@
 {
   "issue": 7772,
+  "pr": 7902,
   "fixed_in": "Unreleased",
   "summary": "apm install --ssh gitlab.com/<group>/<project>/<subdir>/<pkg> (also with --skill) probed every repository boundary over HTTPS (with a GitLab token, the token went to the HTTPS origin), and the download used HTTPS because apm.yml recorded the probed boundary as git: https://...; and apm install <owner>/<repo>, bare or with --skill, with or without a default registry, for a package apm.yml declares as git: ssh://..., was validated over the shorthand transport (the github.com REST API), so a private repository reachable only over SSH failed as not accessible. The boundary probes now take the run's protocol preference and --allow-protocol-fallback, a probed shorthand under SSH keeps a transport-free git: value so the run's preference picks the download transport, and the probe of a request for a package declared over SSH takes the declared SSH scheme, user and port.",
   "failure_modes": [
