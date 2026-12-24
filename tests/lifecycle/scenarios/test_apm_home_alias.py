@@ -246,3 +246,110 @@ def test_a_receipts_link_below_a_dotfiles_apm_home_names_that_link(lifecycle_wor
     ) in text, text
     assert "APM package" not in text and ".apm -> dotfiles/apm" not in text, text
     assert list(elsewhere.iterdir()) == []
+
+
+# -- a refused -g --frozen under a dotfiles ~/.apm writes nothing (#7473) ----------------
+
+
+def _linked_skill_package(world: World) -> Path:
+    """A skill that links outside its folder: its deployed text follows the spelling
+    of the APM home path, so moving ~/.apm behind a link drifts its locked hash."""
+    root = world.root / "alias-packages" / "t-linked"
+    skill = root / ".apm" / "skills" / "t-linked" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(
+        "---\nname: t-linked\ndescription: Links out.\n---\n\n"
+        "Read [the guide](../../../docs/guide.md) first.\n",
+        encoding="ascii",
+    )
+    (root / "docs").mkdir()
+    (root / "docs" / "guide.md").write_text("# Guide\n", encoding="ascii")
+    (root / "apm.yml").write_text("name: t-linked\nversion: 1.0.0\n", encoding="ascii")
+    return root
+
+
+def _dotfiles(world: World) -> Path:
+    """The dotfiles move: ~/.apm becomes a link to a dotfiles checkout beside HOME
+    (the lifecycle oracles own HOME's tree), with APM_HOME unset."""
+    real = world.root / "dotfiles" / "apm"
+    real.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(world.apm_home, real)
+    os.symlink(real, world.apm_home)
+    world.env.pop("APM_HOME", None)
+    return real
+
+
+def _undo_dotfiles(world: World, real: Path) -> None:
+    """Back to a plain ~/.apm folder: the control, where no link sits above a receipt."""
+    world.apm_home.unlink()
+    shutil.move(real, world.apm_home)
+
+
+_DRIFT = re.compile(r"^\s*- (\S+): expected sha256:\S+, observed sha256:\S+$", re.MULTILINE)
+_TIP = "Move the edited files aside, then run 'apm install -g' to restore the locked content."
+_ADVICE = ("could not be restored", "Close programs", "Deploy restore path")
+
+
+@pytest.mark.lifecycle_smoke  # record cells run in PR CI (#7473)
+@pytest.mark.parametrize("move", ["into-dotfiles", "out-of-dotfiles"])
+def test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing(
+    lifecycle_world: World, move: str
+) -> None:
+    """PROMISE: P-INV-I7 -- moving ~/.apm into (or out of) a dotfiles link after
+    install keeps ``apm install -g --frozen`` green: rc 0, no byte under HOME, the
+    dotfiles target or the project changes, and no restore advice. A genuine edit to a
+    deployed file is then refused with rc 1, again changing no byte and printing no
+    restore advice; its tip, run as printed, converges and a second ``--frozen``
+    changes no byte (I2, I8). ``out-of-dotfiles`` is the plain ``~/.apm`` control."""
+    world = lifecycle_world
+    policy = world.root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="utf-8")
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    package = _linked_skill_package(world)
+    real = _dotfiles(world) if move == "out-of-dotfiles" else None
+    _ok(world, ["install", str(package)], "user")
+    if real is None:
+        _dotfiles(world)
+    else:
+        _undo_dotfiles(world, real)
+    roots = (world.project, world.home, world.root / "dotfiles")
+    before = _tree(*roots)
+
+    for _ in range(3):  # the moved home renders the locked bytes: verified, nothing written
+        frozen = driver.run(world, ["install", "--frozen"], scope="user")
+        said = f"{frozen.stdout}\n{frozen.stderr}"
+        text = " ".join(said.split())
+        assert frozen.returncode == 0, text
+        assert said.isascii(), said
+        assert "Deployed files verified against apm.lock.yaml." in text, text
+        assert not any(line in text for line in _ADVICE), text
+        assert _tree(*roots) == before
+
+    (deployed,) = [
+        path
+        for path in world.home.rglob("SKILL.md")
+        if "t-linked" in path.parts and ".apm" not in path.relative_to(world.home).parts
+    ]
+    deployed.write_bytes(deployed.read_bytes() + b"My own note.\n")
+    edited = _tree(*roots)
+    for _ in range(3):  # a refusal never accumulates state (receipts, markers, copies)
+        refused = driver.run(world, ["install", "--frozen"], scope="user")
+        said = f"{refused.stdout}\n{refused.stderr}"
+        text = " ".join(said.split())
+        assert refused.returncode == 1, text
+        assert said.isascii(), said
+        assert "deployed files do not match the hashes recorded in apm.lock.yaml" in text, text
+        assert not any(line in text for line in _ADVICE), text
+        assert _tree(*roots) == edited
+
+    drifted = _DRIFT.findall(said)
+    assert drifted and _TIP in text, said
+    aside = world.root / "aside"
+    for rel in drifted:  # the tip, as printed: move the edited files aside ...
+        (aside / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(world.home / rel, aside / rel)
+    _ok(world, ["install"], "user")  # ... then run the named command
+    _ok(world, ["install", "--frozen"], "user")
+    converged = _tree(*roots)
+    _ok(world, ["install", "--frozen"], "user")
+    assert _tree(*roots) == converged

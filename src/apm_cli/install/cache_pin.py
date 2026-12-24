@@ -248,7 +248,8 @@ def sync_markers_for_lockfile(
                 _rich_warning(
                     f"cache-pin: remote dep {repo!r} has no resolved_commit; "
                     "drift cannot verify its cache freshness. "
-                    f"{REMOTE_DEPENDENCY_UNPINNED.sentence()}"
+                    f"{REMOTE_DEPENDENCY_UNPINNED.sentence()}",
+                    symbol="warning",
                 )
 
     written = 0
@@ -265,7 +266,7 @@ def sync_markers_for_lockfile(
             unmarkable.append(install_path)
             continue
         marked.add(install_path)
-        if not _copy_holds_locked_commit(dep, install_path):
+        if not _copy_holds_locked_commit(dep, install_path, lockfile):
             continue
         # dep.resolved_commit is non-None per _is_markable.
         write_marker(install_path, dep.resolved_commit)  # type: ignore[arg-type]
@@ -292,7 +293,7 @@ def _remove_marker(install_path: Path, apm_modules_dir: Path) -> None:
         return
 
 
-def _copy_holds_locked_commit(dep: LockedDependency, install_path: Path) -> bool:
+def _copy_holds_locked_commit(dep: LockedDependency, install_path: Path, lockfile=None) -> bool:
     """Whether the copy may carry a marker naming *dep*'s locked commit (#3884).
 
     The resolver trusts the marker, so the copy-validity owner decides: a
@@ -301,7 +302,7 @@ def _copy_holds_locked_commit(dep: LockedDependency, install_path: Path) -> bool
     """
     from apm_cli.drift import locked_copy_is_stale
 
-    return not locked_copy_is_stale(dep, install_path)
+    return not locked_copy_is_stale(dep, install_path, lockfile)
 
 
 def _is_markable(dep: LockedDependency) -> bool:

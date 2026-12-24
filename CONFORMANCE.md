@@ -110,7 +110,7 @@ APM implements the optional staged-replacement recovery capability (req-lk-023),
 | [req-mf-021](docs/src/content/docs/specs/openapm-v1.0.0.md#req-mf-021) | MUST | 4.8 | producer | active | 1 / 2 | - |
 | [req-mf-022](docs/src/content/docs/specs/openapm-v1.0.0.md#req-mf-022) | MUST | 4.3.2 | consumer | active | 2 / 2 | - |
 | [req-mf-023](docs/src/content/docs/specs/openapm-v1.0.0.md#req-mf-023) | MUST | 4.5 | consumer | active | 1 / 1 | - |
-| [req-mf-024](docs/src/content/docs/specs/openapm-v1.0.0.md#req-mf-024) | MUST | 4.3.2 | consumer | active | 1 / 1 | - |
+| [req-mf-024](docs/src/content/docs/specs/openapm-v1.0.0.md#req-mf-024) | MUST | 4.3.2 | consumer | active | 2 / 2 | - |
 | [req-mf-025](docs/src/content/docs/specs/openapm-v1.0.0.md#req-mf-025) | MUST | 4.3.2 | consumer | active | 29 / 45 | - |
 | [req-mf-026](docs/src/content/docs/specs/openapm-v1.0.0.md#req-mf-026) | MUST | 4.5 | consumer | active | 3 / 3 | - |
 | [req-mf-027](docs/src/content/docs/specs/openapm-v1.0.0.md#req-mf-027) | MUST | 4.5 | consumer | active | 2 / 2 | - |

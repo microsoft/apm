@@ -308,18 +308,20 @@ def test_a_pre_compile_script_cannot_turn_a_personal_target_into_a_silent_skip(
     """``compile -t claude`` beside team ``targets: [copilot]``, while a pre-compile script
     adds claude to ``targets:``: the team/personal split is the one taken before the
     script, so CLAUDE.local.md is written with main's line and bytes (28a08457 wrote
-    nothing and printed nothing). The policy still judges the edited apm.yml: when it
-    refuses claude, compile exits 1 and writes nothing."""
+    nothing and printed nothing). Control: a policy that refuses claude still refuses the
+    run (exit 1, nothing written), never a silent skip."""
     scenario, project = _personal_target_with_script(tmp_path, apm_binary_path, rules, True)
 
     result = scenario.run("compile", "-t", "claude", cwd=project, expect=None)
 
-    assert "targets: [copilot, claude]" in (project / "apm.yml").read_text(encoding="ascii")
     if rules is not None:
+        # The policy refuses claude at the command's entry, before any script runs.
         assert result.returncode == 1, _text(result)
         assert [line.strip() for line in _text(result).splitlines()].count(_REFUSAL) == 1
         assert _compiled(project) == [], _text(result)
+        assert "targets: [copilot]\n" in (project / "apm.yml").read_text(encoding="ascii")
         return
+    assert "targets: [copilot, claude]" in (project / "apm.yml").read_text(encoding="ascii")
     assert result.returncode == 0, _text(result)
     wrote = "[i] Wrote the team's instructions for your claude to CLAUDE.local.md (kept out of git)"
     assert [line.strip() for line in _text(result).splitlines()].count(wrote) == 1, _text(result)
@@ -330,6 +332,33 @@ def test_a_pre_compile_script_cannot_turn_a_personal_target_into_a_silent_skip(
     assert (project / "CLAUDE.local.md").read_bytes() == (
         control_project / "CLAUDE.local.md"
     ).read_bytes(), _text(result)
+
+
+def test_a_pre_compile_script_cannot_release_a_withheld_personal_harness(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Team copilot, a tracked CLAUDE.md, a saved personal claude, allow [copilot] under
+    block, and a trusted pre-compile script that adds claude to ``targets:``:
+    ``compile -t copilot`` withholds CLAUDE.local.md with one [!] and still writes the
+    team's AGENTS.md (99a4df95 printed the [!] line, then wrote CLAUDE.local.md anyway)."""
+    scenario, project = _personal_target_with_script(
+        tmp_path, apm_binary_path, _ALLOW_COPILOT, True
+    )
+    write(project / "CLAUDE.md", "# My notes\n")
+    _git(project, scenario.env, "add", "CLAUDE.md")
+    _git(project, scenario.env, "commit", "-q", "-m", "notes")
+    scenario.run("targets", "add", "claude", "--local", cwd=project)
+
+    result = scenario.run("compile", "-t", "copilot", cwd=project, expect=None)
+
+    assert result.returncode == 0, _text(result)
+    assert "targets: [copilot, claude]" in (project / "apm.yml").read_text(encoding="ascii")
+    assert not (project / "CLAUDE.local.md").exists(), _text(result)
+    lines = [line.strip() for line in _text(result).splitlines()]
+    warned = [line for line in lines if line.startswith("[!]") and "claude" in line]
+    assert len(warned) == 1 and "Not writing CLAUDE.local.md" in warned[0], lines
+    assert not any("Wrote the team's instructions for your claude" in line for line in lines)
+    assert "Use four spaces." in (project / "AGENTS.md").read_text(encoding="utf-8")
 
 
 def test_watch_under_a_warn_policy_warns_once_at_startup(
@@ -665,6 +694,11 @@ _ALLOW_CURSOR_CODEX = "compilation:\n  target:\n    allow: [cursor, codex]\n"
             (".cursor", ".codex"),
             None,
         ),
+        (
+            "compilation:\n  target:\n    allow: [copilot]\n    enforce: claude\n",
+            (".github",),
+            None,
+        ),
     ],
     ids=[
         "allowed-folders-detected",
@@ -672,6 +706,7 @@ _ALLOW_CURSOR_CODEX = "compilation:\n  target:\n    allow: [cursor, codex]\n"
         "enforce-all-github-only",
         "allow-plus-enforce",
         "nothing-can-pass",
+        "enforce-refused-by-allow",
     ],
 )
 def test_outside_git_an_auto_detected_compile_names_the_allowed_targets(

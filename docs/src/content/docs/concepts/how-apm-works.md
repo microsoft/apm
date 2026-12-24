@@ -176,7 +176,7 @@ places:
         - uses: microsoft/apm-action@v1
           with:
             setup-only: 'true'
-            apm-version: '1.0.0'
+            apm-version: '1.0.1'
         - run: apm install --frozen
   ```
 

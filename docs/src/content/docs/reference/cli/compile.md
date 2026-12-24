@@ -541,6 +541,14 @@ output from an earlier compile) do not count as `applyTo` matches, so
 re-running `apm compile` on unchanged sources gives the same layout.
 Hand-authored context files without the marker still count.
 
+In a git repository, `apm compile` does not place output files in folders
+git ignores (for example a generated `public/` folder); a file git tracks
+still counts inside an ignored folder. If an ignored path's name uses decomposed
+accents, or differs only by case or accents from a tracked path, its files may
+still count, as in 1.0.0. Instructions that git ignores are
+still compiled. Projects whose AGENTS.md was compiled with such folders
+present re-run `apm compile` once.
+
 When a deployed file that `apm.lock.yaml` records links into `apm_modules/` and the
 link target is missing (for example after a fresh clone), compile prints one warning
 naming the file, the missing target and the remedy, `apm install`. The exit code is
@@ -551,7 +559,7 @@ unchanged.
 | Code | Meaning |
 |------|---------|
 | 0 | Compilation succeeded (or `--validate` passed). |
-| 1 | No `apm.yml`, no primitives to compile, validation failure, hidden-Unicode finding, an installed package the org policy no longer allows, or compilation error. Native `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` files are not APM content: with only those, compile reports `No APM content found to compile`. Hand-authored root context files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are never overwritten. |
+| 1 | No `apm.yml`, no primitives to compile (with `--dry-run` too), validation failure, hidden-Unicode finding, an installed package the org policy no longer allows, or compilation error. Native `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` files are not APM content: with only those, compile reports `No APM content found to compile`. Hand-authored root context files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are never overwritten. |
 | 2 | Conflicting flags (e.g. `--all` combined with `--target`, or `--root` combined with `--watch`). |
 
 ## Related

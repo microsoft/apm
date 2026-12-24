@@ -75,8 +75,12 @@ def enforce_agent_plugin_deployment_boundary(
     package_info: Any | None = None,
     *,
     bundle_info: Any | None = None,
+    admission: bool = True,
 ) -> None:
     """Block native Agent Plugin deployment unless the target admits it.
+
+    With *admission* off only the canonical IR is required: reading what a
+    plugin contains (``apm audit --ci``, #7511) never depends on its targets.
 
     A native Agent Plugin is admitted only when the canonical capability owner
     (:mod:`apm_cli.copilot_plugins.capability`) reports that the effective
@@ -101,6 +105,8 @@ def enforce_agent_plugin_deployment_boundary(
     package = getattr(package_info, "package", None)
     if package is None or getattr(package, "agent_plugin", None) is None:
         raise AgentPluginDeploymentBoundaryError(AGENT_PLUGIN_IR_MISSING)
+    if not admission:
+        return
     capability = current_native_registration()
     if capability is not None and capability.supported:
         return
