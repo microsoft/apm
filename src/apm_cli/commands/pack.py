@@ -1,5 +1,6 @@
 """Click commands for ``apm pack`` and ``apm unpack``."""
 
+import contextlib
 import json as json_mod
 import shlex
 import sys
@@ -184,12 +185,18 @@ def _build_pack(
     options: BuildOptions, logger: CommandLogger, marketplace_filter: str | None, check_clean: bool
 ):
     """Preflight all local destinations before any producer can write."""
+    from ..core.errors import TargetResolutionError
     from ..marketplace.native_files import NativePlan, prepare_native_files
+    from ..marketplace.yml_schema import MarketplaceYmlError
 
     native = NativePlan()
     if marketplace_filter is not None and options.marketplace_formats != ():
         try:
-            native = prepare_native_files(options.project_root, check_clean)
+            native = prepare_native_files(options, check_clean, logger)
+        except MarketplaceYmlError as exc:
+            raise BuildError(f"marketplace config error: {exc}") from exc
+        except TargetResolutionError as exc:
+            raise BuildError(str(exc)) from exc
         except (OSError, ValueError) as exc:
             raise BuildError(str(exc)) from exc
     result = BuildOrchestrator().run(options, logger=logger)
@@ -478,7 +485,11 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
     )
 
     try:
-        with plugin_manifest_notes_once():
+        # Policy and exporter diagnostics must not precede the JSON envelope.
+        diagnostics = (
+            contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
+        )
+        with plugin_manifest_notes_once(), diagnostics:
             result, native = _build_pack(options, logger, marketplace_filter, check_clean)
     except MetadataEnrichmentError as exc:
         if json_output:

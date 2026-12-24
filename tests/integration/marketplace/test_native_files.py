@@ -1,12 +1,18 @@
 """Exercise local marketplace publication through the actual pack command."""
 
+import hashlib
 import json
+import os
+from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
 
 from apm_cli.commands.pack import pack_cmd
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.deps.lockfile import LockedDependency, LockFile
+from apm_cli.policy.discovery import PolicyFetchResult
+from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml_str
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-pack-plugin-manifests")]
 
@@ -146,3 +152,132 @@ def test_remote_entry_skipped_even_with_matching_local_directory(plugin, tmp_pat
     remote = next(entry for entry in catalog["plugins"] if entry["name"] == "remote")
     assert remote["source"]["repo"] == "owner/repo"
     assert remote["source"]["sha"] == "a" * 40
+
+
+@pytest.mark.parametrize("enforcement", ["block", "warn"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_local_plugin_dependency_policy(plugin, tmp_path, enforcement, json_output):
+    manifest = plugin / "apm.yml"
+    config = load_yaml_str(manifest.read_text())
+    config["dependencies"]["apm"] = ["acme/tool"]
+    dump_yaml(config, manifest)
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="acme/tool", resolved_commit="a" * 40))
+    (plugin / "apm.lock.yaml").write_text(lock.to_yaml(), encoding="utf-8")
+    policy = ApmPolicy(enforcement=enforcement, dependencies=DependencyPolicy(deny=("acme/tool",)))
+    result = PolicyFetchResult(policy=policy, source="org:acme/.github", outcome="found")
+    before = snapshot(tmp_path)
+    with patch("apm_cli.policy.install_preflight.discover_policy_with_chain", return_value=result):
+        args = ["--marketplace", "all"] + (["--json"] if json_output else [])
+        run = CliRunner().invoke(pack_cmd, args)
+        assert run.exit_code == (1 if enforcement == "block" else 0), run.output
+        output = run.stdout if json_output else run.output
+
+    if json_output:
+        envelope = json.loads(output)
+        assert envelope["ok"] == (enforcement == "warn")
+        output = str(envelope["warnings" if enforcement == "warn" else "errors"])
+    assert "acme/tool" in output
+    if enforcement == "block":
+        assert "Pack blocked by org policy" in output
+        assert snapshot(tmp_path) == before
+    else:
+        assert "Policy warning" in output
+        assert (plugin / "plugin.json").is_file()
+
+
+@pytest.fixture
+def catalog(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return {
+        "name": "demo",
+        "version": "1.0.0",
+        "description": "Demo",
+        "marketplace": {
+            "owner": {"name": "Acme"},
+            "outputs": {"claude": {}},
+            "packages": [{"name": "demo", "source": "./", "description": "Demo"}],
+        },
+    }
+
+
+def test_root_plugin_collision_refused_before_any_write(catalog, tmp_path):
+    hooks = tmp_path / ".apm/hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "demo.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo done"}]}]}})
+    )
+    catalog["targets"] = ["claude"]
+    dump_yaml(catalog, tmp_path / "apm.yml")
+    before = snapshot(tmp_path)
+    for _ in range(2):
+        result = CliRunner().invoke(pack_cmd, ["--marketplace", "all"])
+        assert result.exit_code == 1, result.output
+        assert "plugin.json" in result.output, result.output
+        assert snapshot(tmp_path) == before
+
+
+def test_unconfigured_marketplace_does_not_publish_native_files(catalog, tmp_path):
+    local = tmp_path / "plugins/demo"
+    local.mkdir(parents=True)
+    dump_yaml({"name": "demo", "version": "1.0.0", "description": "Demo"}, local / "apm.yml")
+    catalog["marketplace"]["packages"][0]["source"] = "./plugins/demo"
+    dump_yaml(catalog, tmp_path / "apm.yml")
+    before = snapshot(local)
+    result = CliRunner().invoke(pack_cmd, ["--marketplace", "codex"])
+    assert result.exit_code == 0, result.output
+    assert snapshot(local) == before
+
+
+def test_invalid_marketplace_returns_json_build_error(catalog, tmp_path):
+    catalog["marketplace"]["owner"] = {"name": ""}
+    dump_yaml(catalog, tmp_path / "apm.yml")
+    result = CliRunner().invoke(pack_cmd, ["--marketplace", "all", "--json"])
+    assert result.exit_code == 1
+    assert result.stdout, result.exception
+    error = json.loads(result.stdout)["errors"][0]
+    assert error["code"] == "build_error"
+    assert "owner" in error["message"]
+
+
+def test_publish_script_hook(plugin):
+    source = plugin / ".apm/hooks/scripts/probe.py"
+    source.parent.mkdir()
+    source.write_text("print('done')\n")
+    source.chmod(0o755)
+    asset = source.parent / "data/settings.txt"
+    asset.parent.mkdir()
+    asset.write_text("helper")
+    command = 'python "${CLAUDE_PLUGIN_ROOT}/scripts/probe.py"'
+    (plugin / ".apm/hooks/demo.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"type": "command", "command": command}]}})
+    )
+
+    pack("--marketplace", "all")
+    hook = json.loads((plugin / "hooks.json").read_text())["hooks"]["Stop"][0]
+    assert hook["command"] == 'python "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/probe.py"'
+    published = plugin / "hooks/scripts/probe.py"
+    assert published.read_bytes() == source.read_bytes()
+    if os.name != "nt":
+        assert published.stat().st_mode & 0o111
+    assert (plugin / "hooks/scripts/data/settings.txt").read_text() == "helper"
+    owned = json.loads((plugin / ".apm-native-files.json").read_text())["apm-native-v1"]
+    assert owned["hooks/scripts/probe.py"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    first = snapshot(plugin)
+    pack("--marketplace", "all")
+    assert snapshot(plugin) == first
+    published.unlink()
+    assert "probe.py" in pack("--marketplace", "all", "--check-clean")
+    assert not published.exists()
+    pack("--marketplace", "all")
+    assert published.read_bytes() == source.read_bytes()
+    if os.name != "nt":
+        source.chmod(0o644)
+        pack("--marketplace", "all")
+        assert not published.stat().st_mode & 0o111
+    source.write_text("print('updated')\n")
+    pack("--marketplace", "all")
+    assert published.read_bytes() == source.read_bytes()
+    published.write_text("edited")
+    assert "probe.py" in pack("--marketplace", "all", code=1)
+    assert published.read_text() == "edited"

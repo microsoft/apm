@@ -8,15 +8,22 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from ..bundle.plugin_exporter import export_plugin_bundle
+from ..core.plugin_manifest import PLUGIN_ECOSYSTEM_PATHS
 from ..core.scope import manifest_file
 from ..utils.atomic_io import atomic_copy_if_unchanged, lstat_identity
 from ..utils.path_security import is_link_stat
 from .migration import ConfigSource, detect_config_source, load_marketplace_config
 
+if TYPE_CHECKING:
+    from ..core.build_orchestrator import BuildOptions
+    from ..core.command_logger import CommandLogger
+
+
 _RECORD = ".apm-native-files.json"
-_FILES = ("plugin.json", ".mcp.json", "hooks.json", ".claude-plugin/plugin.json")
+_FILES = ("plugin.json", ".mcp.json", "hooks.json", PLUGIN_ECOSYSTEM_PATHS["claude"])
 
 
 def _regular(path: Path) -> bytes | None:
@@ -29,6 +36,14 @@ def _regular(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
+def _native_name(name: str) -> bool:
+    return name in _FILES or (
+        name.startswith("hooks/")
+        and not any(c in name for c in ("\\", ":", "\0"))
+        and all(part not in ("", ".", "..") for part in name.split("/"))
+    )
+
+
 def _ownership(path: Path) -> dict[str, str]:
     raw = _regular(path)
     if raw is None:
@@ -39,7 +54,7 @@ def _ownership(path: Path) -> dict[str, str]:
             hashes = record["apm-native-v1"]
             if (
                 isinstance(hashes, dict)
-                and hashes.keys() <= set(_FILES)
+                and all(_native_name(name) for name in hashes)
                 and all(isinstance(v, str) and len(v) == 64 for v in hashes.values())
             ):
                 return hashes
@@ -48,7 +63,7 @@ def _ownership(path: Path) -> dict[str, str]:
     raise ValueError(f"Cannot overwrite authored file {path}")
 
 
-def _render(root: Path, owned: dict[str, str]) -> dict[str, bytes]:
+def _render(root: Path, owned: dict[str, str]) -> dict[str, tuple[bytes, int]]:
     # The exporter reads manifests, hooks and MCP configuration as inputs.
     # Hide our own outputs so changes to the sources survive a second pack.
     with TemporaryDirectory() as temp:
@@ -67,7 +82,22 @@ def _render(root: Path, owned: dict[str, str]) -> dict[str, bytes]:
 
         shutil.copytree(root, source, ignore=ignore, symlinks=True)
         bundle = export_plugin_bundle(source, Path(temp) / "out").bundle_path
-        return {name: (bundle / name).read_bytes() for name in _FILES if (bundle / name).is_file()}
+        files = [bundle / name for name in _FILES if (bundle / name).is_file()]
+        # Include the exported script tree, including sibling resources and
+        # package.json files generated for JavaScript module resolution.
+        if (bundle / "hooks.json").is_file():
+            files.extend(sorted(p for p in (bundle / "hooks").rglob("*") if p.is_file()))
+        generated = {}
+        for path in files:
+            name = path.relative_to(bundle).as_posix()
+            if not _native_name(name):
+                raise ValueError(f"Invalid exported hook path {name}")
+            data = path.read_bytes()
+            if name.startswith("hooks/") and _regular(source / name) == data:
+                # A native hook can already live at its final path.
+                continue
+            generated[name] = (data, path.stat().st_mode & 0o777)
+        return generated
 
 
 @dataclass
@@ -75,28 +105,39 @@ class NativePlan:
     writes: list[tuple[Path, bytes, tuple | None]] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
     drift: list[str] = field(default_factory=list)
+    modes: dict[Path, int] = field(default_factory=dict)
 
-    def add(self, root: Path, check: bool) -> None:
+    def add(self, root: Path, check: bool, reserved: set[Path]) -> None:
         record = root / _RECORD
+        if record in reserved:
+            raise ValueError(f"Multiple writers for {record}")
+        reserved.add(record)
         identity = lstat_identity(record)
         owned = _ownership(record)
         generated = _render(root, owned)
-        for name, data in generated.items():
+        for name, (data, mode) in generated.items():
             path = root / name
+            if path in reserved:
+                raise ValueError(f"Multiple writers for {path}")
+            reserved.add(path)
             expected = lstat_identity(path)
             old = _regular(path)
+            changed = old != data or (
+                name.startswith("hooks/") and (path.stat().st_mode & 0o111) != (mode & 0o111)
+            )
             if check:
                 if old is None:
                     self.notices.append(
                         f"Missing generated file {path}. Run pack --marketplace all to publish it."
                     )
-                elif name in owned and old != data:
+                elif name in owned and changed:
                     self.drift.append(f"Generated file differs: {path}")
                 continue
             if old is not None and hashlib.sha256(old).hexdigest() != owned.get(name):
                 raise ValueError(f"Cannot overwrite authored or edited file {path}")
-            if old != data:
+            if changed:
                 self.writes.append((path, data, expected))
+                self.modes[path] = mode
             owned[name] = hashlib.sha256(data).hexdigest()
         if not check:
             raw = (json.dumps({"apm-native-v1": owned}, sort_keys=True, indent=2) + "\n").encode()
@@ -105,19 +146,50 @@ class NativePlan:
 
     def publish(self) -> None:
         with TemporaryDirectory() as temp:
-            stage = Path(temp) / "file"
-            for path, data, identity in self.writes:
-                path.parent.mkdir(exist_ok=True)
+            for index, (path, data, identity) in enumerate(self.writes):
+                stage = Path(temp) / str(index)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 stage.write_bytes(data)
+                if path in self.modes:
+                    stage.chmod(self.modes[path])
                 if not atomic_copy_if_unchanged(stage, path, identity):
                     raise ValueError(f"File changed while packing: {path}")
 
 
-def prepare_native_files(project: Path, check: bool) -> NativePlan:
+def prepare_native_files(options: BuildOptions, check: bool, logger: CommandLogger) -> NativePlan:
+    from ..bundle.pack_policy import pack_policy_preflight
+    from ..core.plugin_manifest import project_manifest_ecosystems
+    from ..models.manifest_targets import manifest_target_restriction
+    from ..utils.yaml_io import load_yaml
+    from .output_profiles import MARKETPLACE_OUTPUTS, resolve_effective_output_path
+
+    project = options.project_root
     plan = NativePlan()
     if detect_config_source(project) == ConfigSource.NONE:
         return plan
     config = load_marketplace_config(project, warn_callback=lambda _: None)
+    active = [
+        name
+        for name in config.outputs
+        if options.marketplace_formats is None or name in options.marketplace_formats
+    ]
+    if not active:
+        return plan
+
+    reserved = {
+        resolve_effective_output_path(
+            config, MARKETPLACE_OUTPUTS[name], project, options.marketplace_path_overrides
+        )
+        for name in active
+        if name in MARKETPLACE_OUTPUTS
+    }
+    if options.apm_yml_path.is_file():
+        targets = manifest_target_restriction(
+            load_yaml(options.apm_yml_path) or {}, options.apm_yml_path
+        )
+        for ecosystem in project_manifest_ecosystems(targets, options.bundle_format):
+            reserved.add(project / PLUGIN_ECOSYSTEM_PATHS[ecosystem])
+
     seen = set()
     for entry in config.packages:
         if not entry.is_local:
@@ -132,5 +204,6 @@ def prepare_native_files(project: Path, check: bool) -> NativePlan:
         ):
             raise ValueError(f"Invalid local plugin path {root}")
         if manifest_file(root).is_file():
-            plan.add(root, check)
+            plan.notices.extend(pack_policy_preflight(root, logger))
+            plan.add(root, check, reserved)
     return plan
