@@ -897,7 +897,9 @@ def test_clean_json_removal_names_config_file_not_harness_label(tmp_path, monkey
     config_path = tmp_path / ".cursor" / "mcp.json"
     config_path.parent.mkdir()
     config_path.write_text(
-        json.dumps({"mcpServers": {"stale": {"command": "old"}}}), encoding="utf-8"
+        json.dumps(
+            {"mcpServers": {"stale": {"command": "old"}, "keep": {"command": "keep"}}}
+        ), encoding="utf-8"
     )
     monkeypatch.chdir(tmp_path)
     logger = MagicMock()
@@ -907,6 +909,8 @@ def test_clean_json_removal_names_config_file_not_harness_label(tmp_path, monkey
     assert removed == 1
     messages = [call.args[0] for call in logger.progress.call_args_list]
     assert messages == ["Removed stale MCP server 'stale' from .cursor/mcp.json"]
+    on_disk = json.loads(config_path.read_text(encoding="utf-8"))
+    assert on_disk["mcpServers"] == {"keep": {"command": "keep"}}
 
 
 def test_clean_json_removal_abbreviates_home_config_outside_cwd(tmp_path, monkeypatch):
@@ -919,7 +923,9 @@ def test_clean_json_removal_abbreviates_home_config_outside_cwd(tmp_path, monkey
     config_path = home / ".cursor" / "mcp.json"
     config_path.parent.mkdir(parents=True)
     config_path.write_text(
-        json.dumps({"mcpServers": {"stale": {"command": "old"}}}), encoding="utf-8"
+        json.dumps(
+            {"mcpServers": {"stale": {"command": "old"}, "keep": {"command": "keep"}}}
+        ), encoding="utf-8"
     )
     work = tmp_path / "work"
     work.mkdir()
@@ -932,3 +938,5 @@ def test_clean_json_removal_abbreviates_home_config_outside_cwd(tmp_path, monkey
     assert removed == 1
     messages = [call.args[0] for call in logger.progress.call_args_list]
     assert messages == ["Removed stale MCP server 'stale' from ~/.cursor/mcp.json"]
+    on_disk = json.loads(config_path.read_text(encoding="utf-8"))
+    assert on_disk["mcpServers"] == {"keep": {"command": "keep"}}
