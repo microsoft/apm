@@ -24,7 +24,9 @@ form is.
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
 import sys
 from collections.abc import Iterable
 from typing import Any
@@ -1415,3 +1417,65 @@ __all__ = [
     "render_config_value",
     "render_credential_value",
 ]
+
+
+# Printed in place of a package argument a command never repeats (#7874), and of a
+# bundle path ASCII output cannot show (#7593): the reader types their own.
+UNPRINTED_PACKAGE = "<your-package>"
+UNPRINTED_BUNDLE_PATH = "<your-bundle-path>"
+
+
+def placeholder_refusal(packages: Any) -> str | None:
+    """Why ``apm install`` refuses *packages* before any work: one is a placeholder a
+    printed step holds in place of what the reader must type (#7874), else ``None``."""
+    held = [p for p in packages or () if p in (UNPRINTED_PACKAGE, UNPRINTED_BUNDLE_PATH)]
+    if not held:
+        return None
+    return (
+        f"{held[0]} is a placeholder, not a package: nothing was installed. Run the "
+        f"command again with the package you gave in place of {held[0]}."
+    )
+
+
+def holds_credential(word: str) -> bool:
+    """Whether *word* carries a credential: URL or scp userinfo, a query value, a token shape.
+
+    The one rule for every package argument APM records or prints (#7874).
+    """
+    return redact_url_userinfo(word) != word or redact_secrets(word) != word
+
+
+def recorded_package(word: str) -> str:
+    """*word* as the install record keeps it: never with a credential (#7874)."""
+    return UNPRINTED_PACKAGE if holds_credential(word) else word
+
+
+def printable_package(word: str) -> str:
+    """*word* as a printed command repeats it: :data:`UNPRINTED_PACKAGE` for one holding a
+    credential or one ASCII output cannot show, which the reader types themselves."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    if holds_credential(word) or printable_ascii_text(word) != word:
+        return UNPRINTED_PACKAGE
+    return word
+
+
+_WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
+
+
+def _windows_word(word: str) -> str:
+    """Double-quote a word cmd or PowerShell would split or interpret; keep backslashes."""
+    if word and not _WINDOWS_SPECIAL.intersection(word):
+        return word
+    return '"' + word.replace('"', '""') + '"'
+
+
+def shell_words(words: list[str], *, windows: bool | None = None) -> str:
+    """*words* as one command line for this platform's shell (*windows* overrides it)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    # Words can come from data on disk: never echo control or ANSI bytes to the terminal.
+    safe = [printable_ascii_text(w) for w in words]
+    if os.name == "nt" if windows is None else windows:
+        return " ".join(_windows_word(w) for w in safe)
+    return " ".join(shlex.quote(w) for w in safe)

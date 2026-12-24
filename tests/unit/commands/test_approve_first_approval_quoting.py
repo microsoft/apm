@@ -27,7 +27,7 @@ def test_the_approve_step_quotes_a_path_for_the_shell_that_runs_it(
     Windows hint double-quotes the path. Red on f561b74f: shlex.join single-quotes it
     on every platform."""
     platform = SimpleNamespace(name="nt" if windows else "posix")
-    monkeypatch.setattr("apm_cli.install.manifest_journal.os", platform)
+    monkeypatch.setattr("apm_cli.utils.credential_rendering.os", platform)
     monkeypatch.setenv("CI", "1")  # non-interactive: the hint prints, no question
 
     assert _confirm_first_approval([_parked("./pkgs/{profile}"), _parked("acme/pkg")]) is True

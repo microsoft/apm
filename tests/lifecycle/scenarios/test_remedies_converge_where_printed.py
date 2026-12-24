@@ -776,3 +776,40 @@ def test_the_step_that_hides_a_credential_is_refused_cleanly_as_typed(
     assert "Traceback" not in _output(refused), _output(refused)
     assert manifest.read_bytes() == before, _output(refused)
     assert not (world.project / "apm_modules").exists(), _output(refused)
+
+
+def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_as_printed(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7891: an install killed after it wrote apm.yml left its record. The next install
+    restores apm.yml and prints the retry; neither it nor the record holds the credential
+    the package argument carried, and the retry run as printed refuses before any write,
+    naming what to type."""
+    from apm_cli.install.manifest_journal import ManifestJournal
+
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+    secret = "FAKE0secret"
+    monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
+    journal = ManifestJournal(
+        manifest, world.project, before, [f"https://x-access-token:{secret}@github.com/o/r"]
+    )
+    journal.expect(before.decode() + "# added\n")
+    manifest.write_bytes(before + b"# added\n")  # the kill lands here
+
+    resumed = _run_verbatim(world, "apm install", "project")
+
+    said = _output(resumed)
+    store = Path(world.env["APM_HOME"]) / "install-snapshots"
+    kept = b"".join(p.read_bytes() for p in store.rglob("*") if p.is_file())
+    assert secret not in said and secret.encode() not in kept, said
+    assert manifest.read_bytes() == before, said
+    step = re.search(r"Run (['\"])(apm install .+?)\1 to add it again", said)
+    assert step and "<your-package>" in step.group(2), said
+    assert "Type the package you gave in place of <your-package>" in said, said
+    retried = _run_verbatim(world, step.group(2), "project")
+    assert retried.returncode != 0, _output(retried)
+    assert "placeholder, not a package: nothing was installed" in _output(retried)
+    assert "Traceback" not in _output(retried), _output(retried)
+    assert manifest.read_bytes() == before, _output(retried)

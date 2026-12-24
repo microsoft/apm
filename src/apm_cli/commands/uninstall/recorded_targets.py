@@ -215,7 +215,9 @@ def refuse_refused_hook_cleanup(
     )
 
     user_scope = scope["user_scope"]
-    packages = " ".join(scope["packages"]) or "<package>"
+    from ...utils.credential_rendering import printable_package, shell_words
+
+    packages = shell_words([printable_package(p) for p in scope["packages"]]) or "<package>"
     kept = frozenset(scope.get("kept_paths") or ())
 
     def remedy(entry: Any) -> str:

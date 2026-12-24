@@ -29,13 +29,18 @@ import functools
 import hashlib
 import json
 import os
-import shlex
 import weakref
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from apm_cli.utils.credential_rendering import (  # shell_words: callers import it here
+    UNPRINTED_PACKAGE,
+    holds_credential,
+    recorded_package,
+    shell_words,
+)
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     folder_without_links,
@@ -186,27 +191,6 @@ def _lock_identity(workspace: Path) -> str | None:
         return None
 
 
-_WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
-
-
-def _windows_word(word: str) -> str:
-    """Double-quote a word cmd or PowerShell would split or interpret; keep backslashes."""
-    if word and not _WINDOWS_SPECIAL.intersection(word):
-        return word
-    return '"' + word.replace('"', '""') + '"'
-
-
-def shell_words(words: list[str], *, windows: bool | None = None) -> str:
-    """*words* as one command line for this platform's shell (*windows* overrides it)."""
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    # The record is data on disk: never echo control or ANSI bytes to the terminal.
-    safe = [printable_ascii_text(w) for w in words]
-    if os.name == "nt" if windows is None else windows:
-        return " ".join(_windows_word(w) for w in safe)
-    return " ".join(shlex.quote(w) for w in safe)
-
-
 def retry_options(
     *, user_scope: bool, dev: bool, skills: Any = (), target: Any = None, root: Any = None
 ) -> tuple[list[str], list[str]]:
@@ -302,7 +286,8 @@ class ManifestJournal:
             "lock": _lock_identity(self.workspace),
             "written": [],
             "commit": None,
-            "packages": list(packages),
+            # Never a credential a package argument carried (#7874).
+            "packages": [recorded_package(str(p)) for p in packages],
             "command": command,  # the one replay advice repeats: install or update (#5676)
             "options": list(options[0]),
             "bootstrap_options": list(options[1]),
@@ -638,6 +623,11 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
     if not all(isinstance(record.get(k), str | None) for k in ("link", "resolved")):
         raise ValueError("the record is malformed")
     record.setdefault("command", "install")  # records written before #5676
+    if any(holds_credential(word) for word in record["packages"]):
+        # A record written before #7874 kept a credential: rewrite it without one.
+        record["packages"] = [recorded_package(word) for word in record["packages"]]
+        with contextlib.suppress(OSError):  # printing stays clean even when home is read-only
+            _write(path, record)
     if record["command"] not in _COMMANDS:
         raise ValueError("the record is malformed")
     prior = record.get("prior")
@@ -655,6 +645,16 @@ def _retry(record: dict[str, Any]) -> str:
     """The arguments of the exact ``apm install`` that repeats the interrupted add."""
     bootstrap = record["bootstrap_options"] if record["prior"] is None else []
     return shell_words([*record["options"], *bootstrap, *record["packages"]])
+
+
+def _unrecorded_package_step(record: dict[str, Any]) -> str:
+    """What a retry needs when the record kept a package as :data:`UNPRINTED_PACKAGE`."""
+    if UNPRINTED_PACKAGE not in record["packages"]:
+        return ""
+    return (
+        f" Type the package you gave in place of {UNPRINTED_PACKAGE}: "
+        "the record never keeps a credential."
+    )
 
 
 def _interrupted(record: dict[str, Any]) -> str:
@@ -791,7 +791,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
         if update
         else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
-    )
+    ) + _unrecorded_package_step(record)
     if current == prior:
         # The add staged apm.yml until its commit point (#6383): nothing to put back.
         _retire(path, record)
