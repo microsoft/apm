@@ -43,6 +43,7 @@ from .hook_keeps import (
     _warn_emptied_hook_files_kept,
     note_kept_hook_path,
 )
+from .local_bundle import absent_package_line, local_bundle_truth
 from .local_survivors import (
     _reintegration_error_detail,
     _surviving_local_refs_at_install_path,
@@ -673,6 +674,7 @@ def _validate_uninstall_packages(
                 logger.error(
                     _mcp_server_hint(package, lockfile)
                     # A bare name: an installed local bundle was selected before this.
+                    or local_bundle_truth(package)
                     or f"{package} is not installed: no apm.yml dependency or local bundle "
                     "has that name. Use 'owner/repo', 'plugin-name@marketplace', a local "
                     "path, or a key copied from 'apm deps list'."
@@ -728,11 +730,8 @@ def _validate_uninstall_packages(
             if _local_keys_only([canonical_for_match]) and not local_key_known(
                 canonical_for_match, current_deps, lockfile
             ):
-                from ...core.remediation import bound_user_scope
-
                 # Neither apm.yml nor the lockfile has it: nothing to map or repair (#7534).
-                where = "in the user scope" if bound_user_scope() else "in this project"
-                logger.error(f"{display_label} is not installed {where}.")
+                logger.error(absent_package_line(display_label))
             elif canonical_for_match.startswith("_local/"):
                 logger.error(
                     f"{display_label} could not be mapped to one declared local dependency. "
@@ -826,11 +825,8 @@ def refuse_absent_local_keys(packages, current_deps: list, lockfile, logger) -> 
         local_key_known(package, current_deps, lockfile) for package in packages
     ):
         return
-    from ...core.remediation import bound_user_scope
-
-    where = "in the user scope" if bound_user_scope() else "in this project"
     for package in dict.fromkeys(packages):
-        logger.error(f"{package} is not installed {where}.")
+        logger.error(absent_package_line(package))
     raise SystemExit(1)
 
 

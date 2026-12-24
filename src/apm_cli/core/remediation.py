@@ -84,7 +84,7 @@ def _render_user_scope() -> bool:
 
 
 def bound_user_scope() -> bool:
-    """Whether the running command was bound to the user scope by :func:`bind_remedy_scope`."""
+    """Whether the running command is bound to user scope (``-g``)."""
     return _render_user_scope()
 
 

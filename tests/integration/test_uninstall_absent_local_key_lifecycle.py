@@ -9,6 +9,7 @@ SELECT=_local/<absent key> | bare name matching nothing | installed key POLICY=e
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -239,3 +240,79 @@ def test_a_local_spelled_path_on_disk_is_not_an_absent_key(
     said = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, _evidence(result)
     assert "is not installed in this project" not in said, _evidence(result)
+
+
+_TRACKED = (
+    "Bundles installed from a path are tracked only by their hooks; their other files are "
+    "listed under local_deployed_files in apm.lock.yaml and stay until removed by hand."
+)
+
+
+def _hooked_bundle_world(tmp_path: Path, apm_binary_path: Path, hooks: bool):
+    """Pack bundle ``kit`` 1.0.0 (a skill, plus a hook when *hooks*) and install it
+    from its path into a project that allows its hooks."""
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+    from apm_cli.security.executables import local_bundle_approval_key
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+    from tests.integration._marketplace_pack_kit import MarketplacePackWorld, write
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = world.isolated.work_root / "kit"
+    write(
+        producer / "apm.yml",
+        "name: kit\nversion: 1.0.0\ndescription: k\nlicense: MIT\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    write(producer / ".apm" / "skills" / "s0" / "SKILL.md", _SKILL)
+    if hooks:
+        hook = {"type": "command", "command": "./scripts/x.sh"}
+        config = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}
+        write(producer / ".apm" / "hooks" / "hooks.json", json.dumps(config))
+        write(producer / ".apm" / "hooks" / "scripts" / "x.sh", "#!/bin/sh\necho hi\n")
+    (producer / ".claude").mkdir()
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "-o", str(tmp_path / "out"))
+    bundle = tmp_path / "out" / "kit-1.0.0"
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    consumer = world.consumer("consumer", targets=("claude",))
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {"allow": {key: {"hooks": True}}}
+    dump_yaml(manifest, consumer / "apm.yml")
+    world.apm(consumer, "install", str(bundle), "--no-policy")
+    return world, consumer
+
+
+@pytest.mark.parametrize("hooks", [False, True], ids=["no-hooks", "hooks"])
+def test_a_deployed_local_bundle_is_never_called_not_installed(
+    tmp_path: Path, apm_binary_path: Path, hooks: bool
+) -> None:
+    """A bundle installed from a path is deployed, so neither its name nor its
+    ``_local/`` key says "not installed" (#7534). Project scope only (user scope: #7830).
+
+    Without hooks both forms say what tracks the bundle, exit 1 and change nothing.
+    With hooks the key form prints ``apm uninstall kit``; that step, run as printed,
+    removes the hooks and leaves the skill.
+    """
+    world, consumer = _hooked_bundle_world(tmp_path, apm_binary_path, hooks)
+    skill = consumer / ".claude" / "skills" / "s0" / "SKILL.md"
+    hook_script = consumer / ".claude" / "hooks" / "kit" / "hooks" / "scripts" / "x.sh"
+    assert skill.is_file() and hook_script.is_file() is hooks
+    roots = {"project": consumer}
+    forms = ("_local/kit-1.0.0",) if hooks else ("kit", "_local/kit-1.0.0")
+    for form in forms:
+        before = ArtifactSnapshotSet.capture(roots)
+        result = world.apm(consumer, "uninstall", form, expect=1)
+        said = " ".join((result.stdout + result.stderr).split())
+        assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+        assert "not installed" not in said, _evidence(result)
+        assert f"{form} is not an APM dependency" in said, _evidence(result)
+        assert _TRACKED in said, _evidence(result)
+        assert ("Run 'apm uninstall kit'" in said) is hooks, _evidence(result)
+        assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture(roots))
+    if hooks:
+        step = world.apm(consumer, "uninstall", "kit")
+        assert "Removed hooks from local bundle 'kit'" in step.stdout, _evidence(step)
+        assert not hook_script.exists() and skill.is_file(), _evidence(step)

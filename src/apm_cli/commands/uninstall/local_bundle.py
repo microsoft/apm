@@ -176,6 +176,53 @@ def _resolve_scope(scope: Any, manifest_path: Path, logger: Any) -> _BundleScope
     return _BundleScope(root, cleanup, get_apm_dir(scope), apm_package)
 
 
+_TRACKED_BY_HOOKS = (
+    "Bundles installed from a path are tracked only by their hooks; their other files are "
+    "listed under local_deployed_files in apm.lock.yaml and stay until removed by hand."
+)
+
+
+def local_bundle_truth(package: str) -> str | None:
+    """The line for *package*, a bare name or ``_local/`` key no dependency answers to,
+    while local bundles are deployed in the bound scope; None when none are (#7534).
+
+    It never says "not installed": a bundle from a path is tracked only by its hooks,
+    so ``apm uninstall <name>`` is the step only for a bundle with hooks of that name.
+    """
+    from ...core.remediation import LOCAL_BUNDLE_UNINSTALL_BY_NAME, bound_user_scope
+    from ...core.scope import InstallScope, get_apm_dir, get_manifest_path
+    from ...install.local_bundle_hook_trust import local_bundle_paths
+
+    scope = InstallScope.USER if bound_user_scope() else InstallScope.PROJECT
+    if not local_bundle_paths(get_apm_dir(scope)):
+        return None
+    bundle_scope = _resolve_scope(scope, get_manifest_path(scope), None)
+    hooked = set() if isinstance(bundle_scope, str) else _installed_slugs(bundle_scope)
+    # ``_local/<name>-<version>``: the name, then a version starting with a digit.
+    rest = package.removeprefix("_local/")
+    names = [
+        n
+        for n in hooked
+        if rest == n or (rest.startswith(f"{n}-") and rest[len(n) + 1 :][:1].isdigit())
+    ]
+    if not names:
+        return (
+            f"{package} is not an APM dependency, and no local bundle with hooks has that "
+            f"name. {_TRACKED_BY_HOOKS}"
+        )
+    step = LOCAL_BUNDLE_UNINSTALL_BY_NAME.with_command(f"apm uninstall {max(names, key=len)}")
+    return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS} {step.sentence()}"
+
+
+def absent_package_line(package: str) -> str:
+    """The line for *package* nothing in the bound scope answers to: not installed, or,
+    while local bundles are deployed there, :func:`local_bundle_truth` (#7534)."""
+    from ...core.remediation import bound_user_scope
+
+    where = "in the user scope" if bound_user_scope() else "in this project"
+    return local_bundle_truth(package) or f"{package} is not installed {where}."
+
+
 def select_local_bundles(
     packages: tuple[str, ...] | list[str],
     current_deps: list,
