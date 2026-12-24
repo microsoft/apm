@@ -1,0 +1,18 @@
+{
+  "issue": 7519,
+  "fixed_in": "Unreleased",
+  "summary": "In a narrow terminal, an error, an info line or the first line of a warning was split by real newlines inside a printed command and its path, so the copied command did not run.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_a_narrow_terminal_prints_the_approve_command_in_one_piece",
+    "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_a_printed_command",
+    "tests/unit/test_console_utils.py::test_narrow_terminal_still_wraps_text_that_only_names_a_tool"
+  ],
+  "why_missed": "The #3994 tests for commands and URLs read captured output, which is not a terminal and is never hard-wrapped, and the lifecycle world captures at 400 columns, so no test rendered a command for a narrow terminal.",
+  "negative_control": "On main 007144d the lifecycle case and all six unit cells fail: the approve command and its path are split across lines. The prose test passes on main and fails if every message is left unwrapped or if a tool name counts as a command anywhere in the text."
+}

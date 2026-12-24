@@ -24,6 +24,7 @@ import yaml
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import identity
 from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.lifecycle.world.contract import World
 from tests.lifecycle.world.packages import MCP_SERVER
 from tests.lifecycle.world.services import ORG
@@ -180,6 +181,31 @@ def test_every_remedy_of_a_ci_frozen_refusal_converges_as_printed(
         assert ran.returncode == 0, (line, _output(ran))
     again = driver.run(world, ["install"], scope=scope)
     assert again.returncode == 0, _output(again)
+
+
+def test_a_narrow_terminal_prints_the_approve_command_in_one_piece(
+    lifecycle_world: World,
+) -> None:
+    """#7519: a command copied from a narrow terminal runs as printed."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _declare(world, "project", "p-exec")
+    # TTY_COMPATIBLE makes Rich treat the captured output as a terminal.
+    world.env.update(TTY_COMPATIBLE="1", COLUMNS=str(WORLD_COLUMNS // 10))
+
+    parked = driver.run(world, ["install"])
+
+    assert parked.returncode == 0, parked.stdout
+    assert _surfaces(world, "project") == set(), "parked until approved"
+    assert "install completed without deploying them" not in parked.stdout, "prose still wraps"
+    copied = re.search(r"Trust one: (apm approve .+?)  \|", parked.stdout)
+    assert copied, parked.stdout
+    assert f"Run '{copied[1]}' to approve its hooks" in parked.stdout, parked.stdout
+    ran = _run_verbatim(world, copied[1], "project")
+    assert ran.returncode == 0, _output(ran)
+    installed = driver.run(world, ["install"])
+    assert installed.returncode == 0, _output(installed)
+    assert _surfaces(world, "project"), _output(installed)
 
 
 # Run inside the CLI: right after p-skill's ref is admitted, its origin is force-pushed

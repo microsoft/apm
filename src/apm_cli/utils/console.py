@@ -276,6 +276,15 @@ def write_aborted() -> None:
     sys.stderr.flush()
 
 
+# A heuristic: tools other than apm count only where a hint puts a command, so prose
+# about git still wraps. A hint that prints a new tool needs its name in this list.
+_COMMAND = re.compile(
+    r"(?<!\.)\bapm |(?:^ +|: +|['\"`(])"
+    r"(?:az|chmod|claude|codex|export|gh|git|mv|npm|pip|printf|rm|uv|Remove-Item) ",
+    re.MULTILINE,
+)
+
+
 def _rich_echo(
     message: str,
     color: str = "white",
@@ -301,8 +310,8 @@ def _rich_echo(
     message = _mask_resolved(message)
 
     err = err or color == "red" or symbol == "error"
-    # A hard-wrapped URL is split into lines that no longer open (#3994).
-    soft_wrap = soft_wrap or "://" in message
+    # A hard-wrapped URL or command no longer opens or runs when copied (#3994, #7519).
+    soft_wrap = soft_wrap or "://" in message or bool(_COMMAND.search(message))
     console = _get_stderr_console() if err else _get_console()
     if console:
         # Piped or captured output is never hard-wrapped: a wrapped command or
