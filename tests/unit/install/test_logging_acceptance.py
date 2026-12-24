@@ -297,7 +297,8 @@ class TestI6MixedValidInvalid(_InstallAcceptanceBase):
             result = self.runner.invoke(cli, ["install", "good/pkg", "bad/missing"])
 
         out = result.output
-        assert result.exit_code == 0, f"Exit {result.exit_code}: {out}"
+        # The missing package fails the command, after the valid one installs (#7762).
+        assert result.exit_code == 1, f"Exit {result.exit_code}: {out}"
 
         # Check mark for good package, cross for bad
         assert "[+]" in out, "Expected [+] for valid package"
