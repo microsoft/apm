@@ -68,14 +68,20 @@ def _deploy_with_hook_summary(
     before_deploy: Callable[[], None], deploy: Callable[[], dict]
 ) -> dict:
     """Include approval changes from both the scope recheck and deployment."""
-    from .local_bundle_hook_retirement import collect_retired_sidecars
+    from .local_bundle_hook_retirement import collect_changed_sidecars
 
-    with collect_retired_sidecars() as retired:
+    with collect_changed_sidecars() as changed:
         before_deploy()
         result = deploy()
-    # A fresh integration may already name the same sidecar.
-    if retired:
-        result["hook_state"].extend(path for path in retired if path not in result["hook_paths"])
+    for folder, sidecar in changed.items():
+        integrated = result["hook_paths"]
+        state = result["hook_state"]
+        if sidecar in integrated or sidecar in state:
+            continue
+        if folder in integrated:
+            integrated.insert(integrated.index(folder) + 1, sidecar)
+        else:
+            state.append(sidecar)
     return result
 
 

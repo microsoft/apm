@@ -728,9 +728,13 @@ def _named_bundle(
     *,
     server: str | None = None,
     with_skill: bool = True,
+    with_canvas: bool = False,
 ) -> tuple[Path, str]:
     skill = f"{name}-skill" if with_skill else None
     producer = _hooked_package(world.isolated.work_root / name, name, "Bash", skill, server)
+    if with_canvas:
+        world.apm(world.isolated.work_root, "experimental", "enable", "canvas")
+        write(producer / ".apm/extensions/board/extension.mjs", "export default {};\n")
     world.apm(producer, "install", "--no-policy")
     world.apm(producer, "pack", "-o", str(tmp_path / f"out-{name}"))
     bundle = tmp_path / f"out-{name}" / f"{name}-1.0.0"
@@ -773,11 +777,38 @@ def test_bundle_sidecar_writes_keep_the_config_file_records_current(
         assert row["hash"] == digest, (row, sidecar.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("reason", ["unapproved-update", "approval-withdrawn"])
+@pytest.mark.parametrize("approve_hooks", [True, False])
+def test_bundle_canvas_names_changed_sidecar(
+    tmp_path: Path, apm_binary_path: Path, approve_hooks: bool
+) -> None:
+    """Canvas can write the shared record before hook registration sees it."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _named_bundle(world, tmp_path, "boardpkg", with_canvas=True)
+    consumer = world.consumer("board-consumer", targets=("copilot",))
+    _allow(consumer, key, types=("canvas", "hooks") if approve_hooks else ("canvas",))
+    sidecar = consumer / _SIDECAR
+    install = ("install", str(bundle))
+    text = output(world.apm(consumer, *install))
+    assert (consumer / ".github/extensions/board/extension.mjs").is_file()
+    original = sidecar.read_bytes()
+    if approve_hooks:
+        assert f"1 hook(s) integrated -> .github/hooks/, {_SIDECAR}" in text, text
+        assert text.count(_SIDECAR) == 1
+        sidecar.write_bytes(original + b"\n")
+        text = output(world.apm(consumer, *install))
+        assert sidecar.read_bytes() == original
+    assert f"hook state updated -> {_SIDECAR}" in text, text
+    assert text.count(_SIDECAR) == 1 and "hook(s) integrated" not in text, text
+    repeat = output(world.apm(consumer, *install))
+    assert _SIDECAR not in repeat, repeat
+    assert sidecar.read_bytes() == original
+
+
+@pytest.mark.parametrize("reason", ["unapproved-update", "approval-withdrawn", "restore-hook"])
 def test_bundle_hook_retirement_names_changed_sidecar(
     tmp_path: Path, apm_binary_path: Path, reason: str
 ) -> None:
-    """Retiring one bundle changes the shared Copilot sidecar without integrating hooks."""
+    """Retiring one bundle changes the shared Copilot sidecar with or without a fresh hook."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer, bundle, key = _packed_bundle(world, tmp_path)
     sibling, sibling_key = _named_bundle(world, tmp_path, "sibling")
@@ -786,6 +817,7 @@ def test_bundle_hook_retirement_names_changed_sidecar(
     sidecar = consumer / _SIDECAR
     world.apm(consumer, "install", str(sibling))
     retained = sidecar.read_bytes()
+    (sibling_hook,) = (consumer / ".github/hooks").glob("*.json")
     world.apm(consumer, "install", str(bundle))
     assert sidecar.read_bytes() != retained
 
@@ -795,13 +827,21 @@ def test_bundle_hook_retirement_names_changed_sidecar(
         # Reinstalling the sibling rechecks the other bundle's approval before deploy.
         _allow(consumer, sibling_key)
         target = sibling
+        if reason == "restore-hook":
+            sibling_hook.unlink()
 
     result = world.apm(consumer, "install", str(target))
     assert sidecar.read_bytes() == retained
     assert result.stdout.isascii() and result.stderr.isascii()
     text = output(result)
-    assert f"hook state updated -> {_SIDECAR}" in text, text
-    assert text.count(_SIDECAR) == 1 and "hook(s) integrated" not in text, text
+    if reason == "restore-hook":
+        assert sibling_hook.is_file()
+        assert f"1 hook(s) integrated -> .github/hooks/, {_SIDECAR}" in text, text
+        assert "hook state updated" not in text, text
+    else:
+        assert f"hook state updated -> {_SIDECAR}" in text, text
+        assert "hook(s) integrated" not in text, text
+    assert text.count(_SIDECAR) == 1, text
     repeat = output(world.apm(consumer, "install", str(target)))
     assert sidecar.read_bytes() == retained
     assert _SIDECAR not in repeat, repeat

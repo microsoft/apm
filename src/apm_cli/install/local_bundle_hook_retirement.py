@@ -1,4 +1,4 @@
-"""Track sidecars changed by hook retirement for the local bundle install summary."""
+"""Track shared sidecar changes outside hook registration during a bundle install."""
 
 from __future__ import annotations
 
@@ -6,21 +6,21 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-_retired_sidecars: ContextVar[list[str] | None] = ContextVar("retired_sidecars", default=None)
+_changed_sidecars: ContextVar[dict[str, str] | None] = ContextVar("changed_sidecars", default=None)
 
 
 @contextmanager
-def collect_retired_sidecars() -> Iterator[list[str]]:
-    """Collect changes from both the scope trust check and the bundle deploy."""
-    paths: list[str] = []
-    token = _retired_sidecars.set(paths)
+def collect_changed_sidecars() -> Iterator[dict[str, str]]:
+    """Map each target's hook folder to the sidecar changed by retirement or Canvas."""
+    paths: dict[str, str] = {}
+    token = _changed_sidecars.set(paths)
     try:
         yield paths
     finally:
-        _retired_sidecars.reset(token)
+        _changed_sidecars.reset(token)
 
 
-def record_retired_sidecar(path: str) -> None:
-    """Record a changed sidecar only while a bundle install is collecting paths."""
-    if (paths := _retired_sidecars.get()) is not None:
-        paths.append(path)
+def record_sidecar_change(root_dir: str, filename: str) -> None:
+    """Use the same display paths as per-file hook registration."""
+    if (paths := _changed_sidecars.get()) is not None:
+        paths[f"{root_dir}/hooks/"] = f"{root_dir}/{filename}"
