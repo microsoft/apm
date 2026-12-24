@@ -105,7 +105,10 @@ def _run_pwsh(argv: list[str], env: dict[str, str] | None = None):
     )
     if result.returncode < 0:
         number = -result.returncode
-        name = signal.Signals(number).name if number in signal.valid_signals() else str(number)
+        try:
+            name = signal.Signals(number).name
+        except ValueError:  # a real-time signal (SIGRTMIN+n) has no Signals member
+            name = str(number)
         pytest.fail(
             f"pwsh died of {name} before the script's verdict, an interpreter crash "
             f"(stdout={result.stdout!r}, stderr={result.stderr!r})",
@@ -349,26 +352,49 @@ def test_a_pwsh_killed_by_a_signal_fails_as_an_interpreter_crash(
 ) -> None:
     """Build-release run 49972804739: pwsh died of SIGSEGV before setup-copilot.ps1
     printed anything, and the cell read the -11 as the script's exit code."""
-    _stub(tmp_path, "pwsh", body)
+    calls = tmp_path / "calls"
+    _stub(tmp_path, "pwsh", f'echo started >> "{calls}"\n{body}')
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
     if not crash:  # negative control: an exit code is the script's verdict
         assert _run_pwsh(["-File", "setup-copilot.ps1"]).returncode == 1
+        assert calls.read_text(encoding="utf-8").splitlines() == ["started"]
         return
     with pytest.raises(pytest.fail.Exception) as failure:
         _run_pwsh(["-File", "setup-copilot.ps1"])
     assert str(failure.value).startswith(
         f"pwsh died of {crash} before the script's verdict, an interpreter crash"
     )
+    # Not retried: the crash is reported from the one pwsh that died.
+    assert calls.read_text(encoding="utf-8").splitlines() == ["started"]
+
+
+def test_a_real_time_signal_is_named_by_its_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``signal.Signals`` has no member for SIGRTMIN+n; the crash still names it."""
+    if not hasattr(signal, "SIGRTMIN"):
+        pytest.skip("no real-time signals on this platform")
+    number = signal.SIGRTMIN + 1
+    _stub(tmp_path, "pwsh", f"kill -{int(number)} $$")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _run_pwsh(["-File", "setup-copilot.ps1"])
+    assert str(failure.value).startswith(f"pwsh died of {int(number)} before the script's verdict")
 
 
 # The stub cell starts a fake pwsh; _pwsh_cell names it only to find the real one.
-_STUB_PWSH_CELLS = frozenset({"test_a_pwsh_killed_by_a_signal_fails_as_an_interpreter_crash"})
+_STUB_PWSH_CELLS = frozenset(
+    {
+        "test_a_pwsh_killed_by_a_signal_fails_as_an_interpreter_crash",
+        "test_a_real_time_signal_is_named_by_its_number",
+    }
+)
 _NAMES_PWSH = frozenset({"_run_pwsh", "_pwsh_cell"})
 
 
-def _module_functions() -> dict[str, ast.FunctionDef]:
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+def _module_functions(tree: ast.Module) -> dict[str, ast.FunctionDef]:
     return {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
 
 
@@ -409,7 +435,8 @@ def _finds_or_runs_pwsh(node: ast.AST) -> bool:
 def test_every_cell_that_runs_pwsh_runs_one_at_a_time() -> None:
     """Each cell that starts pwsh, directly or through a helper, carries the module's
     xdist group (see _pwsh_cell); and only _run_pwsh starts it."""
-    functions = _module_functions()
+    source = Path(__file__).read_text(encoding="utf-8")
+    functions = _module_functions(ast.parse(source))
     stray = sorted(
         name
         for name, function in functions.items()
