@@ -506,3 +506,86 @@ def test_audit_of_the_user_installation_prints_drift_remedies_with_g(
         assert ran.returncode == 0, (line, _output(ran))
     clean = driver.run(world, ["audit", "--ci"], scope="apm-home")
     assert clean.returncode == 0, _output(clean)
+
+
+# -- a differing skill copy's printed step converges with a pinned selection (#7802) --
+
+_COPIES = {
+    "shadow": ("skills/doc-weaver", ".claude/skills/doc-weaver"),
+    "conflict": ("skills/a/doc-weaver", "skills/b/doc-weaver"),
+}
+_PINS = {"unpinned": None, "name-pin": "doc-weaver", "path-pin": "first"}
+_STEP = re.compile(r"Run '(apm install [^']*--skill [^']+)'")
+
+
+def _toolbox(world: World, layout: str) -> Path:
+    """A package with no apm.yml shipping two differing copies of one skill."""
+    root = world.project.parent / "toolbox"
+    for index, relative in enumerate(_COPIES[layout]):
+        folder = root / relative
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: doc-weaver\ndescription: d.\n---\ncopy-{index}\n", encoding="ascii"
+        )
+    return root
+
+
+def _pin(world: World, scope: str, spec: str, skills: list[str] | None) -> None:
+    project = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    entry: dict[str, object] = {"path": spec}
+    if skills is not None:
+        entry["skills"] = skills
+    data = {"name": scope, "version": "1.0.0", "targets": project.get("targets")}
+    data["dependencies"] = {"apm": [entry]}
+    manifest = _root(world, scope) / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _deployed_copies(world: World, scope: str) -> set[str]:
+    root = world.home if scope == "user" else world.project
+    return {
+        path.read_text(encoding="ascii").rsplit("\n", 2)[-2]
+        for path in root.rglob("doc-weaver/SKILL.md")
+        if not {"apm_modules", ".apm"} & set(path.relative_to(root).parts)
+    }
+
+
+@pytest.mark.parametrize("pin", sorted(_PINS))
+@pytest.mark.parametrize("layout", sorted(_COPIES))
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_differing_copy_step_converges_with_a_pinned_selection(
+    lifecycle_world: World, scope: str, layout: str, pin: str
+) -> None:
+    """#7802: apm.yml pins the package's skills (none, by name, or by the first copy's
+    path); every `--skill` step `apm install` prints for the differing copy, run as
+    printed, exits 0 with that copy on disk, apm.yml and apm.lock.yaml agreeing, and a
+    second install writing nothing. An unpinned install must print one."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    package = _toolbox(world, layout)
+    spec = str(package) if scope == "user" else "../toolbox"
+    first = _COPIES[layout][0]
+    _pin(world, scope, spec, None if _PINS[pin] is None else [_PINS[pin].replace("first", first)])
+
+    installed = driver.run(world, ["install"], scope=scope)
+    steps = list(dict.fromkeys(_STEP.findall(_output(installed))))
+    if pin != "unpinned" and not steps:  # the pin already covers the kept copy
+        assert installed.returncode == 0, _output(installed)
+        assert _deployed_copies(world, scope) == {"copy-0"}, _output(installed)
+        return
+    assert len(steps) == 1, _output(installed)
+    chosen = shlex.split(steps[0])[-1]
+    ran = _run_verbatim(world, steps[0], scope)
+    assert ran.returncode == 0, (steps[0], _output(ran))
+    assert _deployed_copies(world, scope) == {f"copy-{_COPIES[layout].index(chosen)}"}
+
+    manifest = yaml.safe_load((_root(world, scope) / "apm.yml").read_text(encoding="utf-8"))
+    assert chosen in manifest["dependencies"]["apm"][0]["skills"], manifest
+    lock = yaml.safe_load((_root(world, scope) / "apm.lock.yaml").read_text(encoding="utf-8"))
+    paths = [dep.get("skill_paths") for dep in lock["dependencies"]]
+    assert {"doc-weaver": chosen} in paths, paths
+    before = _tree(world, scope)
+    again = driver.run(world, ["install"], scope=scope)
+    assert again.returncode == 0, _output(again)
+    assert _tree(world, scope) == before, _output(again)
