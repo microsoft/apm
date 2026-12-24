@@ -59,6 +59,14 @@ _RELEASED = (
         "#7410",
         "0ce27210cbf57dced6570c4b0b7658f53361ec909610fe216e88d8e110e66a45",
     ),
+    (
+        "pre-7705-parenthesised-link",
+        "*",
+        "skills",
+        "1.0.2",
+        "#7707",
+        "0ce27210cbf57dced6570c4b0b7658f53361ec909610fe216e88d8e110e66a45",
+    ),
 )
 
 

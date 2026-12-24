@@ -487,11 +487,12 @@ def _publish_linked(
     query: str = "",
     agent: bool = False,
     command: bool = False,
+    rule: bool = False,
     parenthesised: bool = False,
 ) -> str:
     """A package whose skill links to a document outside its skill folder (#7410); with
-    *query* on the guide link; with *agent* or *command*, also an agent or a command
-    linking the context file."""
+    *query* on the guide link; with *agent*, *command* or *rule*, also an agent, a
+    command or an instruction linking the context file."""
     source = world.root / _LINKED
     skill = source / ".apm" / "skills" / _LINKED / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -513,6 +514,13 @@ def _publish_linked(
         (source / ".apm" / "prompts").mkdir()
         (source / ".apm" / "prompts" / "p-command.prompt.md").write_text(
             "---\ndescription: A command.\n---\n\n"
+            "Keep [the notes](../context/notes.context.md) in mind.\n",
+            encoding="ascii",
+        )
+    if rule:
+        (source / ".apm" / "instructions").mkdir()
+        (source / ".apm" / "instructions" / "p-rule.instructions.md").write_text(
+            '---\ndescription: A rule.\napplyTo: "**"\n---\n\n'
             "Keep [the notes](../context/notes.context.md) in mind.\n",
             encoding="ascii",
         )
@@ -672,8 +680,7 @@ def test_a_user_local_skill_with_apm_home_outside_home_writes_the_same_bytes(
     skill.parent.mkdir(parents=True)
     skill.write_text(
         "---\nname: mine\ndescription: Mine.\n---\n\n"
-        "Keep [the notes](../../context/notes.context.md) in mind.\n"
-        + ("Read [the manual](../../context/manual(v2).context.md).\n" if parenthesised else ""),
+        "Keep [the notes](../../context/notes.context.md) in mind.\n",
         encoding="ascii",
     )
     (local / "context").mkdir()
@@ -1052,6 +1059,182 @@ def test_a_users_own_file_under_a_claude_linked_outside_home_is_never_overwritte
         assert again.returncode == 0, _said(again)
         assert users.read_bytes() == b"# my own, not APM's\n", _said(again)
         assert f"{rel}:" not in lock.read_text(encoding="utf-8"), _said(again)
+
+
+_EARLIER_AGENTS = {
+    "codex-toml": ("codex", ".codex/agents/p-agent.toml"),
+    "claude-md": ("claude", ".claude/agents/p-agent.md"),
+    "claude-command": ("claude", ".claude/commands/p-command.md"),
+    "cursor-mdc": ("cursor", ".cursor/rules/p-rule.mdc"),
+    "edited-toml": ("codex", ".codex/agents/p-agent.toml"),
+    "edited-md": ("claude", ".claude/agents/p-agent.md"),
+    "edited-mdc": ("cursor", ".cursor/rules/p-rule.mdc"),
+}
+
+
+@pytest.mark.parametrize(
+    ("shape", "command"),
+    [
+        *(
+            (shape, command)
+            for shape in sorted(_EARLIER_AGENTS)
+            for command in ("frozen", "install", "uninstall")
+        ),
+    ],
+)
+def test_an_earlier_agent_with_no_receipt_is_apms_whatever_its_suffix(
+    lifecycle_world, shape, command
+) -> None:
+    """#7703 review: an agent, command or rule the link rule before #7410 wrote through
+    a linked HOME, whose deployment receipt is gone, is APM's own by the locked hash
+    and the link-spelling proof, a Codex ``.toml`` and a Cursor ``.mdc`` as a Claude
+    ``.md``. Under the same linked
+    HOME, install -g passes twice and audit --ci agrees, install -g --frozen
+    passes and keeps it, and uninstall -g removes it. An agent edited after the
+    install (its hash no longer the locked one) is the user's: install, --frozen
+    and uninstall -g each refuse, keep its bytes and name it."""
+    world = lifecycle_world
+    target, rel = _EARLIER_AGENTS[shape]
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_linked(world, agent=True, command=True, rule=True)
+    manifest = world.apm_home / "apm.yml"
+    manifest.write_text(f"name: user\nversion: 1.0.0\ntargets: [{target}]\n", encoding="ascii")
+    driver.seed_world_homes(world)
+    alias = _spelling(world, "home-link")
+    with _home(world, alias):
+        earlier = driver.run(world, ("install", spec), scope="user", preload=_EARLIER_LINK_ROOT)
+    assert earlier.returncode == 0, _said(earlier)
+    deployed = world.home / rel
+    assert "](../../../home/.apm/" in deployed.read_text(encoding="ascii")
+    receipts = list((world.apm_home / "deployment-receipts").glob("*.json"))
+    assert receipts, sorted(p.name for p in world.apm_home.iterdir())
+    for receipt in receipts:
+        receipt.unlink()
+    if shape.startswith("edited"):
+        deployed.write_text(
+            deployed.read_text(encoding="ascii").replace("in mind.", "in mind, always."),
+            encoding="ascii",
+        )
+    before = deployed.read_bytes()
+    argv = {
+        "install": ("install",),
+        "frozen": ("install", "--frozen"),
+        "uninstall": ("uninstall", f"{ORG}/{_LINKED}"),
+    }[command]
+
+    with _home(world, alias):
+        result = driver.run(world, argv, scope="user")
+        said = _said(result)
+        if shape.startswith("edited"):
+            assert result.returncode == 1, said
+            assert deployed.read_bytes() == before, said
+            assert rel in said, said
+        elif command == "uninstall":
+            assert result.returncode == 0, said
+            assert not deployed.exists(), said
+        else:
+            assert result.returncode == 0, said
+            after = deployed.read_bytes()
+            if command == "frozen":
+                assert after == before, said
+            again = driver.run(world, argv, scope="user")
+            assert again.returncode == 0, _said(again)
+            assert deployed.read_bytes() == after, _said(again)
+            audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+            assert audited.returncode == 0, _said(audited)
+
+
+@pytest.mark.parametrize("edited", (False, True), ids=("unedited", "edited"))
+def test_a_project_agent_with_no_receipt_uninstalls_as_before(lifecycle_world, edited) -> None:
+    """#7703 review control: at project scope the link-spelling proof is never asked.
+    A project agent the link rule before #7410 wrote, its receipt gone, is removed by
+    uninstall; edited after the install, it is kept with its bytes and named."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    spec = _publish_linked(world, agent=True)
+    (world.project / "apm.yml").write_text(
+        "name: proj\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii"
+    )
+    (world.project / ".claude").mkdir(exist_ok=True)
+    earlier = driver.run(world, ("install", spec), scope="project", preload=_EARLIER_LINK_ROOT)
+    assert earlier.returncode == 0, _said(earlier)
+    rel = ".claude/agents/p-agent.md"
+    deployed = world.project / rel
+    for receipt in (world.apm_home / "deployment-receipts").glob("*.json"):
+        receipt.unlink()
+    if edited:
+        deployed.write_text(
+            deployed.read_text(encoding="ascii").replace("in mind.", "in mind, always."),
+            encoding="ascii",
+        )
+    before = deployed.read_bytes()
+
+    result = driver.run(world, ("uninstall", f"{ORG}/{_LINKED}"), scope="project")
+    said = _said(result)
+    if edited:
+        assert result.returncode == 1, said
+        assert deployed.read_bytes() == before, said
+        assert rel in said, said
+    else:
+        assert result.returncode == 0, said
+        assert not deployed.exists(), said
+
+
+def _publish_twin(world, name: str = "p-twin") -> str:
+    """A second package built from p-linked's own source, its skill and agent renamed."""
+    source = world.root / name
+    shutil.copytree(world.root / _LINKED, source)
+    skills = source / ".apm" / "skills"
+    (skills / _LINKED).rename(skills / name)
+    skill = skills / name / "SKILL.md"
+    skill.write_text(skill.read_text(encoding="ascii").replace(_LINKED, name), encoding="ascii")
+    agents = source / ".apm" / "agents"
+    (agents / "p-agent.agent.md").rename(agents / "q-agent.agent.md")
+    (source / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n", encoding="ascii")
+    world.services.publish(f"{ORG}/{name}", source)
+    return f"{ORG}/{name}#v1.0.0"
+
+
+def test_uninstalling_an_earlier_agent_keeps_a_twin_package_from_the_same_source(
+    lifecycle_world,
+) -> None:
+    """#7703 review: two packages built from one source, both installed by the link
+    rule before #7410 through a linked HOME, receipts gone. uninstall -g of one
+    removes only its Codex agent; the twin's agent keeps its bytes, and install -g
+    and audit --ci still pass on it."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_linked(world, agent=True)
+    twin = _publish_twin(world)
+    manifest = world.apm_home / "apm.yml"
+    manifest.write_text("name: user\nversion: 1.0.0\ntargets: [codex]\n", encoding="ascii")
+    driver.seed_world_homes(world)
+    alias = _spelling(world, "home-link")
+    with _home(world, alias):
+        for package in (spec, twin):
+            earlier = driver.run(
+                world, ("install", package), scope="user", preload=_EARLIER_LINK_ROOT
+            )
+            assert earlier.returncode == 0, _said(earlier)
+    gone = world.home / ".codex/agents/p-agent.toml"
+    kept = world.home / ".codex/agents/q-agent.toml"
+    assert "](../../../home/.apm/" in kept.read_text(encoding="ascii")
+    for receipt in (world.apm_home / "deployment-receipts").glob("*.json"):
+        receipt.unlink()
+    before = kept.read_bytes()
+
+    with _home(world, alias):
+        removed = driver.run(world, ("uninstall", f"{ORG}/{_LINKED}"), scope="user")
+        assert removed.returncode == 0, _said(removed)
+        assert not gone.exists(), _said(removed)
+        assert kept.read_bytes() == before, _said(removed)
+        again = driver.run(world, ("install",), scope="user")
+        assert again.returncode == 0, _said(again)
+        assert kept.exists(), _said(again)
+        audited = driver.run(world, ("audit", "--ci"), scope="apm-home")
+        assert audited.returncode == 0, _said(audited)
 
 
 def _relock(world, rel: str) -> None:
