@@ -358,12 +358,12 @@ def test_a_frozen_user_scope_markdown_write_hashes_nothing_more(
 def test_an_extra_parent_segment_is_not_an_unrewritten_parenthesised_link() -> None:
     """#7707 review: only the exact source text is trusted, so an extra
     ``../`` pointing at a different file is refused."""
-    source_texts = {"../../context/manual(v2).context.md"}
+    source_links = ["../../context/manual(v2).context.md"]
     assert retired_renders._unrewritten_parenthesised(
-        "../../context/manual(v2).context.md", source_texts
+        "../../context/manual(v2).context.md", source_links, 0, 1
     )
     assert not retired_renders._unrewritten_parenthesised(
-        "../../../context/manual(v2).context.md", source_texts
+        "../../../context/manual(v2).context.md", source_links, 0, 1
     )
 
 
@@ -397,6 +397,23 @@ def _parenthesised_world(tmp_path, layout: str):
             tmp_path / ".agents" / "skills" / "p-linked" / "SKILL.md",
             ".apm/context/manual(v2).context.md",
         ),
+        # Renamed outputs: the source keeps its primitive suffix, the
+        # deployed file does not (#7707 review).
+        "command": (
+            package / ".apm" / "prompts" / "p-cmd.prompt.md",
+            tmp_path / ".claude" / "commands" / "p-cmd.md",
+            "../context/manual(v2).context.md",
+        ),
+        "rule": (
+            package / ".apm" / "instructions" / "p-rule.instructions.md",
+            tmp_path / ".cursor" / "rules" / "p-rule.md",
+            "../context/manual(v2).context.md",
+        ),
+        "codex-agent": (
+            package / ".apm" / "agents" / "p-agent.agent.md",
+            tmp_path / ".codex" / "agents" / "p-agent.md",
+            "../context/manual(v2).context.md",
+        ),
     }
     source, live, old = layouts[layout]
     source.parent.mkdir(parents=True, exist_ok=True)
@@ -407,7 +424,10 @@ def _parenthesised_world(tmp_path, layout: str):
     return live, f"Read [the manual]({new}).\n", old
 
 
-@pytest.mark.parametrize("layout", ["skill", "agent", "nested-skill", "root-skill"])
+@pytest.mark.parametrize(
+    "layout",
+    ["skill", "agent", "nested-skill", "root-skill", "command", "rule", "codex-agent"],
+)
 def test_a_parenthesised_link_from_every_layout_is_an_earlier_render(tmp_path, layout) -> None:
     """#7707 final review: install rewrites links for every primitive, so the
     upgrade proof rebuilds the source folder from the deployed file's real
@@ -485,6 +505,30 @@ def test_a_parenthesised_link_with_no_candidate_layout_is_not_claimed(tmp_path) 
     package = tmp_path / "apm_modules" / "org" / "p-linked"
     shutil.rmtree(package / ".apm" / "skills")
     deployed = f"Read [the manual]({old}).\n".encode("ascii")
+
+    assert not retired_renders.trusts_earlier_spelling(
+        rendered, deployed, live, parenthesised_only=True
+    )
+
+
+def test_swapped_parenthesised_links_are_not_claimed(tmp_path) -> None:
+    """#7707 review: each old link must match the source's link at the same
+    position, so two genuine source links swapped in the deployed file --
+    both present in the source -- are not APM's render."""
+    import os
+
+    live, _rendered, old = _parenthesised_world(tmp_path, "skill")
+    package = tmp_path / "apm_modules" / "org" / "p-linked"
+    other = package / ".apm" / "context" / "other(v2).context.md"
+    other.write_text("# Other\n", encoding="ascii")
+    other_old = "../../context/other(v2).context.md"
+    source = package / ".apm" / "skills" / "p-linked" / "SKILL.md"
+    source.write_text(f"Read [the manual]({old}) and [the other]({other_old}).\n", encoding="ascii")
+    manual = package / ".apm" / "context" / "manual(v2).context.md"
+    new = os.path.relpath(manual, live.parent).replace("\\", "/")
+    other_new = os.path.relpath(other, live.parent).replace("\\", "/")
+    rendered = f"Read [the manual]({new}) and [the other]({other_new}).\n"
+    deployed = f"Read [the manual]({other_old}) and [the other]({old}).\n".encode("ascii")
 
     assert not retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True

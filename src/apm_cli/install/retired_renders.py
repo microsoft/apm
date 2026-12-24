@@ -428,7 +428,7 @@ def _earlier_links(
         folders |= _spellings(folder, prefixes)
     links: dict[str, str] = {}
     parenthesised = False
-    for new, old in zip(new_parts[1::2], old_parts[1::2], strict=True):
+    for position, (new, old) in enumerate(zip(new_parts[1::2], old_parts[1::2], strict=True)):
         if new == old:
             continue
         named = _target(real, new)
@@ -441,7 +441,9 @@ def _earlier_links(
                 with contextlib.suppress(ValueError):
                     written.add(os.path.relpath(source, folder).replace("\\", "/"))
         if parenthesised_only or old not in written:
-            if not _unrewritten_parenthesised(old, _source_texts(named, live)):
+            if not _unrewritten_parenthesised(
+                old, _source_texts(named, live), position, len(old_parts[1::2])
+            ):
                 return None
             parenthesised = True
         if links.setdefault(new, old) != old:
@@ -482,18 +484,20 @@ def _source_folders(root: Path, live: Path) -> list[tuple[Path, bool]]:
     return [(root / ".apm" / "skills" / live.parent.name, False)]
 
 
-def _source_texts(named: str, live: Path) -> set[str]:
-    """The link targets *live*'s actual source file contains, verbatim.
+def _source_texts(named: str, live: Path) -> list[str]:
+    """The link targets *live*'s actual source file contains, verbatim, in order.
 
     The source folder is rebuilt from the package root inside *named* --
     below ``apm_modules/<owner>/<package>``, or above its last ``.apm`` --
     and from the scope root above *live* (a local primitive), in each case
     at the layout :func:`_source_folders` derives from *live*. The source
-    file is that folder's member at *live*'s own name -- for an agent, the
-    ``.agent.md`` source of a deployed ``.md``. Only targets that file
-    actually wrote are returned: a bare-name link resolved through the
-    context registry is claimed as written, and a computed relative path
-    the source never contained is not.
+    file is the single file in that folder whose name starts with the
+    deployed stem plus a dot -- a command's ``x.prompt.md``, a rule's
+    ``x.instructions.md`` and an agent's ``x.agent.md`` deploy as ``x.md``;
+    zero or several matches claim nothing. Only targets that file actually
+    wrote are returned: a bare-name link resolved through the context
+    registry is claimed as written, and a computed relative path the
+    source never contained is not.
     """
     parts = Path(named).parts
     roots = []
@@ -519,30 +523,50 @@ def _source_texts(named: str, live: Path) -> set[str]:
     # the proof only runs when today's render exists. Either way claim
     # nothing: a rare false drift is fine; a false claim is not.
     if len(set(real)) != 1:
-        return set()
-    name = live.name
-    if "agents" in live.parts and name.endswith(".md") and not name.endswith(".agent.md"):
-        name = f"{name[:-3]}.agent.md"
+        return []
     try:
-        text = (real[0] / name).read_text(encoding="utf-8", errors="replace")
+        matches = [
+            entry
+            for entry in real[0].iterdir()
+            if entry.is_file() and entry.name.startswith(f"{live.stem}.")
+        ]
     except OSError:
-        return set()
-    return set(_link_target().split(text)[1::2])
+        return []
+    if len(matches) != 1:
+        return []
+    from apm_cli.utils.sealed_probe import read_package_text
+
+    try:
+        # A package source: read through the sealed probe, so a member
+        # changed after its seal is refused instead of proving a claim
+        # from edited bytes (#6704); a refusal claims nothing.
+        text = read_package_text(matches[0])
+    except (OSError, UnicodeDecodeError, RuntimeError):
+        return []
+    return _link_target().split(text)[1::2]
 
 
-def _unrewritten_parenthesised(old: str, source_texts: set[str]) -> bool:
+def _unrewritten_parenthesised(
+    old: str, source_links: list[str], position: int, count: int
+) -> bool:
     """*old* is a parenthesised link an APM before #7705 left as written (#7707).
 
     Its pattern stopped at the first ``)``, so the truncated path resolved to
     nothing and the source text deployed unchanged. Accept only that exact
-    text: balanced parentheses in *old*, and *old* itself among
-    *source_texts*, the link targets the actual source file contains --
+    text: balanced parentheses in *old*, and *old* itself the source file's
+    link target at the same *position* -- the k-th target under the same
+    splitter, with the same link *count*, so swapped links are refused --
     the same exact-text rule the HOME-spelling check above applies with
     ``old in written``, so a computed spelling the source never wrote
     never passes. The locked hash is proved by the caller where it keeps
     the file.
     """
-    return "(" in old and old.count("(") == old.count(")") and old in source_texts
+    return (
+        "(" in old
+        and old.count("(") == old.count(")")
+        and len(source_links) == count
+        and source_links[position] == old
+    )
 
 
 def trusts_earlier_spelling(
