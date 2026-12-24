@@ -355,7 +355,7 @@ def discover_policy_with_chain(
     selected = not policy_override and _selected_project_source(project_root) is not None
     token = _SELECTED_CHAIN.set(selected)
     try:
-        with policy_flag_scope(policy_flag):
+        with policy_flag_scope("--policy-add" if additive_sources else policy_flag):
             return compose_explicit_policy(
                 fetch_result,
                 lambda src: _discover_one_with_chain(

@@ -1060,6 +1060,60 @@ def test_policy_add_layers_on_the_selected_source(lifecycle_world: World) -> Non
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
 
 
+def test_printed_policy_add_remedy_names_policy_add_and_loads_after_refusal(
+    lifecycle_world: World,
+) -> None:
+    """The additive refusal names --policy-add, and following it loads the layer (#7402 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    path = "/policies/private-add.yml"
+    world.services.script(SOURCE_HOST, path, 401, {"Content-Type": "text/plain"}, b"private")
+
+    refused = _run(world, ["audit", "--ci", "--policy-add", f"https://{SOURCE_HOST}{path}"])
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "with the --policy-add option" in output, output
+    assert "with the --policy option" not in output, output
+
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        path,
+        200,
+        {"Content-Type": "text/yaml"},
+        _document("deny-pkg"),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    loaded = _run(
+        world,
+        [
+            "audit",
+            "--ci",
+            "--policy-add",
+            f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}{path}",
+            "-f",
+            "json",
+        ],
+    )
+
+    assert loaded.returncode == 1, _output(loaded)
+    report = json.loads(loaded.stdout)
+    added = report["policy"]["chain"][-1]
+    assert SOURCE_HOST in added and path in added, report["policy"]
+    (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
+    assert not check["passed"] and any(DENIED_PACKAGE in d for d in check["details"])
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+
+
 def test_replacing_policy_keeps_its_own_extends_org(lifecycle_world: World) -> None:
     """Only the selected source's chain refuses discovery; a replacing --policy inherits."""
     world = lifecycle_world
