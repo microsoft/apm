@@ -72,8 +72,13 @@ _PERSONAL_OFF = "only personal settings are off for this checkout; the team inst
 def _unread_config(config: Path, include: str | None) -> UnreadGitConfigError:
     """Why *config* leaves its Git directory unproven, and the step that settles it."""
     if include is not None:
+        from apm_cli.utils.credential_rendering import mask_text_userinfo
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        # An includeIf condition may carry a credential URL or a terminal escape.
+        shown = printable_ascii_text(mask_text_userinfo(include))
         return UnreadGitConfigError(
-            f"the Git config {config} includes other files ({include}), so APM cannot tell "
+            f"the Git config {config} includes other files ({shown}), so APM cannot tell "
             f"whether its Git directory is this checkout's; {_PERSONAL_OFF}",
             f"to use personal settings here, remove every [include] and [includeIf] section "
             f"from {config} (copy the settings the included files set into that file first), "

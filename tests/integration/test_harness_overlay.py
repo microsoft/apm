@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -789,8 +788,18 @@ _UNREAD_CONFIGS = {
     "includeIf": _included('[includeIf "gitdir:../"]'),
     "includeIf-cased": _included('[INCLUDEIF "onbranch:main"]'),
     "includeIf-spaced": _included('[ includeIf "gitdir:x" ]'),
+    "includeIf-userinfo": _included(
+        '[includeIf "hasconfig:remote.*.url:https://user:password@host/**"]'
+    ),
+    "includeIf-control": _included('[includeIf "gitdir:a\x1b[31mb"]'),
     "malformed-key": _malformed("\t!not a setting\n"),
     "malformed-header": _malformed("[core ]\n"),
+}
+# The include header as the refusal shows it: userinfo masked, control characters
+# replaced, so a credential or a terminal escape in the config is never printed.
+_SHOWN_INCLUDES = {
+    "includeIf-userinfo": '[includeIf "hasconfig:remote.*.url:https://***@host/**"]',
+    "includeIf-control": '[includeIf "gitdir:a?[31mb"]',
 }
 
 
@@ -879,6 +888,8 @@ def _refused_line(project: Path, named: Path, target: str) -> str:
     """The one line refusing *project*'s ``.git`` file naming *named* (#7510, #7581)."""
     head = f"Ignoring this clone's personal harness record {project / '.git'} ("
     tail = "APM writes no personal file until it can read it; "
+    from apm_cli.policy._remote import command_path_argument
+
     shape = target.removeprefix("copied-submodule-")
     if shape not in _UNREAD_CONFIGS:
         return (
@@ -888,7 +899,7 @@ def _refused_line(project: Path, named: Path, target: str) -> str:
     config = named / "config"
     off = "only personal settings are off for this checkout; the team install is complete"
     if shape.startswith("include") and shape != "includeIf-spaced":  # Git rejects that one
-        include = next(
+        include = _SHOWN_INCLUDES.get(shape) or next(
             ln for ln in config.read_text("utf-8").splitlines() if "nclude" in ln.lower()
         )
         return (
@@ -901,7 +912,7 @@ def _refused_line(project: Path, named: Path, target: str) -> str:
         f"{head}the Git config {config} is over 64 KiB or has a line APM cannot read, so APM "
         f"cannot tell whether its Git directory is this checkout's; {off}): {tail}to use "
         f"personal settings here, keep {config} under 64 KiB with no line "
-        f"`git config --file {shlex.quote(str(config))} --list` rejects, then rerun."
+        f"`git config --file {command_path_argument(str(config))} --list` rejects, then rerun."
     )
 
 
