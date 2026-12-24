@@ -2353,7 +2353,8 @@
         "{name}"
       ],
       "catalog": [
-        "local-bundle-uninstall-slot"
+        "local-bundle-uninstall-slot",
+        "local-bundle-uninstall-slot-from"
       ],
       "step": "J11:15",
       "outcome": "over a record with no source, the printed apm uninstall nb-inst removes the installed bundle's hooks: .github/hooks/nb-inst-hooks.json is gone"

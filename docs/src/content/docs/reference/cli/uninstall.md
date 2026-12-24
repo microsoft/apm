@@ -338,10 +338,13 @@ in that file; your own entries are not touched.
 When another bundle installed under the same name has replaced it, the old
 bundle's path is refused (exit 1, nothing changed): the message names the bundle
 now installed, "installed from" the path given to its install, and the command
-to uninstall that bundle instead. A record from APM 1.0.1 has only the resolved
-path, which the message shows. A record from APM 1.0.0 has no path, so the
-message names the installed bundle and `apm uninstall <name>`; any later install
-records the path.
+to uninstall that bundle instead. The command uses that path while it still
+leads to that bundle from where you run it; otherwise it uses the bundle's full
+recorded path; if that is gone too, it is `apm uninstall <name>`, and the
+message says which source that name removes. A record from APM 1.0.1 has only
+the resolved path, which the message shows. A record from APM 1.0.0 has no path,
+so the message names the installed bundle and `apm uninstall <name>`; any later
+install records the path.
 
 ### Supply-chain guard
 

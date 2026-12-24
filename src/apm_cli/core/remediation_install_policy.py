@@ -607,6 +607,13 @@ LOCAL_BUNDLE_UNINSTALL_SLOT = _entry(
     "apm uninstall {name}",
     "uninstall the bundle installed as '{name}' instead",
 )
+# The same step when the slot's source is known but no longer on disk: it names the
+# bundle the step removes.
+LOCAL_BUNDLE_UNINSTALL_SLOT_FROM = _entry(
+    "local-bundle-uninstall-slot-from",
+    "apm uninstall {name}",
+    "uninstall the bundle installed as '{name}' (from {source}) instead",
+)
 NATIVE_PLUGIN_UPDATE_HELD = _entry(
     "native-plugin-update-held", "apm install", "update it", before="drop --target"
 )

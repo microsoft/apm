@@ -176,7 +176,11 @@ def _refuse_replaced_slot(
     """
     import shlex
 
-    from ...core.remediation import LOCAL_BUNDLE_UNINSTALL_REPLACING, LOCAL_BUNDLE_UNINSTALL_SLOT
+    from ...core.remediation import (
+        LOCAL_BUNDLE_UNINSTALL_REPLACING,
+        LOCAL_BUNDLE_UNINSTALL_SLOT,
+        LOCAL_BUNDLE_UNINSTALL_SLOT_FROM,
+    )
     from ...core.scope import is_user_scope
     from ...install.local_bundle_handler import bundle_source
     from ...install.local_bundle_pending import slot_record
@@ -188,12 +192,18 @@ def _refuse_replaced_slot(
     if record is not None and record.source is not None:
         if bundle_source(package) == record.source.resolved:
             return  # the slot's own source, e.g. repacked in place
-        typed = record.source.typed
         why = (
             f"is no longer installed: local bundle '{slug}' now holds the bundle "
-            f"installed from {typed}"
+            f"installed from {record.source.typed}"
         )
-        remedy = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_REPLACING, user, path=shlex.quote(typed))
+        path = _replacing_path(record.source)
+        remedy = (
+            _slot_remedy(LOCAL_BUNDLE_UNINSTALL_REPLACING, user, path=shlex.quote(path))
+            if path is not None
+            else _slot_remedy(
+                LOCAL_BUNDLE_UNINSTALL_SLOT_FROM, user, name=slug, source=record.source.resolved
+            )
+        )
     else:
         keys = {k for k in identities.get(slug, ()) if k}
         keys |= {record.approval_key} if record and record.approval_key else set()
@@ -208,6 +218,21 @@ def _refuse_replaced_slot(
         remedy = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT, user, name=slug)
     logger.error(f"'{package}' {why}; no changes were made. {remedy.sentence()}")
     sys.exit(1)
+
+
+def _replacing_path(source: Any) -> str | None:
+    """The path that uninstalls the bundle recorded at *source* from this directory.
+
+    The path as typed while it still resolves to the recorded source, else the
+    recorded resolved path while it exists, else ``None`` (uninstall it by name).
+    """
+    from ...install.local_bundle_handler import bundle_source
+
+    if os.path.exists(source.resolved):
+        for path in (source.typed, source.resolved):
+            if bundle_source(path) == source.resolved:
+                return path
+    return None
 
 
 def _slot_remedy(entry: Any, user_scope: bool, **values: str):

@@ -172,7 +172,8 @@ def _read_sources(state_root: Path) -> dict[str, dict]:
     """The keyless sources under *state_root*; empty when missing or unreadable, so a
     path uninstall refuses rather than guesses (fails closed)."""
     try:
-        data = json.loads(_sources_path(state_root).read_text(encoding="utf-8"))
+        path = _sources_path(state_root)
+        data = json.loads(path.read_text(encoding="utf-8"))  # sealed-source-exempt: APM state
     except (OSError, ValueError):
         return {}
     bundles = data.get("bundles") if isinstance(data, dict) else None
@@ -183,7 +184,7 @@ def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None)
     """Keep *slug*'s keyless *source* in *state_root*'s local state, or forget it.
 
     The folder and its ignore-everything rules belong to the deployment receipts
-    (``DeploymentMaterializationSession.binding``); this never creates them, so with
+    (the deployment ledger's local state); this never creates them, so with
     no such folder the source is not kept and a path uninstall refuses.
     """
     from ..utils.path_security import PathTraversalError, has_symlink_component
@@ -204,7 +205,8 @@ def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None)
         write_seam.unlink(path, missing_ok=True)
         return
     ignore = path.parent / ".gitignore"
-    if not ignore.is_file() or ignore.read_bytes() != b"*\n":
+    kept = ignore.read_bytes() if ignore.is_file() else b""  # sealed-source-exempt: APM state
+    if kept != b"*\n":
         return
     text = json.dumps({"bundles": bundles}, indent=2, sort_keys=True) + "\n"
     write_seam.atomic_write_text(path, text, new_file_mode=0o600)
