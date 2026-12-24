@@ -8,7 +8,7 @@ from click.testing import CliRunner
 from apm_cli.commands.pack import pack_cmd
 from apm_cli.utils.yaml_io import dump_yaml
 
-pytestmark = pytest.mark.component
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-pack-plugin-manifests")]
 
 
 @pytest.fixture
