@@ -459,7 +459,8 @@ def frozen_local_content_tip() -> str:
     accept = remediation.FROZEN_LOCAL_CONTENT_CHANGED
     if get_source_root_override() is not None:
         word = _root_word(str(get_deploy_root(InstallScope.PROJECT)), windows=os.name == "nt")
-        rooted = accept.command.replace(" --no-frozen", " --root {root} --no-frozen")
+        apm, install, *options = accept.command.split()  # the entry's own words, plus --root
+        rooted = " ".join([apm, install, "--root", "{root}", *options])
         accept = accept.with_command(rooted).bind(root=word)
     return f"Restore the locked local content, or {accept.clause()}."
 
