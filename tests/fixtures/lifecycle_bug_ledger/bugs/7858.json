@@ -1,5 +1,6 @@
 {
   "issue": 7858,
+  "pr": 7862,
   "fixed_in": "Unreleased",
   "summary": "A parenthesised context link an earlier apm left in a Kiro steering rule (.kiro/steering), a package-root *.agent.md or a nested .apm/agents/<dir>/*.agent.md still failed apm audit --ci and apm install --frozen after the #7705 fix, because the stale-render proof did not know the steering folder and looked for agents in .apm/agents only. The proof now takes deployed folders from the targets' own primitive mappings and finds an agent by file, where the agent integrator finds it.",
   "failure_modes": [
