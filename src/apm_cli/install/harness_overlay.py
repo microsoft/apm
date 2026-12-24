@@ -629,7 +629,9 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         return False
     ctx.targets = [t for t in ctx.targets if t.name not in {*dropped, *collided}]
     ctx.personal_targets = tuple(t for t in ctx.personal_targets if t not in {*dropped, *collided})
-    name_conflict_withholds(ctx.logger, dropped, collided)
+    name_conflict_withholds(
+        ctx.logger, dropped, collided, legacy=bool(getattr(ctx, "legacy_skill_paths", False))
+    )
     return True
 
 

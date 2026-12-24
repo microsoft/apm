@@ -2017,7 +2017,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     WITHHELD_HOOK_FILE_UNRECORDED,
     WITHHELD_HOOK_PATHS_UNCHECKED,
     claude_native_switch_loose_hooks,
-    personal_kept_replace,
+    personal_kept_notice,
 )
 
 __all__ = [

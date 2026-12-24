@@ -18,7 +18,7 @@ def share_remedy(name: str, lead: str = "To share {name} with the team") -> str:
     return f"{lead.format(name=name)}, run: apm targets add {name}"
 
 
-def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
+def name_conflict_withholds(logger, kept: dict, collided: dict, *, legacy: bool = False) -> None:
     """Name each personal harness withheld for a preflight conflict, once.
 
     *kept* maps a harness to files APM did not write; *collided* to team-owned
@@ -27,36 +27,20 @@ def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
     """
     if not logger:
         return
-    for name, entries in sorted(kept.items()):
-        logger.warning(_kept_notice(name, unique := sorted({p for p, _ in entries}), entries))
-        for path in unique if len(unique) > _KEPT_SHOWN else ():
-            logger.verbose_detail(f"    kept: {path}")
+    from apm_cli.core.remediation import personal_kept_notice
+
+    for name, entries in sorted(kept.items()):  # *legacy*: the install's --legacy-skill-paths
+        notice, details = personal_kept_notice(
+            name, entries, team=share_remedy(name), legacy=legacy
+        )
+        logger.warning(notice)
+        for line in details:
+            logger.verbose_detail(line)
     for name, paths in sorted(collided.items()):
         logger.warning(
             f"Not deploying your {name}: a team file owns {', '.join(sorted(set(paths)))}, "
             f"so your personal copy was not deployed. {share_remedy(name)}"
         )
-
-
-# The kept-file notice names this many paths; --verbose lists every one (#7712).
-_KEPT_SHOWN = 5
-_KEPT = {
-    True: "{0} already exists and APM did not write it, so it is kept",
-    False: "{1} files already exist and APM did not write them, so they are kept: {0}",
-}
-
-
-def _kept_notice(name: str, paths: list[str], entries: list) -> str:
-    """One line for *name* withheld over files APM did not write: the way past them for it alone."""
-    from apm_cli.core.remediation import personal_kept_replace
-
-    aside = sorted({f"{d.rstrip('/')}/" if d else p for p, d in entries})  # a skill's folder
-    more = len(paths) - _KEPT_SHOWN
-    shown = ", ".join(
-        paths[:_KEPT_SHOWN] + [f"and {more} more (--verbose lists them)"] * (more > 0)
-    )
-    way = f"{personal_kept_replace(name, aside).sentence()} {share_remedy(name)}"
-    return f"Not deploying your {name}: {_KEPT[len(paths) == 1].format(shown, len(paths))}. {way}"
 
 
 def local_remedy(name: str) -> str:

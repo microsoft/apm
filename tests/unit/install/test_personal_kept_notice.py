@@ -100,7 +100,26 @@ def test_many_kept_files_are_counted_and_listed_once_in_full_only_under_verbose(
     assert ", and 2 more (--verbose lists them). Move " in notice
     assert "to replace them with the package's copy for opencode only." in notice
     assert notice.isascii(), notice
-    assert logger.details == [f"    kept: {path}" for path in paths]
+    folders = sorted(f"{folder}/" for _, folder in entries)
+    # The folders to move are capped the same way (#7755 review): five, then a count.
+    assert f"Move {', '.join(folders[:5])}, and 2 more (--verbose lists them) aside" in notice
+    assert logger.details == [f"    kept: {path}" for path in paths] + [
+        f"    move aside: {folder}" for folder in folders
+    ]
+
+
+def test_after_legacy_skill_paths_the_way_out_keeps_the_flag() -> None:
+    """#7755 review: without the flag the command would deploy to .agents/skills instead."""
+    logger = _Logger()
+    kept = [(".opencode/skills/demo/SKILL.md", ".opencode/skills/demo")]
+
+    name_conflict_withholds(logger, {"opencode": kept}, {}, legacy=True)
+
+    (notice,) = logger.warnings
+    assert (
+        "Move .opencode/skills/demo/ aside, then run "
+        "'apm install --target opencode --legacy-skill-paths' to replace it" in notice
+    ), notice
 
 
 def test_a_team_owned_collision_keeps_the_team_remedy() -> None:

@@ -219,3 +219,41 @@ def test_under_root_the_printed_way_out_replaces_the_file_in_the_deploy_folder(
     assert (bob.project / "out" / _DEPLOYED).read_text(encoding="utf-8") == _V1, args
     assert not (bob.project / _DEPLOYED).exists(), ("deployed outside --root", args)
     assert (tmp_path / "aside" / "SKILL.md").read_text(encoding="utf-8") == own, args
+
+
+def test_after_legacy_skill_paths_the_printed_way_out_keeps_the_flag(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """#7755 review: after `apm install --legacy-skill-paths` the printed command keeps the
+    flag, so it redeploys the skill folder that was moved aside, not .agents/skills."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    bob = _personal_deploy_legacy(world)
+    legacy_skill = bob.project / ".opencode" / "skills" / "review" / "SKILL.md"
+    assert legacy_skill.read_text(encoding="utf-8") == _V1
+    (bob.project / _RECORD).unlink()
+    bob.write(_SOURCE, _V2)
+
+    result = bob.apm("install", *_TARGET, "--legacy-skill-paths", "--refresh")
+
+    args = _args(result)
+    notices = _notices(result)
+    assert len(notices) == 1 and notices[0].startswith("[!]"), (notices, args)
+    printed = _PRINTED.search(notices[0])
+    assert printed is not None, (notices, args)
+    assert printed.group("command") == "apm install --target opencode --legacy-skill-paths", notices
+    assert _ASIDE.search(notices[0]).group(1) == ".opencode/skills/review/", (notices, args)
+    shutil.move(str(legacy_skill.parent), str(tmp_path / "aside"))
+    followed = bob.apm(*shlex.split(printed.group("command"))[1:])
+
+    args = _args(followed)
+    assert followed.returncode == 0 and not _notices(followed), args
+    assert legacy_skill.read_text(encoding="utf-8") == _V2, args
+    assert not (bob.project / _DEPLOYED).exists(), ("deployed to .agents/skills", args)
+
+
+def _personal_deploy_legacy(world: TeamWorld) -> Dev:
+    _team(world)
+    bob = world.dev("bob")
+    first = bob.apm("install", *_TARGET, "--legacy-skill-paths")
+    assert first.returncode == 0, _args(first)
+    return bob

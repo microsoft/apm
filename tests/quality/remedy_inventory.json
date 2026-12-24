@@ -3257,11 +3257,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/core/remediation_install_policy.py::personal_kept_replace | apm install --target {harness}{root}",
-      "command": "apm install --target {harness}{root}",
+      "id": "src/apm_cli/core/remediation_install_policy.py::personal_kept_notice | apm install --target {harness}{flags}",
+      "command": "apm install --target {harness}{flags}",
       "placeholders": [
-        "{harness}",
-        "{root}"
+        "{flags}",
+        "{harness}"
       ],
       "catalog": [
         "personal-kept-replace"
