@@ -276,6 +276,58 @@ def test_unusable_selected_source_stops_the_command(
         assert not oracles.durable_changes(before, replay.observe())
 
 
+@pytest.mark.parametrize("chosen_by", ["--policy", "APM_POLICY_SOURCE"])
+@pytest.mark.parametrize(
+    "failure", ["missing", "unreachable", "credential", "unsupported", "newer-schema"]
+)
+def test_the_refusal_names_how_the_source_was_chosen(
+    lifecycle_world: World, failure: str, chosen_by: str
+) -> None:
+    """#7586: a selection by variable never blames a ``--policy`` the user did not pass."""
+    world = lifecycle_world
+    _split_host(world)
+    # The one reason here that ends with a period of its own.
+    newer = yaml.safe_dump(
+        {
+            **_ALLOW,
+            "$schema": "https://microsoft.github.io/apm/specs/schemas/policy-v0.99.schema.json",
+            "schema_required": True,
+        }
+    )
+    down = _serve(world, "down.yml", b"", status=503)
+    ref = {
+        "newer-schema": _serve(world, "newer.yml", newer.encode()),
+        "missing": str(world.root / "no-such-policy.yml"),
+        "unreachable": down,
+        "credential": down.replace("https://", "https://apm:s3cret-7586@", 1),
+        "unsupported": "http://policies.example.com/apm-policy.yml",
+    }[failure]
+    argv = _argv(world, "install")
+    if chosen_by == "--policy":
+        argv += ["--policy", ref]
+    else:
+        _select(world, ref)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, argv)
+
+    said = " ".join(_output(result).split())
+    assert result.returncode == 1, said
+    named = {
+        "--policy": "a named --policy source",
+        "APM_POLICY_SOURCE": "a source set by APM_POLICY_SOURCE",
+    }
+    assert f"); {named[chosen_by]} must load whatever policy.fetch_failure_default says" in said
+    assert ".); a " not in said, said
+    if chosen_by != "--policy":
+        assert "--policy source" not in said, said
+    if failure == "credential":
+        assert down in said, said
+        assert "s3cret-7586" not in result.stdout + result.stderr
+    assert not oracles.durable_changes(before, replay.observe())
+
+
 def test_audit_policy_replaces_the_selected_source(lifecycle_world: World) -> None:
     world = lifecycle_world
     _split_host(world)
