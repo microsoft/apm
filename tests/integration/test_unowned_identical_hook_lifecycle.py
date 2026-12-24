@@ -17,8 +17,10 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.hook_command_paths import hook_scripts_parent
 from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.integration._install_audit_replay_kit import tree_digest
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -163,7 +165,8 @@ def test_the_step_the_kept_line_prints_hands_the_entry_to_apm(
     path.write_text(json.dumps(config), encoding="utf-8")
 
     assert not world.kept_lines(world.run("install"))
-    assert world.copies() == 1 and world.owned()
+    assert path.read_text(encoding="utf-8").count(_PLAIN) == 1
+    assert world.owned()
     world.run("audit", "--ci")
 
 
@@ -176,12 +179,13 @@ def test_an_unreadable_record_refuses_and_the_printed_step_converges(
     world.run("install")
     before = (world.root / world.config).read_bytes()
     (world.root / world.record).write_text("{bad", encoding="utf-8")
+    project = tree_digest(world.root)  # apm.yml, lock, config, record, scripts: every file
 
     refused = " ".join(world.run("install", code=1).split())
 
     assert f"Refusing to change {world.record}" in refused
     assert f"Fix or remove {world.record}, then re-run." in refused
-    assert (world.root / world.config).read_bytes() == before
+    assert tree_digest(world.root) == project
     (world.root / world.record).unlink()
     world.run("install")
     assert (world.root / world.config).read_bytes() == before
@@ -194,6 +198,7 @@ def test_a_record_that_is_no_regular_file_is_refused_without_blocking(
 ) -> None:
     world = _world(tmp_path, apm_binary_path, "claude")
     world.run("install")
+    before = (world.root / world.config).read_bytes()
     (world.root / world.record).unlink()
     os.mkfifo(world.root / world.record)
 
@@ -201,7 +206,7 @@ def test_a_record_that_is_no_regular_file_is_refused_without_blocking(
 
     assert f"{world.record}: it is not a readable file (open: not a regular file)" in refused
     assert f"Fix or remove {world.record}, then re-run." in refused
-    assert world.copies() == 1
+    assert (world.root / world.config).read_bytes() == before
 
 
 @pytest.mark.parametrize("target", _TARGETS)
@@ -220,6 +225,86 @@ def test_a_packaged_script_entry_is_adopted_again(
     world.run("audit", "--ci")
 
 
+def _add_package(world: _World, name: str, event: str, command: str) -> None:
+    hooks = world.root.parent / name / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks.parents[1] / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n", encoding="utf-8")
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    (hooks / "hooks.json").write_text(json.dumps({"hooks": {event: [entry]}}), encoding="utf-8")
+    manifest = world.root / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + f"    - ../{name}\n", "utf-8")
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_a_hook_running_another_packages_script_is_kept_and_passes_audit(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Audit asks what install asks: only a package's own script makes its entry APM's."""
+    world = _world(tmp_path, apm_binary_path, target, "./run.sh")
+    root_dir = KNOWN_TARGETS[target].root_dir
+    script = f"{hook_scripts_parent(target, root_dir)}hookpkg/run.sh"
+    _add_package(world, "other", "PostToolUse", f"bash {script}")
+    world.run("install")
+    path = world.root / world.config
+    before = path.read_bytes()
+    assert f"bash {script}".encode() in before
+    (world.root / world.record).unlink()
+
+    kept = world.kept_lines(world.run("install"))
+
+    assert len(kept) == 1 and "other's hook" in kept[0]  # hookpkg's own entry is adopted
+    assert path.read_bytes() == before
+    world.run("audit", "--ci")
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_a_script_hook_missing_from_a_readable_record_is_not_duplicated(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """The record proves the package's other entry, so this one is not adopted, nor repeated."""
+    world = _world(tmp_path, apm_binary_path, target, "./run.sh")
+    source = world.root.parent / "hookpkg" / ".apm" / "hooks" / "hooks.json"
+    both = json.loads(source.read_text(encoding="utf-8"))
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": _PLAIN}]}
+    both["hooks"]["PostToolUse"] = [entry]
+    source.write_text(json.dumps(both), encoding="utf-8")
+    world.run("install")
+    path, record = world.root / world.config, world.root / world.record
+    before = json.loads(path.read_text(encoding="utf-8"))
+    rows = json.loads(record.read_text(encoding="utf-8"))
+    lost = [event for event, entries in rows.items() if "run.sh" in json.dumps(entries)]
+    assert len(lost) == 1 and len(rows) == 2
+    del rows[lost[0]]
+    record.write_text(json.dumps(rows), encoding="utf-8")
+
+    kept = world.kept_lines(world.run("install"))
+
+    assert len(kept) == 1 and "run.sh" in kept[0]
+    assert json.loads(path.read_text(encoding="utf-8")) == before
+    world.run("audit", "--ci")
+
+
+def test_a_script_hook_with_reordered_keys_is_kept_and_passes_audit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Adoption is byte-exact; the same content in another key order is kept, not repeated."""
+    world = _world(tmp_path, apm_binary_path, "claude", "./run.sh")
+    world.run("install")
+    path = world.root / world.config
+    config = json.loads(path.read_text(encoding="utf-8"))
+    (entry,) = config["hooks"]["PreToolUse"]
+    config["hooks"]["PreToolUse"] = [dict(reversed(entry.items()))]
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    before = path.read_bytes()
+    (world.root / world.record).unlink()
+
+    assert len(world.kept_lines(world.run("install"))) == 1
+
+    assert path.read_bytes() == before
+    assert not world.owned()
+    world.run("audit", "--ci")
+
+
 @pytest.mark.parametrize("target", ["claude", "cursor"])
 def test_a_near_match_does_not_satisfy_the_hook(
     tmp_path: Path, apm_binary_path: Path, target: str
@@ -230,5 +315,9 @@ def test_a_near_match_does_not_satisfy_the_hook(
     (world.root / world.record).unlink()
     path = world.root / world.config
     path.write_text(path.read_text(encoding="utf-8").replace("echo hi", "echo hi there"), "utf-8")
+    edited = path.read_bytes()
 
-    world.run("audit", "--ci", code=1)
+    output = " ".join(world.run("audit", "--ci", code=1).split())
+
+    assert f"modified: {world.config}" in output
+    assert path.read_bytes() == edited

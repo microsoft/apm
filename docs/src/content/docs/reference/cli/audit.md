@@ -377,8 +377,8 @@ replay produced the same normalized bytes as the project but no exact or
 directory `deployed_files` claim covers the path. For shared merge-hook
 targets, audit compares only APM-owned hook entries; user-owned hooks do not
 create drift. An entry of yours identical to a package's hook counts as that
-hook, unless it runs a script the package ships; an entry that differs in any
-way does not. The APM-owned sidecar is compared as JSON, ignoring object-key
+hook, unless `apm install` would adopt it; an entry that differs in any way
+does not. The APM-owned sidecar is compared as JSON, ignoring object-key
 order and formatting while retaining every field and list order. Changed
 commands, ownership markers, or execution order still report `modified`, as
 do malformed JSON, duplicate keys, and non-JSON constants (`NaN`, `Infinity`,

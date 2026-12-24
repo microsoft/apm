@@ -409,8 +409,9 @@ Antigravity runs them). Native hook files contain only upstream schema fields; e
 merged target keeps APM reconciliation ownership in a sibling `apm-hooks.json`
 sidecar, so clones, contributors, and CI runners do not see the installer's
 machine-local absolute prefix. When the config already holds an entry identical
-to a hook that runs no packaged script, and the sidecar does not record it,
-install keeps that entry unowned (`[i] Kept`) instead of writing a second copy.
+to a hook, and the sidecar does not record it, install keeps that entry unowned
+(`[i] Kept`) instead of writing a second copy. It adopts the entry if it runs a
+script APM deployed for the package and the sidecar records nothing for it.
 An unreadable sidecar refuses the install; fix or remove it. `apm install -g` (user-scope, e.g.
 `~/.claude/settings.json`) rewrites `${PLUGIN_ROOT}` and relative `./`
 references so the user-scope config resolves without a fixed cwd. Where the

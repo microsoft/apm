@@ -201,7 +201,8 @@ still cleans up its managed files, subject to the usual user-edit protections.
   with one `[i] Kept` line. This happens when you wrote the entry yourself, or
   when `apm-hooks.json` is missing, for example in a clone that does not commit
   it. To let APM manage the hook, remove the entry and run `apm install` again.
-  An entry that runs a script the package ships is adopted instead.
+  An entry that runs a script APM deployed for that package is adopted instead,
+  if `apm-hooks.json` records nothing for the package.
 - **An unreadable `apm-hooks.json` stops the install.** APM cannot tell its own
   entries from yours without it, so install changes nothing in that config and
   exits 1. Fix or remove the file, then run `apm install` again.

@@ -73,10 +73,8 @@ from apm_cli.integration.hook_file_routing import hook_package_label
 from apm_cli.integration.hook_merge_keeps import (
     merge_edited_keeps,
     name_merge_kept_entries,
-    name_yielded,
     owned_contents,
     without_yielded,
-    yield_to_identical_entries,
 )
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
@@ -1264,7 +1262,6 @@ class HookIntegrator(BaseIntegrator):
         hooks_integrated = 0
         scripts_copied = 0
         scripts_adopted = 0
-        shipped: set[str] = set()  # the scripts this package's hooks run, as deployed
         target_paths: list[Path] = []
         display_payloads: list = []
         # Finalize display JSON after native conversion and ownership extraction.
@@ -1320,7 +1317,6 @@ class HookIntegrator(BaseIntegrator):
                 home_reference=_home_reference,
             )
 
-            shipped.update(target_rel for _source, target_rel in scripts)
             event_map = _HOOK_EVENT_MAP.get(config.target_key, {})
             hooks, refused = representable_hooks(
                 rewritten, config.target_key, event_map, (package_name, hook_file), cleared_events
@@ -1491,16 +1487,12 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
-        yielded = yield_to_identical_entries(  # never a second copy (#7843)
-            json_config[container], source_marker, proven, shipped, target, project_root, user_scope
-        )
-        name_yielded(yielded, package_name, f"{root_dir}/{config.config_filename}", diagnostics)
+        yielded = name_merge_kept_entries(  # adopt an exact twin or give way to it (#5642, #7843)
+            json_config[container], source_marker, owned_markers, package_name, config,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics, proven,
+        )  # fmt: skip
         pending_display = without_yielded(pending_display, yielded)
         hooks_integrated = len(pending_display)
-        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
-            json_config[container], source_marker, owned_markers, package_name, config,
-            target, project_root, managed_files, target_paths, user_scope, diagnostics, yielded,
-        )  # fmt: skip
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
         if empty_hook_write_suppressed(hooks_integrated, owned_before, sidecar_data, owned_markers):

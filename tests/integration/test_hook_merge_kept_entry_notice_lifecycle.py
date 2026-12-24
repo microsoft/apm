@@ -328,10 +328,9 @@ def test_an_unreadable_record_is_refused(
     cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     cell.sidecar.write_text("{not json", encoding="utf-8")
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
-    before = tree_digest(cell.config.parent)
-
     scope_args = ("-g",) if cell.user else ()
     cwd = cell.world.isolated.home if cell.user else cell.world.project
+    before = tree_digest(cwd)  # apm.yml, lock, config, record, scripts: every file
     result = cell.world.apm("install", *scope_args, cwd=cwd, expect=1)
 
     text = _text(result)
@@ -343,7 +342,9 @@ def test_an_unreadable_record_is_refused(
         == 1
     ), text
     assert re.search(rf"Fix or remove (~/)?{re.escape(shown)}, then re-run\.", text), text
-    assert tree_digest(cell.config.parent) == before
+    # Only the record is named; -g also merges the user's own hooks, which names the config.
+    assert cell.user or cell.shown not in text, text
+    assert tree_digest(cwd) == before
 
 
 @pytest.mark.parametrize("prov", _PROVS)
@@ -444,10 +445,13 @@ def test_twin_whose_own_script_is_unclaimed_is_not_adopted(
     (cell.world.project / script).write_text("#!/bin/bash\necho mine\n", encoding="utf-8")
     cell.sidecar.unlink()
 
-    _assert_kept_named_once(cell.apm("install"), cell)
+    before = cell.config.read_bytes()
 
-    rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 2, rendered  # not adopted: its own script is unclaimed
+    text = _text(cell.apm("install"))
+
+    assert text.count("it is identical to p's hook") == 1, text
+    assert cell.config.read_bytes() == before  # not adopted, and no second copy (#7843)
+    assert not cell.sidecar.exists()  # APM owns no entry
 
 
 # Look-alikes whose script leaves the package root: #5565 drops them for every

@@ -9,9 +9,15 @@ from __future__ import annotations
 
 import json
 import os
-import posixpath
+from collections import Counter
+from collections.abc import Collection
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copytree, rmtree
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from apm_cli.deps.lockfile import LockFile
 
 
 def _owned_entries_by_source(canonical: bytes) -> dict[str | None, list[str]]:
@@ -211,71 +217,137 @@ def own_scope(pair: tuple[bytes, ...], targets, rel: str, project_root: Path) ->
     return tuple(one(side) for side in pair)
 
 
-def replayed_hook_record(
-    scratch_root: Path, project_root: Path, config_rel: str, spec, scratch_files, targets
-) -> bytes:
-    """The replayed hook record, less each row an identical unowned entry satisfies (#7843).
+@dataclass(frozen=True)
+class HookRecordReplay:
+    """The hook records a replay compares, judged as install would judge them (#7843).
 
-    Install writes no second copy of a plain-command hook when the project
-    config already holds an identical entry it cannot prove it wrote, and
-    records nothing for it. Only identical content counts, and never for a hook
-    that runs a packaged script: install adopts that one.
+    Install writes no second copy of a hook when the project config already
+    holds an identical entry it neither recorded nor adopts, and records nothing
+    for it. Only identical content counts.
     """
-    from apm_cli.integration.hook_merge_keeps import runs_script, script_pattern
-    from apm_cli.integration.hook_ownership import (
-        _content_key,
-        read_hook_object,
-        target_user_scope,
-    )
 
-    sidecar_rel, container = spec
-    replayed = read_hook_object(scratch_root / sidecar_rel)
-    recorded = read_hook_object(project_root / sidecar_rel)  # {} when missing
-    live = read_hook_object(project_root / config_rel).get(container)
-    scripts_dir = posixpath.join(posixpath.dirname(config_rel), "hooks") + "/"
-    scripts = {rel for rel in scratch_files if rel.startswith(scripts_dir)}
-    config_path = os.path.abspath(project_root / config_rel)
-    target = next(t for t in targets if config_path in merged_config_paths(project_root, [t]))
-    pattern = script_pattern(scripts, target, project_root, target_user_scope(target))
+    scratch_root: Path
+    project_root: Path
+    specs: dict  # merged config path -> (record path, event container key)
+    targets: tuple
+    tracked: Collection[str]  # the paths the lockfile claims
+    lockfile: LockFile
 
-    def rows(events, event: str) -> list:
-        entries = events.get(event) if isinstance(events, dict) else None
-        return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+    def rows(self, config_rel: str) -> tuple[bytes, bytes]:
+        """This scope's expected and recorded rows of a merged config."""
+        from apm_cli.utils.normalization import _normalize
+        from apm_cli.utils.path_security import read_regular_file
 
-    def satisfied(event: str, row) -> bool:
-        if not isinstance(row, dict) or row in rows(recorded, event):
-            return False
-        key = _content_key(row)
-        unmarked = sum("_apm_source" not in e and _content_key(e) == key for e in rows(live, event))
-        claimed = sum(_content_key(e) == key for e in rows(recorded, event))
-        return unmarked > claimed and not runs_script(event, row, pattern)
+        sidecar_rel = self.specs[config_rel][0]
+        record = self.project_root / sidecar_rel
+        expected, recorded = self.expected(config_rel), b"{}"
+        if expected != b"{}" or os.path.lexists(record):
+            raw = read_regular_file(record, follow_links=True)  # sealed-source-exempt: hook record
+            recorded = _normalize(raw)
+        # This scope's rows only, before the duplicate check (#5658).
+        return own_scope((expected, recorded), self.targets, sidecar_rel, self.project_root)
 
-    left = {}
-    for event, entries in replayed.items():
-        if isinstance(entries, list):
-            kept = [row for row in entries if not satisfied(event, row)]
-            if entries and not kept:
-                continue  # an event install would not record either
-            entries = kept
-        left[event] = entries
-    return json.dumps(left).encode()
+    def expected_record(self, sidecar_rel: str) -> bytes:
+        """The expected bytes of the record *sidecar_rel* itself."""
+        return self.expected(next(c for c, spec in self.specs.items() if spec[0] == sidecar_rel))
 
-
-def hook_record_not_expected(
-    scratch_root: Path, project_root: Path, sidecar_rel: str, specs, scratch_files, targets
-) -> bool:
-    """Whether a missing project hook record is right: identical entries satisfy every row (#7843)."""
-    for config_rel, spec in specs.items():
-        if spec[0] != sidecar_rel:
-            continue
+    def expects_none(self, rel: str) -> bool:
+        """Whether *rel* is a record rightly missing: unowned entries satisfy every row."""
         try:
-            row_bytes = replayed_hook_record(
-                scratch_root, project_root, config_rel, spec, scratch_files, targets
-            )
+            return self.expected_record(rel) == b"{}"
         except (OSError, ValueError, TypeError):
             return False
-        return row_bytes == b"{}"
-    return False
+
+    def expected(self, config_rel: str) -> bytes:
+        """The replayed record of *config_rel*, less each row an unowned entry satisfies."""
+        from apm_cli.integration.hook_ownership import read_hook_object
+
+        sidecar_rel, container = self.specs[config_rel]
+        replayed = read_hook_object(self.scratch_root / sidecar_rel)
+        recorded = read_hook_object(self.project_root / sidecar_rel)  # {} when missing
+        live = read_hook_object(self.project_root / config_rel).get(container)
+        rendered = read_hook_object(self.scratch_root / config_rel).get(container)
+        recorded_owners = {
+            row.get("_apm_source") for event in recorded for row in _hook_rows(recorded, event)
+        }
+        adopts = self._adoption(config_rel, recorded_owners)
+        left = {}
+        for event, entries in replayed.items():
+            if isinstance(entries, list):
+                satisfied = _satisfied_rows(
+                    event,
+                    _hook_rows(recorded, event),
+                    [e for e in _hook_rows(live, event) if "_apm_source" not in e],
+                    _hook_rows(rendered, event),
+                    adopts,
+                )
+                kept = [row for row in entries if not (isinstance(row, dict) and satisfied(row))]
+                if entries and not kept:
+                    continue  # an event install would not record either
+                entries = kept
+            left[event] = entries
+        return json.dumps(left).encode()
+
+    def _adoption(self, config_rel: str, recorded_owners: set):
+        """Whether install adopts an exact twin of a row: its owner has no record at all
+        and the row runs a script the lockfile claims for that same package (R135, R163)."""
+        from apm_cli.integration.hook_command_paths import hook_scripts_parent
+        from apm_cli.integration.hook_merge_keeps import runs_script, script_pattern
+        from apm_cli.integration.hook_ownership import (
+            dependency_hook_source_marker,
+            target_user_scope,
+        )
+
+        root, path = self.project_root, os.path.abspath(self.project_root / config_rel)
+        target = next(t for t in self.targets if path in merged_config_paths(root, [t]))
+        parent = hook_scripts_parent(target.name, target.root_dir)
+        folders = {}
+        for locked in self.lockfile.get_package_dependencies():
+            ref = locked.to_dependency_ref()
+            folders[dependency_hook_source_marker(ref)] = ref.get_install_path(Path("m")).name
+        patterns: dict = {}
+
+        def adopts(event: str, row: dict) -> bool:
+            owner = row.get("_apm_source")
+            if not isinstance(owner, str) or owner in recorded_owners:
+                return False
+            if owner not in patterns:
+                # A root-local owner is "_local" or "_local/<project name>".
+                scripts = f"{parent}{folders.get(owner, owner.rpartition('/')[2])}/"
+                claimed = {rel for rel in self.tracked if rel.startswith(scripts)}
+                patterns[owner] = claimed and script_pattern(
+                    claimed, target, root, target_user_scope(target)
+                )
+            return bool(patterns[owner]) and runs_script(event, row, patterns[owner])
+
+        return adopts
+
+
+def _hook_rows(events, event: str) -> list[dict]:
+    """The entries of *event*, ignoring malformed shapes."""
+    entries = events.get(event) if isinstance(events, dict) else None
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+
+def _satisfied_rows(event: str, recorded: list, unmarked: list, rendered: list, adopts):
+    """A test for one event's replayed rows, over content counted once: whether an
+    identical entry no record claims stands in for the row."""
+    from apm_cli.integration.hook_merge_keeps import _body
+    from apm_cli.integration.hook_ownership import _content_key
+
+    known = {json.dumps(row, sort_keys=True) for row in recorded}
+    spare = Counter(map(_content_key, unmarked))
+    spare.subtract(Counter(map(_content_key, recorded)))
+    written = {_body(entry) for entry in rendered}  # adoption is byte-exact
+    exact = {_content_key(entry) for entry in unmarked if _body(entry) in written}
+
+    def satisfied(row: dict) -> bool:
+        key = _content_key(row)
+        if spare[key] <= 0 or json.dumps(row, sort_keys=True) in known:
+            return False
+        return not (key in exact and adopts(event, row))
+
+    return satisfied
 
 
 def own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:

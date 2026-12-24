@@ -30,7 +30,6 @@ Design constraints (see ``WIP/drift/06-final-plan.md``):
 from __future__ import annotations
 
 import atexit
-import os
 import tempfile
 import tracemalloc
 from dataclasses import dataclass
@@ -872,10 +871,9 @@ def diff_scratch_against_project(
     # Hook merge targets (shared with the user, never in deployed_files) are never
     # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars too.
     from apm_cli.install.drift_replay_support import (
-        hook_record_not_expected,
+        HookRecordReplay,
         own_hook_entries_remain,
         own_scope,
-        replayed_hook_record,
     )
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 
@@ -893,6 +891,9 @@ def diff_scratch_against_project(
         shared=set(merge_config_specs) | merge_sidecar_paths,
     )
     tracked = claims.tracked
+    hook_records = HookRecordReplay(
+        scratch_root, project_root, merge_config_specs, tuple(targets), tracked, lockfile
+    )
 
     # Imperative local bundles have no authored source tree for replay. Their
     # deployed bytes are already bound by local_deployed_file_hashes and the
@@ -954,9 +955,7 @@ def diff_scratch_against_project(
                 continue
             if tracked_files is not None and rel not in tracked_files:
                 continue
-            if rel in merge_sidecar_paths and hook_record_not_expected(
-                scratch_root, project_root, rel, merge_config_specs, scratch_files, targets
-            ):
+            if rel in merge_sidecar_paths and hook_records.expects_none(rel):
                 continue  # every replayed hook is an entry APM left unowned (#7843)
             findings.append(
                 DriftFinding(
@@ -981,27 +980,13 @@ def diff_scratch_against_project(
             if projection_spec := merge_config_specs.get(rel):
                 from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
 
-                sidecar_rel, key = projection_spec
-                # This scope's rows only, before the duplicate check (#5658).
-                replayed = replayed_hook_record(
-                    scratch_root, project_root, rel, projection_spec, scratch_files, targets
-                )
-                recorded = b"{}"
-                if replayed != b"{}" or os.path.lexists(project_root / sidecar_rel):
-                    recorded = _normalize(_read(project_root / sidecar_rel, follow_links=True))
-                rows = own_scope((replayed, recorded), targets, sidecar_rel, project_root)
-                s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], key)
-                p_bytes = project_apm_owned_hook_entries(p_bytes, rows[1], key)
+                rows = hook_records.rows(rel)
+                s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], projection_spec[1])
+                p_bytes = project_apm_owned_hook_entries(p_bytes, rows[1], projection_spec[1])
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
 
-                config_rel, spec = next(
-                    (c, spec) for c, spec in merge_config_specs.items() if spec[0] == rel
-                )
-                s_bytes = replayed_hook_record(
-                    scratch_root, project_root, config_rel, spec, scratch_files, targets
-                )
-                s_bytes = canonicalize_hook_sidecar(s_bytes)
+                s_bytes = canonicalize_hook_sidecar(hook_records.expected_record(rel))
                 p_bytes = canonicalize_hook_sidecar(p_bytes)
                 s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)
         except (OSError, ValueError) as exc:
