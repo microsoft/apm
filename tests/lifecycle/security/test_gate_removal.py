@@ -152,6 +152,8 @@ class GateReplay(RowReplay):
         self.at_change: Observation | None = None
         # (before, result, after) of the first removing step after the change.
         self.removal: tuple[Observation, CommandResult, Observation] | None = None
+        # (audit, frozen) of the first I3 pair after the change.
+        self.probe: tuple[CommandResult, CommandResult] | None = None
         self.bundle_key = ""
         self.gate_off = False
 
@@ -160,8 +162,10 @@ class GateReplay(RowReplay):
     def step(self, step: object) -> None:
         if isinstance(step, Mapping) and "edit" in step:
             self._edit(step)
-        else:
-            super().step(step)
+            return
+        super().step(step)
+        if isinstance(step, Mapping) and "pair" in step and self.ceiling is not None:
+            self.probe = self.probe or self.last_pair
 
     def _edit(self, step: Mapping[str, object]) -> None:
         edit = str(step["edit"])
@@ -635,6 +639,17 @@ def test_gate_change_removes_on_the_next_mutating_command(
     if gate_row.ungoverned:
         _check_ungoverned(lifecycle_world, gate_row, scope, before, result, after)
         return
+    if PATHS[gate_row.parts[0]].pair_announces:
+        assert replay.probe is not None, f"{gate_row.id}: the act ran no I3 pair"
+    for probed in replay.probe if PATHS[gate_row.parts[0]].pair_announces else ():
+        # Each half of the I3 pair refuses on its own with the gate's verdict.
+        shown = f"{probed.stdout}\n{probed.stderr}"
+        assert probed.returncode == 1, (
+            f"{gate_row.id}: {probed.command} exited {probed.returncode}\n{shown}"
+        )
+        assert re.search(announce, shown), (
+            f"{gate_row.id}: {probed.command} lacks {announce!r}\n{shown}"
+        )
     # A removing step that succeeds deletes the surface files (or edits shared
     # ones); one that refuses or only plans keeps them byte for byte.
     removed = result.returncode == 0 and "--dry-run" not in result.command

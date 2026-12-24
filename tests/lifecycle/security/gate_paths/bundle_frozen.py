@@ -22,6 +22,7 @@ PATH = PathSpec(
     arrange=_BUNDLE.arrange,
     act=({"pair": ["apm audit --ci", "apm install --frozen"]}, "apm install {key}"),
     announce=r"local bundle\(s\) have hooks the current executables trust does not admit",
+    pair_announces=True,
     change_steps={
         "local-deny": lambda key, kind: [{"edit": "bundle-deny", "pkg": key, "kinds": ["hooks"]}]
     },
