@@ -388,7 +388,7 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
     _reject_quoted_specs(packages, "deny", user_store=user_scope, global_scope=global_scope)
     manifest = _find_manifest(user_scope, global_scope)
     packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))
-    allow, deny = _load_store(manifest, user_scope)
+    allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)
 
     declarations = _scan_installed_packages(manifest)
     installed = _installed_identities(manifest)

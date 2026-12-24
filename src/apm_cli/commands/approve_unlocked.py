@@ -48,7 +48,7 @@ def unread_packages(manifest: Path, read: ReadPackage) -> list[str]:
     return [
         f"{folder.relative_to(apm_modules).as_posix()}: {found}"
         for entry in entries
-        if entry.is_dir() and not entry.name.startswith(".") and not is_known_package(entry, read)
+        if entry.is_dir() and (entry.name.startswith(".") or not is_known_package(entry, read))
         for folder, found in _unread_in(entry, read)
     ]
 
