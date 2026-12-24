@@ -1540,11 +1540,24 @@ def _i8_exit_code(
 
 
 _SCREEN_CONTROL = re.compile(r"\r|\n|\x1b\[2K|\x1b\[(\d*)A")
+_SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _overwrite_columns(row: str, chunk: str) -> str:
+    """Write ``chunk`` at column 0 of ``row``: a terminal overwrites only the
+    columns written, so the old row past the chunk's visible width stays. SGR
+    colour codes take no column on either side."""
+    width, at = len(_SGR.sub("", chunk)), 0
+    while width and at < len(row):
+        escape = _SGR.match(row, at)
+        at, width = (escape.end(), width) if escape else (at + 1, width - 1)
+    return chunk + row[at:]
 
 
 def _persistent_lines(text: str) -> list[str]:
     """The lines a terminal keeps after the command ends. A Rich Live frame is
-    transient: it is overwritten after a carriage return, or erased (``ESC[2K``)
+    transient: it is overwritten after a carriage return (only up to the
+    columns the new text covers), or erased (``ESC[2K``)
     once the cursor moves back up (``ESC[<n>A``) to redraw. A pty writes
     ``\r\n`` for a newline, so that pair still ends a line."""
     rows, row, overwrite, at = [""], 0, False, 0
@@ -1552,7 +1565,7 @@ def _persistent_lines(text: str) -> list[str]:
     for match in [*_SCREEN_CONTROL.finditer(text), None]:
         chunk = text[at : match.start() if match else len(text)]
         if chunk:
-            rows[row] = chunk if overwrite else rows[row] + chunk
+            rows[row] = _overwrite_columns(rows[row], chunk) if overwrite else rows[row] + chunk
             overwrite = False
         if match is None:
             break

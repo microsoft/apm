@@ -540,9 +540,24 @@ def test_i9_reports_one_violation_per_duplicated_cause(tmp_path: Path) -> None:
             id="persistent-repeat-around-an-erased-frame",
         ),
         pytest.param(
-            "\x1b[2K  > resolve o/p\r[i] a\n[i] a\n",
+            "\x1b[2K  > resolve o/p\r\x1b[2K[i] a\n[i] a\n",
             ["identical consecutive line: '[i] a'"],
             id="persistent-repeat-after-a-live-frame",
+        ),
+        pytest.param(
+            "[i] abc\n[i] abc\r[i] a\n",
+            ["identical consecutive line: '[i] abc'"],
+            id="shorter-overwrite-keeps-the-repeated-suffix",
+        ),
+        pytest.param(
+            "[i] a\n[i] abc\r[i] a\n",
+            [],
+            id="shorter-overwrite-is-not-a-duplicate",
+        ),
+        pytest.param(
+            "\x1b[2m[i] a\x1b[0m\n\x1b[1m[i] abc\x1b[0m\r\x1b[2m[i] a\x1b[0m\n",
+            [],
+            id="coloured-shorter-overwrite-is-not-a-duplicate",
         ),
     ],
 )
