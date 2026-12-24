@@ -286,8 +286,8 @@ still cleans up its managed files, subject to the usual user-edit protections.
   back first. An install that is still running never stops a reader. A new
   install record never keeps a credential: a package argument that carried one
   is recorded and printed as `<your-package>`, so type the package you gave in
-  its place. An existing record is cleaned the next time that project is
-  installed. `apm install` refuses `<your-package>` before any write.
+  its place. An existing record is retired when that project's next install
+  replays it. `apm install` refuses `<your-package>` before any write.
   A shared config file the lockfile does not record (hook settings such as
   `.claude/settings.json`, the `apm-hooks.json` sidecar, an MCP config file) is
   restored only when it still holds exactly what the interrupted install wrote
