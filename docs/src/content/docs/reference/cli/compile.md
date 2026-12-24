@@ -253,7 +253,7 @@ without a valid Build ID, hand-authored files, and symbolic links are retained.
 | Flag | Description |
 |------|-------------|
 | `--watch` | Re-run compilation on file changes. See [Watch mode](#watch-mode). |
-| `--validate` | Validate primitives and exit. No files written. |
+| `--validate` | Validate primitives and exit. No files written. Fails and names any project file whose frontmatter cannot be parsed. |
 | `--dry-run` | Show placement decisions without writing files or running `pre-compile` scripts. |
 | `-v, --verbose` | Show source attribution and optimizer analysis. |
 
@@ -441,6 +441,8 @@ re-runs compilation automatically.
   `.github/agents/`.
 - Triggers on changes to primitive files (such as `*.instructions.md`,
   `*.agent.md`, `SKILL.md`) and `apm.yml`; other `.md` edits are ignored.
+  A file saved in place, created, or renamed into place (an editor's atomic
+  save) counts as a change; editor swap and backup files do not.
 - Editing `apm.yml`'s `target:` / `targets:` mid-session takes effect on
   the next file event; no need to restart the watcher. The CLI `--target`
   flag, when passed to `apm compile --watch`, still outranks `apm.yml`.
