@@ -252,7 +252,7 @@ without a valid Build ID, hand-authored files, and symbolic links are retained.
 | Flag | Description |
 |------|-------------|
 | `--watch` | Re-run compilation on file changes. See [Watch mode](#watch-mode). |
-| `--validate` | Validate primitives and exit. No files written. |
+| `--validate` | Validate primitives and exit. No files written. Fails and names any project file whose frontmatter cannot be parsed. |
 | `--dry-run` | Show placement decisions without writing files or running `pre-compile` scripts. |
 | `-v, --verbose` | Show source attribution and optimizer analysis. |
 

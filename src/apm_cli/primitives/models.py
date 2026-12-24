@@ -187,6 +187,8 @@ class PrimitiveCollection:
         self.contexts = []
         self.skills = []
         self.conflicts = []
+        # Project files that could not be parsed, by path (#7748).
+        self.parse_failures: dict[Path, Exception] = {}
         # Context files a same-name winner shadows: still link targets of their
         # own package's instructions (#6035).
         self.shadowed_contexts: list[Context] = []

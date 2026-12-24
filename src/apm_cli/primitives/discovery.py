@@ -21,6 +21,7 @@ from .parser import parse_primitive_file, parse_skill_file
 
 if TYPE_CHECKING:
     from ..compilation.inventory import CompileInventory
+    from ..install.context import InstallContext
 
 logger = logging.getLogger(__name__)
 from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read  # noqa: E402
@@ -139,12 +140,74 @@ def _named_by_agent_classifier(file_path: str | Path, base_dir: str) -> bool:
     )
 
 
+def describe_parse_failures(
+    collection: PrimitiveCollection, base_dir: str | Path, *, skip: set[Path] | None = None
+) -> list[str]:
+    """Return one ASCII line naming each project file that could not be parsed."""
+    from ..utils.diagnostics import printable_ascii_text
+
+    lines = []
+    for path, error in collection.parse_failures.items():
+        if skip and path in skip:
+            continue
+        # The parsers wrap the fault in a message that repeats the absolute path.
+        reason = " ".join(str(error.__cause__ or error.__context__ or error).split())
+        name = portable_relpath(path, Path(base_dir))
+        lines.append(printable_ascii_text(f"{name}: could not be parsed: {reason}"))
+    return lines
+
+
+def warn_unparsed_root_primitives(ctx: InstallContext) -> None:
+    """Name each of the project's own files that could not be parsed (#7748).
+
+    Scans the roots the integrators' link scan uses, so that scan reuses this
+    memoized discovery and stays quiet (#1507, #830).
+    """
+    if not ctx.root_has_local_primitives:
+        return
+    root = Path(ctx.source_root or ctx.project_root)
+    subdirs = (".apm",) if root.resolve() == Path.home().resolve() else (".apm", ".github")
+    for scan_root in (root / name for name in subdirs):
+        if not scan_root.is_dir():
+            continue
+        primitives = discover_primitives(
+            str(scan_root), report_undecodable=False, report_failures=False
+        )
+        # Install's agent classification already names an undecodable agent file.
+        named_elsewhere = {
+            path
+            for path, error in primitives.parse_failures.items()
+            if isinstance(error.__cause__, UnicodeDecodeError)
+            and _named_by_agent_classifier(path, str(root))
+        }
+        for line in describe_parse_failures(primitives, root, skip=named_elsewhere):
+            ctx.diagnostics.warn(line)
+
+
+def discover_for_compile(
+    base_dir: str,
+    warnings: list[str],
+    *,
+    local_only: bool,
+    exclude_patterns: list[str] | None,
+    inventory: CompileInventory | None,
+) -> PrimitiveCollection:
+    """Discover what compile needs, adding each unparsed project file to *warnings*."""
+    discover = discover_primitives if local_only else discover_primitives_with_dependencies
+    collection = discover(
+        base_dir, exclude_patterns=exclude_patterns, inventory=inventory, report_failures=False
+    )
+    warnings.extend(describe_parse_failures(collection, base_dir))
+    return collection
+
+
 def discover_primitives(
     base_dir: str = ".",
     exclude_patterns: list[str] | None = None,
     inventory: CompileInventory | None = None,
     *,
     report_undecodable: bool = True,
+    report_failures: bool = True,
 ) -> PrimitiveCollection:
     """Find all APM primitive files in the project.
 
@@ -161,6 +224,8 @@ def discover_primitives(
         exclude_patterns (Optional[List[str]]): Glob patterns for paths to exclude.
         report_undecodable (bool): Print a warning for a file that is not valid
             UTF-8. Install passes False: its classification owner names the file.
+        report_failures (bool): Print parse failures. Pass False when the caller
+            reports ``collection.parse_failures`` itself.
 
     Returns:
         PrimitiveCollection: Collection of discovered and parsed primitives.
@@ -199,7 +264,8 @@ def discover_primitives(
                 primitive = parse_primitive_file(file_path, source="local")
                 collection.add_primitive(primitive)
             except Exception as e:
-                if (
+                collection.parse_failures[Path(file_path)] = e
+                if report_failures and (
                     report_undecodable
                     or not isinstance(e.__cause__, UnicodeDecodeError)
                     or not _named_by_agent_classifier(file_path, base_dir)
@@ -207,7 +273,9 @@ def discover_primitives(
                     print(f"Warning: Failed to parse {file_path}: {e}")
 
     # Discover SKILL.md at project root
-    _discover_local_skill(base_dir, collection, exclude_patterns=safe_patterns)
+    _discover_local_skill(
+        base_dir, collection, exclude_patterns=safe_patterns, report_failures=report_failures
+    )
 
     if inventory is None:
         _DISCOVERY_CACHE[cache_key] = collection
@@ -223,6 +291,8 @@ def discover_primitives_with_dependencies(
     base_dir: str = ".",
     exclude_patterns: list[str] | None = None,
     inventory: CompileInventory | None = None,
+    *,
+    report_failures: bool = True,
 ) -> PrimitiveCollection:
     """Enhanced primitive discovery including dependency sources.
 
@@ -247,10 +317,13 @@ def discover_primitives_with_dependencies(
         collection,
         exclude_patterns=safe_patterns,
         inventory=inventory,
+        report_failures=report_failures,
     )
 
     # Phase 1b: Local SKILL.md
-    _discover_local_skill(base_dir, collection, exclude_patterns=safe_patterns)
+    _discover_local_skill(
+        base_dir, collection, exclude_patterns=safe_patterns, report_failures=report_failures
+    )
 
     # Phase 2: Dependency primitives (lower priority, with conflict detection)
     # Plugins are normalized into standard APM packages during install
@@ -265,6 +338,8 @@ def scan_local_primitives(
     collection: PrimitiveCollection,
     exclude_patterns: list[str] | None = None,
     inventory: CompileInventory | None = None,
+    *,
+    report_failures: bool = True,
 ) -> None:
     """Scan local .apm/ directory for primitives.
 
@@ -298,7 +373,9 @@ def scan_local_primitives(
                 primitive = parse_primitive_file(file_path, source="local")
                 collection.add_primitive(primitive)
             except Exception as e:
-                print(f"Warning: Failed to parse local primitive {file_path}: {e}")
+                collection.parse_failures[Path(file_path)] = e
+                if report_failures:
+                    print(f"Warning: Failed to parse local primitive {file_path}: {e}")
 
 
 def _is_under_directory(file_path: Path, directory: Path) -> bool:
@@ -513,6 +590,8 @@ def _discover_local_skill(
     base_dir: str,
     collection: PrimitiveCollection,
     exclude_patterns: list[str] | None = None,
+    *,
+    report_failures: bool = True,
 ) -> None:
     """Discover SKILL.md at the project root.
 
@@ -530,7 +609,9 @@ def _discover_local_skill(
             skill = parse_skill_file(skill_path, source="local")
             collection.add_primitive(skill)
         except Exception as e:
-            print(f"Warning: Failed to parse SKILL.md: {e}")
+            collection.parse_failures[skill_path] = e
+            if report_failures:
+                print(f"Warning: Failed to parse SKILL.md: {e}")
 
 
 def _discover_skill_in_directory(

@@ -46,7 +46,11 @@ from ...core.target_detection import (
 )
 from ...deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ...install.locking import lifecycle_operation, serialized_lifecycle_unless
-from ...primitives.discovery import clear_discovery_cache, discover_primitives
+from ...primitives.discovery import (
+    clear_discovery_cache,
+    describe_parse_failures,
+    discover_primitives,
+)
 from ...utils import perf_stats
 from ...utils.console import (
     _rich_echo,
@@ -55,6 +59,7 @@ from ...utils.console import (
     _rich_panel,
     _rich_warning,
 )
+from ...utils.exclude import should_exclude, validate_exclude_patterns
 from .._helpers import (
     _check_orphaned_packages,
     _get_console,
@@ -933,16 +938,27 @@ def _run_validation_mode(logger: CommandLogger, verbose: bool, source_root: Path
     perf_stats.reset()
     compiler = AgentsCompiler(".", source_dir=str(source_root))
     try:
-        primitives = discover_primitives(str(source_root))
+        primitives = discover_primitives(str(source_root), report_failures=False)
     except Exception as e:
         logger.error(f"Failed to discover primitives: {e}")
         logger.progress(f" Error details: {type(e).__name__}")
         sys.exit(1)
 
     validation_errors = compiler.validate_primitives(primitives)
+    # Excluded files are not compiled, so they cannot fail validation.
+    exclude = CompilationConfig.from_apm_yml(source_root).exclude
+    primitives.parse_failures = {
+        path: error
+        for path, error in primitives.parse_failures.items()
+        if not should_exclude(path, source_root, validate_exclude_patterns(exclude))
+    }
+    unparsed = describe_parse_failures(primitives, source_root)
     if validation_errors:
         _display_validation_errors(validation_errors)
-        logger.error(f"Validation failed with {len(validation_errors)} errors")
+    for line in unparsed:
+        logger.error(line)
+    if validation_errors or unparsed:
+        logger.error(f"Validation failed with {len(validation_errors) + len(unparsed)} errors")
         sys.exit(1)
 
     logger.success("All primitives validated successfully!")

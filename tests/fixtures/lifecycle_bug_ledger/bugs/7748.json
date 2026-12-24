@@ -1,0 +1,14 @@
+{
+  "issue": 7748,
+  "fixed_in": "Unreleased",
+  "summary": "A project file whose frontmatter cannot be parsed must be named: compile --validate fails, compile counts it as a warning and install reports it, instead of success with the file silently left out.",
+  "failure_modes": ["outcome"],
+  "properties": ["outcome.status_matches_state", "outcome.diagnostics_once"],
+  "regression_tests": [
+    "tests/integration/test_unparsed_project_primitive_lifecycle.py::test_validate_fails_and_names_the_file",
+    "tests/integration/test_unparsed_project_primitive_lifecycle.py::test_compile_names_and_counts_the_file",
+    "tests/integration/test_unparsed_project_primitive_lifecycle.py::test_install_names_the_file"
+  ],
+  "why_missed": "Malformed frontmatter was covered for dependency packages and root SKILL.md packages at install, not for the project's own files across compile --validate, compile and install.",
+  "negative_control": "At main 9e2e36c src, validate and compile cells fail for claude, copilot and codex, and the codex install cell fails: the file is never counted and validate reports success."
+}

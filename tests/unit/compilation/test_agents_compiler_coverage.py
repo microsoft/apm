@@ -178,7 +178,7 @@ class TestAgentsCompilerCompileException(unittest.TestCase):
         primitives = _make_primitives()
 
         with patch(
-            "apm_cli.compilation.agents_compiler.discover_primitives",
+            "apm_cli.primitives.discovery.discover_primitives",
             return_value=primitives,
         ) as mock_disc:
             result = compiler.compile(config)  # no primitives passed → discovers  # noqa: F841
