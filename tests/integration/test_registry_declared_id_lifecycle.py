@@ -482,3 +482,30 @@ def test_a_user_scope_notice_names_the_user_scope_command(
     assert (home / "apm.lock.yaml").is_file()
     (notice,) = _notices(result)
     assert "then run 'apm install -g'" in notice
+
+
+@pytest.mark.parametrize("restored", [True, False], ids=["restored-id", "split-again"])
+def test_an_update_moves_to_the_other_split_of_the_same_version(
+    tmp_path: Path, apm_binary_path: Path, restored: bool
+) -> None:
+    """The key, version and selection are equal, so only the split tells them apart."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    longer = {"id": "acme/team/skills/alpha", "version": "1.0.0"}
+    before, after = (_SPLIT, longer) if restored else (longer, _SPLIT)
+    _write(world, "dependencies", before)
+
+    with world.serve():
+        world.install()
+        _write(world, "dependencies", after)
+        preview = world.attempt("update", "--dry-run")
+        world.run("update", "--yes")
+        again = world.attempt("update", "--dry-run")
+        assert "[~] acme/team/skills/alpha" in preview.stdout, preview.stdout + preview.stderr
+        assert "[~]" not in again.stdout, again.stdout + again.stderr
+        if restored:
+            _assert_declared_package(world, "acme/team/skills/alpha", _ALL)
+        else:
+            (row,) = load_yaml(world.project / "apm.lock.yaml")["dependencies"]
+            assert (row["repo_url"], row["virtual_path"]) == ("acme/team", "skills/alpha")
+        world.install("--frozen")
+        world.run("audit", "--ci")
