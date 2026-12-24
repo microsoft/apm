@@ -379,12 +379,13 @@ def _resolve_package_references(
             explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
             # A catalog names its own source, structured or not: never the default registry.
             catalog_source = explicit_source or marketplace_provenance is not None
-            if (skill_subset or not dep_ref.reference) and not catalog_source:
+            if not catalog_source:
                 identity = declared_pins.skill_pin_identity(
                     dep_ref,
                     current_deps,
                     default_registry,
                     dependency_reference_cls=DependencyReference,
+                    folds_casing=bool(skill_subset) or not dep_ref.reference,
                 )
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
@@ -413,7 +414,11 @@ def _resolve_package_references(
                 logger=logger,
             )
             declared_pins.refuse_unrouted_skill_pin(dep_ref, declared_ref)
-            if declared_ref is not None or (skill_subset and dep_ref.source == "registry"):
+            if (
+                existing_source_is_registry
+                or declared_ref is not None
+                or (skill_subset and dep_ref.source == "registry")
+            ):
                 # Routing can fold the casing; the install selects by this key.
                 canonical = dep_ref.to_canonical()
                 routed_identity = dep_ref.get_identity()
@@ -1171,6 +1176,7 @@ def install(  # noqa: PLR0913
     # even if logger init itself raised.
     install_started_at = time.perf_counter()
     summary_rendered = False
+    usage_refusal = False
     logger = dry_run_manifest_tmp = None
     command_result: InstallResult | None = None
     transaction: InstallTransaction | None = None
@@ -1699,6 +1705,8 @@ def install(  # noqa: PLR0913
     except click.UsageError:
         # Conflict matrix / argv parser raises UsageError -- let Click
         # render with exit code 2 and the standard "Usage: ..." prefix.
+        # A refusal is not an interruption (#6986).
+        usage_refusal = True
         raise
     except Exception as e:
         failure_logger = logger or InstallLogger(verbose=verbose, dry_run=dry_run)
@@ -1724,6 +1732,8 @@ def install(  # noqa: PLR0913
                     and command_result.disposition is InstallDisposition.FAILED
                 ):
                     logger.install_failed(elapsed_seconds=elapsed)
+                elif usage_refusal:
+                    logger.install_refused(elapsed_seconds=elapsed)
                 else:
                     logger.install_interrupted(elapsed_seconds=elapsed)
         # HACK(#852) cleanup: restore APM_VERBOSE so it stays scoped to this call.

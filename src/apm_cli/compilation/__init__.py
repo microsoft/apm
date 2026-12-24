@@ -1,14 +1,25 @@
 """APM compilation module for generating AGENTS.md files."""
 
-from .agents_compiler import AgentsCompiler, CompilationConfig, CompilationResult, compile_agents_md
-from .link_resolver import resolve_markdown_links, validate_link_targets
-from .template_builder import (
-    TemplateData,
-    build_conditional_sections,
-    find_chatmode_by_name,
-    render_instructions_block,
-)
-from .user_root_context import UserRootCompileResult, compile_user_root_contexts
+from apm_cli._lazy_exports import lazy_exports
+
+# Loaded on first use, so importing one submodule (install imports
+# link_resolver) does not load the compiler.
+_EXPORTS = {
+    "AgentsCompiler": "agents_compiler",
+    "CompilationConfig": "agents_compiler",
+    "CompilationResult": "agents_compiler",
+    "TemplateData": "template_builder",
+    "UserRootCompileResult": "user_root_context",
+    "build_conditional_sections": "template_builder",
+    "compile_agents_md": "agents_compiler",
+    "compile_user_root_contexts": "user_root_context",
+    "find_chatmode_by_name": "template_builder",
+    "render_instructions_block": "template_builder",
+    "resolve_markdown_links": "link_resolver",
+    "validate_link_targets": "link_resolver",
+}
+
+__getattr__ = lazy_exports(__name__, _EXPORTS)
 
 __all__ = [  # noqa: RUF022
     # Main compilation interface

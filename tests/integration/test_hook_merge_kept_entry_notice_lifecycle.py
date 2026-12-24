@@ -1,8 +1,8 @@
 """An unrecorded hook entry on install or update: adopted if exact, else named once (#5642).
 
 PROMISE: P-LAW-ownership.preserve_unowned + P-LAW-outcome.status_matches_state --
-when ``apm-hooks.json`` is missing or unreadable, a reinstall or update cannot
-prove an earlier merged entry is APM's. R135 (amends R94c): an unmarked entry
+when ``apm-hooks.json`` is missing, a reinstall or update cannot prove an
+earlier merged entry is APM's (an unreadable one is refused, #7843). R135 (amends R94c): an unmarked entry
 byte-identical to the one the package renders, running a script the package
 claims in the lock, in the same config, is adopted, never duplicated. Anything
 weaker is kept, and the config is named once by #5599's R133 file-level line
@@ -11,13 +11,14 @@ a raw logger WARNING; the exit code is unchanged (R132r). A rerun changes no
 bytes (R106-3a I2) and is silent once the record is rewritten (QL). With no
 evidence (no record, no claim) the user's entries stay silently (R133 (2)).
 CELL: OP={install,update(git, moved commit)} PRIM=hook(merged) SCOPE={project,user} TGT=_MERGE_HOOK_TARGETS
-PROV={sidecar-missing,sidecar-corrupt} x {exact twin, near match (args, one byte, unclaimed)}.
+PROV={sidecar-missing} x {exact twin, near match (args, one byte, unclaimed)}.
 Copilot hooks are one file per package, not merged: out of this record (PGM ruling).
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -42,26 +43,14 @@ pytestmark = [
     ),
 ]
 
-_PROVS = ("missing", "corrupt")
+_PROVS = ("missing",)  # an unreadable record is refused instead (#7843)
 # `apm update` of a local-path package is a no-op that never re-merges hooks; the
 # update cells publish a git package and move its commit instead.
 _OPS = ("install",)
-# Cursor refuses an unreadable apm-hooks.json before merging, shipped since v0.39.2
-# (7c7f7993 hook_cursor_preflight.py:26-37): pinned by its own cell below.
-_REFUSED = {("cursor", "corrupt")}
-_TARGET_PROVS = [
-    (target, prov)
-    for target in sorted(_MERGE_HOOK_TARGETS)
-    for prov in _PROVS
-    if (target, prov) not in _REFUSED
-]
+_TARGET_PROVS = [(target, prov) for target in sorted(_MERGE_HOOK_TARGETS) for prov in _PROVS]
 _CELLS = [
     *((target, "project", prov, op) for target, prov in _TARGET_PROVS for op in _OPS),
-    *(
-        (target, "user", "corrupt", "install")
-        for target in _USER_TARGETS
-        if (target, "corrupt") not in _REFUSED
-    ),
+    *((target, "user", "missing", "install") for target in _USER_TARGETS),
 ]
 _REMEDY = "Remove any hook entry you no longer want from it yourself."
 
@@ -101,10 +90,8 @@ def _assert_kept_named_once(result, cell: _Scoped, state: str = "has no record o
 
 
 def _break_record(cell: _Scoped, prov: str) -> None:
-    if prov == "missing":
-        cell.sidecar.unlink()
-    else:
-        cell.sidecar.write_text("{not json", encoding="utf-8")
+    assert prov == "missing"
+    cell.sidecar.unlink()
 
 
 def _drop_claims(lock: Path, prefix: str) -> None:
@@ -141,11 +128,7 @@ def _assert_silent_rerun(result, cell: _Scoped, rendered: str) -> None:
 
 _ADOPT_CELLS = [
     *((target, "project", prov) for target, prov in _TARGET_PROVS),
-    *(
-        (target, "user", "corrupt")
-        for target in _USER_TARGETS
-        if (target, "corrupt") not in _REFUSED
-    ),
+    *((target, "user", "missing") for target in _USER_TARGETS),
 ]
 
 
@@ -174,7 +157,7 @@ def test_one_byte_off_twin_is_not_adopted(tmp_path: Path, apm_binary_path: Path)
     """R135 near match: one byte off (an edited arg) is kept separately and named once."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     cell.edit_entry()
-    cell.sidecar.write_text("{not json", encoding="utf-8")
+    cell.sidecar.unlink()
 
     _assert_kept_named_once(cell.apm("install"), cell)
 
@@ -286,7 +269,7 @@ def test_two_packages_kept_in_one_config_share_one_line(
     _hook_package(sibling, "q")
     cell.manifest([cell.spec, "./vendor/q"])
     assert cell.apm("install").returncode == 0
-    cell.sidecar.write_text("{not json", encoding="utf-8")
+    cell.sidecar.unlink()
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
     write(
         sibling / ".apm" / "hooks" / "q.json",
@@ -331,23 +314,37 @@ def test_update_to_a_new_commit_names_the_kept_entry_once(
     _assert_silent_rerun(cell.apm("update", "--yes"), cell, rendered)
 
 
-def test_cursor_refuses_an_unreadable_record(tmp_path: Path, apm_binary_path: Path) -> None:
-    """Shipped since v0.39.2: cursor refuses an unreadable apm-hooks.json; nothing changes."""
-    cell = _Scoped.create(tmp_path, apm_binary_path, "cursor", "project")
+_REFUSE_CELLS = [
+    *((target, "project") for target in sorted(_MERGE_HOOK_TARGETS)),
+    *((target, "user") for target in _USER_TARGETS),
+]
+
+
+@pytest.mark.parametrize(("target", "scope"), _REFUSE_CELLS)
+def test_an_unreadable_record_is_refused(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """Every target refuses an unreadable apm-hooks.json, as Cursor has since v0.39.2 (#7843)."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, target, scope)
     cell.sidecar.write_text("{not json", encoding="utf-8")
     _ship(cell.package, {"PreToolUse": _bash("bash ./scripts/p.sh --v2")})
-    before = tree_digest(cell.world.project)  # apm.yml, lock, config, record, every file
-
-    result = cell.world.apm("install", expect=1)
+    scope_args = ("-g",) if cell.user else ()
+    cwd = cell.world.isolated.home if cell.user else cell.world.project
+    before = tree_digest(cwd)  # apm.yml, lock, config, record, scripts: every file
+    result = cell.world.apm("install", *scope_args, cwd=cwd, expect=1)
 
     text = _text(result)
-    assert result.returncode == 1, text  # the shipped refusal (v0.39.2)
+    assert result.returncode == 1, text
     # The record is read by the strict config reader (B2 #5609): one named refusal (R126).
-    shown = ".cursor/apm-hooks.json"
-    assert text.count(f"Refusing to change {shown}: it is not valid JSON") == 1, text
-    assert text.count(f"Fix or remove {shown}, then re-run.") == 1, text
-    assert ".cursor/hooks.json" not in text, text
-    assert tree_digest(cell.world.project) == before
+    shown = f"{cell.shown.rpartition('/')[0]}/apm-hooks.json"
+    assert (
+        len(re.findall(rf"Refusing to change (~/)?{re.escape(shown)}: it is not valid JSON", text))
+        == 1
+    ), text
+    assert re.search(rf"Fix or remove (~/)?{re.escape(shown)}, then re-run\.", text), text
+    # Only the record is named; -g also merges the user's own hooks, which names the config.
+    assert cell.user or cell.shown not in text, text
+    assert tree_digest(cwd) == before
 
 
 @pytest.mark.parametrize("prov", _PROVS)
@@ -376,7 +373,7 @@ def test_twin_claimed_by_this_runs_deploy_is_adopted_in_run_one(
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     lock = cell.world.project / "apm.lock.yaml"
     _drop_claims(lock, ".claude/hooks/p/")  # the prior lock no longer claims p's script
-    cell.sidecar.write_text("{not json", encoding="utf-8")
+    cell.sidecar.unlink()
 
     first = cell.apm("install")
 
@@ -396,17 +393,21 @@ def test_twin_claimed_by_this_runs_deploy_is_adopted_in_run_one(
 def test_exact_twin_without_a_claimed_script_is_not_adopted(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """R135 near match: a byte-identical twin that runs no claimed script stays, named once."""
+    """R135: a byte-identical twin that runs no claimed script stays unowned, never doubled (#7843)."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     _ship(cell.package, {"PreToolUse": _bash("echo p-hook")})
     cell.apm("install")
-    cell.sidecar.write_text("{not json", encoding="utf-8")
+    cell.sidecar.unlink()
 
-    _assert_kept_named_once(cell.apm("install"), cell)
+    result = cell.apm("install")
 
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert text.count("[i] Kept a PreToolUse/Bash hook entry in .claude/settings.json") == 1, text
+    assert "[!] Kept" not in text, text
     rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("echo p-hook") == 2, rendered  # not adopted: no script to claim
-    _assert_silent_rerun(cell.apm("install"), cell, rendered)
+    assert rendered.count("echo p-hook") == 1, rendered
+    assert not cell.sidecar.exists()  # not adopted: no script to claim
 
 
 def test_other_scopes_rendering_is_not_adopted(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -422,7 +423,7 @@ def test_other_scopes_rendering_is_not_adopted(tmp_path: Path, apm_binary_path: 
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     doc["hooks"]["PreToolUse"].append(entry)
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    cell.sidecar.write_text("{not json", encoding="utf-8")
+    cell.sidecar.unlink()
 
     _assert_kept_named_once(cell.apm("install"), cell)
 
@@ -442,12 +443,15 @@ def test_twin_whose_own_script_is_unclaimed_is_not_adopted(
     script = ".claude/hooks/p/scripts/p.sh"
     _drop_claims(cell.world.project / "apm.lock.yaml", script)  # p.sh alone loses its claim
     (cell.world.project / script).write_text("#!/bin/bash\necho mine\n", encoding="utf-8")
-    cell.sidecar.write_text("{not json", encoding="utf-8")
+    cell.sidecar.unlink()
 
-    _assert_kept_named_once(cell.apm("install"), cell)
+    before = cell.config.read_bytes()
 
-    rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 2, rendered  # not adopted: its own script is unclaimed
+    text = _text(cell.apm("install"))
+
+    assert text.count("it is identical to p's hook") == 1, text
+    assert cell.config.read_bytes() == before  # not adopted, and no second copy (#7843)
+    assert not cell.sidecar.exists()  # APM owns no entry
 
 
 # Look-alikes whose script leaves the package root: #5565 drops them for every
@@ -479,7 +483,7 @@ def test_twin_running_a_lookalike_path_is_not_adopted(
         {"PreToolUse": _bash("bash ./scripts/p.sh"), "PostToolUse": _bash(command)},
     )
     first = cell.apm("install")
-    cell.sidecar.write_text("{not json", encoding="utf-8")
+    cell.sidecar.unlink()
 
     result = cell.apm("install")
 
@@ -494,10 +498,16 @@ def test_twin_running_a_lookalike_path_is_not_adopted(
         assert "Kept " not in _text(result), _text(result)
         assert path not in rendered, rendered
         assert path not in cell.sidecar.read_text(encoding="utf-8")
-    else:
-        _assert_kept_named_once(result, cell)
-        assert rendered.count(path) == 2, rendered  # kept beside the fresh one
-    _assert_silent_rerun(cell.apm("install"), cell, rendered)
+        _assert_silent_rerun(cell.apm("install"), cell, rendered)
+        return
+    # Not one of the package's scripts: kept, named and never doubled (#7843).
+    for run in (result, cell.apm("install")):
+        assert run.returncode == 0, _text(run)
+        assert _text(run).count("[i] Kept a PostToolUse/Bash hook entry in ") == 1, _text(run)
+        assert "[!] Kept" not in _text(run), _text(run)
+        assert cell.config.read_text(encoding="utf-8") == rendered
+    assert rendered.count(path) == 1, rendered
+    assert path not in cell.sidecar.read_text(encoding="utf-8")
 
 
 def test_a_linked_sidecar_replaced_on_reinstall_is_named_once(

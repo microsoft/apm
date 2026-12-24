@@ -1562,6 +1562,8 @@ def _check_drift(
             lockfile,
             resolved_targets,
             user_scope=user_scope,
+            # Proof reads the pinned replay copy, not live apm_modules (#7707).
+            pinned_modules=(prepared_replay.modules_root if prepared_replay is not None else None),
         )
     )
     # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
