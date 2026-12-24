@@ -50,7 +50,7 @@ from ..utils.github_host import (
     is_github_hostname,
     is_gitlab_hostname,
 )
-from .errors import AuthenticationError
+from .errors import AuthenticationError, SshProbeConnectionError
 from .phases.local_content import LocalPackageError, read_local_package_source
 
 # ---------------------------------------------------------------------------
@@ -941,6 +941,10 @@ def _validate_package_exists(
         # rendering -- the outer try/except is only for parse failures.
         raise
     except (GitUrlRewriteError, GitUrlRewriteProbeError):
+        raise
+    except SshProbeConnectionError:
+        # #7448: the caller rejects only this package; the generic handler below
+        # would turn the named SSH cause into a silent "not accessible".
         raise
     except GitHubThrottleError:
         # A virtual-file probe carries a typed throttle through its local

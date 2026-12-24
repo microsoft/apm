@@ -4024,22 +4024,36 @@ def test_a_local_bundle_deploy_that_fails_before_its_lockfile_is_staged_is_put_b
     assert _tree(project) == before
 
 
-def test_a_local_bundle_deploy_that_staged_its_lockfile_removal_keeps_its_writes(
+def test_a_local_bundle_deploy_keeps_its_writes_only_once_its_own_record_is_staged(
     tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A staged removal is a recorded change, like a staged write: nothing is put back."""
-    from apm_cli.deps.lockfile_write_authority import remove_lockfile
+    """#7294: a lockfile another owner staged (a hook retirement, an MCP owner) records
+    nothing of this deploy, so the deploy is put back and that staged lockfile does not
+    commit; once the bundle's own record is staged, its writes are kept."""
+    from apm_cli.deps.lockfile_write_authority import stage_lockfile
     from apm_cli.install.transaction import journaled_local_bundle
+    from apm_cli.install.transaction_journal import note_bundle_recorded
 
     project = tmp_path / "project"
     (project / ".github").mkdir(parents=True)
     (project / ".github" / "kept.md").write_bytes(b"user\n")
+    (project / "apm.lock.yaml").write_bytes(b"lockfile_version: '1'\n")
     monkeypatch.chdir(project)
-    install = _failing_bundle_deploy(project, stage=remove_lockfile)
+    before = _tree(project)
+
+    def other_owner(lock: Path) -> None:
+        stage_lockfile(lock, "lockfile_version: '1'\ndependencies: []\n")
 
     with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
-        journaled_local_bundle(install)(global_=False)
+        journaled_local_bundle(_failing_bundle_deploy(project, stage=other_owner))(global_=False)
+    assert _tree(project) == before, "another owner's staged lockfile recorded the deploy"
 
+    def own_record(lock: Path) -> None:
+        other_owner(lock)
+        note_bundle_recorded()
+
+    with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+        journaled_local_bundle(_failing_bundle_deploy(project, stage=own_record))(global_=False)
     assert (project / ".github" / "new.md").read_text() == "new\n"
     assert (project / ".github" / "kept.md").read_text() == "changed\n"
 
@@ -4076,10 +4090,11 @@ def test_a_local_bundle_deploy_put_back_only_in_part_keeps_its_pre_command_copie
     assert b"user\n" in copies, copies
 
 
-def test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files(
+def test_a_local_bundle_failure_after_its_deploy_puts_the_deployed_files_back(
     tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the deploy itself is put back; a later step's failure keeps its files."""
+    """A later step failing before the lockfile is staged recorded nothing, so the deploy
+    is put back too (#7290)."""
     from apm_cli.install.transaction import journaled_local_bundle
     from apm_cli.install.transaction_journal import deploy_put_back_on_failure
 
@@ -4095,7 +4110,7 @@ def test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files(
     with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
         journaled_local_bundle(install)(global_=False)
 
-    assert (project / ".github" / "new.md").read_text() == "new\n"
+    assert not (project / ".github" / "new.md").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs POSIX links")
@@ -4145,6 +4160,7 @@ def test_an_abandoned_bundle_install_puts_a_raising_deploy_back_once(
     put-back then finds nothing left and restores nothing a second time."""
     from apm_cli.install.deploy_snapshot import DeployJournal
     from apm_cli.install.transaction_journal import (
+        BundleRecord,
         bind_bundle_journal,
         deploy_put_back_on_failure,
         local_bundle_deploy_journal,
@@ -4163,7 +4179,7 @@ def test_an_abandoned_bundle_install_puts_a_raising_deploy_back_once(
     try:
         with (
             pytest.raises(OSError, match="injected"),
-            local_bundle_deploy_journal(journal, workspace, seam),
+            local_bundle_deploy_journal(journal, BundleRecord(), seam),
             deploy_put_back_on_failure(),
         ):
             write_seam.atomic_write_text(skill, "v2\n")
