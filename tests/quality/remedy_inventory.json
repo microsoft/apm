@@ -112,7 +112,6 @@
       "placeholders": [],
       "catalog": [
         "pack-dependency-unattested",
-        "pack-lockfile-missing",
         "pack-skill-subset-missing"
       ]
     },
@@ -125,6 +124,26 @@
       ]
     },
     {
+      "id": "src/apm_cli/bundle/pack_lock.py::read_pack_lockfile | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lockfile-missing"
+      ],
+      "step": "P02:6",
+      "outcome": "apm.lock.yaml records lifecycle/p-skill and the next pack lists its skill"
+    },
+    {
+      "id": "src/apm_cli/bundle/pack_lock.py::unlocked_dependency_warnings | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lockfile-missing"
+      ],
+      "step": "P02:8",
+      "outcome": "apm.lock.yaml records lifecycle/p-lsp and the next pack lists .lsp.json, naming nothing unrecorded"
+    },
+    {
       "id": "src/apm_cli/bundle/packer.py::pack_bundle | apm audit",
       "command": "apm audit",
       "placeholders": []
@@ -134,8 +153,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "pack-installed-files-missing",
-        "pack-lockfile-missing"
+        "pack-installed-files-missing"
       ]
     },
     {
@@ -4619,6 +4637,16 @@
       "catalog": [
         "stale-render-adopt"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/scope_guards.py::refuse_project_install_in_apm_home.guarded | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved-global"
+      ],
+      "step": "J07:11",
+      "outcome": "the printed user-scope install records the user packages in ~/.apm/apm.lock.yaml and a second run changes nothing"
     },
     {
       "id": "src/apm_cli/install/service.py::InstallService._enforce_frozen_no_rewrite | apm install --no-frozen",

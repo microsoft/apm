@@ -903,13 +903,9 @@ def test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root(
     assert _named(second, f"Kept hook config {shown} ") == (path == "drop" and change == "edited")
 
 
-@pytest.mark.parametrize("layout", ["linkhooks", "copilot-home"])
-def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation(
-    tmp_path: Path, apm_binary_path: Path, layout: str
-) -> None:
-    """-g with ~/.copilot/hooks a user link into dotfiles (#7289), or COPILOT_HOME outside
-    HOME (#7229): a withdrawn approval moves a bundle script no recorded hash proves
-    unedited aside under APM's state and names it; it is never deleted."""
+def _unhashed_outside_script(tmp_path: Path, apm_binary_path: Path, layout: str):
+    """An approved -g bundle whose x.sh lives through ~/.copilot/hooks linked into dotfiles
+    (#7289) or under COPILOT_HOME outside HOME (#7229), its lock row with no hash."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     home = world.isolated.home
     dotfiles = home / "dotfiles" / "copilot-hooks"
@@ -933,6 +929,20 @@ def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation
     rows = load_yaml(apm_home / "apm.lock.yaml")["local_deployed_file_hashes"]
     (row,) = [value for value in rows if value.endswith("/x.sh")]
     _strip_hash(world, apm_home, row)
+    return world, producer, apm_home, dotfiles, script, body
+
+
+@pytest.mark.parametrize("layout", ["linkhooks", "copilot-home"])
+def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation(
+    tmp_path: Path, apm_binary_path: Path, layout: str
+) -> None:
+    """-g with ~/.copilot/hooks a user link into dotfiles (#7289), or COPILOT_HOME outside
+    HOME (#7229): a withdrawn approval moves a bundle script no recorded hash proves
+    unedited aside under APM's state and names it; it is never deleted."""
+    world, _producer_dir, apm_home, dotfiles, script, body = _unhashed_outside_script(
+        tmp_path, apm_binary_path, layout
+    )
+    home = world.isolated.home
     manifest = load_yaml(apm_home / "apm.yml")
     manifest["executables"] = {}
     dump_yaml(manifest, apm_home / "apm.yml")
@@ -949,6 +959,31 @@ def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation
     assert _named(text, "Moved hook script ") == 1, text
     assert "x.sh of local bundle 'hookpkg' aside to " in text, text
     assert "'apm install -g <bundle>'" in text, text
+    if layout == "linkhooks":
+        assert (dotfiles / "user-own-hooks.txt").read_text() == "mine\n"
+        assert (home / ".copilot" / "hooks").is_symlink()
+
+
+@pytest.mark.parametrize("layout", ["linkhooks", "copilot-home"])
+def test_an_unhashed_script_outside_the_deploy_root_is_kept_on_a_drop(
+    tmp_path: Path, apm_binary_path: Path, layout: str
+) -> None:
+    """The same unproven script on a drop (a hookless reinstall): it is kept in place
+    and named (R94b), never deleted; the user's link and dotfiles stay."""
+    world, producer, _apm_home, dotfiles, script, body = _unhashed_outside_script(
+        tmp_path, apm_binary_path, layout
+    )
+    home = world.isolated.home
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+
+    result = world.apm(world.isolated.work_root, "install", "-g", str(hookless), expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    assert script.read_bytes() == body, "an unproven script was deleted on a drop"
+    assert _named(text, "Kept ") == 1, text
+    assert "x.sh: " in text and "(local bundle 'hookpkg')" in text, text
     if layout == "linkhooks":
         assert (dotfiles / "user-own-hooks.txt").read_text() == "mine\n"
         assert (home / ".copilot" / "hooks").is_symlink()

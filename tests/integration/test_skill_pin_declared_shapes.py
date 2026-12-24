@@ -150,12 +150,22 @@ def test_skill_pin_reuses_the_dev_declaration_in_any_casing(
     ], text
 
 
-def test_registry_skill_pin_without_a_version_leaves_apm_yml_unchanged(
-    tmp_path: Path,
-) -> None:
-    """A registry-routed ``--skill`` request with no version selector is refused, even
-    when a declared ``git:`` entry carries a ref, and apm.yml stays byte-equal."""
+def test_skill_pin_without_a_version_uses_the_declared_git_entry(tmp_path: Path) -> None:
+    """A declared ``git:`` entry supplies the ref and stays on Git (#7646)."""
     declared = {"git": "acme/c", "ref": "1.0.0", "skills": ["alpha"]}
+    manifest = _write(tmp_path, {"dependencies": {"apm": [declared]}}, registry=True)
+
+    _add(manifest, ["acme/c"], ("beta",))
+
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        {**declared, "skills": ["alpha", "beta"]}
+    ], manifest.read_text(encoding="utf-8")
+
+
+def test_undeclared_skill_pin_without_a_version_leaves_apm_yml_unchanged(tmp_path: Path) -> None:
+    """A registry-routed ``--skill`` request with no version selector is refused when
+    apm.yml does not declare the package, and apm.yml stays byte-equal."""
+    declared = {"git": "acme/other", "ref": "1.0.0"}
     manifest = _write(tmp_path, {"dependencies": {"apm": [declared]}}, registry=True)
     original = manifest.read_bytes()
 

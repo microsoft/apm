@@ -61,4 +61,59 @@ steps:
     files: [apm.lock.yaml, .agents/skills/review/SKILL.md]
     key_lines: ["[*] Installed 1 file(s) from local bundle", "[*] All 16 check(s) passed"]
     forbidden_lines: ["[x]"]
+  # Steps 5-8 (#7443): a package that declares a dependency packs from its lock.
+  # With no lock pack refuses and names the install; with a lock that lacks a
+  # declared dependency pack still packs and names it. Each printed 'apm install'
+  # runs as printed and converges.
+  - n: 5
+    cwd: ../project
+    edit:
+      - replace: ../project/apm.yml
+        old: "  apm: []\n"
+        new: "  apm:\n    - lifecycle/p-skill#v1.0.0\n"
+      - replace: ../project/apm.yml
+        old: "# targets:\n"
+        new: "targets: [claude]\n"
+    run: [apm pack]
+    exit: 1
+    files: []
+    key_lines:
+      - "apm.lock.yaml not found -- run 'apm install' to resolve dependencies into apm.lock.yaml, then pack again."
+    forbidden_lines: [Traceback, Claude plugin bundle ready]
+  - n: 6
+    cwd: ../project
+    hint:
+      from: 5
+      advice: apm install
+      outcome:
+        has: {../project/apm.lock.yaml: [lifecycle/p-skill]}
+    run: [apm install, apm pack --dry-run]
+    exit: 0
+    files: []
+    key_lines: ["skills/p-skill/SKILL.md"]
+    forbidden_lines: ["[x]", apm.lock.yaml not found]
+  - n: 7
+    cwd: ../project
+    edit:
+      - replace: ../project/apm.yml
+        old: "    - lifecycle/p-skill#v1.0.0\n"
+        new: "    - lifecycle/p-skill#v1.0.0\n    - lifecycle/p-lsp#v1.0.0\n"
+    run: [apm pack --dry-run]
+    exit: 0
+    files: []
+    key_lines:
+      - "apm.yml declares it but apm.lock.yaml does not record it; run 'apm install' to resolve dependencies into apm.lock.yaml, then pack again."
+    forbidden_lines: ["[x]", Traceback]
+  - n: 8
+    cwd: ../project
+    hint:
+      from: 7
+      advice: apm install
+      outcome:
+        has: {../project/apm.lock.yaml: [lifecycle/p-lsp]}
+    run: [apm install, apm pack --dry-run]
+    exit: 0
+    files: []
+    key_lines: [".lsp.json"]
+    forbidden_lines: ["[x]", apm.lock.yaml does not record]
 known_cells:

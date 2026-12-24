@@ -965,11 +965,9 @@ def _claim_place(value: str, root: Path, roots: dict[Path, object]) -> object:
     # part of a file name, so `a\\b.md` and `a/b.md` stay two places.
     parts = PureWindowsPath(value).parts if os.name == "nt" else PurePosixPath(value).parts
     if root not in roots:
-        try:
-            found = root.stat()
-            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
-        except OSError:
-            roots[root] = root.as_posix()
+        from apm_cli.utils.path_security import physical_identity
+
+        roots[root] = physical_identity(root)
     return (roots[root], "/".join(parts))
 
 
@@ -1032,19 +1030,19 @@ def verify_deployed_file_hashes(
                 continue
             file_path = resolved
         root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else locator_root
+        # A locked file replaced by a symlink, dangling or not, is never followed: it
+        # fails the check (#3994), before any stat could report it missing. A linked
+        # parent folder (a dotfiles-linked ~/.agents, a shared skills root) is
+        # followed: the physical bytes are judged (#7480).
         try:
-            stat_result = file_path.stat()
-            # The locked file itself, as the locator spells it, before any resolve.
-            leaf_link = (root / locator.value).is_symlink()
+            leaf_link = (root / locator.value).is_symlink() or file_path.is_symlink()
+            stat_result = None if leaf_link else file_path.stat()
         except (FileNotFoundError, NotADirectoryError):
             continue  # _check_deployed_files_present owns this signal
         except OSError:
             unresolved_hash_paths.append(locator.value)  # unreadable: never a silent pass
             continue
-        # A locked file replaced by a symlink is never followed: it fails the
-        # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
-        # shared skills root) is followed: the physical bytes are judged (#7480).
-        if leaf_link or file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
+        if stat_result is None or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
         place = _claim_place(locator.value, root, roots)
@@ -1611,11 +1609,13 @@ def _check_local_bundle_hooks(
     *,
     user_scope: bool,
     no_policy: bool,
+    ownership: bool = True,
 ) -> CheckResult:
     """Fail when a deployed local-bundle hook or canvas extension's approval no longer holds."""
-    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_ledger import DeploymentLedgerCodec as Ledger
     from ..install.errors import PolicyViolationError
     from ..install.local_bundle_canvas import unadmitted_bundle_canvas
+    from ..install.local_bundle_hook_states import bundle_hook_sidecar_present
     from ..install.local_bundle_hook_trust import (
         bundle_hook_ownership,
         bundle_hook_recheck_targets,
@@ -1624,22 +1624,25 @@ def _check_local_bundle_hooks(
     )
     from ..security.executables import resolve_project_exec_allow_map
 
-    # Hooks a bundle registered for a target the manifest does not name are
-    # re-checked too: every hook target of the scope.
+    bundle_paths = Ledger.local_bundle_values(Ledger.from_lockfile(lock))
+    approved = CheckResult(
+        name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
+    )
     targets = bundle_hook_recheck_targets(targets, root=deployment_root, user_scope=user_scope)
+    if not (ownership or bundle_paths or bundle_hook_sidecar_present(deployment_root, targets)):
+        return approved  # --frozen with no local bundle in the lock or a sidecar reads nothing
 
     def allow_provider():
         return resolve_project_exec_allow_map(
             deployment_root, manifest, user_scope=user_scope, no_policy=no_policy
         )
 
-    bundle_paths = DeploymentLedgerCodec.local_bundle_values(
-        DeploymentLedgerCodec.from_lockfile(lock)
-    )
     try:
         # Each hook config, sidecar and bundle record is read once per audit (#5211).
         states = read_bundle_hook_states(deployment_root, targets)
-        problems = bundle_hook_ownership(deployment_root, targets, bundle_paths, states)
+        problems = []  # install --frozen asks only the admission verdict (#7605)
+        if ownership:
+            problems = bundle_hook_ownership(deployment_root, targets, bundle_paths, states)
         unadmitted = unadmitted_bundle_hooks(
             deployment_root, targets, allow_provider, bundle_paths, states
         )
@@ -1651,9 +1654,7 @@ def _check_local_bundle_hooks(
     if problems:
         return _bundle_hook_ownership_result(problems)
     if not unadmitted and not canvas:
-        return CheckResult(
-            name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
-        )
+        return approved
     counts = [
         f"{len(items)} local bundle(s) have {kind} the current executables trust does not admit"
         for kind, items in (("hooks", unadmitted), ("canvas extensions", canvas))

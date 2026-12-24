@@ -1,0 +1,20 @@
+{
+  "issue": 7589,
+  "pr": 7629,
+  "fixed_in": "Unreleased",
+  "summary": "With ~/.copilot symlinked into another directory and experimental canvas enabled, updating a package with a canvas extension deleted the deployed files and skipped the bundle as 'not managed by APM'. CanvasIntegrator computed destination keys with portable_relpath() (resolving the link to the external dotfiles path) and ran a parallel 'rel not in managed' check instead of BaseIntegrator.collision_verdict(). CanvasIntegrator now preserves user-link spelling via user_link_relpath() in _prior_members_by_bundle() and _plan_bundle_files() and routes collision and leaf-symlink decisions through BaseIntegrator.collision_verdict() before writing any file.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "links.scope_policy",
+    "ownership.preserve_unowned"
+  ],
+  "why_missed": "Existing canvas integration and unit tests only exercised a regular ~/.copilot directory, so portable_relpath() always matched the lockfile's .copilot/extensions/ rows and the parallel collision check never diverged from BaseIntegrator.collision_verdict().",
+  "regression_tests": [
+    "tests/integration/test_canvas_user_link_lifecycle.py::test_user_scope_canvas_update_with_linked_copilot",
+    "tests/integration/test_canvas_user_link_lifecycle.py::test_user_scope_canvas_keeps_unmanaged_file_behind_linked_copilot"
+  ],
+  "negative_control": "On origin/main (9d92b8922c) without _deploy_relpath() or BaseIntegrator.collision_verdict(), test_user_scope_canvas_update_with_linked_copilot[linked-copilot] fails (stale cleanup deletes both canvas files and prints 'Skipping canvas ... (not managed by APM)' with the dotfiles absolute path) and test_user_scope_canvas_keeps_unmanaged_file_behind_linked_copilot fails (prints the dotfiles path instead of .copilot/extensions/cv/assets/note.txt), while [regular-copilot-control] passes."
+}

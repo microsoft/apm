@@ -227,7 +227,7 @@ def check_frozen(provider: FactsProvider) -> tuple[Violation, ...]:
             "lockfile_satisfies_replacements(",
             "if not replacements_satisfied:",
             "project_manifest_dependencies(request.apm_package,",
-            "InstallService._verify_frozen_local_content(request, lockfile, manifest_deps)",
+            "InstallService._verify_frozen_local_content(request, lockfile, manifest_deps, modules_dir)",
         )
     )
 

@@ -392,6 +392,13 @@ class AuthenticationError(RuntimeError):
         self.diagnostic_context = diagnostic_context
 
 
+class SshProbeConnectionError(RuntimeError):
+    """A strict SSH validation probe could not connect (refused, timed out, DNS).
+
+    The package is rejected on its own, as before #7448; the message is its reason.
+    """
+
+
 class FrozenInstallError(RuntimeError):
     """Raised when ``apm install --frozen`` cannot proceed.
 

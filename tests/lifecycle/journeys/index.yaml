@@ -3064,6 +3064,61 @@ journeys:
     files: []
     oracles:
     - I3
+  - n: 5
+    cmd: apm pack (a dependency declared, no apm.lock.yaml; refused, names the install)
+    argv:
+    - - apm
+      - pack
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: apm install (step 5's printed hint, run as printed); apm pack --dry-run
+    argv:
+    - - apm
+      - install
+    - - apm
+      - pack
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 7
+    cmd: apm pack --dry-run (a declared dependency the lock does not record; packs and names it)
+    argv:
+    - - apm
+      - pack
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: apm install (step 7's printed hint, run as printed); apm pack --dry-run
+    argv:
+    - - apm
+      - install
+    - - apm
+      - pack
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: P03
   persona: producer
   title: Plugin init and publish to a marketplace

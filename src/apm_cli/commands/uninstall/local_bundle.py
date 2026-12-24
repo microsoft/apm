@@ -732,6 +732,7 @@ def _configured_root_into_package(targets: Any, slug: str, rows: Any) -> tuple |
     from ...integration.user_root_paths import USER_ROOT_VARIABLES, configured_user_root
     from ...utils.path_security import (
         PathTraversalError,
+        is_user_link,
         owned_link_target,
         package_source_reached,
     )
@@ -741,7 +742,7 @@ def _configured_root_into_package(targets: Any, slug: str, rows: Any) -> tuple |
             configured = configured_user_root(target.name)
         except PathTraversalError:
             continue
-        if configured is None or not configured.is_symlink():
+        if configured is None or not is_user_link(configured):
             continue
         if owned_link_target(configured) is not None:
             continue

@@ -240,18 +240,35 @@ def policy_withheld_note(harness: str, why: str) -> str:
     return f"Not writing {name} for your personal harness {harness}: {why}"
 
 
-def personal_harnesses(project_root: Path, explicit_target) -> tuple[str, ...]:
+def personal_harnesses(
+    project_root: Path, explicit_target, single_agents: bool = False
+) -> tuple[str, ...]:
     """The personal harnesses this compile writes an instruction file for (before policy)."""
-    return _personal_harnesses(project_root, explicit_target)
+    return _personal_harnesses(project_root, explicit_target, single_agents)
 
 
-def _personal_harnesses(project_root: Path, explicit_target) -> tuple[str, ...]:
+def _personal_harnesses(
+    project_root: Path, explicit_target, single_agents: bool = False
+) -> tuple[str, ...]:
     from apm_cli.install.harness_overlay import personal_choice, personal_targets
+    from apm_cli.integration.targets import KNOWN_TARGETS
 
     split = compile_team_split(project_root, explicit_target)
     if split is None or split.mode == "legacy":
         return ()
-    return personal_targets(split, personal_choice(project_root)).harnesses
+    harnesses = personal_targets(split, personal_choice(project_root)).harnesses
+    if (
+        single_agents
+        and explicit_target is None
+        and split.mode == "inferred"
+        and not split.declared
+    ):
+        return tuple(
+            name
+            for name in harnesses
+            if KNOWN_TARGETS[name].personal_instruction_file != _SILENCES_AGENTS_MD
+        )
+    return harnesses
 
 
 def _render(
