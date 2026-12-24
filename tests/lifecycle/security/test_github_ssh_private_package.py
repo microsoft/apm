@@ -95,3 +95,23 @@ def test_private_github_package_under_ssh_names_only_the_ssh_remedy(
     assert len([line for line in output.splitlines() if "ssh-add <key-file>" in line]) == 1, output
     for token_step in ("No token available", "GITHUB_APM_PAT", "gh auth login"):
         assert token_step not in output, (token_step, output)
+    # No GitHub REST probe in either refusal case (#7448).
+    assert _rest_probes(world) == [], world.services.egress_log()
+
+
+def _rest_probes(world: World) -> list[dict]:
+    return [
+        e
+        for e in world.services.egress_log()
+        if e["host"] == "api.github.com" and e["path"].startswith(f"/repos/{_SLUG}")
+    ]
+
+
+def test_egress_log_sees_the_rest_probe_without_ssh(lifecycle_world: World) -> None:
+    """Control: without --ssh the same install asks the REST API, and the log records it."""
+    world = lifecycle_world
+    _serve_private_over_ssh(world)
+
+    driver.run(world, ["install", f"github.com/{_SLUG}"])
+
+    assert _rest_probes(world), world.services.egress_log()

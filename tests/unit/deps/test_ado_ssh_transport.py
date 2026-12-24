@@ -314,7 +314,7 @@ def test_strict_ssh_failure_names_its_cause_and_no_https() -> None:
     with pytest.raises(AuthenticationError) as raised:
         _ssh_failure(_REFUSED, strict=True)
     assert str(raised.value) == "SSH connection for dev.azure.com failed: connection refused"
-    assert "No HTTPS request was made" in raised.value.diagnostic_context
+    assert "This SSH probe made no HTTPS request." in raised.value.diagnostic_context
 
 
 def test_fallback_plan_ssh_failure_keeps_mains_path() -> None:

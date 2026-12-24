@@ -1,6 +1,7 @@
 """GitLab direct-shorthand resolution for install package validation."""
 
 from apm_cli.core.auth import AuthResolver
+from apm_cli.install.errors import SshProbeConnectionError
 from apm_cli.install.validation import _validate_package_exists
 from apm_cli.models.apm_package import DependencyReference
 from apm_cli.policy.install_preflight import identity_policy_refuses
@@ -34,11 +35,17 @@ def _try_resolve_gitlab_direct_shorthand(
         )
         if identity_policy_refuses(candidate):
             return candidate
-        if _validate_package_exists(
-            package,
-            verbose=verbose,
-            auth_resolver=auth_resolver,
-            dep_ref=candidate,
-        ):
+        try:
+            reachable = _validate_package_exists(
+                package,
+                verbose=verbose,
+                auth_resolver=auth_resolver,
+                dep_ref=candidate,
+            )
+        except SshProbeConnectionError as exc:
+            # Every candidate is on the same host: name the cause once and reject
+            # only this package (the caller rejects on ValueError) (#7448).
+            raise ValueError(str(exc)) from exc
+        if reachable:
             return candidate
     return None

@@ -929,6 +929,13 @@ def _git_failure_text(error: Exception) -> str:
     return " ".join(part.strip() for part in parts if part and part.strip())
 
 
+def ssh_clone_reports_not_found(error: Exception) -> bool:
+    """Whether a failed SSH clone's *error* is the server saying the repository is missing."""
+    from ..utils.github_host import is_ssh_repository_not_found
+
+    return is_ssh_repository_not_found(_git_failure_text(error))
+
+
 def _is_ssh_key_auth_failure(
     error_text: str, last_attempt_scheme: str | None, *, strict: bool = False
 ) -> bool:
@@ -1022,8 +1029,20 @@ def build_clone_failure_message(
             where = f"{where}:{dep_ref.port}"
         return not_git_endpoint_message(str(dep_ref or repo_url_base), where, repo_url_base)
     if repository_not_found:
+        where = dep_host or default_host_fn()
+        if plan.strict and (last_attempt_scheme or "").lower() == "ssh":
+            # Only the SSH key was offered: no HTTPS credential source applies (#7448).
+            display = auth_resolver.classify_host(
+                where,
+                port=dep_ref.port if dep_ref else None,
+                host_type=dep_ref.host_type if dep_ref else None,
+            ).display_name
+            return (
+                f"Repository {repo_url_base} not found on {display} over SSH. Check the "
+                "name, and for a private repository that your SSH key can read it."
+            )
         return auth_resolver.build_not_found_message(
-            dep_host or default_host_fn(),
+            where,
             repo_url_base,
             dependency_repository_owner(dep_ref) if dep_ref else None,
             port=dep_ref.port if dep_ref else None,

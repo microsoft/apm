@@ -42,7 +42,11 @@ from ..utils.github_host import (
     default_host,
     is_github_hostname,
 )
-from .bare_cache import build_clone_failure_message, build_no_credential_message
+from .bare_cache import (
+    build_clone_failure_message,
+    build_no_credential_message,
+    ssh_clone_reports_not_found,
+)
 from .git_lazy import git_command_error
 from .github_rate_limit import GitHubThrottleError, mark_credential_presented
 from .transport_selection import (
@@ -149,6 +153,20 @@ def _own_outcome(error: BaseException, presented: list[bool]) -> BaseException:
         return error
     detached.__context__ = None
     return detached
+
+
+def _repository_not_found(
+    error: BaseException | None, scheme: str | None, presented: list[bool]
+) -> bool:
+    """Whether the last attempt's failure says the repository does not exist.
+
+    Over SSH no bare number is an HTTP status ("known_hosts:404") (#7448).
+    """
+    if error is None:
+        return False
+    if (scheme or "").lower() == "ssh":
+        return ssh_clone_reports_not_found(error)
+    return is_repository_not_found(_own_outcome(error, presented))
 
 
 def _debug(msg: str) -> None:
@@ -579,9 +597,7 @@ class CloneEngine:
 
         if last_error is not None and public_presented and public_presented[-1]:
             mark_credential_presented(last_error)
-        repository_not_found = last_error is not None and is_repository_not_found(
-            _own_outcome(last_error, public_presented)
-        )
+        repository_not_found = _repository_not_found(last_error, prev_scheme, public_presented)
         error_msg = _no_credential_wording(
             build_clone_failure_message(
                 repo_url_base=repo_url_base,

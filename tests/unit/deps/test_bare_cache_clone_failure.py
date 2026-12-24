@@ -293,10 +293,21 @@ def test_ssh_key_failure_with_protocol_fallback_keeps_mains_message(
     assert "\n    SSH key authentication failed" not in message
 
 
-def test_strict_ssh_key_failure_with_a_method_list_prints_only_the_ssh_remedy() -> None:
-    """OpenSSH lists every refused method ("(publickey,password)"): still a key failure."""
+_METHOD_LISTS = (
+    "publickey,password",
+    "password,publickey",
+    "keyboard-interactive,publickey,password",
+)
+
+
+@pytest.mark.parametrize("methods", _METHOD_LISTS)
+def test_strict_ssh_key_failure_with_a_method_list_prints_only_the_ssh_remedy(
+    methods: str,
+) -> None:
+    """OpenSSH lists every refused method, in the server's order: publickey anywhere
+    in the list is still a key failure (#7448)."""
     message = _clone_failure_message(
-        stderr=b"git@github.com: Permission denied (publickey,password).\n",
+        stderr=f"git@github.com: Permission denied ({methods}).\n".encode(),
         attempt_scheme="ssh",
         configured_github_host="",
         https_context=_HTTPS_CREDENTIAL_STEPS,
@@ -304,3 +315,32 @@ def test_strict_ssh_key_failure_with_a_method_list_prints_only_the_ssh_remedy() 
 
     assert "\n    SSH key authentication failed" in message
     assert "az login" not in message
+
+
+@pytest.mark.parametrize("methods", _METHOD_LISTS)
+def test_method_list_refusal_with_protocol_fallback_keeps_mains_message(methods: str) -> None:
+    """Control: with protocol fallback a method-list refusal is not read as a key failure."""
+    message = _clone_failure_message(
+        stderr=f"git@github.com: Permission denied ({methods}).\n".encode(),
+        attempt_scheme="ssh",
+        configured_github_host="",
+        strict=False,
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert "SSH key authentication failed" not in message
+
+
+@pytest.mark.parametrize(
+    "methods", ["password", "keyboard-interactive,password", "hostbased,publickeyless"]
+)
+def test_strict_method_list_without_publickey_is_not_a_key_failure(methods: str) -> None:
+    """Control: a refusal that never offered publickey gets no ssh-add remedy."""
+    message = _clone_failure_message(
+        stderr=f"git@github.com: Permission denied ({methods}).\n".encode(),
+        attempt_scheme="ssh",
+        configured_github_host="",
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert "ssh-add <key-file>" not in message

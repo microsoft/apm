@@ -17,7 +17,7 @@ from apm_cli.core.auth_outcome import (
 from apm_cli.core.remediation import SSH_KEY_REMEDY
 from apm_cli.deps.transport_selection import contact_scheme, is_ado_services
 from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
-from apm_cli.install.errors import AuthenticationError
+from apm_cli.install.errors import AuthenticationError, SshProbeConnectionError
 from apm_cli.install.validation import _github_repository_over_ssh, _uses_clone_root_probe
 from apm_cli.models.dependency.host_virtual import dependency_repository_owner
 from apm_cli.utils.git_env import redact_git_diagnostic
@@ -25,6 +25,7 @@ from apm_cli.utils.github_host import (
     default_host,
     is_openssh_auth_refusal,
     is_ssh_auth_failure_signal,
+    is_ssh_connectivity_failure,
     is_ssh_key_failure_signal,
     is_ssh_repository_not_found,
     ssh_connection_failure,
@@ -153,11 +154,15 @@ def raise_if_managed_auth_failure(
         if ssh_failure_names_cause(host, dep_ref.host_type):
             from apm_cli.deps.host_backends import ssh_attempt_port  # lazy: import budget
 
+            headline = ssh_connection_failure(
+                host, stderr_text, ssh_attempt_port(dep_ref, failed_attempt)
+            )
+            if not is_ado_services(dep_ref) and is_ssh_connectivity_failure(stderr_text):
+                # No connection: this package alone is rejected, as before #7448.
+                raise SshProbeConnectionError(f"{headline}; this SSH probe made no HTTPS request")
             raise AuthenticationError(
-                ssh_connection_failure(
-                    host, stderr_text, ssh_attempt_port(dep_ref, failed_attempt)
-                ),
-                diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
+                headline,
+                diagnostic_context=f"    This SSH probe made no HTTPS request.\n{git_output}",
             )
     outcome = classify_auth_outcome(
         host_info=auth_resolver.classify_host(

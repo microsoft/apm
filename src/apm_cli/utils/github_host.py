@@ -807,9 +807,10 @@ _SSH_KEY_FAILURE_SIGNALS = (
     "no supported authentication methods remain",
     "no more authentication methods to try",
 )
-# A strict SSH plan also reads a method list such as "(publickey,password)" as a key
-# failure (#7448); with fallback allowed the message stays as it was.
-_STRICT_SSH_KEY_FAILURE_SIGNALS = ("permission denied (publickey,",)
+# A strict SSH plan also reads a method list naming publickey anywhere, such as
+# "(publickey,password)" or "(password,publickey)", as a key failure (#7448); with
+# fallback allowed the message stays as it was.
+_STRICT_SSH_KEY_FAILURE_RE = re.compile(r"permission denied \((?:[^)]*,)?publickey(?:,[^)]*)?\)")
 
 # Other SSH failure causes, named in the failure message instead of the key remedy.
 _HOST_KEY_UNTRUSTED = (
@@ -858,22 +859,45 @@ def is_ssh_key_failure_signal(text: str | None, *, strict: bool = False) -> bool
     *strict*: the plan was SSH only, so a method-list refusal counts too.
     """
     lowered = (text or "").lower()
-    markers = _SSH_KEY_FAILURE_SIGNALS + (_STRICT_SSH_KEY_FAILURE_SIGNALS if strict else ())
-    return any(marker in lowered for marker in markers)
+    if any(marker in lowered for marker in _SSH_KEY_FAILURE_SIGNALS):
+        return True
+    return strict and _STRICT_SSH_KEY_FAILURE_RE.search(lowered) is not None
+
+
+# A server's answer over SSH that the repository is missing or invisible: Git's,
+# GitHub's, GitLab's and Azure DevOps' wording. No bare number is read as an HTTP
+# status, so "known_hosts:404" stays a host-key failure (#7448).
+_SSH_REPOSITORY_NOT_FOUND_RE = re.compile(
+    r"repository not found|\brepository '[^'\n]*' not found|"
+    r"project you were looking for could not be found|\bTF401019\b",
+    re.IGNORECASE,
+)
 
 
 def is_ssh_repository_not_found(text: str | None) -> bool:
     """Whether an SSH failure *text* reports a missing (or invisible) repository.
 
-    Git's and Azure DevOps' answers (``is_repository_not_found``) plus GitLab's
-    "The project you were looking for could not be found".
+    False when OpenSSH itself failed (a key, the host key, or the connection):
+    the server never answered for the repository.
     """
-    from apm_cli.core.auth_outcome import is_repository_not_found
-
-    lowered = (text or "").lower()
-    return "project you were looking for could not be found" in lowered or bool(
-        text and is_repository_not_found(text)
+    if not text or _SSH_REPOSITORY_NOT_FOUND_RE.search(text) is None:
+        return False
+    lowered = text.lower()
+    openssh_failure = (
+        "host key verification failed",
+        "remote host identification has changed",
+        *_SSH_CONNECTIVITY_SIGNALS,
     )
+    return not is_openssh_auth_refusal(text) and not any(
+        signal in lowered for signal in openssh_failure
+    )
+
+
+def is_ssh_connectivity_failure(text: str | None) -> bool:
+    """Whether SSH *text* reports that no connection was made (refused, timed out,
+    unresolved host, unreachable network)."""
+    lowered = (text or "").lower()
+    return "timed out" in lowered or any(s in lowered for s in _SSH_CONNECTIVITY_SIGNALS)
 
 
 def ssh_host_for(host: str | None) -> str:

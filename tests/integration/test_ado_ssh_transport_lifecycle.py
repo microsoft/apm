@@ -522,9 +522,9 @@ def test_ado_strict_ssh_failure_of_any_cause_names_it_and_no_https_step(
     assert named in output, output
     assert stderr_line.splitlines()[-1] in output, output
     assert "SSH authentication failed" not in output, output
-    # A host-key failure on --update is the preflight's, which scopes the claim to its
+    # The validation probe and the --update host-key preflight scope the claim to their
     # probe; any other cause is deferred to the clone, which states it as made.
-    preflight = declared == "update" and cause != "refused"
+    preflight = declared == "argument" or (declared == "update" and cause != "refused")
     no_https = "this ssh probe made no https request" if preflight else "no https request was made"
     assert no_https in output.lower(), output
     assert "ssh-add" not in output, output
@@ -576,7 +576,7 @@ def test_ado_fallback_plan_failing_on_both_transports_never_claims_no_https(
     failure_world: _FailureWorld,
 ) -> None:
     """With --allow-protocol-fallback the plan contacts HTTPS too: when both transports
-    fail, the output never says "No HTTPS request was made" (#7307 B5)."""
+    fail, the output never claims that no HTTPS request was made (#7307 B5)."""
     w = failure_world
     project = _project(w.isolated, "fallback-both")
 
@@ -591,6 +591,7 @@ def test_ado_fallback_plan_failing_on_both_transports_never_claims_no_https(
     assert result.returncode == 1, output
     assert "dev.azure.com:443" in _ado_https_targets(), _proxy_targets()
     assert "no https request was made" not in output.lower(), output
+    assert "made no https request" not in output.lower(), output
     assert "SSH connection for" not in output, output
 
 
@@ -955,8 +956,15 @@ def test_non_strict_ssh_failure_keeps_mains_message(
             "ERROR: The project you were looking for could not be found or you don't have "
             "permission to view it.\nfatal: Could not read from remote repository.",
         ),
+        (
+            "gitlab.com",
+            "gitlab.com/acme/tools",
+            True,
+            "ERROR: The project you were looking for could not be found or you don't have "
+            "permission to view it.",
+        ),
     ],
-    ids=["github-download", "gitlab-validation"],
+    ids=["github-download", "gitlab-validation", "gitlab-download"],
 )
 def test_strict_ssh_repository_not_found_on_other_hosts_keeps_the_not_found_path(
     failure_world: _FailureWorld, host: str, spec: str, deps: bool, stderr_line: str
@@ -974,6 +982,103 @@ def test_strict_ssh_repository_not_found_on_other_hosts_keeps_the_not_found_path
     assert "SSH connection for" not in output, output
     assert "ssh-add" not in output, output
     assert "  Last error" not in output, output
+    # Only the SSH key was offered: no HTTPS credential source is named (#7448).
+    assert "credential helper" not in output, output
+    if deps:
+        assert f"Repository acme/tools not found on {host} over SSH." in output, output
+
+
+_HOST_KEY_LINE = (
+    "Warning: the ECDSA host key for '{host}' differs from the key for the IP address "
+    "'192.0.2.7'\nOffending key for IP in /home/dev/.ssh/known_hosts:{line}\n"
+    "Host key verification failed."
+)
+
+
+@pytest.mark.parametrize(
+    ("declared", "extra_args"),
+    [("argument", None), ("manifest", ()), ("update", ("--update",))],
+    ids=["validation", "download", "update-preflight"],
+)
+@pytest.mark.parametrize("line", [7, 200, 401, 403, 404])
+@pytest.mark.parametrize("host", ["github.com", "gitlab.com"])
+def test_strict_ssh_host_key_failure_names_the_host_key_whatever_the_known_hosts_line(
+    failure_world: _FailureWorld,
+    host: str,
+    line: int,
+    declared: str,
+    extra_args: tuple[str, ...] | None,
+) -> None:
+    """OpenSSH names the known_hosts line it read ("known_hosts:404"); over SSH that
+    number is no HTTP status, so the failure is the host key, never a missing
+    repository (#7448)."""
+    w = failure_world
+    spec = f"{host}/acme/tools"
+    env = _failing_env(w, f"{host}-kh{line}", _HOST_KEY_LINE.format(host=host, line=line))
+    deps = None if extra_args is None else [spec]
+    project = _project(w.isolated, f"{host.split('.')[0]}-kh{line}-{declared}", deps)
+    argv = ("install", "--ssh", *(extra_args if extra_args is not None else (spec,)))
+
+    result = w.run(argv, project, env, f"{host}-kh{line}-{declared}")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _host_key_headline(host) in output, output
+    assert "not found on" not in output, output
+    assert "ssh-add" not in output, output
+
+
+def _one_host_failing_env(w: _FailureWorld, host: str, stderr_line: str) -> dict[str, str]:
+    """An SSH shim that fails only for ``git@<host>`` and serves every other host."""
+    shim = w.isolated.root / f"ssh_only_{host}.py"
+    serve = (w.isolated.root / "ssh_ok.py").read_text(encoding="ascii")
+    fail = (
+        "import sys\n"
+        f"if len(sys.argv) > 2 and sys.argv[-2] == 'git@{host}':\n"
+        "    import json\n"
+        "    from pathlib import Path\n"
+        f"    with Path({str(w.ssh_log)!r}).open('a', encoding='utf-8') as log:\n"
+        "        log.write(json.dumps({'target': sys.argv[-2], 'cmd': sys.argv[-1]}) + '\\n')\n"
+        f"    sys.stderr.write({stderr_line!r} + '\\n')\n"
+        "    sys.exit(255)\n"
+    )
+    shim.write_text(fail + serve, encoding="ascii")
+    return {**w.refusing, "GIT_SSH_COMMAND": _ssh_command(shim)}
+
+
+_NO_CONNECTION = {
+    "refused": ("Connection refused", "connection refused"),
+    "timeout": ("Connection timed out", "connection timed out"),
+}
+
+
+@pytest.mark.parametrize("cause", sorted(_NO_CONNECTION))
+@pytest.mark.parametrize("host", ["github.com", "gitlab.com"])
+def test_strict_ssh_connection_failure_rejects_only_that_package(
+    failure_world: _FailureWorld, host: str, cause: str
+) -> None:
+    """install --ssh A B, where SSH cannot reach A's host: A is rejected with the SSH
+    cause, B still installs, and the exit code is main's for the same inputs (#7448)."""
+    w = failure_world
+    other = "gitlab.com" if host == "github.com" else "github.com"
+    ssh_error, named = _NO_CONNECTION[cause]
+    env = _one_host_failing_env(w, host, f"ssh: connect to host {host} port 22: {ssh_error}")
+    project = _project(w.isolated, f"only-{host.split('.')[0]}-{cause}")
+    argv = ("install", "--ssh", f"{host}/acme/tools", f"{other}/acme/tools")
+
+    result = w.run(argv, project, env, f"only-{host}-{cause}")
+
+    output = result.stdout + result.stderr
+    # Main exits 0 when one requested package is rejected and the others install.
+    assert result.returncode == 0, output
+    assert (
+        f"[x] {host}/acme/tools -- SSH connection for {host} failed: {named}; "
+        "this SSH probe made no HTTPS request"
+    ) in output, output
+    assert w.ssh_targets() == {f"git@{host}", f"git@{other}"}, output
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [(d["host"], d["repo_url"]) for d in locked] == [(other, "acme/tools")], locked
+    assert not any(t.rsplit(":", 1)[0] in (host, other) for t in _proxy_targets()), _proxy_targets()
 
 
 def test_fallback_plan_method_list_refusal_keeps_mains_message(
