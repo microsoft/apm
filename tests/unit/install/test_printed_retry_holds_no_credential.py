@@ -36,3 +36,18 @@ def test_the_verbose_retry_of_an_unserved_package_names_the_placeholder(
 
     assert _SECRET not in reason
     assert f"apm install --verbose {word}" in reason
+
+
+def test_the_hook_cleanup_retry_says_what_to_type_for_the_placeholder() -> None:
+    """5049858627: the hook-cleanup retry names <your-package> and what to type there."""
+    import os
+
+    from apm_cli.commands.uninstall.recorded_targets import scoped_uninstall_remedy
+    from apm_cli.core.remediation import UNINSTALL_HOOK_CONFIG_REFUSED
+
+    placeholder = '"<your-package>"' if os.name == "nt" else "'<your-package>'"
+
+    step = scoped_uninstall_remedy(UNINSTALL_HOOK_CONFIG_REFUSED, placeholder, user_scope=True)
+
+    assert f"apm uninstall -g {placeholder}" in step, step
+    assert "Type the package you gave in place of <your-package>" in step, step

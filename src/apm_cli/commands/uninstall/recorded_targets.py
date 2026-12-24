@@ -166,7 +166,14 @@ def scoped_uninstall_remedy(
     if user_scope or trust_lockfile:
         flag = " --trust-lockfile" if trust_lockfile else ""
         bound = bound.with_command(f"apm uninstall{' -g' if user_scope else ''} {packages}{flag}")
-    return bound.sentence()
+    return bound.sentence() + _typed_step(packages)
+
+
+def _typed_step(packages: str) -> str:
+    """What to type in place of a package the retry shows as <your-package> (5049858627)."""
+    from ...utils.credential_rendering import unrecorded_package_step
+
+    return unrecorded_package_step(packages, "a printed command never repeats a credential")
 
 
 def _refuse_invalid_manifest(
@@ -186,9 +193,12 @@ def _refuse_invalid_manifest(
     if scope.get("user_scope"):
         remedy = remedy.with_command(f"apm uninstall -g {packages}")
     if scope.get("dry_run"):
-        logger.warning(f"{line}. Uninstall would stop before any change. {remedy.sentence()}")
+        logger.warning(
+            f"{line}. Uninstall would stop before any change. "
+            f"{remedy.sentence()}{_typed_step(packages)}"
+        )
         return
-    stop_refused_uninstall(logger, [line], remedy.sentence())
+    stop_refused_uninstall(logger, [line], remedy.sentence() + _typed_step(packages))
 
 
 def refuse_refused_hook_cleanup(

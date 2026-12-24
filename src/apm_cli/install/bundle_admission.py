@@ -554,7 +554,7 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
     from ..core.scope import InstallScope, get_source_root
-    from ..utils.credential_rendering import printable_package
+    from ..utils.credential_rendering import holds_credential, printable_package
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
     from .typed_options import typed_install_options, typed_install_packages
@@ -576,7 +576,10 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
         words.append(f"./{path}" if path.startswith("-") else path)
         # Output is ASCII: a word it cannot show would name something else. The path is
         # then a placeholder, which installs nothing if the command is run as printed.
-        if not all(exact(text) for text in (path, *(value or "" for _, value in options))):
+        # A path holding a credential is never repeated either (5049858513).
+        if holds_credential(path) or not all(
+            exact(text) for text in (path, *(value or "" for _, value in options))
+        ):
             words = [UNPRINTED_BUNDLE_PATH]
     else:
         packages = typed_install_packages()

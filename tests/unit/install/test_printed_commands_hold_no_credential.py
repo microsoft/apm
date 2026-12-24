@@ -44,6 +44,7 @@ _CASES = [
     (f"longuser{_SECRET}@github.com:owner/repo", f"longuser{_SECRET}"),  # scp, 16+ user
     (f"https://github.com/owner/repo%3Fsig%3D{_SECRET}", _SECRET),  # an encoded "?"
     (f"owner/repo%23sig%3D{_SECRET}", _SECRET),  # an encoded "#"
+    (f"git:{_SECRET}@github.com:owner/repo/docs/https://example.test/x", _SECRET),  # later ://
 ]
 # Userinfo without a password, long or token-shaped user: printed and recorded as typed.
 _AS_TYPED = [
@@ -95,6 +96,7 @@ def _said(logger: MagicMock) -> str:
         "scp-long-user",
         "encoded-query",
         "encoded-fragment",
+        "later-scheme",
     ],
 )
 def test_the_record_and_its_advice_never_hold_the_credential(
@@ -155,6 +157,7 @@ def test_the_uninstall_retry_names_the_placeholder(tmp_path: Path) -> None:
     said = _said(logger)
     assert _SECRET not in said, said
     assert f"apm uninstall -g {_PLACEHOLDER}" in said, said
+    assert "Type the package you gave in place of <your-package>" in said, said  # 5049858627
 
 
 def _home_bytes() -> bytes:

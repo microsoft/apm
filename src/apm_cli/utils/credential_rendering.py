@@ -1454,7 +1454,7 @@ def holds_credential(word: str) -> bool:
     if is_hostile_encoding(word):
         return True
     for form in _decodings(word):
-        users = [] if "://" in form else [schemeless_userinfo(form)]
+        users = [schemeless_userinfo(form)]  # a later "://" never hides it
         users += [m.group(1) for m in [_SCP_USER_RE.match(form)] if m]
         for text in (form, *(f"://{user}@" for user in users if user)):
             if redact_secrets(text) != text:
@@ -1473,14 +1473,13 @@ def recorded_package(word: str) -> str:
     return UNPRINTED_PACKAGE if holds_credential(word) else word
 
 
-def unrecorded_package_step(packages: Iterable[str]) -> str:
-    """What a retry needs when a record kept a package as :data:`UNPRINTED_PACKAGE`."""
+def unrecorded_package_step(
+    packages: Iterable[str] | str, why: str = "the record never keeps a credential"
+) -> str:
+    """What a printed retry needs when it shows a package as :data:`UNPRINTED_PACKAGE`."""
     if UNPRINTED_PACKAGE not in packages:
         return ""
-    return (
-        f" Type the package you gave in place of {UNPRINTED_PACKAGE}: "
-        "the record never keeps a credential."
-    )
+    return f" Type the package you gave in place of {UNPRINTED_PACKAGE}: {why}."
 
 
 def printable_package(word: str) -> str:
@@ -1496,8 +1495,16 @@ def printable_package(word: str) -> str:
 _WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
 
 
+# Expanded even inside double quotes: PowerShell's backtick, "$name", "${", "$(" and cmd's
+# "%name%". TODO(#7887): use its windows_shell_word helper once it lands on main.
+_EXPANDED_IN_QUOTES = re.compile(r"`|\$[A-Za-z0-9_:{($?^]|%[^%]+%")
+
+
 def _windows_word(word: str) -> str:
-    """Double-quote a word cmd or PowerShell would split or interpret; keep backslashes."""
+    """Double-quote a word cmd or PowerShell would split or interpret; keep backslashes. A
+    word no quoting keeps literal in both shells prints as a placeholder (#7887's rule)."""
+    if _EXPANDED_IN_QUOTES.search(word):
+        return '"<path>"'
     if word and not _WINDOWS_SPECIAL.intersection(word):
         return word
     return '"' + word.replace('"', '""') + '"'

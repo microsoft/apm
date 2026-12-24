@@ -34,3 +34,22 @@ def test_the_approve_step_quotes_a_path_for_the_shell_that_runs_it(
 
     printed = " ".join(capsys.readouterr().out.split())
     assert f"Approve them: apm approve {word} acme/pkg" in printed, printed
+
+
+@pytest.mark.parametrize(
+    ("windows", "word"),
+    [(True, '"<path>"'), (False, "'./$HOME/demo'")],
+    ids=["windows-shell", "posix-shell"],
+)
+def test_a_path_a_shell_would_expand_never_prints_as_a_quoted_word_powershell_reads(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], windows: bool, word: str
+) -> None:
+    """5049858570: PowerShell expands "$HOME" inside double quotes, so on Windows the path
+    prints as the placeholder #7887 uses; POSIX single quotes keep it literal. Red at
+    9836424b: the Windows hint double-quoted it."""
+    platform = SimpleNamespace(name="nt" if windows else "posix")
+    monkeypatch.setattr("apm_cli.utils.credential_rendering.os", platform)
+    monkeypatch.setenv("CI", "1")
+    assert _confirm_first_approval([_parked("./$HOME/demo"), _parked("acme/pkg")]) is True
+    printed = " ".join(capsys.readouterr().out.split())
+    assert f"Approve them: apm approve {word} acme/pkg" in printed, printed

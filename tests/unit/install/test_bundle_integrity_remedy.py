@@ -84,8 +84,9 @@ def _project(root: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
         ("./{demo}", _quoted("./{demo}")),
         ("-demo.zip", "'apm install ./-demo.zip'"),
         ("./caf\u00e9", _quoted(UNPRINTED_BUNDLE_PATH)),
+        ("./bundle?sig=FAKE0secret", _quoted(UNPRINTED_BUNDLE_PATH)),
     ],
-    ids=["path", "space", "brace", "dash", "non-ascii"],
+    ids=["path", "space", "brace", "dash", "non-ascii", "query-credential"],
 )
 def test_a_consumer_is_told_to_get_a_fresh_copy(
     tmp_path: Path,
@@ -97,6 +98,7 @@ def test_a_consumer_is_told_to_get_a_fresh_copy(
     message = _path_refusal(_changed_bundle(tmp_path), argument)
     assert f"{_FRESH_COPY}, then run {command}" in message
     assert "apm pack" not in message
+    assert "FAKE0secret" not in message  # 5049858513
 
 
 @pytest.mark.parametrize(
