@@ -352,6 +352,28 @@ def test_a_denied_entry_is_refused_before_the_registry_is_asked(
     assert not [r for r in proxy.observations if "/packages/" in r.path]
 
 
+@pytest.mark.parametrize("flag", ["--policy", "--policy-add"])
+def test_an_audit_flag_that_denies_the_entry_stops_the_lookup(
+    tmp_path: Path, apm_binary_path: Path, flag: str
+) -> None:
+    """The notice follows the policy the audit itself enforces, merged layers included."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    deny = world.policy.read_text(encoding="ascii").replace("contoso/forbidden", "acme/team/**")
+    denying = world.policy.with_name("deny.yml")
+    denying.write_text(deny, encoding="ascii")
+    base = ("--policy", str(world.policy)) if flag == "--policy-add" else ()
+
+    with world.serve() as proxy:
+        world.install()
+        proxy.clear()
+        result = world.attempt("audit", "--ci", *base, flag, str(denying))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "also serves" not in result.stdout + result.stderr
+    longer = "/packages/acme/team/skills/alpha/"
+    assert not [r for r in proxy.observations if longer in unquote(r.path)]
+
+
 @pytest.mark.parametrize("command", _COMMANDS, ids=" ".join)
 def test_a_malformed_version_list_prints_nothing_and_changes_nothing(
     tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]

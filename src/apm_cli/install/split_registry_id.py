@@ -7,6 +7,7 @@ that from a chosen sub-path; the registry can, when it serves the longer id too.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,21 +36,23 @@ def _path_entries(manifest_path: Path) -> set[str]:
 
 
 def split_id_notices(
-    package: Any, manifest_path: Path, *, user_scope: bool, no_policy: bool
+    package: Any, manifest_path: Path, *, user_scope: bool, policy_provider: Callable[[], Any]
 ) -> list[str]:
     """One line per entry of *package* whose registry also serves ``<id>/<path>``.
 
-    An entry the blocking org policy refuses is never looked up.
+    An entry that the blocking policy of *policy_provider* refuses is never looked up.
     """
     from apm_cli.core.remediation import scoped_command
     from apm_cli.deps.registry.resolver import RegistryPackageResolver
-    from apm_cli.policy.install_preflight import identity_policy_denial, prefetch_identity_policy
+    from apm_cli.policy.install_preflight import identity_policy_denial
 
     registries = package.registries or {}
     keys = _path_entries(manifest_path) if registries else set()
     if not keys:
         return []
-    policy = prefetch_identity_policy(manifest_path.parent, no_policy=no_policy)
+    policy = policy_provider()
+    if policy is not None and policy.enforcement != "block":
+        policy = None
     resolver = RegistryPackageResolver(registries)
     notices = []
     for dep in (*package.get_apm_dependencies(), *package.get_dev_apm_dependencies()):
@@ -72,6 +75,7 @@ def split_id_notices(
 def warn_split_ids_on_install(ctx: InstallContext) -> None:
     """Print the notices of an install; they never change its outcome."""
     from apm_cli.core.scope import InstallScope, manifest_file
+    from apm_cli.policy.install_preflight import prefetch_identity_policy
 
     if ctx.logger is None or ctx.apm_dir is None:
         return
@@ -79,14 +83,24 @@ def warn_split_ids_on_install(ctx: InstallContext) -> None:
     if manifest_path.is_file():
         user_scope = ctx.scope is InstallScope.USER
         for notice in split_id_notices(
-            ctx.apm_package, manifest_path, user_scope=user_scope, no_policy=ctx.no_policy
+            ctx.apm_package,
+            manifest_path,
+            user_scope=user_scope,
+            policy_provider=lambda: prefetch_identity_policy(
+                manifest_path.parent, no_policy=ctx.no_policy
+            ),
         ):
             ctx.logger.warning(notice)
 
 
-def warn_split_ids_on_audit(project_root: Path, *, no_policy: bool) -> None:
-    """Print the notices of an audit on stderr, which keeps its report clean."""
+def warn_split_ids_on_audit(project_root: Path, policy_provider: Callable[[], Any]) -> None:
+    """Print the notices of an audit on stderr, which keeps its report clean.
+
+    *policy_provider* returns the policy the audit applies. When that policy cannot
+    be used, nothing is looked up and the audit reports the policy problem.
+    """
     from apm_cli.core.scope import is_user_workspace, manifest_file
+    from apm_cli.install.errors import PolicyViolationError
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.utils.console import _rich_warning
 
@@ -99,9 +113,9 @@ def warn_split_ids_on_audit(project_root: Path, *, no_policy: bool) -> None:
             package,
             manifest_path,
             user_scope=is_user_workspace(project_root),
-            no_policy=no_policy,
+            policy_provider=policy_provider,
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, PolicyViolationError):
         return  # the audit's own checks report an unusable manifest
     for notice in notices:
         _rich_warning(notice, symbol="warning", err=True)
