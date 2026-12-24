@@ -105,11 +105,16 @@ def install_root_redirect(
         target = target.resolve()
         created = CreatedRoot(_missing_dirs(target))
         target.mkdir(parents=True, exist_ok=True)
+    from ..core.remediation import bound_remedy_root
+    from .manifest_journal import shell_words
+
     original = Path.cwd()
     set_source_root_override(original)
     os.chdir(target)
     try:
-        yield created
+        # A remedy this command prints repeats --root DIR, absolute (#7721).
+        with bound_remedy_root(shell_words([str(Path.cwd())])):
+            yield created
     finally:
         # Restore both halves of the redirect unconditionally.  If the
         # original directory was removed while inside the block, leave

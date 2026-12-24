@@ -21,7 +21,8 @@ import contextvars
 import os
 import re
 import shlex
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -40,6 +41,15 @@ _SCOPED_PREFIX = re.compile(
 )
 # A quoted apm command inside before/then prose.
 _QUOTED_COMMAND = re.compile(r"'(apm [^']*)'")
+# The deploy root of a running ``--root DIR`` install or compile, as one quoted absolute
+# shell word: every printed install or compile acts on DIR, run from anywhere (#7721).
+# Bound by the redirect (install/root_redirect.py) for its block; a stack, not a
+# context variable, so a worker thread the command starts reads it too.
+_COMMAND_ROOT: list[str] = []
+# The commands that take --root.
+_ROOT_PREFIX = re.compile(r"apm[ \t]+(?:install|compile)(?=[ \t]|$)")
+# Options that already choose where a command acts.
+_SCOPE_OPTIONS = frozenset({"-g", "--global", "--root"})
 
 
 def bind_remedy_scope(*, user_scope: bool) -> None:
@@ -70,6 +80,43 @@ def _render_user_scope() -> bool:
     if bound is not None:
         return bound
     return bool(_COMMAND_USER_SCOPE) and _COMMAND_USER_SCOPE[-1]
+
+
+@contextmanager
+def bound_remedy_root(root_word: str) -> Iterator[None]:
+    """Print every install or compile remedy with ``--root <root_word>`` in this block.
+
+    *root_word* is the deploy root as one quoted shell word. The ``--root`` redirect
+    binds it, so a remedy run as printed acts on that root, not on the cwd (#7721).
+    """
+    _COMMAND_ROOT.append(root_word)
+    try:
+        yield
+    finally:
+        _COMMAND_ROOT.pop()
+
+
+def _names_scope(command: str) -> bool:
+    """Whether *command* already names ``-g``, ``--global`` or ``--root``."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    return bool(_SCOPE_OPTIONS & set(words)) or any(w.startswith("--root=") for w in words)
+
+
+def _root_command(command: str) -> str:
+    """*command* with the bound ``--root DIR`` after ``apm install``/``compile``.
+
+    Unchanged outside a ``--root`` redirect, for a command that takes no ``--root``,
+    and for one that already names ``-g``, ``--global`` or ``--root``.
+    """
+    if not _COMMAND_ROOT:
+        return command
+    match = _ROOT_PREFIX.match(command)
+    if match is None or _names_scope(command):
+        return command
+    return f"{command[: match.end()]} --root {_COMMAND_ROOT[-1]}{command[match.end() :]}"
 
 
 # ``apm install`` options that take a value: the word after one is not a package.
@@ -119,29 +166,29 @@ def _user_scope_command(command: str) -> str:
     names ``--root`` (a project deploy root). Quoted arguments are never re-split.
     """
     match = _SCOPED_PREFIX.match(command)
-    if match is None:
-        return command
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        words = command.split()
-    if {"-g", "--global", "--root"} & set(words):
+    if match is None or _names_scope(command):
         return command
     return f"{command[: match.end()]} -g{command[match.end() :]}"
 
 
-def _scope_quoted(text: str | None) -> str | None:
-    """Every quoted ``'apm ...'`` command in *text* in its user-scope form."""
-    if not text:
-        return text
-    return _QUOTED_COMMAND.sub(lambda m: f"'{_user_scope_command(m.group(1))}'", text)
+def _command_form(command: str, *, user_scope: bool) -> str:
+    """*command* as the running command prints it: in its scope (``-g``, or the bound
+    ``--root DIR``) and, where CI freezes installs, in its converging form."""
+    if user_scope:
+        command = _user_scope_command(command)
+    return _converging_command(_root_command(command))
 
 
-def _converging_quoted(text: str | None) -> str | None:
-    """Every quoted ``'apm ...'`` command in *text* in its converging form (#7394)."""
+def _quoted_forms(text: str | None, form: Callable[[str], str]) -> str | None:
+    """Every quoted ``'apm ...'`` command in *text* in *form*, in its printed delimiter."""
     if not text:
         return text
-    return _QUOTED_COMMAND.sub(lambda m: f"'{_converging_command(m.group(1))}'", text)
+
+    def render(match: re.Match[str]) -> str:
+        command = form(match.group(1))
+        return f"{delimiter(command)}{command}{delimiter(command)}"
+
+    return _QUOTED_COMMAND.sub(render, text)
 
 
 def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
@@ -151,8 +198,7 @@ def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
     the running command's bound scope; the same rule as :meth:`Remediation.for_scope`.
     """
     scope = _render_user_scope() if user_scope is None else user_scope
-    scoped = Remediation("scoped-command", command, "").for_scope(user_scope=scope).command
-    return _converging_command(scoped)
+    return _command_form(command, user_scope=scope)
 
 
 # What a double-quoted shell string still interprets: a command holding any of these is
@@ -210,24 +256,21 @@ class Remediation:
         return self if command == self.command else self.with_command(command)
 
     def _scoped(self) -> Remediation:
-        """This remediation as the running command's scope prints it, its ``before``
-        and ``then`` steps included (#7365)."""
-        user_scope = _render_user_scope() and not self.project_only
-        scoped = (
-            replace(
-                self.for_scope(user_scope=True),
-                before=_scope_quoted(self.before),
-                then=_scope_quoted(self.then),
-            )
-            if user_scope
-            else self
-        )
-        # Where CI freezes installs, every install printed names the form that converges.
-        command = _converging_command(scoped.command)
-        before, then = _converging_quoted(scoped.before), _converging_quoted(scoped.then)
-        if (command, before, then) == (scoped.command, scoped.before, scoped.then):
-            return scoped
-        return replace(scoped.with_command(command), before=before, then=then)
+        """This remediation as the running command prints it, its ``before`` and
+        ``then`` steps included: in its scope (``-g`` #7365, ``--root DIR`` #7721) and
+        converging where CI freezes installs (#7394)."""
+        user_scope = _render_user_scope()
+
+        def form(command: str) -> str:
+            if self.project_only:
+                return _converging_command(command)
+            return _command_form(command, user_scope=user_scope)
+
+        command = form(self.command)
+        before, then = _quoted_forms(self.before, form), _quoted_forms(self.then, form)
+        if (command, before, then) == (self.command, self.before, self.then):
+            return self
+        return replace(self.with_command(command), before=before, then=then)
 
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
@@ -1584,6 +1627,7 @@ NESTED_REPOSITORY_SKIPPED = _entry(
     "apm compile",
     "compile it separately",
     before="change to {root}",
+    project_only=True,  # the nested repository is its own project, never this --root
 )
 SINGLE_AGENTS_COMPILATION = _entry(
     "single-agents-compilation",

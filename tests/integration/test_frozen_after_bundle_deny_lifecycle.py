@@ -11,8 +11,10 @@ install writes nothing.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -123,10 +125,13 @@ def _manifest(world: World, scope: str) -> Path:
     return world.project / "apm.yml" if scope == "project" else world.apm_home / "apm.yml"
 
 
-def _allow_then_deny(world: World, scope: str) -> None:
-    """Install the hook-only bundle by path, allow its key, reinstall, then deny it."""
+def _allow_then_deny(world: World, scope: str, *where: str) -> None:
+    """Install the hook-only bundle by path, allow its key, reinstall, then deny it.
+
+    *where* is the installs' deploy option (``--root DIR``), if any.
+    """
     spec = _hook_only_bundle(world)
-    first = _apm(world, "install", spec, scope=scope)
+    first = _apm(world, "install", *where, spec, scope=scope)
     key = re.search(r'"(p-hook#[^"]+@sha256:[0-9a-f]+)"', first.stdout)
     assert key, _evidence(first)
     manifest = _manifest(world, scope)
@@ -135,7 +140,7 @@ def _allow_then_deny(world: World, scope: str) -> None:
         "hooks": True,
     }
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
-    _ok(world, "install", spec, scope=scope)
+    _ok(world, "install", *where, spec, scope=scope)
     _ok(world, "deny", key.group(1), scope=scope)
 
 
@@ -178,6 +183,85 @@ def test_frozen_after_a_bundle_deny_agrees_with_audit(
     settled = _state(*roots)
     _ok(world, "install", scope=scope)
     assert _state(*roots) == settled, "a converged repeat install wrote bytes"
+
+
+# Where the printed remedy must act: each row's install option and the hook config root.
+_REMEDY_ROWS = {
+    "project": ((), "project"),
+    "user": ((), "user"),
+    "root": (("--root",), "project"),
+}
+
+
+def _hook_config_root(world: World, row: str, deploy: Path) -> Path:
+    return {"project": world.project, "user": world.home, "root": deploy}[row] / (
+        ".copilot" if row == "user" else ".github"
+    )
+
+
+def _hook_live(config_root: Path) -> bool:
+    return any(
+        b"echo p-hook" in path.read_bytes() for path in config_root.rglob("*") if path.is_file()
+    )
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "project",
+        "user",
+        pytest.param(
+            "root",
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="parses the printed --root word as POSIX shell words"
+            ),
+        ),
+    ],
+)
+def test_the_frozen_refusal_remedy_runs_as_printed_in_the_invocation_scope(
+    lifecycle_world: World,  # noqa: F811
+    row: str,
+) -> None:
+    """The remedy the refusal prints carries this install's scope (#7721).
+
+    Run exactly as printed from the cwd, it retires the denied hooks where this
+    install deploys: the project, the user installation (-g) or ``--root DIR``,
+    and leaves the cwd project byte-same under ``--root``. DIR carries its own
+    apm.yml, which is where a ``--root`` install reads the hooks' trust.
+    """
+    world = lifecycle_world
+    options, scope = _REMEDY_ROWS[row]
+    deploy = world.root / "deploy dir"
+    where = (*options, str(deploy)) if options else ()
+    _allow_then_deny(world, scope, *where)
+    if row == "root":
+        shutil.copyfile(world.project / "apm.yml", deploy / "apm.yml")
+    config_root = _hook_config_root(world, row, deploy)
+    assert _hook_live(config_root), "the denied hook was never deployed"
+
+    roots = (*_roots(world, scope), deploy) if row == "root" else _roots(world, scope)
+    before = _state(*roots)
+    frozen = _apm(world, "install", *where, "--frozen", scope=scope)
+    assert frozen.returncode == 1, "I3: --frozen passed a denied bundle\n" + _evidence(frozen)
+    assert _state(*roots) == before, "I7: refused --frozen changed durable state"
+    # Delimited in single quotes, or double quotes around a quoted path word.
+    remedy = re.search(r"run (['\"])(apm install.*?)\1 to retire", _text(frozen))
+    assert remedy, _evidence(frozen)
+    printed = shlex.split(remedy.group(2))
+
+    # Run exactly as printed, from the cwd this install ran in.
+    cwd_before = _state(world.project)
+    _ok(world, *printed[1:], scope=scope)
+    assert not _hook_live(config_root), (
+        f"the printed {remedy.group(2)!r} left the denied hooks live in {config_root}"
+    )
+    if row == "root":
+        assert _state(world.project) == cwd_before, "the printed remedy changed the cwd project"
+    assert ("-g" in printed or "--global" in printed) == (row == "user"), printed
+    assert ("--root" in printed) == (row == "root"), printed
+    if row == "root":
+        assert printed[printed.index("--root") + 1] == str(deploy.resolve()), printed
+    _ok(world, "install", *where, "--frozen", scope=scope)
 
 
 def test_control_an_allowed_bundle_passes_frozen_and_audit(
