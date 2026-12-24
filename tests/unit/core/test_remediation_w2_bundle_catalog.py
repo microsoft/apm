@@ -33,8 +33,9 @@ EXECUTED = frozenset(
 )
 
 COMPONENT_ONLY: dict[str, str] = {
-    "bundle-copy-changed": "its first step is manual (fetch the bundle again); "
-    "test_local_bundle_hooks_lifecycle takes it, then runs the printed command",
+    "bundle-copy-changed": "its first step is manual (fetch the bundle again); journey "
+    "J11 steps 6-7 and 10-11 and test_local_bundle_hooks_lifecycle take it, then run "
+    "the printed command",
     "agent-plugin-mcp-unportable": "the advised command packs a different format; it does "
     "not clear the agent-plugin refusal, it sidesteps it",
     "agent-plugin-surfaces-dropped": "the advised command packs a different format; it does "

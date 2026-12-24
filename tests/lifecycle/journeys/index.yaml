@@ -2154,6 +2154,107 @@ journeys:
     forbidden_lines: []
     files: []
     oracles:
+  - n: 10
+    cmd: apm install ./received/my-pkg-1.0.0 (in ../fresh, then cd there)
+    argv:
+    - - apm
+      - install
+      - ./received/my-pkg-1.0.0
+    kind: apm
+    exit: 1
+    key_lines:
+    - the refusal names a fresh copy and the same install
+    forbidden_lines:
+    - apm pack
+    files:
+    - none changed
+    oracles:
+    - O6
+  - n: 11
+    cmd: apm install ./received/my-pkg-1.0.0 (step 10's printed hint, run as printed); apm audit --ci
+    argv:
+    - - apm
+      - install
+      - ./received/my-pkg-1.0.0
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+  - n: 12
+    cmd: apm install ./received/my-pkg-1.0.0; apm install --frozen; apm audit --ci (converged)
+    argv:
+    - - apm
+      - install
+      - ./received/my-pkg-1.0.0
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - none changed
+    oracles:
+    - O6
+  - n: 13
+    cmd: apm install (the bundle declared in apm.yml, changed)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines:
+    - the refusal names a fresh copy and the same install
+    forbidden_lines:
+    - apm pack
+    files:
+    - none changed
+    oracles:
+    - O6
+  - n: 14
+    cmd: apm install (step 13's printed hint, run as printed); apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+  - n: 15
+    cmd: apm install; apm install --frozen; apm audit --ci (converged)
+    argv:
+    - - apm
+      - install
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - none changed
+    oracles:
+    - O6
     - O6
 - id: J12
   persona: consumer
@@ -3134,6 +3235,43 @@ journeys:
     forbidden_lines: []
     files: []
     oracles: []
+  - n: 12
+    cmd: apm install ./build/my-package-1.0.0; apm install (in ../author, then cd there)
+    argv:
+    - - apm
+      - install
+      - ./build/my-package-1.0.0
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - .gitignore
+    - apm.lock.yaml
+    oracles:
+    - O6
+  - n: 13
+    cmd: apm install ./build/my-package-1.0.0; apm install --frozen; apm audit --ci (converged)
+    argv:
+    - - apm
+      - install
+      - ./build/my-package-1.0.0
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - none changed
+    oracles:
+    - O6
 - id: P03
   persona: producer
   title: Plugin init and publish to a marketplace

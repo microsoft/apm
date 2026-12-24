@@ -140,6 +140,7 @@ steps:
     run: [apm install ./build/my-package-1.0.0]
     exit: 1
     files: []
+    outcome: {absent: [../author/.claude/skills/review]}
     key_lines: ["[x] Bundle integrity check failed:"]
     forbidden_lines: [Traceback, get the bundle again]
   - n: 11
@@ -154,4 +155,22 @@ steps:
     exit: 0
     files: []
     forbidden_lines: ["[x]", Bundle integrity check failed]
+  # Steps 12-13 (#7593): in the author's project itself (chdir), a repeat install of the
+  # repacked bundle changes no deployed file (its first manifest install adds only
+  # .gitignore and apm_modules/); then a repeat, a frozen install and the CI audit
+  # change no byte.
+  - n: 12
+    cwd: ../author
+    chdir: ../author
+    run: [apm install ./build/my-package-1.0.0, apm install]
+    exit: 0
+    files: [.gitignore, apm.lock.yaml]
+    outcome: {has: {.claude/skills/review/SKILL.md: ["List findings by severity."]}}
+    forbidden_lines: ["[x]"]
+  - n: 13
+    run: [apm install ./build/my-package-1.0.0, apm install --frozen, apm audit --ci]
+    exit: 0
+    converged: true
+    files: []
+    forbidden_lines: ["[x]"]
 known_cells:

@@ -9,7 +9,7 @@ persona: consumer
 title: Deploy a bundle
 docs: [consumer/install-packages.md, reference/cli/unpack.md]
 world:
-  policy: deny-pkg  # blocking; governs ../receiver and ../declared by the same git remote
+  policy: deny-pkg  # blocking; governs ../receiver, ../declared and ../fresh by the same git remote
   setup:
     - "python -c \"from pathlib import Path as P; P('apm.yml').write_text('name: my-pkg\\nversion: 1.0.0\\ndescription: My package.\\nlicense: MIT\\ntargets: [copilot]\\ndependencies:\\n  apm:\\n    - lifecycle/p-skill#v1.0.0\\n'); d = P('.apm/skills/review'); d.mkdir(parents=True); (d / 'SKILL.md').write_text('---\\nname: review\\ndescription: Review code.\\n---\\n\\nReview the change.\\n')\""
     - apm install
@@ -20,13 +20,16 @@ world:
     - python -m zipfile -c bundle-without-lock.zip nolock/my-pkg-1.0.0
     - rm -rf .apm .agents .github apm_modules apm.lock.yaml .gitignore nolock apm.yml
     - "python -c \"from pathlib import Path as P; P('apm.yml').write_text('name: consumer\\nversion: 1.0.0\\ntargets: [copilot]\\ndependencies:\\n  apm: []\\n')\""
-    - mkdir ../receiver ../declared
+    - mkdir ../receiver ../declared ../fresh
     - cp -r .git ../receiver/.git
     - cp -r .git ../declared/.git
+    - cp -r .git ../fresh/.git
     - cp apm.yml ../receiver/apm.yml
     - cp apm.yml ../declared/apm.yml
+    - cp apm.yml ../fresh/apm.yml
     - python -m zipfile -e dist/my-pkg-1.0.0.zip ../receiver/received
     - python -m zipfile -e dist/my-pkg-1.0.0.zip ../declared/received
+    - python -m zipfile -e dist/my-pkg-1.0.0.zip ../fresh/received
 steps:
   - n: 1
     run: [apm install ./dist/my-pkg-1.0.0.zip --target copilot]
@@ -114,5 +117,75 @@ steps:
     exit: 0
     files: []
     key_lines: ["[!] Policy: org:policy-deny-pkg/.github"]
+    forbidden_lines: ["[x]"]
+  # Steps 10-15: the same refusals, observed in the consumer project itself (#7593).
+  # Step 10 moves into ../fresh (chdir), so the delta, the outcome and from step 11 on
+  # every cross-cutting oracle read that project: the refusal leaves no .agents/, lock
+  # or apm_modules there; after the printed step a repeat install, a frozen install and
+  # the CI audit change no byte. Steps 13-15 declare the bundle in that apm.yml: its
+  # refusal keeps the deployed bytes, and the printed 'apm install' converges.
+  - n: 10
+    cwd: ../fresh
+    chdir: ../fresh
+    edit:
+      - {replace: ../fresh/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Review the change., new: Changed.}
+    run: [apm install ./received/my-pkg-1.0.0]
+    exit: 1
+    files: []
+    outcome: {absent: [.agents, apm.lock.yaml, apm_modules]}
+    key_lines:
+      - "[x] Bundle integrity check failed:"
+      - Delete this copy and get the bundle again from where you got it
+    forbidden_lines: [apm pack]
+  - n: 11
+    edit:
+      - {replace: received/my-pkg-1.0.0/skills/review/SKILL.md, old: Changed., new: Review the change.}
+    hint:
+      from: 10
+      advice: apm install ./received/my-pkg-1.0.0
+      outcome: {has: {.agents/skills/review/SKILL.md: [Review the change.]}}
+    run: [apm install ./received/my-pkg-1.0.0, apm audit --ci]
+    exit: 0
+    files: [apm.lock.yaml, .agents/*, .gitattributes]
+    forbidden_lines: ["[x]"]
+  - n: 12
+    run: [apm install ./received/my-pkg-1.0.0, apm install --frozen, apm audit --ci]
+    exit: 0
+    converged: true
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 13
+    edit:
+      - {replace: apm.yml, old: "apm: []", new: "apm: [./received/my-pkg-1.0.0]"}
+      - {replace: received/my-pkg-1.0.0/skills/review/SKILL.md, old: Review the change., new: Changed.}
+    run: [apm install]
+    exit: 1
+    files: []
+    outcome:
+      has: {.agents/skills/review/SKILL.md: [Review the change.]}
+      lacks: {.agents/skills/review/SKILL.md: [Changed.]}
+    key_lines:
+      - "[x] Bundle integrity check failed:"
+      - Delete this copy and get the bundle again from where you got it
+    forbidden_lines: [apm pack]
+  - n: 14
+    edit:
+      - {replace: received/my-pkg-1.0.0/skills/review/SKILL.md, old: Changed., new: Review the change.}
+    hint:
+      from: 13
+      advice: apm install
+      outcome:
+        has:
+          apm.lock.yaml: [./received/my-pkg-1.0.0]
+          .agents/skills/review/SKILL.md: [Review the change.]
+    run: [apm install, apm audit --ci]
+    exit: 0
+    files: [apm.lock.yaml, .gitignore, apm_modules/]
+    forbidden_lines: ["[x]"]
+  - n: 15
+    run: [apm install, apm install --frozen, apm audit --ci]
+    exit: 0
+    converged: true
+    files: []
     forbidden_lines: ["[x]"]
 known_cells:
