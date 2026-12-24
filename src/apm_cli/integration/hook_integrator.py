@@ -446,7 +446,7 @@ class HookIntegrator(BaseIntegrator):
     #   VS Code:          https://code.visualstudio.com/docs/copilot/customization/hooks
     #   Claude Code:      https://code.claude.com/docs/en/hooks
     HOOK_COMMAND_KEYS: tuple[str, ...] = _HOOK_COMMAND_KEYS
-    replay_command_root: Path | None = None  # live user root, set only by audit replay
+    replay_command_root: Any = None  # audit replay's DeploymentFrame (frame / rel is live)
 
     @staticmethod
     def _iter_hook_entries(payload: dict) -> list[tuple[str, dict]]:

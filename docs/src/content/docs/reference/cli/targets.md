@@ -186,6 +186,8 @@ Code's `CLAUDE.local.md`:
 - The record follows the project, not its path. After moving or renaming a
   subproject, run `apm install` (or `apm compile`) once so git ignores its
   personal files at the new path; the old line goes.
+- With an empty inferred team, `apm compile --single-agents` leaves
+  `CLAUDE.local.md` untouched unless you pass `--target claude`.
 - It is not written when git tracks `CLAUDE.local.md`, or when the
   repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
   stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line

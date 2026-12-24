@@ -1,0 +1,18 @@
+{
+  "issue": 7408,
+  "pr": 7449,
+  "fixed_in": "Unreleased",
+  "summary": "A user-scope lock holding a Claude native plugin, carried to another home (dotfiles), is refused by apm install -g and --frozen because the recorded marketplace binding names the other home. The refusal printed manual steps that kept no copy of the lock and named no exact settings keys, and its rollback rewrote ~/.agents/plugins/.claude-plugin/marketplace.json under the new name while saying APM changed nothing. The rollback now learns the marketplace only after every binding refusal, and the refusal prints one remedy with only the steps that apply here: the exact settings keys and files, the plugin roots and catalog present here, then move the lock aside to a named kept path (its pins re-resolve) and run apm install --global; run as printed, --frozen passes. Portable binding names are tracked in #7417.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "why_missed": "the moved-binding refusal was covered only by unit tests on the same home; no cell carried a user lock to a second HOME and APM_HOME and executed the printed remedy, so nothing checked that the advice was runnable or converged.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_user_lock_with_a_claude_plugin_names_a_remedy_under_another_home",
+    "tests/unit/install/test_claude_native_registration.py::test_a_moved_binding_remedy_names_only_the_steps_that_apply_here"
+  ],
+  "negative_control": "on main 6f0a7b47 src the lifecycle cell fails at `assert len(remedies) == 1` (Linux, Cloud F; macOS); the whole-home leg also fails the no-write assert on ~/.agents/plugins/.claude-plugin/marketplace.json when rollback.marketplace is set before the binding refusal; making _binding_moved_steps always print the cleanup fails the another-home unit param."
+}

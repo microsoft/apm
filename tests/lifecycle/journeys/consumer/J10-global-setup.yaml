@@ -382,6 +382,62 @@ steps:
     # The refused flag itself states a selection without claude, so the converged
     # repeat is the remedy's selection.
     rerun: ["apm install -g --target codex,claude"]
+  # Step 27 (#7468 T5): outside a git checkout an enforce refusal of `apm compile -t`
+  # names a compile with the enforced harness, never an install the compile's own
+  # flag would override; that remedy runs as printed and writes CLAUDE.md.
+  - n: 27
+    edit:
+      - append: $HOME/standalone/apm.yml
+        text: "name: standalone\nversion: 1.0.0\n"
+      - append: $HOME/standalone/.apm/instructions/style.instructions.md
+        text: "---\ndescription: style\napplyTo: \"**\"\n---\nUse four spaces.\n"
+    env: {APM_POLICY_SOURCE: $HOME/org-policy.yml}
+    cwd: $HOME/standalone/
+    run: [apm compile -t codex]
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm compile --target codex,claude' to select the enforced harness."
+      - "[x] Compile blocked by org policy (compilation target) -- nothing was written."
+    forbidden_lines: ["apm targets add", "apm install -g --target"]
+    remediate:
+      - advice: apm compile --target codex,claude
+        outcome:
+          has:
+            $HOME/standalone/CLAUDE.md: ["@AGENTS.md"]
+            $HOME/standalone/AGENTS.md: [Use four spaces.]
+    # The converged repeat is the remedy's own compile: it passes and rewrites nothing.
+    rerun: ["apm compile --target codex,claude"]
+  # Step 28 (#7520): outside a git checkout, with nothing chosen, auto-detection renders
+  # every harness; a policy allowing cursor and codex refuses that compile and names the
+  # allowed harnesses detected here as a --target, which runs as printed (AGENTS.md).
+  - n: 28
+    edit:
+      - append: $HOME/allowed/apm.yml
+        text: "name: allowed\nversion: 1.0.0\n"
+      - append: $HOME/allowed/.apm/instructions/style.instructions.md
+        text: "---\ndescription: style\napplyTo: \"**\"\n---\nUse four spaces.\n"
+      - append: $HOME/allowed/.cursor/README
+        text: "cursor\n"
+      - append: $HOME/allowed/.codex/README
+        text: "codex\n"
+      - append: $HOME/allow-policy.yml
+        text: "name: allow\nversion: '1.0'\nenforcement: block\ncompilation:\n  target:\n    allow: [cursor, codex]\n"
+    env: {APM_POLICY_SOURCE: $HOME/allow-policy.yml}
+    cwd: $HOME/allowed/
+    run: [apm compile]
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm compile --target codex,cursor' to compile only the targets the policy allows."
+      - "[x] Compile blocked by org policy (compilation target) -- nothing was written."
+    forbidden_lines: ["apm targets add"]
+    remediate:
+      - advice: apm compile --target codex,cursor
+        outcome:
+          has: {$HOME/allowed/AGENTS.md: [Use four spaces.]}
+          absent: [$HOME/allowed/CLAUDE.md, $HOME/allowed/GEMINI.md]
+    rerun: ["apm compile --target codex,cursor"]
 harness_variants:
   targets: [pi]
   replace:

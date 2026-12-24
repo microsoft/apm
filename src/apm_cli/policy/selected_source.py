@@ -149,6 +149,19 @@ def selected_source_label(ref: str) -> str:
     return f"{_ORIGIN.get()} {_redact_policy_ref(ref)}"
 
 
+def explicit_source_kind(source: str) -> str:
+    """How the explicit *source* of a failed result was chosen (#7586).
+
+    A selected source carries the label :func:`selected_source_label` gave it;
+    any other explicit source was named by ``--policy``.
+    """
+    if source.startswith(f"{POLICY_SOURCE_ENV} "):
+        return f"a source set by {POLICY_SOURCE_ENV}"
+    if source.startswith(f"{_USER_LABEL} "):
+        return f"a source set by the {USER_POLICY_SOURCE_KEY} config key"
+    return "a named --policy source"
+
+
 def unsupported_selected_source(ref: str) -> str | None:
     """Return why *ref* cannot be selected, or ``None`` for a file path or https URL."""
     if ref.startswith("https://"):

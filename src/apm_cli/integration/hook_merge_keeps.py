@@ -74,6 +74,12 @@ class MergeKeeps:
 
         self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
         data = sidecar_with_retained(hooks, self.retained)
+        if user_scope:
+            from apm_cli.integration.hook_source_cleanup import leaf_markers
+
+            # A -g plain-name record repeating its owner's names an edit, never proves.
+            if leaves := leaf_markers(self.markers):
+                data = {event: kept_leaf_copies(records, leaves) for event, records in data.items()}
         before = _sidecar_bytes(sidecar_path)
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
@@ -175,6 +181,29 @@ def sidecar_with_retained(hooks: dict, retained: dict) -> dict:
                 if record not in entries:
                     entries.append(record)
     return data
+
+
+def kept_leaf_copies(records: list, leaves) -> list:
+    """*records* with each *leaves* record that repeats its owner's content tagged ``_apm_kept``.
+
+    Its owner is spelled in full or by its -g plain name: the copy names, never proves.
+    """
+    from apm_cli.integration.hook_ownership import _content_key
+
+    def same(a: dict, b: dict) -> bool:
+        x, y = a.get("_apm_source"), b.get("_apm_source")
+        if not isinstance(x, str) or not isinstance(y, str) or _KEPT in b:
+            return False
+        owner = x == y or x == y.rsplit("/", 1)[-1] or y == x.rsplit("/", 1)[-1]
+        return owner and _content_key(a) == _content_key(b)
+
+    tagged = [
+        {**r, _KEPT: True}
+        if owned_by(r, leaves) and any(same(r, o) for o in records if o is not r)
+        else r
+        for r in records
+    ]
+    return [r for i, r in enumerate(tagged) if r not in tagged[:i]]
 
 
 def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:

@@ -29,9 +29,11 @@ from ..deps.lockfile import _SELF_KEY
 from ..security.trust_fingerprint import read_only_plugin_pass
 from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
+from .lock_completeness_check import check_lock_records_deployments
 from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
-from .models import CheckResult, CIAuditResult
+from .models import DRIFT_REPLAY_SKIPPED, CheckResult, CIAuditResult, NotRun
+from .replay_failure import replay_failure_check
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
 
 if TYPE_CHECKING:
@@ -50,8 +52,8 @@ from .ci_checks_support import (
     _audit_trust_provider,
     _check_removed_mcp_placeholders,
     _filter_gitignored,
-    _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
+    _recorded_skill_subset_mismatch,
     _without_pre037_renders,
     resolve_claim_targets,
 )
@@ -502,23 +504,6 @@ def _check_no_orphans(
     )
 
 
-def replay_failure_check(
-    name: str, error: str, *, owner: str | None = None, label: str = "replay failed"
-) -> CheckResult:
-    """Report one failed install replay once: in full under *owner*, else a pointer.
-
-    The replay error is a single finding; every check that needed the replay
-    fails closed, but only the owning check carries its text (RA-005).
-    """
-    if owner is not None and owner != name:
-        return CheckResult(
-            name=name,
-            passed=False,
-            message=f"not verified: the install replay failed (reported under {owner})",
-        )
-    return CheckResult(name=name, passed=False, message=f"{label}; see details", details=[error])
-
-
 def _check_skill_subset_consistency(
     manifest: APMPackage,
     lock: LockFile,
@@ -564,17 +549,14 @@ def _check_skill_subset_consistency(
         if recorded_mismatch:
             mismatches.append(f"{key}: {recorded_mismatch}")
             continue
-        missing = _missing_recorded_skill_subset_paths(
+        subset_mismatch = _recorded_skill_subset_mismatch(
             modules_root,
             locked_dep.to_dependency_ref(),
             locked_dep.package_type,
             lock_skills,
         )
-        if missing:
-            mismatches.append(
-                f"{key}: recorded skill subset path(s) not found in package tree: "
-                f"{', '.join(missing)}"
-            )
+        if subset_mismatch:
+            mismatches.append(f"{key}: {subset_mismatch}")
             continue
         selection = declared.selections.get(key)
         expected_skills = list(selection.skill_subset or ()) if selection else []
@@ -700,6 +682,15 @@ def audit_mcp_view(
     return view, admission
 
 
+# config-consistency compares declarations with the lockfile only (#7358); the
+# deployed MCP config files are judged, where they are, by the native-mcp-* checks.
+DEPLOYED_MCP_CONFIGS_NOT_READ = NotRun(
+    "deployed MCP config files",
+    "this check compares the MCP servers apm.yml declares with apm.lock.yaml and does "
+    "not read the config files the servers were written to",
+)
+
+
 @pending_mcp_retirements
 def _check_config_consistency(
     manifest: APMPackage,
@@ -711,7 +702,7 @@ def _check_config_consistency(
     no_policy: bool = False,
     claims: Any = None,
 ) -> CheckResult:
-    """Verify MCP server configs match lockfile baseline; kept claims are not judged here."""
+    """MCP declarations agree with the lockfile; deployed configs are not read (#7358)."""
     if prepared_replay_error is not None:
         return replay_failure_check(
             "config-consistency",
@@ -745,10 +736,11 @@ def _check_config_consistency(
             name="config-consistency",
             passed=True,
             message=(
-                f"MCP configs match lockfile baseline; {len(changed)} server(s) parked "
+                f"MCP declarations agree with apm.lock.yaml; {len(changed)} server(s) parked "
                 "because the definition changed since approval: "
                 f"{', '.join(changed)}. Review: apm approve --pending{policy_note}"
             ),
+            not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
         )
         if changed
         else None
@@ -791,7 +783,8 @@ def _check_config_consistency(
         return CheckResult(
             name="config-consistency",
             passed=True,
-            message=f"MCP configs match lockfile baseline{policy_note}",
+            message=f"MCP declarations agree with apm.lock.yaml{policy_note}",
+            not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
         )
     return CheckResult(
         name="config-consistency",
@@ -802,6 +795,7 @@ def _check_config_consistency(
             f"('--only apm' for skills-only) to reconcile{policy_note}"
         ),
         details=details,
+        not_run=(DEPLOYED_MCP_CONFIGS_NOT_READ,),
     )
 
 
@@ -971,11 +965,9 @@ def _claim_place(value: str, root: Path, roots: dict[Path, object]) -> object:
     # part of a file name, so `a\\b.md` and `a/b.md` stay two places.
     parts = PureWindowsPath(value).parts if os.name == "nt" else PurePosixPath(value).parts
     if root not in roots:
-        try:
-            found = root.stat()
-            roots[root] = (found.st_dev, found.st_ino) if found.st_ino else root.as_posix()
-        except OSError:
-            roots[root] = root.as_posix()
+        from apm_cli.utils.path_security import physical_identity
+
+        roots[root] = physical_identity(root)
     return (roots[root], "/".join(parts))
 
 
@@ -1038,19 +1030,19 @@ def verify_deployed_file_hashes(
                 continue
             file_path = resolved
         root = deploy_root if locator.kind == LocatorKind.PROJECT_RELATIVE else locator_root
+        # A locked file replaced by a symlink, dangling or not, is never followed: it
+        # fails the check (#3994), before any stat could report it missing. A linked
+        # parent folder (a dotfiles-linked ~/.agents, a shared skills root) is
+        # followed: the physical bytes are judged (#7480).
         try:
-            stat_result = file_path.stat()
-            # The locked file itself, as the locator spells it, before any resolve.
-            leaf_link = (root / locator.value).is_symlink()
+            leaf_link = (root / locator.value).is_symlink() or file_path.is_symlink()
+            stat_result = None if leaf_link else file_path.stat()
         except (FileNotFoundError, NotADirectoryError):
             continue  # _check_deployed_files_present owns this signal
         except OSError:
             unresolved_hash_paths.append(locator.value)  # unreadable: never a silent pass
             continue
-        # A locked file replaced by a symlink is never followed: it fails the
-        # check (#3994). A linked parent folder (a dotfiles-linked ~/.agents, a
-        # shared skills root) is followed: the physical bytes are judged (#7480).
-        if leaf_link or file_path.is_symlink() or not S_ISREG(stat_result.st_mode):
+        if stat_result is None or not S_ISREG(stat_result.st_mode):
             unresolved_hash_paths.append(locator.value)
             continue
         place = _claim_place(locator.value, root, roots)
@@ -1494,6 +1486,7 @@ def _check_drift(
                         f"{DRIFT_SKIP_PREFIX}: install cache not populated "
                         f"({remediation.DRIFT_CACHE_UNPOPULATED.clause()}, or pass --no-drift)"
                     ),
+                    not_run=(DRIFT_REPLAY_SKIPPED,),
                 ),
                 [],
             )
@@ -1565,6 +1558,7 @@ def _check_drift(
             deployment_root,
             lockfile,
             resolved_targets,
+            user_scope=user_scope,
         )
     )
     # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
@@ -1615,11 +1609,13 @@ def _check_local_bundle_hooks(
     *,
     user_scope: bool,
     no_policy: bool,
+    ownership: bool = True,
 ) -> CheckResult:
     """Fail when a deployed local-bundle hook or canvas extension's approval no longer holds."""
-    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_ledger import DeploymentLedgerCodec as Ledger
     from ..install.errors import PolicyViolationError
     from ..install.local_bundle_canvas import unadmitted_bundle_canvas
+    from ..install.local_bundle_hook_states import bundle_hook_sidecar_present
     from ..install.local_bundle_hook_trust import (
         bundle_hook_ownership,
         bundle_hook_recheck_targets,
@@ -1628,22 +1624,25 @@ def _check_local_bundle_hooks(
     )
     from ..security.executables import resolve_project_exec_allow_map
 
-    # Hooks a bundle registered for a target the manifest does not name are
-    # re-checked too: every hook target of the scope.
+    bundle_paths = Ledger.local_bundle_values(Ledger.from_lockfile(lock))
+    approved = CheckResult(
+        name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
+    )
     targets = bundle_hook_recheck_targets(targets, root=deployment_root, user_scope=user_scope)
+    if not (ownership or bundle_paths or bundle_hook_sidecar_present(deployment_root, targets)):
+        return approved  # --frozen with no local bundle in the lock or a sidecar reads nothing
 
     def allow_provider():
         return resolve_project_exec_allow_map(
             deployment_root, manifest, user_scope=user_scope, no_policy=no_policy
         )
 
-    bundle_paths = DeploymentLedgerCodec.local_bundle_values(
-        DeploymentLedgerCodec.from_lockfile(lock)
-    )
     try:
         # Each hook config, sidecar and bundle record is read once per audit (#5211).
         states = read_bundle_hook_states(deployment_root, targets)
-        problems = bundle_hook_ownership(deployment_root, targets, bundle_paths, states)
+        problems = []  # install --frozen asks only the admission verdict (#7605)
+        if ownership:
+            problems = bundle_hook_ownership(deployment_root, targets, bundle_paths, states)
         unadmitted = unadmitted_bundle_hooks(
             deployment_root, targets, allow_provider, bundle_paths, states
         )
@@ -1655,9 +1654,7 @@ def _check_local_bundle_hooks(
     if problems:
         return _bundle_hook_ownership_result(problems)
     if not unadmitted and not canvas:
-        return CheckResult(
-            name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
-        )
+        return approved
     counts = [
         f"{len(items)} local bundle(s) have {kind} the current executables trust does not admit"
         for kind, items in (("hooks", unadmitted), ("canvas extensions", canvas))
@@ -1853,7 +1850,7 @@ def run_baseline_checks(
     )
     if removed_placeholders is not None:
         result.checks.append(removed_placeholders)
-    stop = removed_placeholders is not None and fail_fast
+    stop = removed_placeholders is not None and result.stopped(removed_placeholders, fail_fast)
     # A lockfile already found unreadable is always reported: later steps (drift) skip
     # an unreadable lock only when this check says so.
     lockfile_check = unreadable or (
@@ -1864,6 +1861,7 @@ def run_baseline_checks(
 
     # If lockfile doesn't exist or isn't needed, remaining checks can't run
     if lockfile_check is None or not lockfile_check.passed:
+        result.stopped(lockfile_check, True, needs_lockfile=True)
         return result
 
     # If there's no apm.yml or no lockfile, the first check already passed
@@ -1897,7 +1895,7 @@ def run_baseline_checks(
     def _run(check: CheckResult) -> bool:
         """Append check and return True if fail-fast should stop."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # Check 2: Ref consistency (external manifest <-> lockfile identity)
     #
@@ -1927,8 +1925,12 @@ def run_baseline_checks(
         project_root, lock, user_scope=user_scope, targets=resolved_targets
     )
 
-    # Check 4: Deployed files present
-    if _run(_check_deployed_files_present(deployment_root, lock, claim_targets)):
+    # Check 4: Deployed files recorded, as --frozen refuses (#7381; a row only when
+    # it fails, so a passing audit keeps v1.0.0's table), and present
+    records = check_lock_records_deployments(lock, deployment_root, claim_targets)
+    if (not records.passed and _run(records)) or _run(
+        _check_deployed_files_present(deployment_root, lock, claim_targets)
+    ):
         return result
 
     # Check 5: No orphaned packages

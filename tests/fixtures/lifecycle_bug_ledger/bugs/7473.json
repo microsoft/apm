@@ -1,0 +1,20 @@
+{
+  "issue": 7473,
+  "pr": 7489,
+  "fixed_in": "Unreleased",
+  "summary": "With ~/.apm a symbolic link into a dotfiles checkout, a refused apm install -g --frozen (deployed files do not match the hashes recorded in apm.lock.yaml, decided after deploy) left state on every run: the deployment receipt rewritten, apm_modules/.apm-install-unfinished, and a new install-snapshots/retained-* folder, and it printed 'Some deployed files could not be restored. Close programs using them ...' with 'kept: a parent directory is a symbolic link'. The install journal's rollback (install/deploy_snapshot.DeployJournal._crosses_link) judged each path against the first base containing it, the deploy root (HOME) before APM home, so the user's own ~/.apm link counted as a link above the receipt and the receipt was kept. Each path is now judged against its innermost base (APM home at -g), as replay already does (_unit_paths); a link below APM home or deeper in the deploy root is still kept. The restore headline (install/deploy_replay_state.restore_headline, shared by report_deploy_restore and ApplyRestoreIncomplete) now names a link-kept cause with one step (kept_journal_remedy) and keeps 'Close programs' only for I/O failures.",
+  "failure_modes": [
+    "transaction",
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_apm_home_alias.py::test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing[into-dotfiles]",
+    "tests/lifecycle/scenarios/test_apm_home_alias.py::test_a_refused_user_frozen_install_under_a_linked_apm_home_writes_nothing[out-of-dotfiles]",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_linked_apm_home_is_followed_and_a_deeper_link_is_kept_with_its_cause"
+  ],
+  "why_missed": "The linked-APM-home cells (#7284) ran only successful installs and refusals decided before any write; no cell refused a -g install after deploy under a linked ~/.apm, so the rollback's base choice for APM-home receipts was never judged by Law C.",
+  "negative_control": "On main 6f0a7b47 the into-dotfiles cell fails with LawCViolation: refused install (exit 1) wrote apm_home:apm_modules/.apm-install-unfinished, apm_home:install-snapshots/retained-*/..., apm_home:deployment-receipts/<id>.json; the out-of-dotfiles control passes on main and on the fix. With main's deploy_snapshot.py the owner cell fails at assert b'after\\n' == b'before\\n' (the receipt is not restored)."
+}

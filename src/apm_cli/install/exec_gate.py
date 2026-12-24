@@ -174,7 +174,7 @@ def _native_approval(
         closed_exec_map,
         scan_package_executables,
     )
-    from apm_cli.security.trust import admit_native_plugin, native_declaration
+    from apm_cli.security.trust import admit_native_plugin, native_declaration, skill_hooks_gated
 
     install = Path(package_info.install_path)
     verdict = admit_native_plugin(
@@ -193,6 +193,7 @@ def _native_approval(
                             install, package_name, "", approval_identity=pkg_key
                         ),
                         install,
+                        skill_hooks=skill_hooks_gated(closed_exec_map(allow_executables)),
                     ),
                     install_path=str(install),
                 )
@@ -325,7 +326,7 @@ def withheld_executables(
                 continue
             try:
                 package_key, install, native, declared = _declared_exec_types(
-                    _build_package_info(dep, install_path), key
+                    _build_package_info(dep, install_path), key, skill_hooks=_trust_ctx
                 )
                 exec_types = _recorded_deployed_types(dep, declared)
                 verdicts = package_withheld_verdicts(

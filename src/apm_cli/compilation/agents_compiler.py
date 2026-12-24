@@ -622,11 +622,13 @@ class AgentsCompiler:
             ),
         }
         if is_claude_only_target(getattr(self, "_agents_md_shape", config.target)):
+            inventory = self._source_inventory
             distributed_config["placement_map"] = pin_directory_placements(
                 distributed_config["placement_map"],
                 self.base_dir,
                 lambda msg: self.warnings.append(msg),
                 source_dir=self.source_dir,
+                ignored=(inventory.git_ignored().covers_directory if inventory else None),
             )
 
         # Compile distributed

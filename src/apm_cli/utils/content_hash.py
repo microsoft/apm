@@ -76,12 +76,22 @@ def compute_package_digests(
         package_path: Root directory of the installed package.
         exclude: Package-relative POSIX paths APM itself added after
             materialization (verbatim licence copies, see
-            :mod:`apm_cli.deps.carried_license`). Callers pass them from the
-            download result or the lockfile record, never from disk, so the
-            hash keeps describing the upstream payload.
+            :mod:`apm_cli.deps.carried_license`). An entry ending in ``/`` is
+            a whole directory: a nested package's, which its own lock row
+            hashes (:mod:`apm_cli.install.nested_packages`). Callers pass them
+            from the download result or the lockfile record, never from disk,
+            so the hash keeps describing the upstream payload.
     """
     legacy_digest, framed = _hash_package_tree(package_path, exclude, legacy=legacy, framed=True)
     return PackageDigests(legacy_digest, framed)
+
+
+def _exclusion(exclude: Collection[str]) -> Callable[[str], bool]:
+    """Match a relative POSIX path against *exclude*: exact paths, and directories as ``x/``."""
+    folders = tuple(entry for entry in exclude if entry.endswith("/"))
+    if not folders:
+        return exclude.__contains__
+    return lambda rel: rel in exclude or rel.startswith(folders)
 
 
 def _hash_package_tree(
@@ -92,8 +102,9 @@ def _hash_package_tree(
         return (_EMPTY_HASH if legacy else ""), (_EMPTY_HASH if framed else "")
     legacy_hasher = hashlib.sha256() if legacy else None
     framed_hasher = hashlib.sha256() if framed else None
+    excluded = _exclusion(exclude)
     for rel_path in _package_files(package_path):
-        if exclude and rel_path.as_posix() in exclude:
+        if exclude and excluded(rel_path.as_posix()):
             continue
         payload = (package_path / rel_path).read_bytes()
         if legacy_hasher is not None:
@@ -136,8 +147,9 @@ def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bo
             child = (f"{rel}/{name}" if rel else name, os.path.join(directory, name))
             (pending if is_dir else files).append(child)
     hasher = hashlib.sha256()
+    excluded = _exclusion(exclude)
     for rel, path in sorted(files):
-        if rel in exclude or rel in _EXCLUDED_ROOT_FILES:  # a root file has no "/"
+        if excluded(rel) or rel in _EXCLUDED_ROOT_FILES:  # a root file has no "/"
             continue
         with open_regular_file(Path(path)) as handle:
             payload = handle.read()
@@ -294,8 +306,9 @@ class PackageScan:
         """The package digests of the payload minus *exclude*, from the bytes already read."""
         legacy_hasher = hashlib.sha256() if legacy else None
         framed_hasher = hashlib.sha256()
+        excluded = _exclusion(exclude)
         for rel in sorted(self.payload):
-            if rel in exclude:
+            if excluded(rel):
                 continue
             if legacy_hasher is not None:
                 legacy_hasher.update(rel.encode("utf-8"))
