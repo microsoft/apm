@@ -18,7 +18,6 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world import World, registry, use_policy, use_registry
 
 pytestmark = [
@@ -66,13 +65,6 @@ def _deployed(world: World) -> str:
     return (world.project / _DEPLOYED).read_text(encoding="utf-8")
 
 
-_SPLIT = KnownFailure(
-    "#7758",
-    "audit --ci and install --frozen accept a lock row recorded for another package",
-    r"accepted the lock row of acme/team",
-)
-
-
 def test_a_declared_three_part_id_deploys_its_own_package(lifecycle_world: World, tmp_path) -> None:
     """Control: an honest ``id: acme/team/skills`` install deploys that package's bytes."""
     world = lifecycle_world
@@ -87,7 +79,6 @@ def test_a_declared_three_part_id_deploys_its_own_package(lifecycle_world: World
     assert audit.returncode == 0, audit.stdout + audit.stderr
 
 
-@_SPLIT.mark()
 def test_a_lock_row_of_another_split_is_refused_by_audit_and_frozen(
     lifecycle_world: World, tmp_path
 ) -> None:
