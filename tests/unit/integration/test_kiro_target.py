@@ -269,7 +269,7 @@ def test_kiro_hooks_map_prompt_submit_spellings_to_user_prompt_submit(
     }
     (hooks_dir / "prompt.json").write_text(json.dumps(hook_data), encoding="utf-8")
 
-    with patch("apm_cli.integration.hook_integrator._rich_warning") as warn:
+    with patch("apm_cli.integration.hook_event_casing._rich_warning") as warn:
         result = HookIntegrator().integrate_hooks_for_target(
             KNOWN_TARGETS["kiro"],
             _make_package_info(package_dir, "pkg"),
