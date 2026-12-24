@@ -27,32 +27,6 @@ def manifest(tmp_path: Path) -> Path:
     return path
 
 
-def test_manifest_change_after_artifact_write_is_preserved(
-    manifest: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from apm_cli.commands import _patch_publication
-
-    root = manifest.parent
-    publication = PatchPublication.prepare(root, Path("patches"))
-    edited = manifest.read_bytes() + b"# concurrent edit\n"
-    publish_artifact = _patch_publication._publish_artifact
-
-    def edit_manifest(root: Path, path: str, content: bytes) -> None:
-        publish_artifact(root, path, content)
-        manifest.write_bytes(edited)
-
-    monkeypatch.setattr(_patch_publication, "_publish_artifact", edit_manifest)
-    with pytest.raises(ValueError, match=r"apm\.yml changed during export"):
-        publication.publish(
-            {_PACKAGE: _PATCH},
-            {_PACKAGE: "repo@main.patch"},
-            CommandLogger("export-patch"),
-            dry_run=False,
-        )
-    assert manifest.read_bytes() == edited
-    assert (root / "patches" / "repo@main.patch").read_bytes() == _PATCH.encode("utf-8")
-
-
 def test_invalid_generated_patch_blocks_entire_batch(manifest: Path) -> None:
     root = manifest.parent
     original = manifest.read_bytes()

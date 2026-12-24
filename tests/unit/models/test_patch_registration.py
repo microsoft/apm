@@ -51,8 +51,11 @@ def _artifact(root: Path) -> Path:
 def test_canonical_owner_is_stable_across_refs(tmp_path: Path) -> None:
     _artifact(tmp_path)
     for ref in ("Owner/Repo#v1", "owner/repo#v2"):
-        _manifest(tmp_path, [_REGISTRATION], (ref,))
+        path = _manifest(tmp_path, [_REGISTRATION], (ref,))
+        original_bytes = path.read_bytes()
+
         assert load_root_patch_registrations(tmp_path) == (PatchRegistration(**_REGISTRATION),)
+        assert path.read_bytes() == original_bytes
 
 
 def test_dependency_parse_does_not_grant_patch_intent(tmp_path: Path) -> None:
