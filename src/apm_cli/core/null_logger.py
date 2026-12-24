@@ -85,7 +85,11 @@ class NullCommandLogger:
     def success(self, message: str, symbol: str = "sparkles"):
         _rich_success(message, symbol=symbol)
 
-    def warning(self, message: str, symbol: str = "warning"):
+    def warning(self, message: str, symbol: str = "warning", *, soft_wrap: bool = False):
+        # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
+        if soft_wrap:
+            _rich_warning(message, symbol=symbol, soft_wrap=True)
+            return
         _rich_warning(message, symbol=symbol)
 
     def warning_once(self, message: str, symbol: str = "warning") -> None:

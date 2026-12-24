@@ -678,9 +678,9 @@ def _same_link(record: dict[str, Any], target: Path, path: Path, logger: Any) ->
         logger.error(
             f"{target} is not the link an interrupted install found "
             f"(it pointed to {printable_ascii_text(link) if link else 'no other file'}), "
-            "so it was not restored. "
-            f"Check that {target.name} declares what you want, delete {path}, "
-            "then run the command again."
+            f"so it was not restored. Check that {target.name} declares what you want, "
+            f"delete {path}, then run the command again.",
+            soft_wrap=True,
         )
     raise InstallFailureAlreadyRendered(f"manifest link changed since {path}")
 

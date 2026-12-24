@@ -379,7 +379,13 @@ def _rich_error(
     _rich_echo(message, color="red", symbol=symbol, err=err, soft_wrap=soft_wrap)
 
 
-def _rich_warning(message: str, symbol: str = None, *, err: bool = False):  # noqa: RUF013
+def _rich_warning(
+    message: str,
+    symbol: str = None,  # noqa: RUF013
+    *,
+    err: bool = False,
+    soft_wrap: bool = False,
+):
     """Display warning message with yellow color (``err=True`` writes to stderr).
 
     Continuation lines carry remediation commands; they are never hard-wrapped,
@@ -387,7 +393,7 @@ def _rich_warning(message: str, symbol: str = None, *, err: bool = False):  # no
     """
     EMITTED.append(message)
     head, sep, rest = message.partition("\n")
-    _rich_echo(head, color="yellow", symbol=symbol, err=err)
+    _rich_echo(head, color="yellow", symbol=symbol, err=err, soft_wrap=soft_wrap)
     if sep:
         _rich_echo(rest, color="yellow", soft_wrap=True, err=err)
 

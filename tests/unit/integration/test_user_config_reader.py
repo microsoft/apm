@@ -285,3 +285,22 @@ def test_mcp_cleanup_refusal_judges_a_hermes_config_strictly(
 
     assert (refusal is None) if expected is None else (expected in refusal), refusal
     assert config.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("bound", [True, False], ids=["command-logger", "null-logger"])
+def test_a_narrow_terminal_keeps_the_unparseable_configs_path_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bound: bool
+) -> None:
+    """#7519: the path to fix or remove copies as one piece."""
+    from apm_cli.core.command_logger import CommandLogger, library_output
+    from apm_cli.integration.user_config_reader import parse_mcp_json_or_warn
+
+    config = tmp_path / "mcp.json"
+    monkeypatch.setenv("TTY_COMPATIBLE", "1")
+    monkeypatch.setenv("COLUMNS", "40")
+
+    with library_output(CommandLogger("install") if bound else None):
+        parse_mcp_json_or_warn("{", config, None)
+
+    out = capsys.readouterr().out
+    assert f"Fix or remove {config}, then" in out, out
