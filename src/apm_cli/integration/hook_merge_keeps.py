@@ -54,6 +54,8 @@ class MergeKeeps:
     markers: frozenset = frozenset()
     # Taken before write_sidecar strips the inline markers the decision reads.
     beside: dict = field(default_factory=dict)
+    # Set when write_sidecar replaced a symlinked sidecar (#7818).
+    link_replaced: list = field(default_factory=list)
 
     def write_sidecar(
         self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope
@@ -81,8 +83,11 @@ class MergeKeeps:
             if leaves := leaf_markers(self.markers):
                 data = {event: kept_leaf_copies(records, leaves) for event, records in data.items()}
         before = _sidecar_bytes(sidecar_path)
+        was_link = sidecar_path.is_symlink()
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
+            if was_link and not sidecar_path.is_symlink():
+                self.link_replaced.append(sidecar_path.name)
             # A preview writes nothing, so a sidecar that did not exist still does not.
             return _sidecar_bytes(sidecar_path) != before
         if sidecar_path.exists():
@@ -101,10 +106,16 @@ class MergeKeeps:
 
     def warn(self, diagnostics, integrator, package_info, project_root: Path, target, json_path):
         """Name each kept edited entry once on the merge path (R137); exit stays 0."""
-        if not self.kept or diagnostics is None:
+        if diagnostics is None or (not self.kept and not self.link_replaced):
             return
         owner = integrator._get_package_name(package_info, project_root)
         shown = f"{getattr(target, 'root_dir', json_path.parent.name)}/{json_path.name}"
+        for name in self.link_replaced:
+            diagnostics.info(
+                f"{shown.rsplit('/', 1)[0]}/{name} was a symbolic link; "
+                "install replaced it with a regular file",
+                package=owner,
+            )
 
         def written(event: str, entry: dict) -> bool:
             return self.beside.get(id(entry), self._written(event, entry))
