@@ -481,13 +481,11 @@ def test_the_tag_only_commit_probe_never_lazy_fetches(tmp_path: Path) -> None:
         calls.append((list(args), dict(kwargs.get("env") or {})))
         return sp.CompletedProcess(args, 0, stdout="commit\n", stderr="")
 
-    with (
-        patch("apm_cli.cache.git_cache._is_ref_tip", return_value=False),
-        patch("apm_cli.cache.git_cache.run_git_text", side_effect=fake_run),
-        patch.object(GitCache, "_fetch_sha_into") as fetch,
-    ):
+    staged = tmp_path / "staged"
+    sp.run(["git", "init", "-q", "--bare", str(staged)], check=True)  # no ref names the sha
+    with patch("apm_cli.cache.git_cache.run_git_text", side_effect=fake_run):
         cache._fetch_tag_only_commit(
-            tmp_path / "staged",
+            staged,
             "https://github.com/o/r",
             "a" * 40,
             partial=True,
@@ -498,7 +496,7 @@ def test_the_tag_only_commit_probe_never_lazy_fetches(tmp_path: Path) -> None:
     assert probes, calls
     fence = [(env.get("GIT_NO_LAZY_FETCH"), env.get("GIT_ALLOW_PROTOCOL")) for env in probes]
     assert fence == [("1", "none")] * len(probes), fence
-    fetch.assert_not_called()
+    assert not [args for args, _env in calls if "fetch" in args], calls
 
 
 def _contact_world(tmp_path: Path) -> tuple[Path, Path, str]:
@@ -539,8 +537,9 @@ def test_a_sparse_checkout_reached_over_a_contact_keeps_its_canonical_origin(tmp
     ).stdout.strip()
     assert origin == _CANONICAL
     assert (checkout / "alpha" / "file.txt").is_file()
-    with patch.object(GitCache, "_create_checkout", side_effect=AssertionError("rebuilt")):
-        assert cache.get_checkout(_CANONICAL, sha, **kwargs) == checkout
+    landed = checkout.stat().st_ino
+    assert cache.get_checkout(_CANONICAL, sha, **kwargs) == checkout
+    assert checkout.stat().st_ino == landed  # reused, not rebuilt
 
 
 def test_a_warm_partial_bare_fetching_over_a_contact_stays_trusted(tmp_path: Path):

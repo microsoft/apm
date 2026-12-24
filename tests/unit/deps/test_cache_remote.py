@@ -185,31 +185,36 @@ def test_a_shorthand_row_an_ssh_source_named_keys_its_remote_and_contacts_its_us
 
 
 @pytest.mark.parametrize(
-    ("declared", "contact"),
+    ("declared", "ssh_flag", "contact"),
     [
-        ("ssh://git@github.com/o/r.git", "git@github.com:o/r.git"),
-        ("ssh://alice@github.com/o/r.git", "alice@github.com:o/r.git"),
-        ("https://github.com/o/r.git", "https://github.com/o/r"),
+        ("ssh://git@github.com/o/r.git", True, "git@github.com:o/r.git"),
+        ("ssh://alice@github.com/o/r.git", True, "alice@github.com:o/r.git"),
+        ("ssh://git@github.com/o/r.git", False, "https://github.com/o/r"),
+        ("https://github.com/o/r.git", True, "https://github.com/o/r"),
     ],
-    ids=["ssh-git", "ssh-alice", "https-control"],
+    ids=["ssh-git", "ssh-alice", "no-ssh-flag-control", "https-control"],
 )
-def test_an_explicit_ssh_reference_contacts_its_ssh_remote(
-    monkeypatch, declared: str, contact: str
+def test_an_explicit_ssh_reference_under_ssh_contacts_its_ssh_remote(
+    monkeypatch, declared: str, ssh_flag: bool, contact: str
 ) -> None:
-    """A dependency declared as ``ssh://`` keeps github.com's HTTPS cache key, and the
-    cache contacts its SSH URL, as a shorthand under --ssh does; an explicit
-    ``https://`` reference keeps contacting HTTPS (#7483 review)."""
+    """Under ``--ssh`` a dependency declared as ``ssh://`` keeps github.com's HTTPS
+    cache key and the cache contacts its SSH URL, so a cold install makes no HTTPS
+    cache clone first; without ``--ssh`` it keeps main's contact (#7304), and an
+    explicit ``https://`` reference keeps contacting HTTPS (#7483 review)."""
     from apm_cli.deps.cache_remote import cache_contact
     from apm_cli.deps.github_downloader import GitHubPackageDownloader
+    from apm_cli.deps.transport_selection import ProtocolPreference
 
     for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     dep = DependencyReference.parse(declared)
+    pref = ProtocolPreference.SSH if ssh_flag else ProtocolPreference.NONE
+    downloader = GitHubPackageDownloader(protocol_pref=pref)
 
-    key = cache_remote(dep)
+    key = cache_remote(dep, cli_pref=pref) if ssh_flag else cache_remote(dep)
 
     assert key == "https://github.com/o/r"
-    assert (cache_contact(GitHubPackageDownloader(), dep, key) or key) == contact
+    assert (cache_contact(downloader, dep, key) or key) == contact
 
 
 @pytest.mark.parametrize(
