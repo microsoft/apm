@@ -816,6 +816,7 @@ def _wire_legacy_bundle_mcp_servers(
     from apm_cli.install.mcp.write_receipts import journaled_mcp_names
     from apm_cli.models.dependency.mcp import warn_pack_redacted
 
+    failed = False
     try:
         if owner is None:
             from apm_cli.integration.mcp_integrator import MCPIntegrator
@@ -844,10 +845,15 @@ def _wire_legacy_bundle_mcp_servers(
                 user_scope=user_scope,
                 logger=logger,
             )
+    except BaseException:
+        failed = True
+        raise
     finally:
         # Only servers this run wrote: never a skipped or unchanged one (#7335), and
-        # also when a later write failed after earlier ones landed (#7356).
-        warn_pack_redacted([d for d in deps if d.name in journaled_mcp_names()], logger)
+        # also when a later write failed after earlier ones landed (#7356); that
+        # failure puts them back (#7290), so the warning names what a rerun deploys.
+        names = journaled_mcp_names()
+        warn_pack_redacted([d for d in deps if d.name in names], logger, failed=failed)
 
     if count:
         joined = ", ".join(target_names)
