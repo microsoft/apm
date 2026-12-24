@@ -668,7 +668,10 @@ def _links_outside(file_path: Path, package_root: Path) -> bool:
     """
     if not file_path.is_symlink():
         return False
-    target = resolve_for_containment(file_path)
+    try:
+        target = resolve_for_containment(file_path)
+    except (OSError, RuntimeError):  # a looping link resolves nowhere: skipped, unnamed
+        return False
     return filesystem_containment(target, resolve_for_containment(package_root)) is not True
 
 

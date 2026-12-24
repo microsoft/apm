@@ -318,3 +318,29 @@ def test_compile_shows_a_skipped_link_name_with_control_characters_as_printable(
     )
     assert "\x1b" not in linked.stdout + linked.stderr, _evidence(linked)
     assert skipped == [_warning(".apm/instructions/x?[2Jy?z.instructions.md")], _evidence(linked)
+
+
+@pytest.mark.parametrize("target", ["codex", "claude"])
+def test_compile_skips_a_looping_package_link_unnamed_as_before(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A package instruction and an instructions root that are links looping onto
+    themselves resolve nowhere: compile skips them unread and unnamed, as before
+    #7535, and every output and line equals the same compile without them."""
+    world = _World(tmp_path, apm_binary_path, target)
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    loop = world.installed / ".apm" / "instructions" / "loop.instructions.md"
+    root = world.installed / ".github" / "instructions"
+    root.parent.mkdir(parents=True, exist_ok=True)
+
+    def add() -> None:
+        loop.symlink_to(loop.name)
+        root.symlink_to(root.name, target_is_directory=True)
+
+    def remove() -> None:
+        loop.unlink()
+        root.unlink()
+
+    linked, skipped = _compile_with_and_without(world, add, remove)
+    assert skipped == [], _evidence(linked)
