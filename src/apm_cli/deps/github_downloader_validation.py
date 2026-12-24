@@ -1024,16 +1024,14 @@ def github_url_is_rewritten(dep_ref) -> bool:
 
 
 def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_log) -> bool | None:
-    """Whether git reaches a rewritten github.com repository anonymously first (#7548).
+    """True when git reaches a rewritten github.com repository anonymously (#7548).
 
-    The clone tries public github.com anonymously before any credential
-    (``unauth_first``), so the validation probe through the vetted rewrite follows
-    that order: a rejected token never fails a repository the download fetches.
-    None when that order does not apply (``--auth-first`` opt-out, or an SSH-first
-    plan); the caller's transport plan decides then.
+    The clone tries public github.com anonymously before any credential, so the
+    validation probe through the vetted rewrite does too, with the same credential-free
+    env: a rejected token never fails a public repository the download fetches. It
+    offers no credential toward the rewrite. None otherwise (``--auth-first`` opt-out,
+    an SSH-first plan, or no anonymous answer): the caller's transport plan decides.
     """
-    from ..core.auth_outcome import AuthAttemptFailed
-    from ..utils.git_env import git_remote_refs
     from .github_downloader import GitHubPackageDownloader
     from .transport_selection import (
         ProtocolPreference,
@@ -1052,28 +1050,18 @@ def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_lo
         is not True
     ):
         return None
+    from ..utils.git_env import git_remote_refs
+
     url = dep_ref.to_github_url()
     url = url if url.endswith(".git") else f"{url}.git"
-
-    def _ls_remote(_token: str | None, git_env: dict[str, str]):
-        result = git_remote_refs(url, timeout=30, env=git_env, options=("--heads", "--exit-code"))
-        if result.returncode != 0:
-            # auth-delegated: the resolver classifies and escalates.
-            raise AuthAttemptFailed(result=result)
-        return result
-
+    base_env = GitHubPackageDownloader(auth_resolver, protocol_pref=protocol_pref).git_env
+    env = auth_resolver.build_public_github_anonymous_git_env(base_env=base_env)
     try:
-        auth_resolver.try_with_fallback(
-            host,
-            _ls_remote,
-            org=dependency_repository_owner(dep_ref),
-            port=dep_ref.https_port,
-            path=dep_ref.repo_url,
-            host_type=dep_ref.host_type,
-            unauth_first=True,
-            base_env=GitHubPackageDownloader(auth_resolver, protocol_pref=protocol_pref).git_env,
-            verbose_callback=verbose_log,
-        )
-    except AuthAttemptFailed:
-        return False
-    return True
+        result = git_remote_refs(url, timeout=30, env=env, options=("--heads", "--exit-code"))
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        if verbose_log:
+            verbose_log(f"Anonymous git ls-remote through the rewrite did not answer: {exc}")
+        return None
+    if verbose_log:
+        verbose_log(f"Anonymous git ls-remote through the rewrite: rc={result.returncode}")
+    return True if result.returncode == 0 else None

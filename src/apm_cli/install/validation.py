@@ -704,9 +704,8 @@ def _validate_github_package(
         ):
             # Not visible to the REST API, but a vetted rewrite serves it: git decides (#7548),
             # anonymously first as the clone does, then through the transport plan.
-            reached = rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_log)
-            if reached is not None:
-                return reached
+            if rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_log):
+                return True
             return _validate_ado_git_package(
                 dep_ref,
                 auth_resolver,
