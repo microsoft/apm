@@ -7,6 +7,9 @@ tests/fixtures/lifecycle_bug_ledger/property_catalog/outcome.status_matches_stat
 CELL: OP=audit+frozen SRC=registry PRIM=skill SCOPE=project LOCK=other-split
 (apm.yml declares ``id: acme/team/skills``; its lock row records ``acme/team`` with
 ``virtual_path: skills``, the state a hand fix of a rewritten entry leaves).
+CELL: OP=audit+frozen SRC=registry PRIM=skill SCOPE=project GATE=deny-after-deploy
+FORM=plain|split DENY=exact|tree|namespace -- each spelling is denied by its own
+identity (req-pl-018 (a), src/apm_cli/policy/matcher.py _policy_identities).
 """
 
 from __future__ import annotations
@@ -115,3 +118,53 @@ def test_a_lock_row_of_another_split_is_refused_by_audit_and_frozen(
     )
     for result in (audit, frozen):
         assert _SKILLS in result.stdout + result.stderr, result.stdout + result.stderr
+
+
+_FORMS = {
+    "plain": {"id": _SKILLS, "version": "1.0.0"},
+    "split": {"id": _TEAM, "path": "skills", "version": "1.0.0"},
+}
+# req-pl-018 (a): a deny also matches the repository coordinate of a package at a
+# virtual path. ``path: skills`` selects inside acme/team, so an exact ``acme/team``
+# deny reaches it; ``acme/team/skills`` is another package (owner acme/team), which
+# only the namespace form ``acme/team/**`` reaches.
+_DENIED = {
+    ("deny-team-exact", "plain"): None,
+    ("deny-team-exact", "split"): "acme/team",
+    ("deny-team-tree", "plain"): "acme/team/**",
+    ("deny-team-tree", "split"): "acme/team/**",
+    ("deny-team-namespace", "plain"): "acme/team/**",
+    ("deny-team-namespace", "split"): "acme/team",
+}
+
+
+@pytest.mark.parametrize(("variant", "form"), sorted(_DENIED))
+def test_a_deny_reaches_each_spelling_by_its_identity(
+    lifecycle_world: World, tmp_path, variant: str, form: str
+) -> None:
+    """audit --ci and install --frozen give one verdict per spelling and deny (I3, I4)."""
+    world = lifecycle_world
+    use_registry(world)
+    use_policy(world, "allow")
+    _publish(world, tmp_path)
+    _declare(world, _FORMS[form])
+    first = _run(world, "install")
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock = (world.project / "apm.lock.yaml").read_bytes()
+    deployed = _deployed(world)
+    use_policy(world, variant)
+
+    audit = _run(world, "audit", "--ci")
+    frozen = _run(world, "install", "--frozen")
+
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
+    assert _deployed(world) == deployed
+    pattern = _DENIED[variant, form]
+    for result in (audit, frozen):
+        text = " ".join((result.stdout + result.stderr).split())
+        if pattern is None:
+            assert result.returncode == 0, text
+            assert "denied by pattern" not in text, text
+        else:
+            assert result.returncode == 1, text
+            assert f"denied by pattern: {pattern} " in f"{text} ", text
