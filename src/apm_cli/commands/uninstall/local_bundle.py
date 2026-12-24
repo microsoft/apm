@@ -225,30 +225,48 @@ def local_bundle_truth(package: str) -> str | None:
     from ...core.remediation import bound_user_scope
     from ...core.scope import InstallScope, get_apm_dir, get_manifest_path
     from ...install.local_bundle_hook_trust import local_bundle_paths
+    from ...install.local_bundle_pending import retiring_bundle_slugs
 
     # Project scope only; user scope keeps its lines (#7830).
     scope = InstallScope.PROJECT
-    if bound_user_scope() or not local_bundle_paths(get_apm_dir(scope)):
+    if bound_user_scope():
         return None
+    lock_dir = get_apm_dir(scope)
+    deployed = bool(local_bundle_paths(lock_dir))
+    # The hooks ``apm uninstall <name>`` removes, as uninstall_local_bundles finds them.
+    hooked = retiring_bundle_slugs(lock_dir, "hooks")
     bundle_scope = _resolve_scope(scope, get_manifest_path(scope), None)
     if isinstance(bundle_scope, str):  # hook targets unresolved: hooks cannot be ruled out
+        if not (deployed or hooked):
+            return None
         return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS}"
-    hooked = _installed_slugs(bundle_scope)
-    # ``_local/<name>-<version>``: the name, then a version starting with a digit.
+    hooked |= set(_owned(bundle_scope))
+    if not (deployed or hooked):
+        return None
+    # A bare name is the bundle name; ``_local/<name>-<version>`` is a name, then a
+    # version starting with a digit.
     rest = package.removeprefix("_local/")
     names = [
         n
         for n in hooked
-        if rest == n or (rest.startswith(f"{n}-") and rest[len(n) + 1 :][:1].isdigit())
+        if rest == n
+        or (
+            package.startswith("_local/")
+            and rest.startswith(f"{n}-")
+            and rest[len(n) + 1 :][:1].isdigit()
+        )
     ]
     if not names:
         return (
             f"{package} is not an APM dependency, and no local bundle with hooks has that "
             f"name. {_TRACKED_BY_HOOKS}"
         )
-    # The by-name remedy (local-bundle-uninstall-by-name), naming this bundle.
+    # The by-name remedy (local-bundle-uninstall-by-name), naming this bundle unless the
+    # name reads as an option; then the catalog's placeholder stays.
     step = _by_name_remedy(scope)
-    step = step.with_command(step.command.replace("<installed-name>", max(names, key=len)))
+    name = max(names, key=len)
+    if not name.startswith("-"):
+        step = step.with_command(step.command.replace("<installed-name>", name))
     return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS} {step.sentence()}"
 
 

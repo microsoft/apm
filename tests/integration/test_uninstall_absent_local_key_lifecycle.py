@@ -253,7 +253,9 @@ _TRACKED = (
 )
 
 
-def _hooked_bundle_world(tmp_path: Path, apm_binary_path: Path, hooks: bool):
+def _hooked_bundle_world(
+    tmp_path: Path, apm_binary_path: Path, hooks: bool, *, approve: bool = True, alias: str = ""
+):
     """Pack bundle ``kit`` 1.0.0 (a skill, plus a hook when *hooks*) and install it
     from its path into a project that allows its hooks."""
     from apm_cli.bundle.local_bundle import detect_local_bundle
@@ -284,9 +286,11 @@ def _hooked_bundle_world(tmp_path: Path, apm_binary_path: Path, hooks: bool):
     )
     consumer = world.consumer("consumer", targets=("claude",))
     manifest = load_yaml(consumer / "apm.yml")
-    manifest["executables"] = {"allow": {key: {"hooks": True}}}
+    manifest["executables"] = {"allow": {key: {"hooks": True}}} if approve else {}
     dump_yaml(manifest, consumer / "apm.yml")
-    world.apm(consumer, "install", str(bundle), "--no-policy")
+    world.apm(
+        consumer, "install", str(bundle), "--no-policy", *((f"--as={alias}",) if alias else ())
+    )
     return world, consumer
 
 
@@ -321,3 +325,44 @@ def test_a_deployed_local_bundle_is_never_called_not_installed(
         step = world.apm(consumer, "uninstall", "kit")
         assert "Removed hooks from local bundle 'kit'" in step.stdout, _evidence(step)
         assert not hook_script.exists() and skill.is_file(), _evidence(step)
+
+
+@pytest.mark.parametrize(
+    ("case", "package", "step"),
+    [
+        ("lost-lockfile", "_local/kit-1.0.0", "Run 'apm uninstall kit'"),
+        ("unapproved-hooks", "_local/kit-1.0.0", None),
+        ("bare-suffix", "kit-1", None),
+        ("option-alias", "_local/-g-1.0.0", "Run 'apm uninstall <installed-name>'"),
+    ],
+)
+def test_the_bundle_line_prints_only_a_step_that_removes_that_bundles_hooks(
+    tmp_path: Path, apm_binary_path: Path, case: str, package: str, step: str | None
+) -> None:
+    """#7534 review: a bundle whose hooks are deployed is present even when
+    apm.lock.yaml is lost; a recorded bundle with no hooks deployed, or a bare name
+    that only starts with a bundle's name, gets no step; an option-shaped bundle name
+    is never printed as a command option. Every case exits 1 and changes nothing."""
+    world, consumer = _hooked_bundle_world(
+        tmp_path,
+        apm_binary_path,
+        True,
+        approve=case != "unapproved-hooks",
+        alias="-g" if case == "option-alias" else "",
+    )
+    if case == "lost-lockfile":
+        (consumer / "apm.lock.yaml").unlink()
+    before = ArtifactSnapshotSet.capture({"project": consumer})
+
+    result = world.apm(consumer, "uninstall", package, expect=1)
+
+    said = " ".join((result.stdout + result.stderr).split())
+    assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+    assert "not installed" not in said, _evidence(result)
+    assert f"{package} is not an APM dependency" in said, _evidence(result)
+    if step is None:
+        assert "Run 'apm uninstall" not in said, _evidence(result)
+    else:
+        assert step in said, _evidence(result)
+    assert "apm uninstall -g'" not in said, _evidence(result)
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture({"project": consumer}))
