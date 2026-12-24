@@ -1800,10 +1800,11 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
             if not (_owned_entry(record) and record["_apm_source"] in markers):
                 continue
             key = _content_key(record), hook_moved_entry.owner_of(record["_apm_source"])
-            if (event, key) in seen:
+            kept_tag = hook_moved_entry.is_kept(record)
+            if (event, key, kept_tag) in seen:
                 continue
-            seen.add((event, key))
-            if on_disk[(event, key)]:
+            seen.add((event, key, kept_tag))
+            if on_disk[(event, key)] and not kept_tag:
                 on_disk[(event, key)] -= 1
             elif id(record) in moved or any(
                 e == event and _same_slot(record, entry, event) for e, entry in kept

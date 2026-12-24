@@ -31,7 +31,8 @@ named in one line that also names the kept script, and the script stays.
 Dropping the package names its moved entry even when a kept copy of another
 of its hooks is named too. Two moved entries whose commands print alike are
 counted in one line. A package update keeps the moved entry's record, so a
-later denied install and uninstall still name it.
+later denied install and uninstall still name it; so does an approved install
+that redeploys the package's original entry.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -925,3 +926,67 @@ def test_a_moved_entry_stays_named_after_its_package_updates(
     assert final == {_TO: [entry]}  # only the moved entry is left, as the user put it
     for out in (updated, denied, removed):
         assert out.count(_MOVED) == 1, out
+
+
+def test_a_moved_entry_stays_named_after_an_approved_install_redeploys_its_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The redeploy records the original again; the moved copy's kept record stays its own."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    entry = moved.move()
+    rc, approved = moved.run("install", "-g")
+    assert rc == 0, approved
+    assert _COMMAND in json.dumps(moved.hooks()[_FROM])  # positive control: redeployed
+    moved.deny()
+    rc, denied = moved.run("install", "-g")
+    assert rc == 0, denied
+    rc, removed = moved.run("uninstall", "-g", moved.dep)
+
+    assert rc == 0, removed
+    final = json.loads(moved.config.read_text(encoding="utf-8"))["hooks"]
+    assert final == {_TO: [entry]}  # the redeployed copy retired, the moved one kept as is
+    for out in (approved, denied, removed):
+        assert out.count(_MOVED) == 1, out
+
+
+def test_an_entry_moved_back_after_an_approved_redeploy_is_never_named_as_moved(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: the kept record takes the copy moved back, not the user's own elsewhere."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    entry = moved.move()
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    settings["hooks"][_FROM].append(settings["hooks"].pop(_TO)[0])  # moved back
+    settings["hooks"]["Stop"] = [copy.deepcopy(entry)]  # the user's own copy elsewhere
+    write(moved.config, json.dumps(settings, indent=2) + "\n")
+    moved.deny()
+
+    rc, out = moved.run("install", "-g")
+
+    assert rc == 0, out
+    assert "under Stop" not in out, out
+    assert json.loads(moved.config.read_text(encoding="utf-8"))["hooks"]["Stop"] == [entry]
+
+
+def test_an_edited_entry_stays_named_once_after_an_approved_install_redeploys_its_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: an edited copy next to the redeployed one is named once, never as moved."""
+    world = MovedWorld(tmp_path, apm_binary_path)
+    world.install()
+    edited = world.edit_in_place()
+    rc, approved = world.run("install", "-g")
+    assert rc == 0, approved
+    world.deny()
+
+    rc, denied = world.run("install", "-g")
+
+    assert rc == 0, denied
+    assert json.loads(world.config.read_text(encoding="utf-8"))["hooks"] == {_FROM: [edited]}
+    assert denied.count("PreToolUse/Bash entry") == 1, denied
+    assert "it differs from what APM deployed" in denied, denied
+    assert "under PostToolUse" not in denied, denied

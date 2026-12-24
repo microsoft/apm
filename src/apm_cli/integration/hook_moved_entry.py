@@ -4,7 +4,9 @@ The identity rule (:func:`apm_cli.integration.hook_ownership.kept_unproven_entri
 calls :func:`moved_entries`, and it is the only caller of that decision. A record
 that no entry in its own event matches (same content, marker aside) is free. A
 free record matches at most one unmarked entry with the same content under
-another event, and each entry matches at most one record. The match only names
+another event, and each entry matches at most one record. A kept record (tagged
+by :mod:`hook_merge_keeps`) keeps its own slot; it takes only an unmarked copy left after the live
+records took theirs. The match only names
 the entry: reinject and retirement stay event-exact, so a moved entry is never
 proven and never removed. The renderers ask :func:`moved_lines` for their lines
 (one per rendering, counted), which name the matched record's own marker on every path. A withheld package's
@@ -26,6 +28,15 @@ def _key(entry: dict) -> str:
     return json.dumps(
         {k: v for k, v in entry.items() if k not in ("_apm_source", _KEPT)}, sort_keys=True
     )
+
+
+def is_kept(record: dict) -> bool:
+    """Whether *record* carries :mod:`hook_merge_keeps`' kept tag: it keeps its own slot, so a
+    live record equal to it never takes its place, and it never stands for a marked
+    copy (#7774)."""
+    from apm_cli.integration.hook_merge_keeps import _KEPT
+
+    return _KEPT in record
 
 
 def owner_of(marker: object) -> object:
@@ -60,12 +71,14 @@ def _matches(hooks: dict, records: list) -> list[tuple[str, dict, dict]]:
         if isinstance(entry, dict)
     )
     free, seen = [], set()
-    for event, record in records:
+    # Live records take their copies first; a kept one takes only an unmarked copy left over.
+    for event, record in sorted(records, key=lambda pair: is_kept(pair[1])):
         slot = (event, _key(record), owner_of(record["_apm_source"]))
-        if slot in seen:
+        if (*slot, kept := is_kept(record)) in seen:
             continue
-        seen.add(slot)
-        if (taken := next((s for s in (slot, (*slot[:2], None)) if in_place[s]), None)) is not None:
+        seen.add((*slot, kept))
+        slots = ((*slot[:2], None),) if kept else (slot, (*slot[:2], None))
+        if (taken := next((s for s in slots if in_place[s]), None)) is not None:
             in_place[taken] -= 1
         else:
             free.append((slot, record))
