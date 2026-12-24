@@ -379,12 +379,13 @@ def _resolve_package_references(
             explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
             # A catalog names its own source, structured or not: never the default registry.
             catalog_source = explicit_source or marketplace_provenance is not None
-            if (skill_subset or not dep_ref.reference) and not catalog_source:
+            if not catalog_source:
                 identity = declared_pins.skill_pin_identity(
                     dep_ref,
                     current_deps,
                     default_registry,
                     dependency_reference_cls=DependencyReference,
+                    folds_casing=bool(skill_subset) or not dep_ref.reference,
                 )
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
@@ -413,7 +414,11 @@ def _resolve_package_references(
                 logger=logger,
             )
             declared_pins.refuse_unrouted_skill_pin(dep_ref, declared_ref)
-            if declared_ref is not None or (skill_subset and dep_ref.source == "registry"):
+            if (
+                existing_source_is_registry
+                or declared_ref is not None
+                or (skill_subset and dep_ref.source == "registry")
+            ):
                 # Routing can fold the casing; the install selects by this key.
                 canonical = dep_ref.to_canonical()
                 routed_identity = dep_ref.get_identity()

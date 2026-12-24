@@ -2038,7 +2038,10 @@ def audit(  # noqa: PLR0913 -- Click handler
                 "Run external scanners in bare 'apm audit' mode."
             )
 
+        from ..install.split_registry_id import warn_split_ids_on_audit
+
         _warn_claude_marketplace_policy(project_root)
+        warn_split_ids_on_audit(project_root)
         from ..policy.explicit_source import replacing_policy_scope
 
         with _json_error_envelope(output_format), replacing_policy_scope(policy_source):
@@ -2075,7 +2078,10 @@ def audit(  # noqa: PLR0913 -- Click handler
                 from .audit_ci_checks import warn_generated_marking_drift
 
                 warn_generated_marking_drift(project_root)
+            from ..install.split_registry_id import warn_split_ids_on_audit
+
             _warn_claude_marketplace_policy(project_root)
+            warn_split_ids_on_audit(project_root)
             _report_shared_marketplace(project_root)
         _audit_content_scan(
             cfg,

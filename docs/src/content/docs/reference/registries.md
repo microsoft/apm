@@ -254,6 +254,8 @@ dependencies:
 
 With `path:`, APM downloads the published package and installs only the file or directory you name. The directory must itself be a skill or a package; a folder of loose files such as `.apm/instructions` is refused, and so is a path the package does not hold. A lockfile written by APM 1.0.1 or earlier recorded the whole package, so it keeps installing the whole package until you run `apm update`.
 
+`id: acme/team` with `path: skills` and `id: acme/team/skills` are two different packages. APM 1.0.1 and earlier could rewrite the second as the first when you ran `apm install acme/team/skills#1.0.0 --skill <name>`. When an entry has a `path:` and its registry also serves a package named `<id>/<path>`, `apm install` and `apm audit` print a warning that names both packages. If you mean the longer one, set `id:` to it, remove `path:`, and run `apm install`. The warning does not change the exit code.
+
 ### Version selectors
 
 Registry-routed entries must include a version selector. Semver selectors

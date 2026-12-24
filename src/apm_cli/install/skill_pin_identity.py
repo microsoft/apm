@@ -42,12 +42,13 @@ def skill_pin_identity(
     default_registry: str | None,
     *,
     dependency_reference_cls: Any,
+    folds_casing: bool = True,
 ) -> str:
     """Return the identity under which apm.yml declares *dep_ref*, else its own.
 
     A registry folds the case of ``owner/repo``; an enterprise default host may
     not. A shorthand request therefore also matches a registry-served entry
-    that differs from it only in that casing.
+    that differs from it only in that casing, unless *folds_casing* is false.
     """
     identity = dep_ref.get_identity()
     if not routes_unscoped_to_registry(dep_ref):
@@ -62,11 +63,26 @@ def skill_pin_identity(
         served = existing_ref.source == "registry" or (
             registry_wiring.should_skip_github_probe_for_dep(existing_ref, default_registry)
         )
-        if served and _registry_identity(existing_ref) == wanted:
+        if folds_casing and served and _registry_identity(existing_ref) == wanted:
             return existing_ref.get_identity()
-        if not dep_ref.reference and _spelled_as_declared_id(dep_ref, existing_ref):
+        if _spelled_as_declared_id(dep_ref, existing_ref):
             return existing_ref.get_identity()
     return identity
+
+
+def adopt_declared_id(dep_ref: Any, declared: Any) -> None:
+    """Serve *dep_ref* from the registry entry that declares it, under its id (#7758).
+
+    A string reads as ``owner/repo`` plus a path, while an ``id:`` may hold more
+    segments, so the same identity can split differently: the declared split wins.
+    A request that names a version keeps its own casing of an equal split.
+    """
+    dep_ref.source = "registry"
+    dep_ref.registry_name = declared.registry_name
+    if not dep_ref.reference or dep_ref.virtual_path != declared.virtual_path:
+        dep_ref.repo_url = declared.repo_url
+        dep_ref.virtual_path = declared.virtual_path
+        dep_ref.is_virtual = declared.is_virtual
 
 
 def adopt_declared_version(
@@ -101,13 +117,6 @@ def adopt_declared_version(
         return None
     if declared.source == "git":
         dep_ref.source = "git"
-    if declared.source == "registry":
-        # A string reads as owner/repo plus a path; an id may hold more segments.
-        dep_ref.source = "registry"
-        dep_ref.registry_name = declared.registry_name
-        dep_ref.repo_url = declared.repo_url
-        dep_ref.virtual_path = declared.virtual_path
-        dep_ref.is_virtual = declared.is_virtual
     if selecting:
         dep_ref.reference = declared.reference
     return declared
