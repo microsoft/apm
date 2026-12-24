@@ -19,9 +19,7 @@ import pytest
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
     replay_abandoned_manifest,
-    shell_words,
 )
-from apm_cli.utils.credential_rendering import UNPRINTED_PACKAGE
 
 pytestmark = [
     pytest.mark.component,
@@ -54,6 +52,10 @@ _AS_TYPED = [
     "https://user@github.com/owner/repo",
     "git@github.com:owner/repo",
 ]
+# Literal steps for the shell that runs them: cmd.exe double-quotes a word holding <, > or
+# @; a POSIX shell single-quotes <your-package> and leaves a URL-safe word bare.
+_NT = os.name == "nt"
+_PLACEHOLDER = '"<your-package>"' if _NT else "'<your-package>'"
 _PRIOR = b"name: proj\nversion: 1.0.0\n"
 _ADDED = _PRIOR + b"dependencies:\n  apm: [o/r]\n"
 
@@ -107,7 +109,7 @@ def test_the_record_and_its_advice_never_hold_the_credential(
     said = _said(logger)
     assert secret not in said, said
     assert said.isascii(), said
-    assert f"apm install {shell_words([UNPRINTED_PACKAGE, './x'])}" in said, said
+    assert f"apm install {_PLACEHOLDER} ./x" in said, said
     assert "Type the package you gave in place of <your-package>" in said, said
     assert (workspace / "apm.yml").read_bytes() == _PRIOR
 
@@ -152,7 +154,7 @@ def test_the_uninstall_retry_names_the_placeholder(tmp_path: Path) -> None:
 
     said = _said(logger)
     assert _SECRET not in said, said
-    assert f"apm uninstall -g {shell_words([UNPRINTED_PACKAGE])}" in said, said
+    assert f"apm uninstall -g {_PLACEHOLDER}" in said, said
 
 
 def _home_bytes() -> bytes:
@@ -194,7 +196,8 @@ def test_a_user_name_alone_is_recorded_and_printed_as_typed(workspace: Path, wor
     logger = MagicMock()
     replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
     said = _said(logger)
-    assert f"apm install {shell_words([word])}" in said, said
+    typed = f'"{word}"' if _NT else word  # "@" is special to cmd.exe, safe to POSIX
+    assert f"apm install {typed}" in said, said
     assert "<your-package>" not in said, said
 
 

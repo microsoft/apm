@@ -7,13 +7,14 @@ quoted (#4174, #4199).
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from apm_cli.core.auth_outcome import RepositoryNotFoundError
 from apm_cli.core.scope import InstallScope
 from apm_cli.install.repository_access import not_found_next_step, probe_failure_reason
 from apm_cli.models.dependency.reference import DependencyReference
-from apm_cli.utils.credential_rendering import shell_words
 
 pytestmark = [
     pytest.mark.unit,
@@ -21,19 +22,21 @@ pytestmark = [
 ]
 
 
+# The shell that runs the retry: cmd.exe keeps single quotes literally, so it gets doubles.
+_QUOTED = '"acme/pkg#rel;echo"' if os.name == "nt" else "'acme/pkg#rel;echo'"
+
+
 @pytest.mark.parametrize(
-    ("scope", "package", "command"),
+    ("scope", "package", "retry"),
     [
-        (InstallScope.PROJECT, "acme/pkg", "apm install --verbose"),
-        (InstallScope.USER, "acme/pkg", "apm install -g --verbose"),
-        (None, "acme/pkg#rel;echo", "apm install --verbose"),
+        (InstallScope.PROJECT, "acme/pkg", "apm install --verbose acme/pkg"),
+        (InstallScope.USER, "acme/pkg", "apm install -g --verbose acme/pkg"),
+        (None, "acme/pkg#rel;echo", f"apm install --verbose {_QUOTED}"),
     ],
 )
-def test_inaccessible_retry_keeps_scope_and_quotes(scope, package: str, command: str) -> None:
-    """The package is quoted for the shell that runs the retry (cmd.exe or POSIX)."""
+def test_inaccessible_retry_keeps_scope_and_quotes(scope, package: str, retry: str) -> None:
     dep_ref = DependencyReference.parse("acme/pkg")
     reason = probe_failure_reason(dep_ref, package, None, False, scope=scope)
-    retry = f"{command} {shell_words([package])}"
     assert reason.endswith(f"Run '{retry}' to see each probe and credential.")
 
 
