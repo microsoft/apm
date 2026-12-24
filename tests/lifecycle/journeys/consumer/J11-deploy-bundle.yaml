@@ -53,8 +53,8 @@ steps:
     forbidden_lines: ["[!] No files were unpacked"]
   # Steps 6-15 (#7243, #7261): twin bundles packed under one name share a slot. After
   # B replaces A, 'apm uninstall <A>' refuses, changes nothing and names B's path; run
-  # as printed, it uninstalls B. A record as APM 1.0.0 left it (a keyless install wrote
-  # none) is refused by name; the printed 'apm uninstall nb-inst' then uninstalls it.
+  # as printed, it uninstalls B. A record as APM 1.0.0 left it (a keyless install kept
+  # no source) is refused by name; the printed 'apm uninstall nb-inst' then uninstalls it.
   - n: 6
     run:
       - "python -c \"from pathlib import Path as P; import json; r = P('../twin-a'); h = r / '.apm/hooks'; (h / 'scripts').mkdir(parents=True); s = r / '.apm/skills/s1'; s.mkdir(parents=True); (r / 'apm.yml').write_text('name: nb-inst\\nversion: 1.0.0\\ndescription: d\\nlicense: MIT\\ntargets: [copilot]\\ndependencies:\\n  apm: []\\n'); (s / 'SKILL.md').write_text('---\\nname: s1\\ndescription: d\\n---\\n\\nBody a.\\n'); (h / 'hooks.json').write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': './scripts/x.sh'}]}]}})); (h / 'scripts/x.sh').write_text('#!/bin/sh\\necho a\\n')\""
@@ -97,7 +97,7 @@ steps:
     exit: 0
     files: ["*"]
   - n: 13
-    run: ["python -c \"from pathlib import Path; Path('apm_modules/.local-bundle-pending.json').unlink(missing_ok=True)\""]
+    run: ["python -c \"from pathlib import Path; [Path(p).unlink(missing_ok=True) for p in ('apm_modules/.local-bundle-pending.json', '.apm-local/local-bundle-sources.json')]\""]
     exit: 0
     files: ["*"]
     note: the local bundle record as APM 1.0.0 left it after a keyless install

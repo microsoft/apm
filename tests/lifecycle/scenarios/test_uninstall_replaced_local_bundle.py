@@ -11,7 +11,10 @@ rows, whether the hooks were installed with an approved content key or with none
 PROMISE: P-INV-I7 -- a record an older APM wrote (no source path) still decides:
 a content key that differs refuses with the installed-name remedy, and with
 nothing to compare the path is refused too, never resolved by name (source: QL
-ruling 11:20 on #7261).
+ruling 11:20 on #7261). A missing or unreadable keyless source refuses the same way.
+PROMISE: P-INV-I5 -- a keyless install keeps its source only in the deployment
+root's ``.apm-local/`` (HOME's under -g), never in ``apm_modules/``, and uninstall
+drops it; the file goes once it is empty (source: QL ruling 11:30 on #7277).
 
 CELL: OP=uninstall SRC=local-bundle SELECT=path GATE=parked|keyed|keyless
 RECORD=rc|legacy POLICY=allow TGT=copilot.
@@ -42,6 +45,7 @@ pytestmark = [
 
 _SLOT = "nb-inst"
 _RECORD = Path("apm_modules") / ".local-bundle-pending.json"
+_SOURCES = Path(".apm-local") / "local-bundle-sources.json"
 _HOOKS = Path(".github") / "hooks"
 _NO_HOOKS = (
     f"Local bundle '{_SLOT}' has no hooks deployed. 'apm uninstall' removes a "
@@ -151,11 +155,12 @@ def _replaced(world, gate: str) -> tuple[str, str]:
     return typed_a, typed_b
 
 
-def _strip_sources(world, *, drop_keyless: bool) -> None:
+def _strip_sources(world, *, drop_keyless: bool, sources: str = "missing") -> None:
     """Rewrite the record as an older APM wrote it: no source path; a keyless
-    install left no entry at all."""
+    install left no entry at all. The keyless sources file goes *missing* or is
+    left *corrupt*."""
     path = world.project / _RECORD
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"bundles": {}}
     bundles = {}
     for slug, entry in data["bundles"].items():
         kept = {k: v for k, v in entry.items() if k not in ("source", "source_typed")}
@@ -164,7 +169,12 @@ def _strip_sources(world, *, drop_keyless: bool) -> None:
     if bundles:
         path.write_text(json.dumps({"bundles": bundles}, indent=2) + "\n", encoding="utf-8")
     else:
-        path.unlink()
+        path.unlink(missing_ok=True)
+    kept_sources = world.project / _SOURCES
+    if sources == "corrupt" and kept_sources.is_file():
+        kept_sources.write_text("{not json\n", encoding="utf-8")
+    else:
+        kept_sources.unlink(missing_ok=True)
 
 
 @pytest.mark.parametrize("gate", ["parked", "keyed", "keyless"])
@@ -229,25 +239,33 @@ def test_uninstall_by_name_is_unchanged(lifecycle_world):
     _assert_lock_matches_disk(world)
 
 
+_UNMATCHED = (
+    f"cannot be matched to local bundle '{_SLOT}': its install recorded neither its "
+    "source nor its content"
+)
+
+
 @pytest.mark.parametrize(
-    ("gate", "reason"),
+    ("gate", "sources", "reason"),
     [
-        ("keyed", f"is no longer installed: local bundle '{_SLOT}' now holds a different bundle"),
         (
-            "keyless",
-            f"cannot be matched to local bundle '{_SLOT}': its install recorded neither its "
-            "source nor its content",
+            "keyed",
+            "missing",
+            f"is no longer installed: local bundle '{_SLOT}' now holds a different bundle",
         ),
+        ("keyless", "missing", _UNMATCHED),
+        ("keyless", "corrupt", _UNMATCHED),
     ],
 )
 def test_an_older_record_refuses_a_replaced_path_by_the_installed_name(
-    lifecycle_world, gate, reason
+    lifecycle_world, gate, sources, reason
 ):
-    """A record with no source path: a different content key, or nothing to compare,
-    refuses and names the installed bundle; the name hint then uninstalls it."""
+    """A record with no source path: a different content key, or nothing to compare
+    (the keyless sources file missing or unreadable), refuses and names the installed
+    bundle, never guessing; the name hint then uninstalls the bundle the slot holds."""
     world = lifecycle_world
     typed_a, _typed_b = _replaced(world, gate)
-    _strip_sources(world, drop_keyless=True)
+    _strip_sources(world, drop_keyless=True, sources=sources)
     before = _state(world)
 
     refused, said = _run(world, "uninstall", typed_a)
@@ -294,8 +312,9 @@ def test_a_deny_by_path_of_an_older_record_still_matches_by_content_key(lifecycl
 def test_a_keyless_install_records_its_source_and_leaves_the_approve_listing_alone(
     lifecycle_world,
 ):
-    """A bundle installed with no executables policy records no key, yet its entry
-    keeps ``source`` (the resolved path) and ``source_typed`` (as typed) for uninstall;
+    """A bundle installed with no executables policy records no key and writes no
+    ``apm_modules/`` (#7294); its ``source`` (the resolved path) and ``source_typed``
+    (as typed) go to the project's self-ignored ``.apm-local/`` for uninstall;
     ``apm approve --list`` reads the same with or without that entry."""
     world = lifecycle_world
     a = _twin(world, "a")
@@ -304,11 +323,39 @@ def test_a_keyless_install_records_its_source_and_leaves_the_approve_listing_alo
     installed, said = _run(world, "install", typed_a)
     assert installed.returncode == 0, said
 
-    entry = json.loads((world.project / _RECORD).read_text(encoding="utf-8"))["bundles"][_SLOT]
-    assert "approval_key" not in entry, entry
-    assert (entry["source"], entry["source_typed"]) == (os.path.realpath(a), typed_a), entry
+    assert not (world.project / "apm_modules").exists()
+    assert (world.project / ".apm-local" / ".gitignore").read_bytes() == b"*\n"
+    entry = json.loads((world.project / _SOURCES).read_text(encoding="utf-8"))["bundles"][_SLOT]
+    assert entry == {"source": os.path.realpath(a), "source_typed": typed_a}, entry
     listed, listed_said = _run(world, "approve", "--list")
     assert listed.returncode == 0, listed_said
     _strip_sources(world, drop_keyless=True)
     unlisted, unlisted_said = _run(world, "approve", "--list")
     assert (unlisted.returncode, unlisted_said) == (0, listed_said)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_uninstall_drops_the_keyless_source_and_the_empty_file(lifecycle_world, scope):
+    """Uninstalling a keyless bundle by its path removes its hooks and its kept
+    source; the sources file goes once empty. Under -g both live in HOME's
+    ``.apm-local/``; the project gets none."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    _consumer(world, "keyless", a)
+    typed_a = _typed(world, a)
+    flag = ("-g",) if scope == "user" else ()
+    root = world.home if scope == "user" else world.project
+    installed = driver.run(world, ["install", *flag, typed_a], scope=scope)
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, said
+    entry = json.loads((root / _SOURCES).read_text(encoding="utf-8"))["bundles"][_SLOT]
+    assert entry == {"source": os.path.realpath(a), "source_typed": typed_a}, entry
+    if scope == "user":
+        assert not (world.project / _SOURCES).exists()
+
+    removed = driver.run(world, ["uninstall", *flag, typed_a], scope=scope)
+    removed_said = " ".join((removed.stdout + removed.stderr).split())
+
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert not (root / _SOURCES).exists()
+    assert (root / ".apm-local" / ".gitignore").read_bytes() == b"*\n"

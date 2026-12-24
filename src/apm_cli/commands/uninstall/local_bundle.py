@@ -181,7 +181,7 @@ def _refuse_replaced_slot(
     from ...install.local_bundle_handler import bundle_source
     from ...install.local_bundle_pending import slot_record
 
-    record = slot_record(bundle_scope.lock_dir, slug)
+    record = slot_record(bundle_scope.lock_dir, slug, bundle_scope.root)
     if slug not in _owned(bundle_scope) and not (record and record.exec_types):
         return
     user = is_user_scope(scope)
@@ -531,19 +531,23 @@ def _refuse_unproven_bundle_hooks(
 _PENDING_RECORD = "apm_modules/.local-bundle-pending.json"
 
 
-def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any) -> bool:
-    """Drop the hooks entry of each bundle whose hooks are gone; ``True`` when one failed.
+def _finish_records(
+    slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any
+) -> bool:
+    """Drop the hooks entry and the kept source of each bundle whose hooks are gone;
+    ``True`` when one failed.
 
     A failed update keeps the retiring note, so the same uninstall finishes it (#4987).
     """
     from ...core.scope import is_user_scope
-    from ...install.local_bundle_pending import drop_bundle_exec_type
+    from ...install.local_bundle_pending import drop_bundle_exec_type, keep_bundle_source
 
     command = "apm uninstall -g" if is_user_scope(scope) else "apm uninstall"
     failed = False
     for slug in slugs:
         try:
-            drop_bundle_exec_type(lock_dir, slug, "hooks")
+            drop_bundle_exec_type(bundle_scope.lock_dir, slug, "hooks")
+            keep_bundle_source(bundle_scope.root, slug, None)
         except (OSError, ValueError) as exc:
             failed = True
             logger.error(
@@ -1401,7 +1405,7 @@ def uninstall_local_bundles(
         left[slug] = tuple(sorted({*left.get(slug, ()), *paths}))
     # Pending state goes only for a bundle whose hooks are confirmed gone.
     record_failed = _finish_records(
-        [slug for slug in slugs if slug not in left], lock_dir, scope=scope, logger=logger
+        [slug for slug in slugs if slug not in left], bundle_scope, scope=scope, logger=logger
     )
     # Every failure is reported, each with its own recovery step, before exiting.
     failed = [slug for slug in slugs if slug in left]

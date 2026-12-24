@@ -225,6 +225,7 @@ def install_local_bundle(  # noqa: PLR0913
             create_config=create_config,
             policy_subjects=policy_subjects,
             source=bundle_arg,
+            state_root=project_root,
         )
         bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
@@ -691,6 +692,7 @@ def _stage_bundle_executables(
     create_config: bool,
     policy_subjects: LocalBundleSubjects,
     source: str,
+    state_root: Path,
 ) -> BundleRecordStage | None:
     """Stage this install's exact-content key and executable types; not on dry runs.
 
@@ -711,6 +713,7 @@ def _stage_bundle_executables(
         tuple(declared) if approval_key else (),
         policy_subjects if approval_key else None,
         BundleSource.of(source) if declared else None,
+        state_root,
     )
 
 

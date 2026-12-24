@@ -7,6 +7,11 @@ the executable types (hooks, MCP, LSP) the bundle ships, and the dependency
 policy identities from its metadata. ``--pending`` re-checks every entry
 against current trust, so an approved key never shows as pending;
 ``apm approve <key>`` grants only a key the last install recorded.
+
+A bundle installed with no approval key records nothing there: a clean install
+leaves no ``apm_modules/`` (#7294). Its source, which uninstall needs to tell
+it from a bundle that later took its name (#7243), goes to the deployment
+root's local state instead (``.apm-local/``, never committed).
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 _RECORD = Path("apm_modules") / ".local-bundle-pending.json"
+_SOURCES_NAME = "local-bundle-sources.json"
 
 if TYPE_CHECKING:
     from ..policy.models import LocalBundleSubjects
@@ -127,11 +133,14 @@ def record_bundle_executables(
     *,
     policy_subjects: LocalBundleSubjects | None = None,
     source: BundleSource | None = None,
+    state_root: Path | None = None,
 ) -> None:
-    """Record (or, with no *exec_types* and no *source*, clear) one installed bundle's
-    key, types and *source*: where a bundle that ships executables was read (#7243).
+    """Record (or, with no *exec_types*, clear) one installed bundle's key, types and
+    *source*: where a bundle that ships executables was read (#7243). With no key the
+    source goes to *state_root*'s local state, never to ``apm_modules/`` (#7294).
 
-    cost: two more string fields on this existing write; no extra read or write.
+    cost: two more string fields on this existing write; a keyless install adds one
+    small local-state write.
     """
     bundles = _read(scope_dir)
     types = sorted(set(exec_types))
@@ -140,8 +149,10 @@ def record_bundle_executables(
         entry = {"approval_key": approval_key, "exec_types": types}
         if policy_subjects is not None:
             entry["policy_subjects"] = _serialize_policy_subjects(policy_subjects)
-    if source is not None:
-        entry.update(source=source.resolved, source_typed=source.typed)
+        if source is not None:
+            entry.update(source=source.resolved, source_typed=source.typed)
+    if state_root is not None:
+        keep_bundle_source(state_root, slug, None if entry else source)
     if entry:
         bundles[slug] = entry
     elif slug in bundles:
@@ -149,6 +160,54 @@ def record_bundle_executables(
     else:
         return
     _write(scope_dir, bundles)
+
+
+def _sources_path(state_root: Path) -> Path:
+    from ..core.deployment_ledger import LOCAL_STATE_DIR
+
+    return Path(state_root) / LOCAL_STATE_DIR / _SOURCES_NAME
+
+
+def _read_sources(state_root: Path) -> dict[str, dict]:
+    """The keyless sources under *state_root*; empty when missing or unreadable, so a
+    path uninstall refuses rather than guesses (fails closed)."""
+    try:
+        data = json.loads(_sources_path(state_root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    bundles = data.get("bundles") if isinstance(data, dict) else None
+    return bundles if isinstance(bundles, dict) else {}
+
+
+def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None) -> None:
+    """Keep *slug*'s keyless *source* in *state_root*'s local state, or forget it.
+
+    The folder and its ignore-everything rules belong to the deployment receipts
+    (``DeploymentMaterializationSession.binding``); this never creates them, so with
+    no such folder the source is not kept and a path uninstall refuses.
+    """
+    from ..utils.path_security import PathTraversalError, has_symlink_component
+
+    path = _sources_path(state_root)
+    bundles = _read_sources(state_root)
+    if source is None and slug not in bundles:
+        return
+    if has_symlink_component(Path(state_root), path):
+        raise PathTraversalError(f"Refusing to write {_SOURCES_NAME} through a linked path")
+    from ..integration import write_seam
+
+    if source is None:
+        del bundles[slug]
+    else:
+        bundles[slug] = {"source": source.resolved, "source_typed": source.typed}
+    if not bundles:
+        write_seam.unlink(path, missing_ok=True)
+        return
+    ignore = path.parent / ".gitignore"
+    if not ignore.is_file() or ignore.read_bytes() != b"*\n":
+        return
+    text = json.dumps({"bundles": bundles}, indent=2, sort_keys=True) + "\n"
+    write_seam.atomic_write_text(path, text, new_file_mode=0o600)
 
 
 def _serialize_policy_subjects(subjects: LocalBundleSubjects) -> dict[str, list[dict[str, Any]]]:
@@ -298,6 +357,7 @@ class BundleRecordStage:
     exec_types: tuple[str, ...]
     policy_subjects: LocalBundleSubjects | None = None
     source: BundleSource | None = None
+    state_root: Path | None = None
     committed: bool = False
 
     def commit(self) -> None:
@@ -312,6 +372,7 @@ class BundleRecordStage:
             self.exec_types,
             policy_subjects=self.policy_subjects,
             source=self.source,
+            state_root=self.state_root,
         )
 
 
@@ -351,13 +412,15 @@ class SlotRecord:
     source: BundleSource | None
 
 
-def slot_record(scope_dir: Path, slug: str) -> SlotRecord | None:
+def slot_record(scope_dir: Path, slug: str, state_root: Path | None = None) -> SlotRecord | None:
     """The record's entry for *slug*, or ``None``. A 1.0.0 entry has no source; a
-    1.0.1 entry has only the resolved ``source``, shown as typed; a keyless install's
-    entry has a source and no key."""
+    1.0.1 entry has only the resolved ``source``, shown as typed; a keyless install
+    keeps only its source, in *state_root*'s local state."""
     entry = _read(scope_dir).get(slug)
     if not isinstance(entry, dict):
-        return None
+        entry = _read_sources(state_root).get(slug) if state_root is not None else None
+        if not isinstance(entry, dict):
+            return None
     key = entry.get("approval_key")
     types = entry.get("exec_types")
     resolved, typed = entry.get("source"), entry.get("source_typed")
