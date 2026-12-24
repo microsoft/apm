@@ -405,7 +405,9 @@ class SkillDiscovery:
                     f"identical to the one at {_shown([kept])}; installed once."
                 )
             if differing:
-                hint = self.add_hint(install_spec, tokens, first.copy)
+                hint = self.add_hint(
+                    install_spec, tokens, next(s for s in shadows if s.differs).copy
+                )
                 messages.append(
                     f"Skill '{_shown([first.kept.name])}' at {_shown(differing)} differs "
                     f"from the one at {_shown([kept])}; {_shown([kept])} is installed. {hint}"

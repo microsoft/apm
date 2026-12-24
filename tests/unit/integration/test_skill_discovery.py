@@ -283,6 +283,22 @@ def test_dedup_notices_for_a_selected_skill_are_info_not_warning(tmp_path: Path)
     assert found.dedup_messages("owner/repo", {"lint-whisperer"}) == []
 
 
+def test_dedup_hint_names_the_differing_copy(tmp_path: Path) -> None:
+    """#7770 review: with an identical copy scanned before a differing one,
+    the differing-copy hint must select the differing path, not the
+    identical shadow that happens to come first."""
+    _skill(tmp_path, "skills/review")
+    _skill(tmp_path, ".agents/skills/review")  # identical, scanned first
+    _skill(tmp_path, ".claude/skills/review", extra="license: other\n")  # differing
+    found = skill_discovery.package_skills(tmp_path)
+
+    messages = found.dedup_messages("owner/repo", {"review"})
+    differing = [m for m in messages if "differs" in m]
+    assert len(differing) == 1
+    assert "--skill .claude/skills/review" in differing[0]
+    assert "--skill .agents/skills/review" not in differing[0]
+
+
 def test_identical_copies_across_containers_dedupe_to_the_first(tmp_path: Path) -> None:
     _skill(tmp_path, "skills/review")
     _skill(tmp_path, ".claude/skills/review")
