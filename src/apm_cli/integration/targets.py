@@ -144,9 +144,8 @@ def spellable_path(path: str) -> str:
 def posix_shell_word(path: str, *, quote: str = "") -> str:
     """Spell *path* as one POSIX shell word, inside an authored *quote* if any.
 
-    Unquoted, each character outside ``[A-Za-z0-9_@%+=:,./-]`` gets a backslash,
-    so a path with nothing special stays byte-identical. Unlike a quoted
-    string, an escaped path is never a bare literal PowerShell would print.
+    Unquoted, each character outside ``[A-Za-z0-9_@%+=:,./-]`` gets a backslash, so a
+    plain path stays byte-identical and, unlike quoting, is never a literal PowerShell prints.
     """
     path = spellable_path(path)
     if quote == "'":
@@ -168,8 +167,7 @@ class UserHookHomeReference:
     states that its user-scope hook commands run through a POSIX shell on
     macOS and Linux. The shell then expands :attr:`reference` at invocation,
     so a user config tracked in a dotfiles repo stays valid on every machine.
-    ``reference=None`` means the harness runs the field in a shell but APM
-    does no home anchoring, so paths stay absolute (#7711).
+    ``reference=None``: a shell runs the field, but APM keeps paths absolute (#7711).
     Exec-form handlers (``args``), fields the harness hands to another shell,
     single-quoted references and Windows hosts keep absolute paths.
     """
@@ -199,10 +197,9 @@ class UserHookHomeReference:
         ``selector`` is the command field, or Claude's ``shell`` value (``None``
         means the default shell form). Paths stay absolute unless the field is
         shell-executed and *path* lives under the current home directory.
-        In a POSIX shell field the spelling is one shell word (#7711): only
-        characters the shell would split or expand are escaped, and
-        :attr:`reference` is quoted only when the current home needs it, so a
-        plain path stays byte-identical.
+        In a POSIX shell field the spelling is one shell word (#7711): only characters
+        the shell would split or expand are escaped, and :attr:`reference` is quoted only
+        when the current home needs it, so a plain path stays byte-identical.
         """
         field = selector or "command"
         reference = self.reference_for(field, quote=quote)
@@ -217,8 +214,7 @@ class UserHookHomeReference:
         return f"{reference}/{posix_shell_word(relative, quote=quote)}"
 
     def earlier_spellings(self, root: Path) -> tuple[tuple[str, str], ...]:
-        """(written, earlier) prefix pairs: how :meth:`anchor` spells the tool *root*
-        and the home reference, unquoted, against what an APM before #7711 wrote."""
+        """(written, earlier) pairs: :meth:`anchor`'s unquoted *root* and home vs pre-#7711."""
         if not _posix_shell_host():
             return ()
         plain = {str(root), str(root.resolve())}
