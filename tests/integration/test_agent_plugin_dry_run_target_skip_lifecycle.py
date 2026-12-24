@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -641,18 +642,23 @@ def _configured_mcp_world(tmp_path: Path, apm_binary_path: Path, target: str):
     return runner, env, project, policy, installed
 
 
+@pytest.mark.parametrize("gitignore", ["kept", "deleted"])
 @pytest.mark.parametrize("target", ["claude", "codex"])
 def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
-    tmp_path: Path, apm_binary_path: Path, target: str
+    tmp_path: Path, apm_binary_path: Path, target: str, gitignore: str
 ) -> None:
     """After an install configured the MCP-only sibling's server beside the skipped
     plugin, ``install --only=apm`` reconciles no MCP server, so the row a prior run
-    recorded cannot count (#7570): it still refuses, as on main, and changes no byte."""
+    recorded cannot count (#7570): it still refuses, as on main, and changes no byte.
+    With ``.gitignore`` deleted the rerun writes it again before the services stage
+    while its lockfile is unchanged, and the refusal rolls that write back too."""
     runner, env, project, policy, installed = _configured_mcp_world(
         tmp_path, apm_binary_path, target
     )
     assert installed.returncode == 0, _evidence(installed)
     assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
+    if gitignore == "deleted":
+        (project / ".gitignore").unlink()
     before = _tree_bytes(project)
 
     rerun = runner.run(_with_policy(("install", "--only=apm"), policy), cwd=project, env=env)
@@ -665,16 +671,19 @@ def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
 
 
 @pytest.mark.parametrize(
-    ("narrowed", "rc"), [("codex", 1), ("claude", 0)], ids=["unselected-row", "selected-row"]
+    ("narrowing", "rc"),
+    [(("--target", "codex"), 1), (("--target", "claude"), 0), (("--exclude", "claude"), 1)],
+    ids=["unselected-row", "selected-row", "excluded-row"],
 )
 def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
-    tmp_path: Path, apm_binary_path: Path, narrowed: str, rc: int
+    tmp_path: Path, apm_binary_path: Path, narrowing: tuple[str, str], rc: int
 ) -> None:
     """The project targets claude and codex; the MCP-only sibling's server is for
     claude only, so the first install records it under claude. A rerun narrowed to
-    ``--target codex`` reconciles codex alone: the claude row is an earlier run's and
-    cannot satisfy #2796 beside the skipped plugin, so it refuses with no changed byte,
-    as on v1.0.0 (#7635). Control: ``--target claude`` keeps its own row and exits 0."""
+    ``--target codex``, or ``--exclude claude``, reconciles codex alone: the claude row
+    is an earlier run's and cannot satisfy #2796 beside the skipped plugin, so it
+    refuses with no changed byte, as on v1.0.0 (#7635, #7570). Control: ``--target
+    claude`` keeps its own row and exits 0."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
@@ -693,9 +702,7 @@ def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
     assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text(encoding="utf-8")
     before = _tree_bytes(project)
 
-    rerun = runner.run(
-        _with_policy(("install", "--target", narrowed), policy), cwd=project, env=env
-    )
+    rerun = runner.run(_with_policy(("install", *narrowing), policy), cwd=project, env=env)
 
     text = rerun.stdout + rerun.stderr
     assert rerun.returncode == rc, _evidence(rerun)
@@ -788,6 +795,44 @@ def test_a_frozen_run_the_services_verdict_refuses_runs_no_post_install_script(
     assert _lines(refused, _REFUSAL) == [f"[x] {_REFUSAL}"], _evidence(refused)
     assert not sentinel.exists(), _evidence(refused)
     assert _tree_bytes(project) == before, _evidence(refused)
+
+
+def test_a_frozen_run_the_services_verdict_refuses_records_no_personal_state(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``install --frozen`` holds this clone's personal state (the overlay record under
+    ``.git``) for its verdict (#6608 I7); when the services stage settles that verdict,
+    the state waits for it too (#7570). A harness new to this clone is recorded by an
+    accepted frozen run (control); a frozen ``--only=apm`` run the verdict refuses
+    exits 1 and changes no byte, ``.git`` included."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, "claude", with_plugin=True)
+    subprocess.run(["git", "init", "-q", "--initial-branch=main"], cwd=project, env=env, check=True)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(args, policy), cwd=project, env=env)
+        assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+        return result
+
+    saved = apm("targets", "add", "codex", "--local")
+    assert saved.returncode == 0, _evidence(saved)
+    installed = apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    (project / ".cursor").mkdir()
+    before = _tree_bytes(project)
+
+    refused = apm("install", "--frozen", "--only=apm")
+
+    assert refused.returncode == 1, _evidence(refused)
+    assert _lines(refused, _REFUSAL) == [f"[x] {_REFUSAL}"], _evidence(refused)
+    assert _tree_bytes(project) == before, _evidence(refused)
+    kept = apm("install", "--frozen")
+    assert kept.returncode == 0, _evidence(kept)
+    assert _tree_bytes(project) != before, _evidence(kept)
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])
@@ -917,3 +962,75 @@ def test_a_hook_only_dependency_counts_beside_a_skipped_plugin(
     again = apm("install")
     assert again.returncode == 0, _evidence(again)
     assert _tree_bytes(project) == converged, _evidence(again)
+
+
+_LSP_SERVER = (
+    "  lsp:\n    - name: pyright\n      command: pyright-langserver\n"
+    "      extensionToLanguage:\n        .py: python\n"
+)
+_CLAUDE_LSP = ".claude/skills/apm-lsp/.claude-plugin/plugin.json"
+
+
+def test_an_lsp_only_dependency_counts_beside_a_skipped_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A dependency that declares only an LSP server for claude deploys beside the
+    skipped Agent Plugin: the services stage writes its server to the native LSP
+    config, so #2796 holds (#7570), and ``install --frozen`` then a second install
+    change no byte."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, "claude", with_plugin=True)
+    _write(
+        project / "vendor" / "mcp-only" / "apm.yml",
+        "name: mcp-only\nversion: 1.0.0\ndependencies:\n" + _LSP_SERVER,
+    )
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(args, policy), cwd=project, env=env)
+        assert result.stdout.isascii() and result.stderr.isascii(), _evidence(result)
+        return result
+
+    installed = apm("install")
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert _lines(installed, _REFUSAL) == [], _evidence(installed)
+    servers = json.loads((project / _CLAUDE_LSP).read_text(encoding="utf-8"))["lspServers"]
+    assert "pyright" in servers, _evidence(installed)
+    converged = _tree_bytes(project)
+    for args in (("install", "--frozen"), ("install",)):
+        again = apm(*args)
+        assert again.returncode == 0, _evidence(again)
+        assert _tree_bytes(project) == converged, _evidence(again)
+
+
+def test_a_root_lsp_server_does_not_rescue_a_skipped_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: the project itself declares the LSP server (owner ``project:.``) and
+    the one dependency's MCP server targets copilot only, so nothing a dependency
+    declares reaches claude. The root row cannot satisfy #2796: the install beside the
+    skipped plugin refuses with the rule named once and changes no byte (#7570)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, "claude", with_plugin=True, server_targets="copilot")
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="ascii") + _LSP_SERVER, encoding="ascii")
+    before = _tree_bytes(project)
+
+    refused = runner.run(
+        _with_policy(("install", "--trust-transitive-mcp"), policy), cwd=project, env=env
+    )
+
+    assert refused.returncode == 1, _evidence(refused)
+    assert refused.stdout.isascii() and refused.stderr.isascii(), _evidence(refused)
+    assert len(_lines(refused, _SKIP)) == 1, _evidence(refused)
+    assert _lines(refused, _REFUSAL) == [f"[x] {_REFUSAL}"], _evidence(refused)
+    assert _tree_bytes(project) == before, _evidence(refused)
