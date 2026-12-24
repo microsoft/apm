@@ -4,10 +4,11 @@
     {
       "id": "remediation-advice",
       "decision": "User-facing remediation advice: the command to run and the reported state it clears",
-      "owner": "core/remediation.py (Remediation catalog and renderers; its lockfile and deployed-state and install/policy entries sit in core/remediation_install_policy.py, which it imports last and re-exports); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
+      "owner": "core/remediation.py (Remediation catalog and renderers; its lockfile and deployed-state and install/policy entries sit in core/remediation_install_policy.py, which it imports last and re-exports); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies; install/typed_command.py holds the running install's packages and options for a remedy that repeats it (#7554)",
       "selectors": [
         "src/apm_cli/core/remediation.py",
         "src/apm_cli/core/remediation_install_policy.py",
+        "src/apm_cli/install/typed_command.py",
         "src/apm_cli/policy/allowlist_remedy.py"
       ],
       "guards": [

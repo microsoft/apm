@@ -1197,6 +1197,9 @@ def install(  # noqa: PLR0913
     from ..core.remediation import bind_remedy_scope
 
     bind_remedy_scope(user_scope=global_)  # every remedy in this scope's form (#7365)
+    from ..install.typed_command import bind_typed_install
+
+    bind_typed_install(ctx)  # a refused first install's remedy repeats it (#7554)
     try:
         if mcp_name is not None:
             InstallService.reject_frozen_mutation(frozen, "--mcp")
