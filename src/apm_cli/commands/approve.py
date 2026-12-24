@@ -2028,10 +2028,9 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             if pkg_dir.name == "_local":
                 _scan_dir(pkg_dir)
                 continue
-            if is_namespace(pkg_dir, _unlocked_declaration):
-                continue  # never listed, granted or denied as a package
             decl = _unlocked_declaration(pkg_dir)
-            if decl.has_executables:
+            # An owner folder is never listed, granted or denied as a package.
+            if decl.has_executables and not is_namespace(pkg_dir, _unlocked_declaration):
                 results.append(decl)
 
     _scan_dir(apm_modules)

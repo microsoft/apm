@@ -8,6 +8,9 @@ install/exec_gate.py, and commands/approve.py.
 
 from __future__ import annotations
 
+import os
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -1005,6 +1008,82 @@ class TestApproveDenyCommandsIntegration:
         assert result.exit_code == 0, result.output
         assert f"  {listed}" in result.output.splitlines(), result.output
         assert "All packages with executables are approved" not in result.output
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="the path is too long elsewhere")
+    @pytest.mark.parametrize("hook", [False, True], ids=["no-hook", "hook-at-the-bottom"])
+    def test_very_deep_modules_tree_without_lockfile(
+        self, tmp_path: Path, monkeypatch, hook: bool
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd
+
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        before = manifest.read_bytes()
+        chain = [str(tmp_path / "apm_modules"), str(tmp_path / "apm_modules" / "acme")]
+        for _ in range(1200):
+            chain.append(f"{chain[-1]}/d")
+        bottom = chain[-1]
+        if hook:
+            chain.append(f"{bottom}/hooks")
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+        try:
+            for folder in chain:
+                os.mkdir(folder)
+            if hook:
+                Path(chain[-1], "session.json").write_text("{}")
+            started = time.perf_counter()
+            pending = runner.invoke(approve_cmd, ["--pending"])
+            approve_all = runner.invoke(approve_cmd, ["--all"])
+            elapsed = time.perf_counter() - started
+        finally:  # shutil.rmtree recurses, so pytest could not remove this tree later
+            if hook:
+                Path(chain[-1], "session.json").unlink(missing_ok=True)
+            for folder in reversed(chain):
+                if os.path.isdir(folder):
+                    os.rmdir(folder)
+        print(f"1200 levels, --pending and --all: {elapsed:.2f}s")
+
+        assert pending.exception is None, pending.exception
+        assert pending.exit_code == 0, pending.output
+        assert manifest.read_bytes() == before
+        clear = "All packages with executables are approved." in pending.output
+        assert clear is not hook, pending.output[:300]
+        assert ("apm.lock.yaml is missing" in pending.output) is hook, pending.output[:300]
+        listed = f"  {Path(bottom).relative_to(chain[0]).as_posix()}: 1 hook(s)"
+        assert (listed in pending.output.splitlines()) is hook, pending.output[:300]
+        assert approve_all.exit_code == (1 if hook else 0), approve_all.output[:300]
+        assert elapsed < 5
+
+    def test_wide_modules_tree_without_lockfile_is_walked_once(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands import approve_unlocked
+        from apm_cli.commands.approve import approve_cmd
+
+        (tmp_path / "apm.yml").write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        for repo in range(50):
+            for folder in range(99):
+                (tmp_path / "apm_modules" / "acme" / f"r{repo}" / f"f{folder}").mkdir(parents=True)
+        visited: list[Path] = []
+        judge = approve_unlocked._reads_as_package
+        monkeypatch.setattr(
+            approve_unlocked,
+            "_reads_as_package",
+            lambda folder, read: visited.append(folder) or judge(folder, read),
+        )
+        monkeypatch.chdir(tmp_path)
+
+        started = time.perf_counter()
+        result = CliRunner().invoke(approve_cmd, ["--pending"])
+        print(f"5,000 folders, --pending: {time.perf_counter() - started:.2f}s")
+
+        assert "All packages with executables are approved." in result.output
+        assert len(visited) == len(set(visited)) == 5001
 
     @pytest.mark.parametrize("args", [["approve", "--all"], ["approve", "acme"], ["deny", "acme"]])
     def test_no_grant_for_an_owner_folder_without_lockfile(

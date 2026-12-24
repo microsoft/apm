@@ -39,7 +39,7 @@ def unread_packages(manifest: Path, read: ReadPackage) -> list[str]:
     return [
         f"{folder.relative_to(apm_modules).as_posix()}: {found}"
         for entry in entries
-        if entry.is_dir() and not entry.name.startswith(".") and is_namespace(entry, read)
+        if entry.is_dir() and not entry.name.startswith(".") and _may_hold_packages(entry, read)
         for folder, found in _executables_below(entry, read)
     ]
 
@@ -54,11 +54,14 @@ def unlocked_packages_remedy(install_command: str) -> str:
 
 def is_namespace(folder: Path, read: ReadPackage) -> bool:
     """Whether *folder* only holds packages (``owner/``), so no grant may name it."""
+    return _may_hold_packages(folder, read) and any(True for _ in _executables_below(folder, read))
+
+
+def _may_hold_packages(folder: Path, read: ReadPackage) -> bool:
+    """Whether *folder* is not a package itself, judged without walking it."""
     if folder.is_symlink() or _reads_as_package(folder, read):
         return False
-    if folder.parent.name == "_local" and not _LOCAL_SLOT.fullmatch(folder.name):
-        return False
-    return any(True for _ in _executables_below(folder, read))
+    return folder.parent.name != "_local" or bool(_LOCAL_SLOT.fullmatch(folder.name))
 
 
 def _reads_as_package(folder: Path, read: ReadPackage) -> bool:
