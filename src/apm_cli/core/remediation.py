@@ -1039,6 +1039,17 @@ DEPENDENCY_UNPLACED = _entry(
 ORPHANED_PACKAGES_PRUNE = _entry(
     "orphaned-packages-prune", "apm prune", "remove the orphaned packages"
 )
+
+
+def apm_modules_symlink_remedy() -> str:
+    command = "rm -- apm_modules"
+    if os.name == "nt":
+        # Delete() is non-recursive for a Windows directory link as well as a file link.
+        delete_link = "(Get-Item -LiteralPath apm_modules -Force).Delete()"
+        command = f'powershell -NoProfile -Command "{delete_link}"'
+    return Remediation("apm-modules-symlink", command, "remove only the link").sentence()
+
+
 # apm list: APM-recorded items whose deployed files are absent (fresh clone).
 LIST_MISSING_ITEMS = _entry("list-missing-items", "apm install", "deploy {count}")
 LOCKFILE_MISSING_LOCK = _entry("lockfile-missing-lock", "apm lock", "generate apm.lock.yaml")
