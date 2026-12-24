@@ -703,6 +703,7 @@ install-deployment-locked-copy-validity
 install-deployment-lockfile-required
 install-deployment-locked-source-cache
 install-deployment-package-content-hash
+install-deployment-nested-package-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-stat-token-racy
@@ -808,6 +809,7 @@ install-deployment-update-registry-integrity
 install-deployment-update-marketplace-provenance
 install-deployment-update-plan-ref-annotation
 marketplace-integrations-agent-plugin-contract
+marketplace-integrations-agent-plugin-package-reader
 marketplace-integrations-authoring-source
 marketplace-integrations-bundle-format-authority
 marketplace-integrations-catalog-freshness
@@ -971,6 +973,7 @@ transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
 transport-platform-inherited-stdio-children
 transport-platform-link-copy-release
+transport-platform-logical-home-rebase
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote

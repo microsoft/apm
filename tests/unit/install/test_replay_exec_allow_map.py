@@ -124,6 +124,59 @@ def test_entry_denied_since_install_replays_gated(
     assert "hooks" not in allow.get("../hooky", {})
 
 
+def _evidence_map(project: Path, recorded: bool):
+    from apm_cli.install.drift import ReplayConfig
+    from apm_cli.install.drift_replay_support import replay_exec_allow_map_type
+
+    config = ReplayConfig(
+        project_root=project,
+        lockfile_path=project / "apm.lock.yaml",
+        recorded_exec_authority=recorded,
+    )
+    return replay_exec_allow_map_type(config)(project, lambda: None)
+
+
+@pytest.mark.parametrize("status", [None, "deployed"])
+def test_cleanup_evidence_renders_what_the_lock_recorded_after_a_deny(
+    project: Path, discovered: list[Path], tmp_path: Path, status: str | None
+) -> None:
+    """Cleanup proves hooks a deny retires; the audit map still withholds them (#3958)."""
+    package = _hook_package(tmp_path / "hooky")
+    package.lock_dep.exec_status = status
+    evidence = _evidence_map(project, recorded=True)
+    audit = _evidence_map(project, recorded=False)
+    assert _replay_authorized(evidence.for_dependency(package.lock_dep, package.package_info))
+    assert "hooks" not in audit.for_dependency(package.lock_dep, package.package_info).get(
+        "../hooky", {}
+    )
+
+
+@pytest.mark.parametrize("status", ["denied", "gated_pending_approval"])
+def test_cleanup_evidence_keeps_the_gate_for_rows_recorded_withheld(
+    project: Path, discovered: list[Path], tmp_path: Path, status: str
+) -> None:
+    package = _hook_package(tmp_path / "hooky")
+    package.lock_dep.exec_status = status
+    allow = _evidence_map(project, recorded=True).for_dependency(
+        package.lock_dep, package.package_info
+    )
+    assert not _replay_authorized(allow)
+    assert "hooks" not in allow.get("../hooky", {})
+
+
+def test_only_cleanup_evidence_renders_recorded_authority() -> None:
+    import inspect
+
+    from apm_cli.commands import export_patch
+    from apm_cli.install import audit_replay
+    from apm_cli.integration import cleanup
+    from apm_cli.policy import ci_checks
+
+    assert "recorded_exec_authority=True" in inspect.getsource(cleanup._render_locked)
+    for module in (audit_replay, ci_checks, export_patch):
+        assert "recorded_exec_authority" not in inspect.getsource(module)
+
+
 def test_deployed_entry_still_allowed_replays_ungated(
     project: Path, discovered: list[Path], tmp_path: Path
 ) -> None:

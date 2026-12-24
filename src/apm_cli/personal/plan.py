@@ -129,7 +129,7 @@ def team_lockfile(project: Path):
         except (ValueError, OSError):
             missing.append(key)
             continue
-        if not path.is_dir() or locked_copy_is_stale(dep, path):
+        if not path.is_dir() or locked_copy_is_stale(dep, path, lock):
             missing.append(key)
     if missing:
         raise ProfileError(

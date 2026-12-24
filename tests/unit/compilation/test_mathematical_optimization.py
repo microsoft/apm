@@ -16,6 +16,7 @@ from apm_cli.compilation.context_optimizer import (
     DirectoryAnalysis,  # noqa: F401
     PlacementCandidate,  # noqa: F401
 )
+from apm_cli.output.models import PlacementStrategy
 from apm_cli.primitives.models import Instruction
 
 pytestmark = pytest.mark.component
@@ -130,64 +131,22 @@ class TestMathematicalOptimization:
 
     def test_selective_multi_placement_strategy(self, optimizer):
         """Test Selective Multi-Placement strategy for medium distribution patterns."""
-        # Use a pattern that actually has medium distribution in the test project
         instruction = Instruction(
-            name="python-standards",
-            file_path=Path("python.md"),
-            description="Python development standards",
-            apply_to="**/*.py",  # This should have medium distribution
-            content="Python standards",
+            name="src-standards",
+            file_path=Path("src.md"),
+            description="Source standards",
+            apply_to="src/**/*",
+            content="Source standards",
         )
 
         result = optimizer.optimize_instruction_placement([instruction])
 
-        # First check the distribution score to understand the strategy used
-        optimizer._analyze_project_structure()
-        matching_dirs = optimizer._find_matching_directories("**/*.py")
-        distribution_score = optimizer._calculate_distribution_score(matching_dirs)
-
-        if (
-            distribution_score >= optimizer.LOW_DISTRIBUTION_THRESHOLD
-            and distribution_score <= optimizer.HIGH_DISTRIBUTION_THRESHOLD
-        ):
-            # For medium distribution, the selective strategy should be used
-            # The actual number of placements depends on the candidate coverage efficiency
-            # but the strategy should select the best candidates
-            assert len(result) >= 1  # At least one placement
-
-            # Verify that the selective strategy was actually used by checking
-            # that we get a reasonable placement (not just fallback to root)
-            placement_paths = list(result.keys())
-            placement_path_str = str(placement_paths[0])  # noqa: F841
-
-            # Should not be placing at root if we have better options
-            # (unless root is actually the best option)
-            assert len(matching_dirs) > 0  # We should have found matching directories
-
-            # Verify that candidates were evaluated and the best one was selected
-            candidates = optimizer._generate_all_candidates(matching_dirs, instruction)
-            assert len(candidates) > 0
-
-            # The result should be either among the candidates OR at root for coverage guarantee
-            result_dirs = set(result.keys())
-            candidate_dirs = set(c.directory for c in candidates)
-            root_dir = optimizer.base_dir
-
-            # Coverage-first approach: result can include root for coverage or be from candidates
-            assert result_dirs.issubset(candidate_dirs) or root_dir in result_dirs
-
-            print(f"✅ Selective strategy used with distribution score {distribution_score:.3f}")
-            print(f"   Selected {len(result)} placements from {len(candidates)} candidates")
-        # If it's actually low or high distribution, adjust expectations
-        elif distribution_score < optimizer.LOW_DISTRIBUTION_THRESHOLD:
-            # Single point placement
-            assert len(result) == 1
-            print("Pattern has low distribution - using single point placement")
-        else:
-            # High distribution - should be at root
-            assert len(result) == 1
-            assert list(result.keys())[0] == optimizer.base_dir  # noqa: RUF015
-            print("Pattern has high distribution - using distributed placement at root")
+        assert optimizer._optimization_decisions[-1].strategy == PlacementStrategy.SELECTIVE_MULTI
+        matching_dirs = optimizer._find_matching_directories("src/**/*")
+        candidates = optimizer._generate_all_candidates(matching_dirs, instruction)
+        assert result
+        assert set(result) <= {c.directory for c in candidates}
+        assert optimizer.base_dir not in result
 
     def test_distributed_placement_strategy(self, optimizer):
         """Test Distributed Placement strategy for high distribution patterns."""
@@ -358,6 +317,10 @@ class TestMathematicalOptimization:
             pollution = optimizer._calculate_pollution_minimization(directory, "**/*.py")
             assert pollution >= 0.0  # Pollution score should be non-negative
 
+        base = optimizer.base_dir
+        assert optimizer._calculate_pollution_minimization(base / "src", "**/*.py") > 0.0
+        assert optimizer._calculate_pollution_minimization(base / "server", "**/*.py") == 0.0
+
     def test_maintenance_locality_calculation(self, optimizer):
         """Test maintenance locality calculation."""
         optimizer._analyze_project_structure()
@@ -369,8 +332,15 @@ class TestMathematicalOptimization:
             locality = optimizer._calculate_maintenance_locality(directory, "**/*.py")
             assert 0.0 <= locality <= 1.0  # Should be normalized
 
+        base = optimizer.base_dir
+        assert optimizer._calculate_maintenance_locality(base / "server", "**/*.py") == 1.0
+        assert optimizer._calculate_maintenance_locality(base / "src", "**/*.py") == 0.5
+
     def test_depth_penalty_application(self, optimizer):
         """Test that depth penalty is properly applied."""
+        deep = optimizer.base_dir / "src" / "a" / "b" / "c"
+        deep.mkdir(parents=True)
+        (deep / "deep.py").write_text("print('deep')")
         optimizer._analyze_project_structure()
 
         instruction = Instruction(
@@ -392,20 +362,16 @@ class TestMathematicalOptimization:
             c for c in candidates if optimizer._directory_cache[c.directory].depth > 3
         ]
 
-        if shallow_candidates and deep_candidates:
-            # Deep candidates should have lower total scores due to depth penalty
-            avg_shallow_score = sum(c.total_score for c in shallow_candidates) / len(  # noqa: F841
-                shallow_candidates
-            )
-            avg_deep_score = sum(c.total_score for c in deep_candidates) / len(deep_candidates)  # noqa: F841
-
-            # Generally, shallower should have higher scores (though not guaranteed due to other factors)
-            # At minimum, verify depth penalty is being applied to deep candidates
-            for deep_candidate in deep_candidates:
-                depth = optimizer._directory_cache[deep_candidate.directory].depth
-                if depth > 3:
-                    expected_penalty = (depth - 3) * optimizer.DEPTH_PENALTY_FACTOR
-                    assert expected_penalty > 0
+        assert [c.directory for c in deep_candidates] == [deep]
+        (deep_candidate,) = deep_candidates
+        (shallow,) = [c for c in shallow_candidates if c.directory == optimizer.base_dir / "server"]
+        objectives = ("coverage_efficiency", "pollution_score", "maintenance_locality")
+        for objective in objectives:
+            assert getattr(deep_candidate, objective) == getattr(shallow, objective)
+        depth = optimizer._directory_cache[deep].depth
+        expected_penalty = (depth - 3) * optimizer.DEPTH_PENALTY_FACTOR
+        assert expected_penalty > 0
+        assert deep_candidate.total_score == pytest.approx(shallow.total_score - expected_penalty)
 
     def test_edge_case_no_matching_files(self, optimizer):
         """Test edge case where no files match the pattern."""
@@ -513,33 +479,29 @@ class TestMathematicalOptimization:
         optimizer._analyze_project_structure()
 
         instruction = Instruction(
-            name="python-standards",
-            file_path=Path("python.md"),
-            description="Python standards",
-            apply_to="**/*.py",
-            content="Python standards",
+            name="typescript-standards",
+            file_path=Path("typescript.md"),
+            description="TypeScript standards",
+            apply_to="src/**/*.ts*",
+            content="TypeScript standards",
         )
 
         # Get matching directories and candidates
-        matching_dirs = optimizer._find_matching_directories("**/*.py")
+        matching_dirs = optimizer._find_matching_directories("src/**/*.ts*")
         candidates = optimizer._generate_all_candidates(matching_dirs, instruction)
+        distribution_score = optimizer._calculate_distribution_score(matching_dirs)
+        assert distribution_score < optimizer.LOW_DISTRIBUTION_THRESHOLD
 
-        if len(candidates) > 1:
-            # Verify candidates are properly scored
-            scores = [c.total_score for c in candidates]  # noqa: F841
+        result = optimizer.optimize_instruction_placement([instruction])
 
-            # Get the actual placement decision
-            result = optimizer.optimize_instruction_placement([instruction])
-            placed_dirs = list(result.keys())
-
-            # For single point placement, should select the highest scoring candidate
-            distribution_score = optimizer._calculate_distribution_score(matching_dirs)
-            if distribution_score < optimizer.LOW_DISTRIBUTION_THRESHOLD:
-                # Single point placement - should be the best candidate
-                best_candidate = max(
-                    candidates, key=lambda c: c.coverage_efficiency - c.pollution_score
-                )
-                assert best_candidate.directory in placed_dirs
+        covering = [
+            c
+            for c in candidates
+            if all(optimizer._is_hierarchically_covered(d, c.directory) for d in matching_dirs)
+        ]
+        assert len(covering) == 2
+        best_candidate = max(covering, key=lambda c: c.coverage_efficiency - c.pollution_score)
+        assert list(result) == [best_candidate.directory]
 
     def test_comprehensive_strategy_integration(self, optimizer):
         """Test all three strategies working together in one optimization run."""

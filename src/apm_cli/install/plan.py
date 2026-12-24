@@ -508,6 +508,11 @@ def _extract_new_ref_and_commit(dep: DependencyReference) -> tuple[str | None, s
     return (new_ref, new_commit)
 
 
+def _short_digest(digest: str) -> str:
+    """The first hex digits of a digest, without its ``sha256:`` envelope."""
+    return digest.removeprefix("sha256:")[:8]
+
+
 def _format_ref_change(entry: PlanEntry) -> str:
     """Render the ref/commit transition for a single :class:`PlanEntry`.
 
@@ -517,9 +522,10 @@ def _format_ref_change(entry: PlanEntry) -> str:
         ``main (abc1234 removed)``
     """
     if entry.new_content_hash is not None:
-        return (
-            f"local content ({(entry.old_content_hash or '-')[:8]} -> {entry.new_content_hash[:8]})"
-        )
+        # A local package has no ref; a registry one keeps its version (#7643).
+        label = display_ref(entry.new_resolved_ref) or "local"
+        old, new = (entry.old_content_hash or "-"), entry.new_content_hash
+        return f"{label} content ({_short_digest(old)} -> {_short_digest(new)})"
     if entry.action == _ACTION_ADD:
         ref = display_ref(entry.new_resolved_ref) or "-"
         commit = entry.short_new_commit
