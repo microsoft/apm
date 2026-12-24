@@ -1465,12 +1465,15 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "and self.baseline(path, targets) is not None",
             'DeploymentLedgerCodec.from_rows(data["records"])',
             "DeploymentLedgerCodec.rows(DeploymentLedger(records))",
-            'atomic_write_text(ignore, "*\\n", new_file_mode=0o600, create_only=True)',
+            "ensure_local_state(self.identity_path.parent, self._validate_paths)",
             'self.identity_path, installation + "\\n", new_file_mode=0o600, create_only=True',
             "create_only=not self._state_present",
             'take = getattr(integrator, "take_rendered_writes", None)',
             "record_rendered_writes(None, integrator, targets=(), package_info=package_info)",
             "DeploymentMaterializationSession.receipt_owner(package_info),",
+        ),
+        "src/apm_cli/core/local_state.py": (
+            'atomic_write_text(ignore, "*\\n", new_file_mode=0o600, create_only=True)',
         ),
         _SKILL_INTEGRATOR: (
             "on_member_written=written.append",

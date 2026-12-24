@@ -442,7 +442,7 @@ def install_local_bundle(  # noqa: PLR0913
                 _refuse_unproven_legacy(_kept_legacy, logger, user_scope=global_)
 
         if bundle_record is not None:
-            bundle_record.commit()
+            _commit_bundle_record(bundle_record, logger, user_scope=global_)
         msg = f"Installed {len(deployed) + len(staged_instructions)} file(s) from local bundle"
         if skipped:
             msg += f" ({skipped} skipped)"
@@ -471,6 +471,15 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _commit_bundle_record(bundle_record, logger, *, user_scope: bool) -> None:
+    """Commit the bundle's record; say once when its source could not be kept."""
+    bundle_record.commit()
+    if not bundle_record.source_kept:
+        from .local_bundle_pending import unkept_source_warning
+
+        logger.warning(unkept_source_warning(bundle_record.slug, user_scope=user_scope))
 
 
 def _refuse_bundle_owner_conflicts(bundle_info, mcp_deps, lsp_deps, user_scope: bool) -> None:

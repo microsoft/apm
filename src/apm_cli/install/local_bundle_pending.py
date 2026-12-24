@@ -134,7 +134,7 @@ def record_bundle_executables(
     policy_subjects: LocalBundleSubjects | None = None,
     source: BundleSource | None = None,
     state_root: Path | None = None,
-) -> None:
+) -> bool:
     """Record (or, with no *exec_types*, clear) one installed bundle's key, types and
     *source*: where a bundle that ships executables was read (#7243). With no key the
     source goes to *state_root*'s local state, never to ``apm_modules/`` (#7294).
@@ -151,15 +151,15 @@ def record_bundle_executables(
             entry["policy_subjects"] = _serialize_policy_subjects(policy_subjects)
         if source is not None:
             entry.update(source=source.resolved, source_typed=source.typed)
-    if state_root is not None:
-        keep_bundle_source(state_root, slug, None if entry else source)
+    kept = state_root is None or keep_bundle_source(state_root, slug, None if entry else source)
     if entry:
         bundles[slug] = entry
     elif slug in bundles:
         del bundles[slug]
     else:
-        return
+        return kept
     _write(scope_dir, bundles)
+    return kept
 
 
 def _sources_path(state_root: Path) -> Path:
@@ -169,10 +169,15 @@ def _sources_path(state_root: Path) -> Path:
 
 
 def _read_sources(state_root: Path) -> dict[str, dict]:
-    """The keyless sources under *state_root*; empty when missing or unreadable, so a
-    path uninstall refuses rather than guesses (fails closed)."""
+    """The keyless sources under *state_root*; empty when missing, unreadable or not
+    in a plain folder of this root, so a path uninstall refuses rather than guesses
+    (fails closed) and another root's state never selects a slot here."""
+    from ..utils.path_security import has_symlink_component
+
+    path = _sources_path(state_root)
+    if has_symlink_component(Path(state_root), path):
+        return {}
     try:
-        path = _sources_path(state_root)
         data = json.loads(path.read_text(encoding="utf-8"))  # sealed-source-exempt: APM state
     except (OSError, ValueError):
         return {}
@@ -180,36 +185,93 @@ def _read_sources(state_root: Path) -> dict[str, dict]:
     return bundles if isinstance(bundles, dict) else {}
 
 
-def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None) -> None:
-    """Keep *slug*'s keyless *source* in *state_root*'s local state, or forget it.
+def recorded_sources(scope_dir: Path, state_root: Path) -> dict[str, str]:
+    """Each slot's recorded source (the resolved path), keyed or keyless."""
+    entries = {**_read_sources(state_root), **_read(scope_dir)}
+    return {
+        slug: entry["source"]
+        for slug, entry in entries.items()
+        if isinstance(entry, dict) and isinstance(entry.get("source"), str)
+    }
 
-    The folder and its ignore-everything rules belong to the deployment receipts
-    (the deployment ledger's local state); this never creates them, so with
-    no such folder the source is not kept and a path uninstall refuses.
+
+def kept_source_slugs(state_root: Path) -> set[str]:
+    """The slugs whose keyless source *state_root*'s local state still keeps."""
+    return set(_read_sources(state_root))
+
+
+def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None) -> bool:
+    """Keep *slug*'s keyless *source* in *state_root*'s local state, or forget it,
+    for an install.
+
+    The folder and its ignore-everything rules belong to the deployment ledger,
+    which creates them when an install keeps a source. This is best-effort: when
+    that folder cannot be used, or holds other rules, nothing changes and a path
+    uninstall prints the by-name step (a kept source a keyed entry replaced is
+    harmless: the keyed entry's source wins). Returns False only when a *source*
+    to keep was not kept, so the install names the by-name step.
     """
-    from ..utils.path_security import PathTraversalError, has_symlink_component
-
-    path = _sources_path(state_root)
     bundles = _read_sources(state_root)
     if source is None and slug not in bundles:
-        return
-    if has_symlink_component(Path(state_root), path):
-        raise PathTraversalError(f"Refusing to write {_SOURCES_NAME} through a linked path")
-    from ..integration import write_seam
-
+        return True
     if source is None:
         del bundles[slug]
     else:
         bundles[slug] = {"source": source.resolved, "source_typed": source.typed}
+    try:
+        written = _write_sources(state_root, bundles)
+    except (OSError, ValueError):
+        written = False
+    return written or source is None
+
+
+def unkept_source_warning(slug: str, *, user_scope: bool) -> str:
+    """The install's line when *slug*'s source could not be kept: a path uninstall
+    cannot select this install (the source is recorded only at install), so name
+    the by-name step."""
+    from ..core.deployment_ledger import LOCAL_STATE_DIR
+    from ..core.remediation import LOCAL_BUNDLE_UNINSTALL_BY_NAME as by_name
+
+    shown = f"~/{LOCAL_STATE_DIR}" if user_scope else LOCAL_STATE_DIR
+    step = by_name.with_command(by_name.command.replace("<installed-name>", slug))
+    return (
+        f"Could not record where local bundle '{slug}' came from in {shown}, so "
+        f"uninstalling it by its path will not work; uninstall it by name. "
+        f"{step.for_scope(user_scope=user_scope).sentence()}"
+    )
+
+
+def forget_bundle_source(state_root: Path, slug: str) -> None:
+    """Forget *slug*'s kept source for an uninstall; raises when it cannot, so the
+    same uninstall finishes it."""
+    bundles = _read_sources(state_root)
+    if bundles.pop(slug, None) is not None:
+        _write_sources(state_root, bundles)
+
+
+def _write_sources(state_root: Path, bundles: dict[str, dict]) -> bool:
+    """Write *bundles* as *state_root*'s kept sources (the file goes once empty);
+    False when the folder holds other rules, so nothing is written."""
+    from ..integration import write_seam
+    from ..utils.path_security import PathTraversalError, has_symlink_component
+
+    path = _sources_path(state_root)
+    if has_symlink_component(Path(state_root), path):
+        raise PathTraversalError(f"Refusing to write {_SOURCES_NAME} through a linked path")
     if not bundles:
         write_seam.unlink(path, missing_ok=True)
-        return
+        return True
     ignore = path.parent / ".gitignore"
+    if not ignore.exists():
+        from ..core.local_state import ensure_local_state
+
+        ensure_local_state(path.parent)
     kept = ignore.read_bytes() if ignore.is_file() else b""  # sealed-source-exempt: APM state
     if kept != b"*\n":
-        return
+        return False
     text = json.dumps({"bundles": bundles}, indent=2, sort_keys=True) + "\n"
     write_seam.atomic_write_text(path, text, new_file_mode=0o600)
+    return True
 
 
 def _serialize_policy_subjects(subjects: LocalBundleSubjects) -> dict[str, list[dict[str, Any]]]:
@@ -361,13 +423,14 @@ class BundleRecordStage:
     source: BundleSource | None = None
     state_root: Path | None = None
     committed: bool = False
+    source_kept: bool = True
 
     def commit(self) -> None:
         """Persist the staged entry once; later calls are no-ops."""
         if self.committed:
             return
         self.committed = True
-        record_bundle_executables(
+        self.source_kept = record_bundle_executables(
             self.scope_dir,
             self.slug,
             self.approval_key,
