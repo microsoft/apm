@@ -145,7 +145,11 @@ def _unlocked_packages_remedy(manifest: Path) -> str | None:
     apm_modules = manifest.parent / "apm_modules"
     if get_lockfile_path(manifest.parent).exists() or not apm_modules.is_dir():
         return None
-    if not any(_is_owner_dir(entry) for entry in apm_modules.iterdir()):
+    if not any(
+        _holds_unread_package(entry)
+        for entry in apm_modules.iterdir()
+        if entry.is_dir() and not entry.name.startswith(".") and entry.name != "_local"
+    ):
         return None
     return (
         "apm.lock.yaml is missing, so the installed packages cannot be checked. "
@@ -153,12 +157,24 @@ def _unlocked_packages_remedy(manifest: Path) -> str | None:
     )
 
 
-def _is_owner_dir(entry: Path) -> bool:
-    """Whether *entry* only groups packages (``owner/``), so it is not one itself."""
-    if entry.name.startswith(".") or entry.name == "_local" or not entry.is_dir():
+def _holds_unread_package(folder: Path) -> bool:
+    """Whether a package with executables lies below *folder*, where the scan never looks.
+
+    A package is what the scan itself reads as one, so ``owner/.github`` counts
+    and the inside of a flat package does not.
+    """
+    if (
+        folder.is_symlink()
+        or manifest_file(folder).exists()
+        or _unlocked_declaration(folder).has_executables
+    ):
         return False
-    children = [child for child in entry.iterdir() if not child.name.startswith(".")]
-    return bool(children) and all(child.is_dir() for child in children)
+    return any(
+        not child.is_symlink()
+        and (_unlocked_declaration(child).has_executables or _holds_unread_package(child))
+        for child in folder.iterdir()
+        if child.is_dir()
+    )
 
 
 def _load_store(
@@ -1919,6 +1935,42 @@ def _is_agent_plugin(package_dir: Path) -> bool:
     return detection is not None and detection.plugin is not None
 
 
+def _unlocked_declaration(pkg_dir: Path) -> ExecutableDeclaration:
+    """What *pkg_dir* declares, read without a lockfile row for it."""
+    from dataclasses import replace
+
+    from ..security.executables import scan_package_executables
+    from ..security.trust import native_declaration
+    from ..utils.yaml_io import load_yaml
+
+    pkg_yml = manifest_file(pkg_dir)
+    name = pkg_dir.name
+    version = ""
+    manifest_data = None
+    if pkg_yml.is_symlink():
+        manifest_data = {}
+    elif pkg_yml.is_file():
+        try:
+            manifest_data = load_yaml(pkg_yml)
+            if isinstance(manifest_data, dict):
+                name = manifest_data.get("name", name)
+                version = str(manifest_data.get("version", ""))
+        except Exception:
+            manifest_data = {}
+
+    decl = scan_package_executables(
+        pkg_dir,
+        name,
+        version,
+        manifest_data=manifest_data,
+        skill_hooks=True,
+    )
+    native = _is_native_plugin(None, pkg_dir)
+    if native:
+        decl = native_declaration(decl, pkg_dir, skill_hooks=True)
+    return replace(decl, install_path=str(pkg_dir), native_plugin=native)
+
+
 def scan_installed_executable_packages(manifest: Path) -> list:
     """Scan all installed packages under apm_modules/ for executables."""
     from dataclasses import replace
@@ -2019,41 +2071,9 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             if pkg_dir.name == "_local":
                 _scan_dir(pkg_dir)
                 continue
-            pkg_yml = manifest_file(pkg_dir)
-            name = pkg_dir.name
-            version = ""
-            manifest_data = None
-            if pkg_yml.is_symlink():
-                manifest_data = {}
-            elif pkg_yml.is_file():
-                try:
-                    from ..utils.yaml_io import load_yaml
-
-                    manifest_data = load_yaml(pkg_yml)
-                    if isinstance(manifest_data, dict):
-                        name = manifest_data.get("name", name)
-                        version = str(manifest_data.get("version", ""))
-                except Exception:
-                    manifest_data = {}
-
-            decl = scan_package_executables(
-                pkg_dir,
-                name,
-                version,
-                manifest_data=manifest_data,
-                skill_hooks=True,
-            )
-            native = _is_native_plugin(None, pkg_dir)
-            if native:
-                decl = native_declaration(decl, pkg_dir, skill_hooks=True)
+            decl = _unlocked_declaration(pkg_dir)
             if decl.has_executables:
-                results.append(
-                    replace(
-                        decl,
-                        install_path=str(pkg_dir),
-                        native_plugin=native,
-                    )
-                )
+                results.append(decl)
 
     _scan_dir(apm_modules)
     return results

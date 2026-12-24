@@ -889,6 +889,38 @@ class TestApproveDenyCommandsIntegration:
         assert result.exit_code == 0
         assert "All packages with executables are approved" in result.output
 
+    @pytest.mark.parametrize(
+        ("package", "unread"),
+        [
+            ("acme/hooky", True),
+            ("acme/.github", True),
+            ("org/project/hooky", True),
+            ("hooky", False),
+        ],
+    )
+    def test_approve_pending_without_lockfile_by_package_layout(
+        self, tmp_path: Path, monkeypatch, package: str, unread: bool
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd
+
+        (tmp_path / "apm.yml").write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        hooks = tmp_path / "apm_modules" / package / "hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "session.json").write_text("{}")
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+        if not unread:
+            approved = runner.invoke(approve_cmd, [package])
+            assert approved.exit_code == 0, approved.output
+
+        result = runner.invoke(approve_cmd, ["--pending"])
+
+        assert result.exit_code == 0, result.output
+        assert ("apm.lock.yaml is missing" in result.output) is unread, result.output
+        assert ("All packages with executables are approved" in result.output) is not unread
+
     def test_approve_specific_package(self, tmp_path: Path, monkeypatch) -> None:
         from click.testing import CliRunner
 
