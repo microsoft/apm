@@ -1029,8 +1029,10 @@ def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_lo
     The clone tries public github.com anonymously before any credential, so the
     validation probe through the vetted rewrite does too, with the same credential-free
     env: a rejected token never fails a public repository the download fetches. It
-    offers no credential toward the rewrite. None otherwise (``--auth-first`` opt-out,
-    an SSH-first plan, or no anonymous answer): the caller's transport plan decides.
+    offers no credential toward the rewrite. One listing covers branches and tags, so
+    a repository served with tags only is found too (#7915). None otherwise
+    (``--auth-first`` opt-out, an SSH-first plan, or no anonymous answer): the
+    caller's transport plan decides.
     """
     from .github_downloader import GitHubPackageDownloader
     from .transport_selection import (
@@ -1057,7 +1059,9 @@ def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_lo
     base_env = GitHubPackageDownloader(auth_resolver, protocol_pref=protocol_pref).git_env
     env = auth_resolver.build_public_github_anonymous_git_env(base_env=base_env)
     try:
-        result = git_remote_refs(url, timeout=30, env=env, options=("--heads", "--exit-code"))
+        result = git_remote_refs(
+            url, timeout=30, env=env, options=("--heads", "--tags", "--exit-code")
+        )
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         if verbose_log:
             verbose_log(f"Anonymous git ls-remote through the rewrite did not answer: {exc}")

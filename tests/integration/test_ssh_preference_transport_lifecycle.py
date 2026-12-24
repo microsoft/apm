@@ -1215,14 +1215,20 @@ def test_declared_dependency_behind_a_mirror_rewrite_installs(private_world: _Wo
     ] == [w.commit.sha]
 
 
+@pytest.mark.parametrize(
+    ("ref", "keep_branches"),
+    [("", True), ("#v1", False), ("#v1", True)],
+    ids=["branch", "tag-only-mirror", "tag-beside-branches"],
+)
 def test_a_rejected_token_does_not_fail_a_public_repository_behind_a_mirror(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, ref: str, keep_branches: bool
 ) -> None:
     """``apm install acme/tools`` with a rejected GITHUB_APM_PAT, where a same-host
     HTTPS rewrite serves the public repository to anonymous requests only. The clone
     tries github.com anonymously first, so validation's git check after the REST 404
     tries that order too: the install converges and no rejected-token request is the
-    one that decides (#7548 review)."""
+    one that decides (#7548 review). A mirror that serves only tags is found by the
+    same anonymous check (#7915)."""
     if shutil.which("git") is None:
         pytest.skip("git executable not available")
     isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
@@ -1235,6 +1241,15 @@ def test_a_rejected_token_does_not_fail_a_public_repository_behind_a_mirror(
     shutil.copytree(package.root, repository.worktree, dirs_exist_ok=True)
     shutil.rmtree(repository.worktree / "p")
     commit = repos.commit(repository, message="Seed public mirror fixture")
+    repos.tag(repository, "v1", commit)
+    if not keep_branches:
+        subprocess.run(
+            ("git", "update-ref", "-d", "refs/heads/main"),
+            cwd=repository.origin,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
     pattern = re.compile(r"^/mirror-org/tools(?:\.git)?(?P<service>/.*)$")
 
     def rejects_token(request: ScriptedRequest) -> ScriptedResponse | None:
@@ -1281,7 +1296,9 @@ def test_a_rejected_token_does_not_fail_a_public_repository_behind_a_mirror(
             GIT_CONFIG_VALUE_0="https://github.com/acme/",
         )
 
-        result = runner.run(("install", "--policy", str(policy), _SLUG), cwd=project, env=child)
+        result = runner.run(
+            ("install", "--policy", str(policy), _SLUG + ref), cwd=project, env=child
+        )
 
         output = result.stdout + result.stderr
         assert result.returncode == 0, output
@@ -1289,9 +1306,10 @@ def test_a_rejected_token_does_not_fail_a_public_repository_behind_a_mirror(
         assert [
             row["resolved_commit"] for row in load_yaml(project / "apm.lock.yaml")["dependencies"]
         ] == [commit.sha], output
-        assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [_SLUG]
+        assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [_SLUG + ref]
         served = [r for r in proxy.requests_to("github.com") if r.path.startswith("/mirror-org/")]
         assert served, [(r.host, r.target, r.status) for r in proxy.requests_to("github.com")]
+        assert [r.target for r in served if r.header("Authorization") is not None] == []
 
 
 def test_a_private_same_host_mirror_still_validates_with_the_token(
