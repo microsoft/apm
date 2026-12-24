@@ -551,7 +551,7 @@ class SkillIntegrator(BaseIntegrator):
             on_member_skipped=self._skill_member_skipped,
             unchanged=unchanged,
             write_allowed=lambda path: _winners.member_write_allowed(
-                self, path, owner, destination.name, directory_entry
+                self, path, owner, destination.name, directory_entry, (source, destination)
             ),
             force=force or managed_files is None,
             diagnostics=diagnostics,
@@ -809,9 +809,9 @@ class SkillIntegrator(BaseIntegrator):
         return {name: source / name for name in SkillIntegrator._skill_names_in_directory(source)}
 
     @staticmethod
-    def available_skill_names(package_info) -> frozenset[str] | None:
-        """Return names selectable through ``--skill`` for one package."""
-        enforce_agent_plugin_deployment_boundary(package_info)
+    def available_skill_names(package_info, *, admission: bool = True) -> frozenset[str] | None:
+        """Return names selectable through ``--skill`` (audit reads them without admission)."""
+        enforce_agent_plugin_deployment_boundary(package_info, admission=admission)
 
         package_path = package_info.install_path
         if (package_path / "SKILL.md").is_file():

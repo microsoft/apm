@@ -54,7 +54,8 @@ KNOWN_LARGE_MODULES = {
     # Decomposition tracked as follow-up.
     # Local plugin bundle hooks route through HookIntegrator (#3700).
     # Bundle Codex agents render through AgentIntegrator (#3714).
-    "services.py": 1210,
+    # #7410: the integration entry renders links for its install scope.
+    "services.py": 1212,
     # #5455: the manifest refusal (one local dependency directory spelled twice)
     # runs in InstallService.run before pre-install scripts can write.
     # #3188: the frozen leftover refusal raises here, after every preflight.

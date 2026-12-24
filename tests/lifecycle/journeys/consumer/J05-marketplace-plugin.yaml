@@ -45,7 +45,7 @@ steps:
         - "[+] anthropics/claude-plugins-official/plugins/commit-commands#main"
         - "..."
         - "[!] APM did not list marketplace 'apm-p-<id>' for Claude Code: Claude Code does not trust <PROJECT> yet. Open the folder in Claude and accept the trust prompt, then run 'apm install' to list the project's marketplace for Claude Code."
-        - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot). Start a new session, or run /reload-plugins in Claude, to load them."
+        - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and turned off in .github/copilot/settings.json (GitHub Copilot). Start a new session, or run /reload-plugins in Claude, to load them."
         - "..."
         - "  [!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106."
         - "[*] Installed 1 APM dependency in 2.3s."
@@ -60,7 +60,7 @@ steps:
       - .github/copilot/settings.json
     key_lines:
       - "[+] github.com/anthropics/claude-plugins-official/plugins/commit-commands #main @<SHA8>"
-      - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
+      - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and turned off in .github/copilot/settings.json (GitHub Copilot)."
       # The one native-route notice (#4998). A commands-only plugin has no skill
       # to select, so it carries no skills: ["*"] hint. The O1 golden forbids any other [!].
       - '[!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106.'
@@ -99,7 +99,7 @@ steps:
     note: a fresh machine (no apm_modules, no deployed files, empty cache) replays the lock
     files: []
     key_lines:
-      - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
+      - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and turned off in .github/copilot/settings.json (GitHub Copilot)."
       - "[i] Deployed files verified against apm.lock.yaml."
     forbidden_lines: ["#main #<SHA40>"]
   - n: 7

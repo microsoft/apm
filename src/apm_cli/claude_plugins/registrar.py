@@ -31,6 +31,7 @@ from apm_cli.native_plugins.claude_marketplaces import (
     sync_project_marketplace,
 )
 from apm_cli.native_plugins.layout import (
+    CATALOG_RELATIVE,
     NativeLayoutError,
     attributes_enabled,
     deploy_plugin,
@@ -63,6 +64,7 @@ from apm_cli.native_plugins.settings import (
     NativeSettingsError,
     SettingsChange,
     SettingsDeclaration,
+    declares_marketplace,
     preview_declaration,
     read_settings,
     restore_settings,
@@ -97,6 +99,11 @@ class NativeOwnership:
     def activated(self) -> frozenset[str]:
         """Harnesses APM enabled the plugin in: ``declared``, or for an older row ``harnesses``."""
         return self.harnesses if self.declared is None else self.declared
+
+    @property
+    def enabled(self) -> frozenset[str]:
+        """Harnesses the plugin is installed for: ``activated`` the row still allows."""
+        return self.harnesses & self.activated
 
 
 _HARNESS_LABELS = {CLAUDE: "Claude Code", COPILOT: "GitHub Copilot"}
@@ -382,13 +389,16 @@ def reconcile_native_plugins(
             deploy_root=deploy_root,
             previous=previous,
         )
-        rollback.marketplace = marketplace
         if prior_bindings and prior_bindings != {(marketplace, path)}:
             raise NativeSettingsError(
                 "The previous apm.lock.yaml declared native plugins under "
                 + ", ".join(f"{name} at {where}" for name, where in sorted(prior_bindings))
                 + f"; this scope now uses {marketplace} at {path}. APM changed nothing. "
-                + CLAUDE_PLUGIN_BINDING_MOVED.bind(plugins_dir=_display_root(root, user_scope))
+                + CLAUDE_PLUGIN_BINDING_MOVED.bind(
+                    **_binding_moved_steps(
+                        prior, settings_paths.values(), root, modules_dir, user_scope
+                    )
+                )
                 .with_command(hint)
                 .sentence()
             )
@@ -409,6 +419,9 @@ def reconcile_native_plugins(
         )
         for harness, target in settings_paths.items():
             _refuse_binding(preview_declaration(target, declarations[harness]), target, marketplace)
+        # Every refusal above has written nothing; only from here may undo restore the
+        # catalog, so a refused run never rewrites it (#7408).
+        rollback.marketplace = marketplace
         legacy = _migratable(legacy, harnesses, run_targets, logger, rejected)
         rollback.snapshot(legacy.settings_files if legacy else ())
         if legacy is not None:
@@ -487,6 +500,11 @@ def reconcile_native_plugins(
         for harness, change in changes.items()
         if change.changed
     }
+    # A harness loads a plugin after a reload only where its file holds true (#7204).
+    loading = {
+        name: frozenset(h for h in on if h not in changes or name not in changes[h].off)
+        for name, on in harnesses.items()
+    }
     _report(
         logger,
         harnesses,
@@ -496,6 +514,7 @@ def reconcile_native_plugins(
         rewritten,
         _display_root(root, user_scope),
         restored,
+        loading,
     )
     _hint_project_root(logger, changes.get(CLAUDE), marketplace, user_scope)
     return {name: frozenset(on) for name, on in harnesses.items()}
@@ -1023,6 +1042,57 @@ def _declared_plugins(
     return declared
 
 
+def _binding_moved_steps(
+    prior: Mapping[str, NativeOwnership],
+    settings_paths: Collection[Path],
+    root: Path,
+    modules_dir: Path,
+    user_scope: bool,
+) -> dict[str, str]:
+    """The moved-binding remedy's steps that apply on this machine, naming exact keys
+    and paths (#7408): the settings entries a file here still declares under a previous
+    marketplace, then the previous plugin roots and catalog present here, moved aside
+    (never deleted: existence does not prove APM wrote them). A lock written under
+    another home names a marketplace nothing here declares, so only the lock moves.
+    """
+    lockfile = Path(modules_dir).parent / "apm.lock.yaml"
+    base = Path.home() if user_scope else root.parent.parent
+    steps = []
+    for old in sorted({own.record.marketplace for own in prior.values()}):
+        files = [path for path in settings_paths if declares_marketplace(path, old)]
+        if files:
+            where = " and ".join(_display_path(path, base, user_scope) for path in files)
+            steps.append(
+                f"remove {MARKETPLACES_KEY}.{old} and every {ENABLED_KEY} key ending in "
+                f"@{old} from {where}"
+            )
+    stale = [root / name for name in sorted({own.record.name for own in prior.values()})]
+    stale += [root / CATALOG_RELATIVE]
+    for path in stale:
+        if path.exists() or path.is_symlink():
+            # Existence is not ownership: move aside, never delete (a carried home may hold edits).
+            steps.append("move {} aside to {}".format(*_aside(path, base, user_scope)))
+    cleanup = "".join(f"{step}, " for step in steps)
+    shown, kept = _aside(lockfile, base, user_scope)
+    return {"cleanup": cleanup, "lockfile": shown, "kept": kept}
+
+
+def _aside(path: Path, base: Path, user_scope: bool) -> tuple[str, str]:
+    """*path* and an unused ``.moved`` name beside it, as users name them.
+
+    The link itself is named, never what it points to, and an earlier ``.moved``
+    is never overwritten.
+    """
+    kept = next(
+        name
+        for name in (f"{path.name}.moved", *(f"{path.name}.moved-{n}" for n in range(2, 1000)))
+        if not os.path.lexists(path.parent / name)
+    )
+    parent = _display_path(path.parent, base, user_scope)
+    prefix = "" if parent == "." else f"{parent}/"
+    return f"{prefix}{path.name}", f"{prefix}{kept}"
+
+
 def _display_root(root: Path, user_scope: bool) -> str:
     """The plugins root as users name it: ``~/.agents/plugins`` or ``.agents/plugins``."""
     return f"~/{root.parent.name}/{root.name}" if user_scope else f"{root.parent.name}/{root.name}"
@@ -1037,7 +1107,15 @@ def _display_path(path: Path, base: Path, user_scope: bool) -> str:
 
 
 def _report(
-    logger, harnesses, retiring, kept, changed, settings_changed, root: str, restored=()
+    logger,
+    harnesses,
+    retiring,
+    kept,
+    changed,
+    settings_changed,
+    root: str,
+    restored=(),
+    loading=None,
 ) -> None:
     if not logger:
         return
@@ -1055,13 +1133,20 @@ def _report(
         )
     if harnesses and (changed or settings_changed):
         # A settings write can also disable a plugin on an excluded harness.
-        enabled = frozenset().union(*harnesses.values())
-        files = " and ".join(
-            f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
-            for h in HARNESSES
-            if h in settings_changed
-        )
-        where = f" in {files}" if files else ""
+        enabled = frozenset().union(*(harnesses if loading is None else loading).values())
+        files = {
+            on: " and ".join(
+                f"{settings_changed[h]} ({_HARNESS_LABELS[h]})"
+                for h in HARNESSES
+                if h in settings_changed and (h in enabled) == on
+            )
+            for on in (True, False)
+        }
+        # A file that only turns the plugins off is named as such, never as declaring them.
+        clauses = [f"declared in {files[True]}"] if files[True] else []
+        if files[False]:
+            clauses.append(f"turned off in {files[False]}")
+        status = " and ".join(clauses) or "declared"
         hint = ""
         if COPILOT in enabled and CLAUDE in enabled:
             hint = " Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
@@ -1070,7 +1155,7 @@ def _report(
         elif CLAUDE in enabled:
             hint = " Start a new session, or run /reload-plugins in Claude, to load them."
         logger.tree_item(
-            f"{len(harnesses)} native plugin(s) deployed to {root}/ and declared{where}.{hint}"
+            f"{len(harnesses)} native plugin(s) deployed to {root}/ and {status}.{hint}"
         )
 
 

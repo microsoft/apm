@@ -33,10 +33,11 @@ from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
-from .local_bundle_paths import list_dry_run
+from .local_bundle_paths import list_dry_run, refused_preview
 from .phases.targets import deploy_with_selected_roots
 from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
+from .transaction_journal import note_bundle_recorded
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -223,6 +224,7 @@ def install_local_bundle(  # noqa: PLR0913
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
+            source=bundle_source(bundle_arg),
         )
         bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
@@ -292,6 +294,8 @@ def install_local_bundle(  # noqa: PLR0913
             dry_run=dry_run,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
+        if dry_run and refused_preview(logger):
+            return  # under a block verdict the dry run shows only the refusal (#7426)
         before_deploy()  # validated and admitted: only now may the scope re-check write
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
         result = deploy_with_selected_roots(
@@ -320,18 +324,15 @@ def install_local_bundle(  # noqa: PLR0913
         )
 
         if dry_run:
-            logger.dry_run_notice(
-                f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
-            )
-            list_dry_run(
+            return list_dry_run(
                 logger,
                 (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
+                deploys=len(deployed) + len(staged_instructions),
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
-                mcp=(bundle_mcp_deps, targets, bundle_policy, global_),
+                mcp=(bundle_mcp_deps, targets, global_),
             )
-            return
 
         if bundle_mcp_present and bundle_info.source_dir is not None:
             from apm_cli.install.mcp.write_receipts import journal_mcp_writes
@@ -432,6 +433,7 @@ def install_local_bundle(  # noqa: PLR0913
             if not global_:
                 _bootstrap_project_manifest(logger)
             lockfile.write(lockfile_path)
+            note_bundle_recorded()  # a later failure keeps what this lockfile records
             # The lockfile write commits this install; the pending record joins it.
             if bundle_record is not None:
                 bundle_record.commit()
@@ -636,19 +638,29 @@ def bundle_type_denied(allow_executables: Any, approval_key: str, exec_type: str
     return package_denies_type(context, (approval_key,), exec_type)
 
 
-def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool) -> str:
+def bundle_denied_hint(
+    approval_key: str, exec_type: str, *, user_scope: bool, allow_executables: Any = None
+) -> str:
     """Name the deny and the user's own command that lifts it (RA-041).
 
     The one wording for a denied local bundle's hooks, MCP and LSP: a deny is
-    never reported as a pending approval.
+    never reported as a pending approval. The command lifts it in the store that
+    holds it (``--user`` for a personal deny), as explain prints it.
     """
     from ..core.remediation import LOCAL_BUNDLE_EXECUTABLES_DENIED
-    from ..security.trust import approve_command
+    from ..security.executables import LAYER_PROJECT_DENY, LAYER_USER_DENY
+    from ..security.executables_support import ORG_DENY_REMEDY, deny_decision, lift_deny_command
 
     install = "apm install -g <bundle-path>" if user_scope else "apm install <bundle-path>"
+    ctx = getattr(allow_executables, "trust_context", None)
+    decision = deny_decision(ctx, approval_key, exec_type) if ctx is not None else None
+    layer = decision.deciding_layer if decision is not None else LAYER_PROJECT_DENY
+    if layer not in (LAYER_USER_DENY, LAYER_PROJECT_DENY):  # an org rule: no approve lifts it
+        return f"{exec_type} is denied for this exact bundle ({approval_key}) by org policy; {ORG_DENY_REMEDY}."
+    command = lift_deny_command(layer, approval_key, user_scope=user_scope)
     remedy = LOCAL_BUNDLE_EXECUTABLES_DENIED.bind(
         key=approval_key, exec_type=exec_type, install=install
-    ).with_command(approve_command(approval_key, user_scope=user_scope))
+    ).with_command(command)
     return (
         f"{exec_type} is denied for this exact bundle ({approval_key}). "
         f"To {remedy.fixes_promise}, run:\n    {remedy.command}\nthen {remedy.then}."
@@ -678,6 +690,7 @@ def _stage_bundle_executables(
     scope_dir: Path | None,
     create_config: bool,
     policy_subjects: LocalBundleSubjects,
+    source: str | None = None,
 ) -> BundleRecordStage | None:
     """Stage this install's exact-content key and executable types; not on dry runs.
 
@@ -698,7 +711,15 @@ def _stage_bundle_executables(
         approval_key,
         tuple(declared) if approval_key else (),
         policy_subjects if approval_key else None,
+        source=source if approval_key else None,
     )
+
+
+def bundle_source(bundle_arg: str) -> str:
+    """The resolved path a bundle argument names: install records it, deny matches it."""
+    import os
+
+    return os.path.realpath(os.path.expanduser(bundle_arg))
 
 
 def _bundle_owner_key(bundle_info) -> str:
@@ -795,6 +816,7 @@ def _wire_legacy_bundle_mcp_servers(
 
     target_names = [t.name for t in targets]
     from apm_cli.install.mcp.write_receipts import journaled_mcp_names
+    from apm_cli.install.transaction_journal import after_bundle_outcome
     from apm_cli.models.dependency.mcp import warn_pack_redacted
 
     try:
@@ -827,8 +849,11 @@ def _wire_legacy_bundle_mcp_servers(
             )
     finally:
         # Only servers this run wrote: never a skipped or unchanged one (#7335), and
-        # also when a later write failed after earlier ones landed (#7356).
-        warn_pack_redacted([d for d in deps if d.name in journaled_mcp_names()], logger)
+        # also when a later write failed after earlier ones landed (#7356). Its wording
+        # follows the journal's decision: kept, or put back so a rerun deploys (#7294).
+        names = journaled_mcp_names()
+        written = [d for d in deps if d.name in names]
+        after_bundle_outcome(lambda kept: warn_pack_redacted(written, logger, failed=not kept))
 
     if count:
         joined = ", ".join(target_names)

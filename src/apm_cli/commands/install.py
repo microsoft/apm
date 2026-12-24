@@ -130,6 +130,7 @@ from apm_cli.install.phases.lockfile import compute_deployed_hashes as _hash_dep
 from apm_cli.install.pipeline_entry import install_pipeline_options, pipeline_preview
 from apm_cli.install.reference_support import _reject, _scoped_lockfile
 from apm_cli.install.repository_access import probe_failure_reason
+from apm_cli.install.scope_guards import refuse_project_install_in_apm_home
 
 # Re-export DI-seam helpers from the install services module so that test
 # patches against ``apm_cli.commands.install._integrate_*`` keep working.
@@ -174,7 +175,11 @@ from ..core.project_name import (
     resolve_bootstrap_project_name as _resolve_bootstrap_project_name,
 )
 from ..core.target_catalog import target_all_exclusion_help, target_help_fragment
-from ..core.target_detection import TargetParamType, install_runtime_option
+from ..core.target_detection import (
+    TargetParamType,
+    install_runtime_option,
+    merge_repeated_target_option,
+)
 from ..install.mcp.args import parse_env_pairs as _parse_mcp_env_pairs
 from ..install.mcp.args import parse_header_pairs as _parse_mcp_header_pairs
 
@@ -197,6 +202,8 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
 )
 from ._helpers import (
     explicit_policy_option,
+    mcp_options,
+    transport_options,
     trust_transitive_mcp_option,
 )
 
@@ -225,6 +232,13 @@ try:
 except ImportError as e:
     _APM_IMPORT_ERROR = str(e)
     _ScopedInstallDependencyResolver = None  # type: ignore[misc,assignment]
+
+
+def _git_package_accessible(package, *, dep_ref, **probe):
+    """Whether Git serves *dep_ref*; a semver range is left to tag resolution."""
+    return is_git_semver_resolution_eligible(dep_ref) or _validate_package_exists(
+        package, dep_ref=dep_ref, **probe
+    )
 
 
 def _resolve_package_references(
@@ -358,8 +372,20 @@ def _resolve_package_references(
                 logger=logger,
                 allow_insecure=allow_insecure,
             )
+            from apm_cli.install import skill_pin_identity as declared_pins
+
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()
+            explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
+            # A catalog names its own source, structured or not: never the default registry.
+            catalog_source = explicit_source or marketplace_provenance is not None
+            if (skill_subset or not dep_ref.reference) and not catalog_source:
+                identity = declared_pins.skill_pin_identity(
+                    dep_ref,
+                    current_deps,
+                    default_registry,
+                    dependency_reference_cls=DependencyReference,
+                )
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
                 current_deps,
@@ -367,16 +393,37 @@ def _resolve_package_references(
                 dependency_reference_cls=DependencyReference,
                 logger=logger,
             )
-            apply_cli_skill_pin(
+            declared_ref = declared_pins.adopt_declared_version(
+                dep_ref,
+                current_deps,
+                identity,
+                default_registry,
+                catalog_source=catalog_source,
+                selecting=skill_subset_from_cli,
+                dependency_reference_cls=DependencyReference,
+            )
+            kept_declaration = apply_cli_skill_pin(
                 dep_ref,
                 skill_subset,
                 skill_subset_from_cli,
                 current_deps,
                 requested_entries,
                 dependency_reference_cls=DependencyReference,
+                default_registry=None if catalog_source else default_registry,
                 logger=logger,
             )
-            if marketplace_dep_ref is not None or direct_virtual_resolved:
+            declared_pins.refuse_unrouted_skill_pin(dep_ref, declared_ref)
+            if declared_ref is not None or (skill_subset and dep_ref.source == "registry"):
+                # Routing can fold the casing; the install selects by this key.
+                canonical = dep_ref.to_canonical()
+                routed_identity = dep_ref.get_identity()
+                if identity in manifest_identities:
+                    # A later request in this batch may use the routed identity.
+                    manifest_identities.add(routed_identity)
+                    existing_identities.add(routed_identity)
+                else:
+                    identity = routed_identity
+            if explicit_source:
                 requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
         except ValueError as e:
             reason = str(e)
@@ -395,7 +442,10 @@ def _resolve_package_references(
                     logger.error(reason)
                 continue
             dep_ref.allow_insecure = True
-            requested_entries[canonical] = dep_ref.to_apm_yml_entry()
+            if kept_declaration:  # a named --skill keeps the declared entry (#7664)
+                requested_entries[canonical]["allow_insecure"] = True
+            else:
+                requested_entries[canonical] = dep_ref.to_apm_yml_entry()
 
         scope_reject = user_scope_rejection_reason(dep_ref, scope)
         if scope_reject:
@@ -418,27 +468,28 @@ def _resolve_package_references(
             or existing_source_is_registry
             or should_skip_github_probe_for_dep(dep_ref, default_registry)
         ):
-            ref_ok, ref_err = validate_registry_ref(dep_ref)
+            ref_ok, ref_err = validate_registry_ref(declared_ref or dep_ref)
             if not ref_ok:
                 _reject(invalid_outcomes, logger, package, ref_err)
                 continue
             package_accessible = True
-        elif denied or is_git_semver_resolution_eligible(dep_ref):
+        elif denied:
             package_accessible = True
         else:
+            from ..install.errors import SshProbeConnectionError
             from ..utils.git_env import GitUrlRewriteError, GitUrlRewriteProbeError
 
             try:
-                package_accessible = _validate_package_exists(
+                package_accessible = _git_package_accessible(
                     package,
                     verbose=verbose,
                     auth_resolver=auth_resolver,
                     logger=logger,
-                    dep_ref=dep_ref,
+                    dep_ref=declared_pins.probe_reference(dep_ref, declared_ref),
                     protocol_pref=protocol_pref,
                     allow_protocol_fallback=allow_protocol_fallback,
                 )
-            except (GitUrlRewriteError, GitUrlRewriteProbeError) as exc:
+            except (GitUrlRewriteError, GitUrlRewriteProbeError, SshProbeConnectionError) as exc:
                 reason = str(exc)
                 _reject(invalid_outcomes, logger, package, reason)
                 continue
@@ -456,15 +507,15 @@ def _resolve_package_references(
                 # install <pkg>#<ref> alone changes only the entry's ref (#5154).
                 ref_only=bool(dep_ref.reference)
                 and not skill_subset_from_cli
-                and marketplace_dep_ref is None
-                and not dep_ref.is_insecure,
+                and marketplace_dep_ref is None,
             )
             if update_error:
                 _reject(invalid_outcomes, logger, package, update_error)
                 continue
             _apm_yml_entries.update(requested_entries)
             _apm_yml_entries.setdefault(canonical, dep_ref.to_apm_yml_entry())
-            valid_outcomes.append((canonical, already_in_deps))
+            selector = declared_pins.install_selector(dep_ref, declared_ref, canonical)
+            valid_outcomes.append((selector, already_in_deps))
             if logger:
                 logger.validation_pass(canonical, already_in_deps, updates_existing_entry, dry_run)
             if not already_in_deps:
@@ -479,7 +530,8 @@ def _resolve_package_references(
         else:
             reason = _local_path_failure_reason(dep_ref) or _ambiguous_subpath_hint(dep_ref)
             if not reason:
-                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, scope=scope)
+                _kw = {"scope": scope, "protocol_pref": protocol_pref}
+                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, **_kw)
             _reject(invalid_outcomes, logger, package, reason)
 
     # A package that will not install records no ref pin (#4322).
@@ -561,8 +613,17 @@ def _validate_and_add_packages_to_apm_yml(
     # ``default_host:``, and new entries strip only that host (req-mf-019).
     with manifest_host, project_marketplaces:
         dep_section, current_deps, other_deps = dependency_sections(data, dev=dev)
+        from apm_cli.install.skill_pin_identity import declared_skill_pin_requests
+
+        declared_requests = declared_skill_pin_requests(
+            packages,
+            other_deps,
+            _default_registry_for_cli,
+            selecting=bool(skill_subset),
+            dependency_reference_cls=DependencyReference,
+        )
         cross_section = borrow_cross_section_declarations(
-            packages, current_deps, other_deps, dev=dev
+            declared_requests, current_deps, other_deps, dev=dev
         )
         existing_identities = _check_package_conflicts(current_deps)
 
@@ -881,10 +942,12 @@ def _handle_mcp_install(  # noqa: PLR0913
     "--target",
     "-t",
     "target",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
-    help=f"Target harness(es) to deploy to. Use commas for multiple targets; repeating the flag "
-    f"keeps only the last value (use commas instead). {target_help_fragment('install')} "
+    help=f"Target harness(es) to deploy to. Use commas or repeat the flag for multiple "
+    f"targets. {target_help_fragment('install')} "
     "'intellij' writes JetBrains MCP config once apm.yml exists (file primitives use the "
     "Copilot profile) and is never recorded in apm.yml; record 'copilot' for JetBrains. "
     f"{target_all_exclusion_help()}. Combine explicit-only targets when needed. "
@@ -917,34 +980,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     default=False,
     help="Install to the APM user home ($APM_HOME, default ~/.apm) instead of the current project. Direct MCP installs create or update the user manifest. APM_HOME controls metadata but not target deployment. Mixed selections warn and skip workspace-only runtimes; selections with no global-capable runtime exit 2 before changing the user manifest, lockfile, or runtime configuration. Runtimes without user-scope support are skipped with a warning that lists the supported ones.",
 )
-@click.option(
-    "--ssh",
-    "use_ssh",
-    is_flag=True,
-    default=False,
-    help="Prefer SSH transport for shorthand (owner/repo) dependencies. Mutually exclusive with --https.",
-)
-@click.option(
-    "--https",
-    "use_https",
-    is_flag=True,
-    default=False,
-    help="Prefer HTTPS transport for shorthand (owner/repo) dependencies. Mutually exclusive with --ssh.",
-)
-@click.option(
-    "--allow-protocol-fallback",
-    "allow_protocol_fallback",
-    is_flag=True,
-    default=False,
-    help="Restore the legacy permissive cross-protocol fallback chain (escape hatch for migrating users; also: APM_ALLOW_PROTOCOL_FALLBACK=1). Caveat: fallback reuses the same port across schemes; on servers that use different SSH and HTTPS ports, omit this flag and pin the dependency with an explicit ssh:// or https:// URL.",
-)
-@click.option(
-    "--auth-first",
-    "auth_first",
-    is_flag=True,
-    default=False,
-    help="Skip the anonymous-first HTTPS attempt for github.com and use your resolved credentials immediately (also: APM_GITHUB_AUTH_FIRST=1, apm config set github-auth-first true). Escape hatch for TLS-inspecting proxies the isolated anonymous attempt cannot pass. Trade-off: forwards credentials on the first attempt.",
-)
+@transport_options
 @click.option(
     "--mcp",
     "mcp_name",
@@ -957,51 +993,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         "(only when no higher-priority selection exists); writes only for active targets."
     ),
 )
-@click.option(
-    "--transport",
-    type=click.Choice(["stdio", "http", "sse", "streamable-http"]),
-    default=None,
-    help="MCP transport (stdio, http, sse, streamable-http). Inferred from --url or post-- command when omitted (requires --mcp).",
-)
-@click.option(
-    "--url",
-    "url",
-    default=None,
-    help="MCP server URL for http/sse/streamable-http transports (requires --mcp).",
-)
-@click.option(
-    "--env",
-    "env_pairs",
-    multiple=True,
-    metavar="KEY=VALUE",
-    help="Environment variable for stdio MCP, repeatable (requires --mcp).",
-)
-@click.option(
-    "--header",
-    "header_pairs",
-    multiple=True,
-    metavar="KEY=VALUE",
-    help="HTTP header for remote MCP, repeatable (requires --mcp and --url).",
-)
-@click.option(
-    "--mcp-version",
-    "mcp_version",
-    default=None,
-    help="Pin MCP registry entry to a specific version (requires --mcp).",
-)
-@click.option(
-    "--registry",
-    "registry_url",
-    default=None,
-    metavar="URL",
-    help=(
-        "MCP registry URL (http:// or https://) for resolving --mcp NAME. "
-        "Precedence: this flag, MCP_REGISTRY_URL, apm config, then the public "
-        "default. Captured in apm.yml on the entry's "
-        "'registry:' field for auditability. Not valid with --url "
-        "or a stdio command (self-defined entries)."
-    ),
-)
+@mcp_options
 @click.option(
     "--skill",
     "skill_names",
@@ -1098,6 +1090,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 )
 @click.pass_context
 @refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
+@refuse_project_install_in_apm_home
 @serialized_lifecycle_unless_fresh_preview("dry_run")
 @keeps_generated_marking(defer_to_frozen=True)
 def install(  # noqa: PLR0913

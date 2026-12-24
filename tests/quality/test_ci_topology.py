@@ -124,6 +124,7 @@ LIFECYCLE_SMOKE_SHARD_JOBS = (
     "lifecycle-smoke-shard-8",
     "lifecycle-smoke-shard-9",
     "lifecycle-smoke-shard-10",
+    "lifecycle-smoke-shard-11",
 )
 LIFECYCLE_SMOKE_SHARDS = tuple(range(1, len(LIFECYCLE_SMOKE_SHARD_JOBS) + 1))
 # The aggregate also requires the cross-shard GATE cell coverage check (#4031).
@@ -137,7 +138,7 @@ LIFECYCLE_SMOKE_WALLS = ".github/ci-durations/lifecycle-smoke-walls.json"
 LIFECYCLE_SMOKE_MAX_UNMEASURED = 0.10
 LIFECYCLE_SMOKE_CHECK = "Lifecycle Smoke (Linux)"
 LIFECYCLE_SMOKE_RUN_STEP = "Run required lifecycle smoke subset"
-LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 20
+LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 30
 # A shard must expect to finish within this fraction of its cap (#4943): its pole plus
 # the rest of its serial seconds over the MEASURED effective parallelism, plus the
 # measured job overhead (scripts.ci_sharding.lifecycle_calibration).
@@ -1361,7 +1362,7 @@ def _assert_lifecycle_smoke_timeout(job: WorkflowNode) -> None:
     timeout = job.get("timeout-minutes")
     assert isinstance(timeout, int)
     assert timeout == LIFECYCLE_SMOKE_TIMEOUT_MINUTES, (
-        "lifecycle-smoke needs its measured 20-minute whole-job budget, "
+        "lifecycle-smoke needs its measured 30-minute whole-job budget, "
         "without an inadequate deadline or an unbounded increase"
     )
 
@@ -1660,9 +1661,9 @@ def test_lifecycle_shard_binding_drift_fails(
         ("python -m pytest", "pytest"),
         ('--shard-index "$LIFECYCLE_SHARD"', ""),
         (f"@{SHARD_FILE_LIST}", " ".join(LIFECYCLE_SMOKE_ROOTS)),
-        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 10"),
+        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 11"),
         ('--shard-index "$LIFECYCLE_SHARD"', "--shard-index 1"),
-        ("--shard-count 10", "--shard-count 9"),
+        ("--shard-count 11", "--shard-count 10"),
         (f"--shard-durations {LIFECYCLE_SMOKE_DURATIONS}", ""),
         ("--durations=20", "--durations=20 --splits 2 --group 1"),
         ("--durations=20", "--durations=20 -k partial"),
@@ -1714,7 +1715,7 @@ def provisional_lifecycle_job(
     return workflow_job(provisional_ci, request.param)
 
 
-@pytest.mark.parametrize("timeout", [None, 0, 8, 15, 30])
+@pytest.mark.parametrize("timeout", [None, 0, 8, 15, 20, 45])
 def test_lifecycle_smoke_timeout_drift_fails(
     provisional_lifecycle_job: WorkflowNode, timeout: int | None
 ) -> None:
@@ -2257,6 +2258,7 @@ SHARD_FILE_LIST_JOBS = (
 SHARDED_ROOTS = (
     "tests/unit",
     "tests/integration",
+    "tests/lifecycle",
     "tests/test_console.py",
     "tests/red_team",
     "tests/fixtures/policy",

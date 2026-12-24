@@ -18,18 +18,21 @@ anywhere else under ``src/apm_cli``.
 from __future__ import annotations
 
 import contextvars
+import os
 import re
 import shlex
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 
 # The scope of the running command: a -g command prints every remedy in its -g form
 # (#7365). Bound once per command by bind_remedy_scope; read by every render below.
-_RENDER_USER_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "apm_remedy_user_scope", default=False
-)
+_RENDER_USER_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar("apm_remedy_user_scope")
+# The same binding for threads the command starts: a worker thread begins with an empty
+# context, so a remedy rendered there reads the running command's scope here (#7400).
+_COMMAND_USER_SCOPE: list[bool] = []
 # The command prefix that takes -g: the verbs whose -g selects the user installation, and
 # the subcommands that own their -g (``apm lock export``, ``apm deps list|tree|update``).
 _SCOPED_PREFIX = re.compile(
@@ -38,6 +41,16 @@ _SCOPED_PREFIX = re.compile(
 )
 # A quoted apm command inside before/then prose.
 _QUOTED_COMMAND = re.compile(r"'(apm [^']*)'")
+# The deploy root of a running ``--root DIR`` install or compile, as one quoted shell
+# word: every printed install or compile acts on DIR, run from the cwd (#7721).
+# Bound by the redirect (install/root_redirect.py) for its block; a stack, not a
+# context variable, so a worker thread the command starts reads it too. Each entry is
+# the root word and the step a remedy naming it takes first, if any.
+_COMMAND_ROOT: list[tuple[str, str | None]] = []
+# The commands that take --root.
+_ROOT_PREFIX = re.compile(r"apm[ \t]+(?:install|compile)(?=[ \t]|$)")
+# Options that already choose where a command acts.
+_SCOPE_OPTIONS = frozenset({"-g", "--global", "--root"})
 
 
 def bind_remedy_scope(*, user_scope: bool) -> None:
@@ -50,8 +63,102 @@ def bind_remedy_scope(*, user_scope: bool) -> None:
     import click
 
     ctx = click.get_current_context(silent=True)
-    if ctx is not None:
-        ctx.call_on_close(lambda: _RENDER_USER_SCOPE.reset(token))
+    if ctx is None:
+        return
+    # Recorded only where the command's close removes it again: nothing outlives it.
+    _COMMAND_USER_SCOPE.append(user_scope)
+
+    def _unbind() -> None:
+        _RENDER_USER_SCOPE.reset(token)
+        _COMMAND_USER_SCOPE.pop()
+
+    ctx.call_on_close(_unbind)
+
+
+def _render_user_scope() -> bool:
+    """The running command's scope, in its own thread or in a worker it started."""
+    bound = _RENDER_USER_SCOPE.get(None)
+    if bound is not None:
+        return bound
+    return bool(_COMMAND_USER_SCOPE) and _COMMAND_USER_SCOPE[-1]
+
+
+@contextmanager
+def bound_remedy_root(root_word: str, before: str | None = None) -> Iterator[None]:
+    """Print every install or compile remedy with ``--root <root_word>`` in this block.
+
+    *root_word* is the deploy root as one quoted shell word. The ``--root`` redirect
+    binds it, so a remedy run as printed acts on that root, not on the cwd (#7721).
+    *before* is the step a remedy naming it takes first (a placeholder to fill in).
+    """
+    _COMMAND_ROOT.append((root_word, before))
+    try:
+        yield
+    finally:
+        _COMMAND_ROOT.pop()
+
+
+def _names_scope(command: str) -> bool:
+    """Whether *command* already names ``-g``, ``--global`` or ``--root``."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    return bool(_SCOPE_OPTIONS & set(words)) or any(w.startswith("--root=") for w in words)
+
+
+def _root_command(command: str) -> str:
+    """*command* with the bound ``--root DIR`` after ``apm install``/``compile``.
+
+    Unchanged outside a ``--root`` redirect, for a command that takes no ``--root``,
+    and for one that already names ``-g``, ``--global`` or ``--root``.
+    """
+    if not _COMMAND_ROOT:
+        return command
+    match = _ROOT_PREFIX.match(command)
+    if match is None or _names_scope(command):
+        return command
+    return f"{command[: match.end()]} --root {_COMMAND_ROOT[-1][0]}{command[match.end() :]}"
+
+
+# ``apm install`` options that take a value: the word after one is not a package.
+_INSTALL_VALUE_OPTIONS = frozenset(
+    {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as"}
+    | {"--parallel-downloads", "--mcp-version", "--registry"}
+)
+# An install that resolves, or names its frozen mode, is never frozen by CI.
+_INSTALL_RESOLVES = frozenset({"--update", "--refresh", "--mcp", "--frozen", "--no-frozen"})
+
+
+def _converging_command(command: str) -> str:
+    """*command* in the form that converges where installs run frozen (#7394).
+
+    A truthy ``CI`` makes a plain ``apm install`` frozen (req-lk-018), so a printed one
+    could only fail there: it gets ``--no-frozen``. An install that resolves (packages,
+    ``--update``, ``--refresh``, ``--mcp``) or names its frozen mode is left as written,
+    as is every other command.
+    """
+    # No CI value freezes nothing (req-lk-018); the owner's predicate is loaded only
+    # when there is one, so a command that renders a remedy imports nothing more.
+    if not os.environ.get("CI"):
+        return command
+    from apm_cli.install.ci_frozen import ci_selects_frozen
+
+    if not ci_selects_frozen():
+        return command
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return command
+    if words[:1] != ["apm"] or words[1:2] != ["install"] or _INSTALL_RESOLVES & set(words):
+        return command
+    rest = words[2:]
+    for index, word in enumerate(rest):
+        if not word.startswith("-") and (
+            index == 0 or rest[index - 1] not in _INSTALL_VALUE_OPTIONS
+        ):
+            return command
+    return f"{command} --no-frozen"
 
 
 def _user_scope_command(command: str) -> str:
@@ -61,22 +168,29 @@ def _user_scope_command(command: str) -> str:
     names ``--root`` (a project deploy root). Quoted arguments are never re-split.
     """
     match = _SCOPED_PREFIX.match(command)
-    if match is None:
-        return command
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        words = command.split()
-    if {"-g", "--global", "--root"} & set(words):
+    if match is None or _names_scope(command):
         return command
     return f"{command[: match.end()]} -g{command[match.end() :]}"
 
 
-def _scope_quoted(text: str | None) -> str | None:
-    """Every quoted ``'apm ...'`` command in *text* in its user-scope form."""
+def _command_form(command: str, *, user_scope: bool) -> str:
+    """*command* as the running command prints it: in its scope (``-g``, or the bound
+    ``--root DIR``) and, where CI freezes installs, in its converging form."""
+    if user_scope:
+        command = _user_scope_command(command)
+    return _converging_command(_root_command(command))
+
+
+def _quoted_forms(text: str | None, form: Callable[[str], str]) -> str | None:
+    """Every quoted ``'apm ...'`` command in *text* in *form*, in its printed delimiter."""
     if not text:
         return text
-    return _QUOTED_COMMAND.sub(lambda m: f"'{_user_scope_command(m.group(1))}'", text)
+
+    def render(match: re.Match[str]) -> str:
+        command = form(match.group(1))
+        return f"{delimiter(command)}{command}{delimiter(command)}"
+
+    return _QUOTED_COMMAND.sub(render, text)
 
 
 def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
@@ -85,8 +199,8 @@ def scoped_command(command: str, *, user_scope: bool | None = None) -> str:
     *user_scope* when the caller knows it (an audit of the user installation), else
     the running command's bound scope; the same rule as :meth:`Remediation.for_scope`.
     """
-    scope = _RENDER_USER_SCOPE.get() if user_scope is None else user_scope
-    return Remediation("scoped-command", command, "").for_scope(user_scope=scope).command
+    scope = _render_user_scope() if user_scope is None else user_scope
+    return _command_form(command, user_scope=scope)
 
 
 # What a double-quoted shell string still interprets: a command holding any of these is
@@ -124,8 +238,8 @@ class Remediation:
     # Set by bind(): every placeholder was filled, so a "{" left in the text is a
     # literal from a bound value (a path such as /tmp/{profile}), not a placeholder.
     _bound: bool = field(default=False, compare=False, repr=False)
-    # A remedy that deliberately names the project command (for example, change into a
-    # repository and install there): no scope ever rewrites it (#7365).
+    # A remedy that deliberately names its own scope (for example, change into a
+    # repository and install there, or a record's retry): no scope rewrites it (#7365).
     project_only: bool = field(default=False, compare=False, repr=False)
 
     def with_command(self, command: str) -> Remediation:
@@ -144,15 +258,24 @@ class Remediation:
         return self if command == self.command else self.with_command(command)
 
     def _scoped(self) -> Remediation:
-        """This remediation as the running command's scope prints it, its ``before``
-        and ``then`` steps included (#7365)."""
-        if not _RENDER_USER_SCOPE.get() or self.project_only:
+        """This remediation as the running command prints it, its ``before`` and
+        ``then`` steps included: in its scope (``-g`` #7365, ``--root DIR`` #7721) and
+        converging where CI freezes installs (#7394)."""
+        user_scope = _render_user_scope()
+
+        def form(command: str) -> str:
+            if self.project_only:
+                return _converging_command(command)
+            return _command_form(command, user_scope=user_scope)
+
+        command = form(self.command)
+        before, then = _quoted_forms(self.before, form), _quoted_forms(self.then, form)
+        word, step = _COMMAND_ROOT[-1] if _COMMAND_ROOT else ("", None)
+        if step and word in f"{command} {before} {then}":  # the root word's own step first
+            before = f"{step}, then {before}" if before else step
+        if (command, before, then) == (self.command, self.before, self.then):
             return self
-        return replace(
-            self.for_scope(user_scope=True),
-            before=_scope_quoted(self.before),
-            then=_scope_quoted(self.then),
-        )
+        return replace(self.with_command(command), before=before, then=then)
 
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
@@ -339,6 +462,15 @@ def catalog() -> Mapping[str, Remediation]:
 
 # -- Lockfile and deployed state (apm audit, apm install) --------------------
 
+# The one SSH key remedy: it loads the key, so running it converges (#7307 B5).
+SSH_KEY_REMEDY = (
+    "Verify that the key is available to SSH. For a passphrase-protected key, "
+    "unlock it before running APM (for example, with 'ssh-add <key-file>'). "
+    "In CI, load a dedicated deploy key non-interactively, or switch the "
+    "dependency to token-backed HTTPS. APM does not open an interactive "
+    "passphrase prompt during clone."
+)
+
 LOCKFILE_MISSING = _entry("lockfile-missing", "apm install", "generate apm.lock.yaml")
 DEPLOYED_FILES_MISSING = _entry(
     "deployed-files-missing", "apm install", "restore the missing deployed files"
@@ -347,6 +479,10 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# apm audit's ref-consistency: a newly declared dependency locks on install; a
+# rewritten identity re-resolves everything (#7471).
+REF_MISMATCH_INSTALL = _entry("ref-mismatch-install", "apm install", "update lockfile")
+REF_MISMATCH_UPDATE = _entry("ref-mismatch-update", "apm update", "update lockfile")
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
 )
@@ -361,6 +497,12 @@ TEAM_HARNESS_SHARE = _entry(
 # User scope has no team to declare: the run's own selection must hold the enforced one.
 USER_TARGETS_SELECT = _entry(
     "user-targets-select", "apm install -g --target <harness>", "select the enforced harness"
+)
+# Outside git, an auto-detected compile renders more than the policy allows (#7520).
+COMPILE_TARGETS_ALLOWED = _entry(
+    "compile-targets-allowed",
+    "apm compile --target <harness>",
+    "compile only the targets the policy allows",
 )
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
 # With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
@@ -406,9 +548,15 @@ KEPT_HOOK_ENTRIES_REMOVE = _entry(
     before="remove those {count} hook entries from {config} by hand",
 )
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
-INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
+# The record's own retry: it repeats the killed command's scope options (--global,
+# --root DIR), never the reader's (#7721).
+INTERRUPTED_ADD_RETRY = _entry(
+    "interrupted-add-retry", "apm install {packages}", "add it again", project_only=True
+)
 # ... and the apm.yml a killed migrating ``apm update`` left (#5676).
-INTERRUPTED_UPDATE_RETRY = _entry("interrupted-update-retry", "apm update", "apply it again")
+INTERRUPTED_UPDATE_RETRY = _entry(
+    "interrupted-update-retry", "apm update", "apply it again", project_only=True
+)
 # ... or kept it because it changed after the kill.
 INTERRUPTED_ADD_KEPT = _entry("interrupted-add-kept", "apm install", "lock what apm.yml declares")
 # ... or could not be restored because its source directory is gone.
@@ -721,6 +869,15 @@ UNINSTALL_EVIDENCE_REMOVE = _entry(
     "apm uninstall",
     "finish the uninstall",
     before="if the source is unreachable, move each listed file aside or delete it",
+)
+# A denied package's hook file: its hooks never render again, so nothing re-proves the file.
+UNINSTALL_EVIDENCE_DENIED_HOOK = _entry(
+    "uninstall-evidence-denied-hook",
+    "apm uninstall {packages}",
+    "finish the uninstall",
+    before="any hook in a listed file may still run while the file stays where it is. APM "
+    "cannot prove it wrote every listed file while the package's hooks are denied. Move each "
+    "listed file to another folder, or delete it if it holds none of your edits",
 )
 UNINSTALL_EVIDENCE_TRUST_LOCKFILE = _entry(
     "uninstall-evidence-trust-lockfile",
@@ -1472,6 +1629,7 @@ NESTED_REPOSITORY_SKIPPED = _entry(
     "apm compile",
     "compile it separately",
     before="change to {root}",
+    project_only=True,  # the nested repository is its own project, never this --root
 )
 SINGLE_AGENTS_COMPILATION = _entry(
     "single-agents-compilation",
@@ -1592,8 +1750,7 @@ CLAUDE_PLUGIN_BINDING_MOVED = _entry(
     "claude-plugin-binding-moved",
     "apm install --global",
     "declare the native plugins under this scope's marketplace",
-    before="remove the old entries from the harness settings and {plugins_dir}, "
-    "move apm.lock.yaml aside",
+    before="{cleanup}move {lockfile} aside to {kept} (its pins re-resolve)",
 )
 NATIVE_PLUGIN_CARRIED_DISALLOWED = _entry(
     "native-plugin-carried-disallowed",
@@ -1821,6 +1978,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     CONTENT_HASH_CACHE_CLEAN,
     CONTENT_HASH_LOCK_RESTORE,
     CONTENT_HASH_LOCK_RESTORE_GLOBAL,
+    CONTENT_HASH_NESTED_COPY,
     CONTENT_HASH_UNVERIFIED,
     CONTENT_HASHES_MISSING,
     COWORK_PERSONAL_PACKAGE,
@@ -1839,6 +1997,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     FROZEN_KEPT_UNREMOVABLE,
     FROZEN_LOCAL_CONTENT_CHANGED,
     FROZEN_LOCK_STATE_DRIFT,
+    FROZEN_LOCKFILE_STILL_REPORTED,
     FROZEN_LOCKFILE_WITHHELD,
     FROZEN_OPERATION_REJECTED,
     FROZEN_RENDERING_CHANGED,

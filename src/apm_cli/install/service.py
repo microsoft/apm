@@ -654,7 +654,7 @@ class InstallService:
 
         refuse_frozen_retirements(request, lockfile, lockfile_path.parent)
         InstallService._refuse_frozen_dropped_targets(request, lockfile, lockfile_path)
-        InstallService._verify_frozen_local_content(request, lockfile, manifest_deps)
+        InstallService._verify_frozen_local_content(request, lockfile, manifest_deps, modules_dir)
 
     @staticmethod
     def _refuse_frozen_dropped_targets(
@@ -750,12 +750,13 @@ class InstallService:
         request: InstallRequest,
         lockfile: LockFile,
         manifest_deps: list[DependencyReference],
+        modules_dir: Path,
     ) -> None:
         """Verify selected local declarations before any lifecycle or deployment."""
         from apm_cli.install.errors import FrozenInstallError
         from apm_cli.install.local_content_verdict import local_content_reasons
 
-        reasons = local_content_reasons(request.apm_package, lockfile, manifest_deps)
+        reasons = local_content_reasons(request.apm_package, lockfile, manifest_deps, modules_dir)
         if reasons:
             raise FrozenInstallError(
                 "--frozen: local dependency content does not match apm.lock.yaml.",
@@ -890,11 +891,8 @@ class InstallService:
         committed = LockFile.read(lockfile_path)
         if committed is None:  # nothing declared, nothing locked (#4050)
             return
-        # DeploymentLedgerCodec owns the deployed-files vocabulary (see
-        # `scripts/lint-architecture-boundaries.sh`); ask it directly rather
-        # than borrowing drift.py's private wrapper around the same call.
-        committed_paths = set(DeploymentLedgerCodec.legacy_deployed_file_claims(committed))
-
+        # DeploymentLedgerCodec owns the deployed-files vocabulary and the
+        # unrecorded-set decision the fast path asks too (#7388).
         changed_selections: dict[str, str] = {}
         unclaimed: set[str] = set()
         for payload in withheld:
@@ -902,8 +900,8 @@ class InstallService:
             if committed.is_semantically_equivalent(candidate):
                 continue
             changed_selections.update(_changed_selections(committed, candidate))
-            claimed = set(DeploymentLedgerCodec.legacy_deployed_file_claims(candidate))
-            unclaimed |= claimed - committed_paths
+            claimed = DeploymentLedgerCodec.legacy_deployed_file_claims(candidate)
+            unclaimed |= DeploymentLedgerCodec.unrecorded_claims(committed, claimed)
         if changed_selections:
             # An older lockfile recorded one parent's selection where the
             # graph now merges every declaring edge (#3735).

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import click
 import pytest
 from click.testing import CliRunner
@@ -162,8 +164,73 @@ def test_the_frozen_repair_tip_is_rendered_in_the_refusals_scope() -> None:
     assert "'apm install --no-frozen'" in _frozen_repair_tip()
 
 
+def test_the_unrecorded_deployment_tip_names_g_in_every_install() -> None:
+    """The --frozen refusal tip for an unrecorded deployment names only -g installs at
+    user scope (#7678 had regressed its second sentence to the project form)."""
+    from apm_cli.install.frozen_withdrawal import refusal_tip
+
+    installs = re.findall(r"'(apm install[^']*)'", _rendered_at_user_scope(lambda: refusal_tip({})))
+    assert installs and all(c.split()[2:3] == ["-g"] for c in installs), installs
+    assert re.findall(r"'(apm install[^']*)'", refusal_tip({})) == ["apm install --no-frozen"]
+
+
 def test_the_deps_update_deprecation_and_lock_export_name_their_scope() -> None:
     from apm_cli.core.deprecations import deprecation_message
 
     assert "'apm update -g'" in _rendered_at_user_scope(lambda: deprecation_message("deps-update"))
     assert _rendered_at_user_scope(LOCKFILE_MISSING_LOCK.sentence).startswith("Run 'apm lock -g'")
+
+
+def _gone_in_workers() -> list[str]:
+    """Render the resolver's commit-gone failure in worker threads, as a parallel
+    download does (#7400)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from apm_cli.cache.commit_reachability import _commit_gone
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="apm-resolve") as pool:
+        return list(pool.map(lambda _: str(_commit_gone("v1", "a" * 40, "b" * 12)), range(2)))
+
+
+def test_a_remedy_rendered_in_a_worker_thread_takes_the_command_scope() -> None:
+    """Worker threads start with an empty context: the -g command's failures rendered
+    there still name `apm update -g`, and the binding still ends with the command."""
+
+    @click.command()
+    @click.option("-g", "global_", is_flag=True)
+    def run(global_: bool) -> None:
+        bind_remedy_scope(user_scope=global_)
+        click.echo("|".join(_gone_in_workers()))
+
+    runner = CliRunner()
+    user = runner.invoke(run, ["-g"])
+    project = runner.invoke(run, [])
+
+    assert user.output.count("'apm update -g'") == 2, user.output
+    assert project.output.count("'apm update'") == 2, project.output
+    assert all("'apm update'" in line for line in _gone_in_workers())
+
+
+@pytest.mark.parametrize(
+    ("command", "under_ci"),
+    [
+        ("apm install", "apm install --no-frozen"),
+        ("apm install --root ./site", "apm install --root ./site --no-frozen"),
+        ("apm install <package>", "apm install <package>"),
+        ("apm install --update", "apm install --update"),
+        ("apm install --no-frozen", "apm install --no-frozen"),
+        ("apm update", "apm update"),
+    ],
+)
+def test_under_ci_a_printed_install_names_the_form_that_converges(
+    monkeypatch: pytest.MonkeyPatch, command: str, under_ci: str
+) -> None:
+    """#7394: a truthy CI freezes a plain install (req-lk-018), so a printed one gets
+    --no-frozen; an install that resolves or names its mode, and other commands, keep
+    their form. Without CI nothing changes."""
+    assert scoped_command(command) == command
+    monkeypatch.setenv("CI", "1")
+    assert scoped_command(command) == under_ci
+    assert LOCKFILE_MISSING.sentence() == "Run 'apm install --no-frozen' to generate apm.lock.yaml."
+    result = CliRunner().invoke(_command([LOCKFILE_MISSING]), ["-g"])
+    assert "'apm install -g --no-frozen'" in result.output, result.output

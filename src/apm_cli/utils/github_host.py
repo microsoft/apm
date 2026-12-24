@@ -267,6 +267,20 @@ def is_azure_devops_hostname(hostname: str | None) -> bool:
     )
 
 
+def is_azure_devops_services_hostname(hostname: str | None) -> bool:
+    """Return True for Azure DevOps Services hosts only, never a configured Server.
+
+    ``dev.azure.com``, ``ssh.dev.azure.com`` and ``*.visualstudio.com``; an
+    on-prem Azure DevOps Server named by ``ADO_HOST`` / ``APM_ADO_HOSTS`` is not.
+    """
+    if not hostname:
+        return False
+    h = _normalize_configured_host(hostname)
+    return bool(h) and (
+        h in ("dev.azure.com", "ssh.dev.azure.com") or h.endswith(".visualstudio.com")
+    )
+
+
 def is_visualstudio_legacy_hostname(hostname: str | None) -> bool:
     """Return True if hostname is a legacy ``*.visualstudio.com`` ADO host.
 
@@ -779,6 +793,156 @@ _SSH_CONNECTIVITY_SIGNALS = (
     "network is unreachable",
     "connection timed out",
 )
+
+
+# Key failures: the SSH key remedy (load the key) applies (#7307 B5).
+_SSH_KEY_FAILURE_SIGNALS = (
+    "enter passphrase for key",
+    "incorrect passphrase supplied",
+    "bad passphrase",
+    "read_passphrase",
+    "permission denied (publickey)",
+    # OpenSSH BatchMode=yes output when all keys are skipped (e.g. an
+    # encrypted key with no ssh-agent loaded).
+    "no supported authentication methods remain",
+    "no more authentication methods to try",
+)
+# A strict SSH plan also reads a method list naming publickey anywhere, such as
+# "(publickey,password)" or "(password,publickey)", as a key failure (#7448); with
+# fallback allowed the message stays as it was.
+_STRICT_SSH_KEY_FAILURE_RE = re.compile(r"permission denied \((?:[^)]*,)?publickey(?:,[^)]*)?\)")
+
+# Other SSH failure causes, named in the failure message instead of the key remedy.
+_HOST_KEY_UNTRUSTED = (
+    "the host key for {host} is not trusted; verify it and add it to "
+    "~/.ssh/known_hosts (for example with '{keyscan}', checked against "
+    "the provider's published fingerprints)"
+)
+# A changed key: the old entry must go once the new key is verified, or it stays trusted.
+_HOST_KEY_CHANGED = (
+    "the host key for {host} changed; verify the new key against the provider's "
+    "published fingerprints, then replace the old entry in ~/.ssh/known_hosts "
+    "(for example with 'ssh-keygen -R {known_host}', then '{keyscan}')"
+)
+_SSH_FAILURE_CAUSES = (
+    ("remote host identification has changed", _HOST_KEY_CHANGED),
+    ("host key verification failed", _HOST_KEY_UNTRUSTED),
+    ("connection refused", "connection refused"),
+    ("timed out", "connection timed out"),
+    ("could not resolve hostname", "host name not resolved"),
+    ("network is unreachable", "network unreachable"),
+    ("agent refused operation", "the SSH agent refused the operation"),
+)
+
+
+# OpenSSH's own authentication refusals. A bare "permission denied" can be a
+# server's message after a successful key authentication; it is not one of them.
+_OPENSSH_AUTH_REFUSALS = (
+    "permission denied (",
+    "no more authentication methods to try",
+    "no supported authentication methods",
+    "too many authentication failures",
+    "agent refused operation",
+)
+
+
+def is_openssh_auth_refusal(text: str | None) -> bool:
+    """Whether SSH *text* is OpenSSH refusing authentication (``Permission denied (...)``
+    and its exhausted-methods forms), never a server's own permission message."""
+    lowered = (text or "").lower()
+    return any(signal in lowered for signal in _OPENSSH_AUTH_REFUSALS)
+
+
+def is_ssh_key_failure_signal(text: str | None, *, strict: bool = False) -> bool:
+    """Whether SSH *text* reports a key failure (passphrase or public key refused).
+
+    *strict*: the plan was SSH only, so a method-list refusal counts too.
+    """
+    lowered = (text or "").lower()
+    if any(marker in lowered for marker in _SSH_KEY_FAILURE_SIGNALS):
+        return True
+    return strict and _STRICT_SSH_KEY_FAILURE_RE.search(lowered) is not None
+
+
+# A server's answer over SSH that the repository is missing or invisible: Git's,
+# GitHub's, GitLab's and Azure DevOps' wording. No bare number is read as an HTTP
+# status, so "known_hosts:404" stays a host-key failure (#7448).
+_SSH_REPOSITORY_NOT_FOUND_RE = re.compile(
+    r"repository not found|\brepository '[^'\n]*' not found|"
+    r"project you were looking for could not be found|\bTF401019\b",
+    re.IGNORECASE,
+)
+
+
+def is_ssh_repository_not_found(text: str | None) -> bool:
+    """Whether an SSH failure *text* reports a missing (or invisible) repository.
+
+    False when OpenSSH itself failed (a key, the host key, or the connection):
+    the server never answered for the repository.
+    """
+    if not text or _SSH_REPOSITORY_NOT_FOUND_RE.search(text) is None:
+        return False
+    lowered = text.lower()
+    openssh_failure = (
+        "host key verification failed",
+        "remote host identification has changed",
+        *_SSH_CONNECTIVITY_SIGNALS,
+    )
+    return not is_openssh_auth_refusal(text) and not any(
+        signal in lowered for signal in openssh_failure
+    )
+
+
+def is_ssh_connectivity_failure(text: str | None) -> bool:
+    """Whether SSH *text* reports that no connection was made (refused, timed out,
+    unresolved host, unreachable network)."""
+    lowered = (text or "").lower()
+    return "timed out" in lowered or any(s in lowered for s in _SSH_CONNECTIVITY_SIGNALS)
+
+
+def ssh_host_for(host: str | None) -> str:
+    """The SSH host a dependency on *host* connects to (Azure DevOps Services: ssh.dev.azure.com)."""
+    name = (host or "").lower()
+    if name in ("dev.azure.com", "ssh.dev.azure.com") or name.endswith(".visualstudio.com"):
+        return "ssh.dev.azure.com"
+    return host or ""
+
+
+def ssh_failure_cause(text: str | None, ssh_host: str, port: int | None = None) -> str:
+    """The cause (and step) an SSH failure *text* names when it is not a key failure.
+
+    *port*: the SSH port attempted; known_hosts keys a nondefault one as ``[host]:port``.
+    """
+    lowered = (text or "").lower()
+    from apm_cli.core.host_providers import known_hosts_entry
+
+    nondefault = bool(port and port != 22)
+    keyscan = f"ssh-keyscan -p {port} {ssh_host}" if nondefault else f"ssh-keyscan {ssh_host}"
+    entry = known_hosts_entry(ssh_host, port)
+    # A bracketed entry is quoted so a shell does not glob it.
+    known_host = f'"{entry}"' if nondefault else entry
+    for marker, cause in _SSH_FAILURE_CAUSES:
+        if marker in lowered:
+            return cause.format(host=ssh_host, keyscan=keyscan, known_host=known_host)
+    return "the SSH connection failed"
+
+
+def ssh_failure_names_cause(host: str | None, host_type: str | None = None) -> bool:
+    """Whether a strict SSH failure on *host* that is not a key failure names its cause.
+
+    GitHub, GitLab (a host setting or a dependency's ``type: gitlab``) and Azure
+    DevOps, as the provider registry classifies them (#7307 B5, #7448); any other
+    Git host keeps its generic message, host and port included (record v3, G5).
+    """
+    from apm_cli.core.host_providers import classify_host_provider
+
+    return bool(host) and classify_host_provider(host, host_type=host_type).kind != "generic"
+
+
+def ssh_connection_failure(host: str, text: str | None, port: int | None = None) -> str:
+    """The one headline of an SSH failure that is not a key failure (#7307 B5)."""
+    cause = ssh_failure_cause(text, ssh_host_for(host), port)
+    return f"SSH connection for {host} failed: {cause}"
 
 
 def is_ado_auth_failure_signal(text: str | BaseException | None) -> bool:

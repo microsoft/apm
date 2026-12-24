@@ -7,6 +7,7 @@ removed outside APM are found by content match against the sidecar record.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -158,6 +159,27 @@ class BundleHookStates:
     merged: list[_MergedHookState]
     per_file: list[_PerFileHookState]
     read: ReadOnce
+
+
+def bundle_hook_sidecar_present(project_root: Path, targets: Any) -> bool:
+    """Whether a sidecar :func:`read_bundle_hook_states` reads exists: a stat each, no read.
+
+    A bundle whose hooks live only in merged settings claims no file in the
+    lock; its sidecar record is what names it (#7605).
+    """
+    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+
+    root = Path(project_root)
+    sidecars = [
+        root / target.root_dir / _APM_HOOKS_SIDECAR for target in _per_file_targets(targets)
+    ]
+    for target in targets or ():
+        config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", None))
+        if config is not None:
+            sidecars.append(
+                (root / target.root_dir / config.config_filename).parent / _APM_HOOKS_SIDECAR
+            )
+    return any(os.path.lexists(sidecar) for sidecar in sidecars)
 
 
 def read_bundle_hook_states(project_root: Path, targets: Any) -> BundleHookStates:

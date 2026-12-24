@@ -29,6 +29,8 @@ def _clone_failure_message(
     is_ado: bool = False,
     dep_host: str = "github.com",
     configured_github_host: str = "github.com",
+    strict: bool = True,
+    https_context: str = "",
 ) -> str:
     """Build a clone failure message for an SSH diagnostic scenario."""
     command_scheme = command_scheme or attempt_scheme
@@ -41,11 +43,11 @@ def _clone_failure_message(
                 effective_url=effective_url,
             )
         ],
-        strict=True,
+        strict=strict,
         fallback_hint=fallback_hint,
     )
     auth_resolver = MagicMock()
-    auth_resolver.build_error_context.return_value = ""
+    auth_resolver.build_error_context.return_value = https_context
     last_error = subprocess.CalledProcessError(
         128,
         ["git", "clone", f"{command_scheme}://github.com/owner/repo"],
@@ -234,3 +236,111 @@ def test_clone_failure_message_omits_ssh_diagnostic_for_network_failure() -> Non
     assert "SSH key authentication failed" not in message
     assert "ssh-add <key-file>" not in message
     assert "Could not resolve hostname" in message
+
+
+_HTTPS_CREDENTIAL_STEPS = "\n    To fix:\n      1. Sign in again:                     az login"
+_PUBLICKEY = b"git@ssh.dev.azure.com: Permission denied (publickey).\n"
+
+
+@pytest.mark.parametrize(
+    ("dep_host", "is_ado", "is_generic"),
+    [("dev.azure.com", True, False), ("github.com", False, False), ("gitlab.com", False, True)],
+    ids=["ado", "github", "gitlab"],
+)
+def test_strict_ssh_key_failure_prints_only_the_ssh_remedy(
+    dep_host: str, is_ado: bool, is_generic: bool
+) -> None:
+    """A strict SSH plan sends no HTTPS request, so on every host its key failure
+    names the SSH remedy on its own line and no HTTPS credential step (#7448)."""
+    message = _clone_failure_message(
+        stderr=_PUBLICKEY,
+        attempt_scheme="ssh",
+        is_ado=is_ado,
+        is_generic=is_generic,
+        dep_host=dep_host,
+        configured_github_host="",
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert "\n    SSH key authentication failed" in message
+    assert "ssh-add <key-file>" in message
+    assert "az login" not in message
+    assert "To fix:" not in message
+    assert "credential helper" not in message
+
+
+@pytest.mark.parametrize(
+    ("dep_host", "is_ado"),
+    [("dev.azure.com", True), ("github.com", False)],
+    ids=["ado", "github"],
+)
+def test_ssh_key_failure_with_protocol_fallback_keeps_mains_message(
+    dep_host: str, is_ado: bool
+) -> None:
+    """With protocol fallback the plan also tried HTTPS: the message keeps main's
+    bytes, the host's credential context, then the SSH remedy after a space."""
+    message = _clone_failure_message(
+        stderr=_PUBLICKEY,
+        attempt_scheme="ssh",
+        is_ado=is_ado,
+        dep_host=dep_host,
+        configured_github_host="",
+        strict=False,
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert _HTTPS_CREDENTIAL_STEPS + " SSH key authentication failed" in message
+    assert "\n    SSH key authentication failed" not in message
+
+
+_METHOD_LISTS = (
+    "publickey,password",
+    "password,publickey",
+    "keyboard-interactive,publickey,password",
+)
+
+
+@pytest.mark.parametrize("methods", _METHOD_LISTS)
+def test_strict_ssh_key_failure_with_a_method_list_prints_only_the_ssh_remedy(
+    methods: str,
+) -> None:
+    """OpenSSH lists every refused method, in the server's order: publickey anywhere
+    in the list is still a key failure (#7448)."""
+    message = _clone_failure_message(
+        stderr=f"git@github.com: Permission denied ({methods}).\n".encode(),
+        attempt_scheme="ssh",
+        configured_github_host="",
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert "\n    SSH key authentication failed" in message
+    assert "az login" not in message
+
+
+@pytest.mark.parametrize("methods", _METHOD_LISTS)
+def test_method_list_refusal_with_protocol_fallback_keeps_mains_message(methods: str) -> None:
+    """Control: with protocol fallback a method-list refusal is not read as a key failure."""
+    message = _clone_failure_message(
+        stderr=f"git@github.com: Permission denied ({methods}).\n".encode(),
+        attempt_scheme="ssh",
+        configured_github_host="",
+        strict=False,
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert "SSH key authentication failed" not in message
+
+
+@pytest.mark.parametrize(
+    "methods", ["password", "keyboard-interactive,password", "hostbased,publickeyless"]
+)
+def test_strict_method_list_without_publickey_is_not_a_key_failure(methods: str) -> None:
+    """Control: a refusal that never offered publickey gets no ssh-add remedy."""
+    message = _clone_failure_message(
+        stderr=f"git@github.com: Permission denied ({methods}).\n".encode(),
+        attempt_scheme="ssh",
+        configured_github_host="",
+        https_context=_HTTPS_CREDENTIAL_STEPS,
+    )
+
+    assert "ssh-add <key-file>" not in message
