@@ -1,0 +1,46 @@
+# J39 Personal overlay x an edited file of a personal skill, nightly (#7911).
+# Schema: test_journeys.py. The team commits claude outputs of its local review skill,
+# which ships SKILL.md and guide.md; A adds cursor for themself only, so the skill's
+# .agents/skills copy is personal. A edits guide.md and reinstalls: the edited file
+# stays, and SKILL.md, which the package still ships and A never edited, stays too.
+schema: 1
+id: J39
+persona: consumer
+title: Personal overlay x an edited file of a personal skill
+docs: [reference/cli/targets.md]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target claude"
+    - "python -c \"from pathlib import Path as P; d = P('packages/review'); d.mkdir(parents=True); (d / 'SKILL.md').write_text('---\\nname: review\\ndescription: Review changes\\n---\\nReview each change.\\n'); (d / 'guide.md').write_text('# Review guide\\n')\""
+    - apm install ./packages/review
+    - git add -A
+    - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: claude with the review skill"'
+steps:
+  - n: 1
+    run: [apm targets add cursor --local, apm install]
+    exit: 0
+    git_clean: true
+    files: [.agents/skills/review/SKILL.md, .agents/skills/review/guide.md]
+    key_lines:
+      - "[i] Targets: claude, cursor  (source: claude from apm.yml; cursor yours, saved for this clone, not in apm.lock.yaml)"
+    forbidden_lines: ["[x]", Not deploying]
+  - n: 2
+    edit:
+      - {append: .agents/skills/review/guide.md, text: "\nMy own review note.\n"}
+    run: [apm install]
+    exit: 0
+    git_clean: true
+    files: []
+    key_lines: [Your edited personal file .agents/skills/review/guide.md]
+    forbidden_lines: ["[x]", Removed, Cleaned]
+    note: >-
+      the edit keeps the personal folder A's; SKILL.md, still shipped and unedited, is
+      neither removed nor cleaned (O9: nothing else changes) (#7911)
+  - n: 3
+    run: [apm install]
+    exit: 0
+    converged: true
+    files: []
+    forbidden_lines: ["[x]", Removed, Cleaned]

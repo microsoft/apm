@@ -7363,3 +7363,79 @@ journeys:
     files: []
     oracles:
     - O3
+- id: J39
+  persona: consumer
+  title: Personal overlay x an edited file of a personal skill
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/targets.md
+  fixtures:
+  - './packages/review: a local skill shipping SKILL.md and guide.md, committed for claude'
+  - 'A: a personal cursor'
+  steps:
+  - n: 1
+    cmd: apm targets add cursor --local; apm install
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Targets: claude, cursor  (source: claude from apm.yml; cursor yours, saved for this clone, not in apm.lock.yaml)'
+    forbidden_lines:
+    - '[x]'
+    - Not deploying
+    files:
+    - .agents/skills/review/SKILL.md
+    - .agents/skills/review/guide.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 2
+    cmd: edit the personal .agents/skills/review/guide.md; apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - Your edited personal file .agents/skills/review/guide.md
+    forbidden_lines:
+    - '[x]'
+    - Removed
+    - Cleaned
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 3
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    - Removed
+    - Cleaned
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
