@@ -185,7 +185,7 @@ _INGRESS_MINIMUMS: tuple[tuple[str, int], ...] = (
     ("src/apm_cli/deps/apm_resolver.py", 2),
     ("src/apm_cli/deps/_shared.py", 2),
     ("src/apm_cli/deps/github_downloader.py", 2),
-    ("src/apm_cli/deps/registry/resolver.py", 3),
+    ("src/apm_cli/deps/registry/resolver.py", 2),
 )
 
 

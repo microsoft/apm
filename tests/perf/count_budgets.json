@@ -2257,10 +2257,10 @@
         "pr": "#6616"
       },
       "fs.lstat_calls": {
-        "budget": 3578,
-        "measured": 3407,
-        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
-        "pr": "#6616"
+        "budget": 3770,
+        "measured": 3590,
+        "reason": "one lstat replaces stat+exists per deployed file in the replay planner (#7389): total stat-family -402 vs main (stat+lstat 8033/8041 vs main 6f0a7b47 8435/8443); cost: +134 lstat, -536 stat per no-op overlay install; measured on the composed T5b-1 9df9c8ba + 19d7fe2a tree 1d737cb9, Linux, Smoke-style (VER Cloud F)",
+        "pr": "#7389"
       },
       "fs.open_reads": {
         "budget": 1065,

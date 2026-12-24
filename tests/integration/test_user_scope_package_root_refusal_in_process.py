@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -23,12 +25,14 @@ from tests.integration.test_user_scope_linked_root_uninstall_lifecycle import (
     _COMMON,
     _NAME,
     _POLICY,
+    _ROOT_PLACED,
     _USER_HANDLER,
     _claude_root,
     _default_claude_root_codex_links_to,
     _hooked_bundle,
     _recorded,
     _snapshot,
+    _world,
 )
 
 pytestmark = [
@@ -266,3 +270,71 @@ def test_a_damaged_recorded_hook_file_makes_its_bundle_a_possible_runner(
 
     assert runs("bin", row) is True
     assert shared.is_file()
+
+
+def _relocated_claude_root(tmp_path: Path, apm_binary_path: Path, *, junction: bool):
+    """CLAUDE_CONFIG_DIR is a regular folder outside HOME, or a link to one standing in for a
+    junction; one bundle installs into it. Returns the root and the folder it reaches."""
+    layout = "symroot" if junction else "plain"
+    world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, "claude", layout)
+    world.apm("install", "-g", "--target", "claude", str(bundle))
+    return world, home, root, Path(os.path.realpath(root))
+
+
+def _as_junction(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """*root*, a link the OS follows (``resolve`` and ``realpath`` reach its folder, as they
+    do through a junction on Windows), reports a junction's ``lstat``: a directory with a
+    name-surrogate reparse tag, the shape ``Path.is_symlink()`` misses. The Windows cell
+    makes a real one."""
+    real_lstat = Path.lstat
+
+    def _lstat(self: Path, *args, **kwargs):
+        if self == root:
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR, st_file_attributes=0x400, st_reparse_tag=0xA0000003
+            )
+        return real_lstat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", _lstat)
+
+
+def test_a_junction_root_into_a_package_is_refused_like_a_link(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7680: CLAUDE_CONFIG_DIR is a junction whose folder became a package. Uninstall
+    refuses as it does for a symlink and changes no byte."""
+    world, home, root, real = _relocated_claude_root(tmp_path, apm_binary_path, junction=True)
+    _write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+    placed = [p for p in real.rglob("*") if p.is_file() and _NAME in p.as_posix()]
+    before = _snapshot(home, real)
+    _as_junction(monkeypatch, root)
+
+    result = _uninstall_here(world, monkeypatch, _NAME)
+
+    assert result.exit_code == 1, result.output
+    assert _snapshot(home, real) == before
+    assert placed and all(path.exists() for path in placed), placed
+    found = _ROOT_PLACED.search(" ".join(result.output.split()))
+    assert found, result.output
+    assert (Path(found.group(1)), found.group(8)) == (real / "apm.yml", "CLAUDE_CONFIG_DIR")
+
+
+@pytest.mark.parametrize("junction", [False, True], ids=["plain-root", "junction-root"])
+def test_a_junction_root_outside_any_package_uninstalls_as_a_plain_root(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch, junction: bool
+) -> None:
+    """#7680 red-team: a junction the user made to a regular folder is not refused; the
+    bundle's files go and the user's stay, as for a plain root."""
+    world, home, root, real = _relocated_claude_root(tmp_path, apm_binary_path, junction=junction)
+    mine = (real / "user-own.txt").read_bytes()
+    if junction:
+        _as_junction(monkeypatch, root)
+
+    result = _uninstall_here(world, monkeypatch, _NAME)
+
+    assert result.exit_code == 0, result.output
+    assert not [p for p in real.rglob("*") if _NAME in p.relative_to(real).as_posix()]
+    assert not any(_NAME in p.read_text(errors="replace") for p in real.rglob("*.json"))
+    lock = home / ".apm/apm.lock.yaml"
+    assert not lock.exists() or _NAME not in lock.read_text(encoding="utf-8")
+    assert (real / "user-own.txt").read_bytes() == mine

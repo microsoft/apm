@@ -46,7 +46,12 @@ with no opt-in, including lifecycle `executables.deny_all`.
 
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer
-repository references with the normal host authentication chain.
+repository references with the normal host authentication chain. Exception: a
+selected raw URL (`APM_POLICY_SOURCE` or the user `policy-source` key) must be
+a file or `https://` URL and receives no ambient credentials, so its 401 or
+403 remedy is an explicit credential in that URL, sent only to that host and
+stripped from cache metadata and diagnostics; explicit flag sources can use a
+forge reference instead.
 
 ## User config trust boundary
 

@@ -482,7 +482,7 @@ def download_registry_package(ctx: Any, dep_ref: Any, target_path: Path, locked_
     locked content hash (#4125). A mismatch removes the download and fails
     closed before anything is deployed or locked.
     """
-    from apm_cli.install.registry_wiring import get_registry_resolver
+    from apm_cli.install.registry_wiring import get_registry_resolver, record_registry_selection
 
     resolver = get_registry_resolver(ctx)
     package_info = resolver.download_package(dep_ref, target_path)
@@ -497,6 +497,7 @@ def download_registry_package(ctx: Any, dep_ref: Any, target_path: Path, locked_
         or not locked_version_unchanged(locked_dep, version)
         or expected.removeprefix("sha256:").lower() == actual.removeprefix("sha256:").lower()
     ):
+        record_registry_selection(ctx, dep_ref, package_info, locked=locked_dep)
         return package_info
     from apm_cli.install.errors import DirectDependencyError
     from apm_cli.utils.path_security import safe_rmtree

@@ -1787,3 +1787,58 @@ def test_an_entry_no_record_proves_alone_is_kept_and_named_unproven(
     if found.group(6):
         _drop_recorded(Path(found.group(6)), "alpha")
     assert json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"] == [merged]
+
+
+def test_a_hook_root_that_is_a_regular_file_never_stops_another_targets_cleanup(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7680: ``CODEX_HOME`` names a regular file, so ``<root>/hooks`` sits below a file.
+    That root counts as absent, as ``Path.is_symlink()`` judged it, and ``uninstall -g``
+    still removes the Claude bundle written through the dotfiles hooks link."""
+    world, bundle, home, root, links = _world(tmp_path, apm_binary_path, "claude", "linkhooks")
+    world.apm("install", "-g", "--target", "claude", str(bundle))
+    assert _bundle_traces(home, root), "the install wrote nothing to remove"
+    world.env["CODEX_HOME"] = str(write(tmp_path / "codex-home-file", "mine\n"))
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [codex, claude]\n")
+
+    removed = world.apm("uninstall", "-g", _NAME)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert _bundle_traces(home, root) == [], said
+    assert f"Removed hooks from local bundle '{_NAME}'" in said
+    assert "Not a directory" not in said
+    assert (tmp_path / "codex-home-file").read_text(encoding="utf-8") == "mine\n"
+    assert [os.readlink(link) for link in links] == [str(home / "dotfiles/claude-hooks")]
+
+
+@pytest.mark.windows_compat
+@pytest.mark.skipif(os.name != "nt", reason="NTFS junctions (mklink /J) are Windows-only")
+@pytest.mark.parametrize("junction", [True, False], ids=["junction", "plain-folder"])
+def test_uninstall_g_refuses_a_claude_root_junction_into_a_package(
+    tmp_path: Path, apm_binary_path: Path, junction: bool
+) -> None:
+    """#7680 record: ``CLAUDE_CONFIG_DIR`` was a regular folder at install, then moved into
+    a package and replaced by a real ``mklink /J`` junction to it. ``uninstall -g`` exits 1
+    and no byte changes; the plain folder (no junction, no package) uninstalls."""
+    world, bundle, home, root, _links = _world(tmp_path, apm_binary_path, "claude", "plain")
+    world.apm("install", "-g", "--target", "claude", str(bundle))
+    real = root
+    if junction:
+        real = tmp_path / "elsewhere" / "pkg-claude"
+        root.rename(real)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(root), str(real)], check=True)
+        write(real / "apm.yml", "name: pkg\nversion: 1.0.0\n")
+        assert not root.is_symlink() and os.path.samefile(root, real)
+    before = _snapshot(home, real)
+
+    result = world.apm("uninstall", "-g", _NAME, expect=1 if junction else 0)
+
+    said = " ".join((result.stdout + result.stderr).split())
+    if junction:
+        assert _snapshot(home, real) == before, said
+        assert "placed files inside the package at" in said, said
+        assert "No APM writes were made." in said, said
+        assert os.path.samefile(root, real), "the junction was replaced"
+    else:
+        assert _bundle_traces(home, root) == [], said
+        assert f"Removed hooks from local bundle '{_NAME}'" in said

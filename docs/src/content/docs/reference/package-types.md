@@ -28,6 +28,15 @@ omit `apm.yml` or keep it metadata-only, without `.apm/` or dependencies.
 Root `plugin.json` and `.claude-plugin/plugin.json` also take precedence
 over a co-located Codex compatibility overlay.
 
+A root `plugin.json` with the recognized Agent Plugins `$schema` also takes
+precedence over a co-located `.claude-plugin/plugin.json`, unless the package
+has an `apm.yml` with an `.apm/` folder or declared dependencies. APM then
+installs the package only as a [portable Agent Plugin](#agent-plugin-pluginjson-with-an-agent-plugins-schema):
+only the `copilot` target receives it; `claude`, `codex` and other targets
+receive nothing from it, even when `.claude-plugin/plugin.json` is valid.
+Without the root `plugin.json`, the same package installs as a Claude plugin
+collection.
+
 ## Codex compatibility bundle
 
 Use `apm install -g <package> --target codex` with Codex CLI **0.163.0 or later**
