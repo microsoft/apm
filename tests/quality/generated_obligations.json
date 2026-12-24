@@ -1424,12 +1424,10 @@
     "J|J11|11|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|11|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|11|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
-    "J|J11|11|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|11|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|12|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|12|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|12|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
-    "J|J11|12|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|12|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|13|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|14|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
@@ -1440,7 +1438,6 @@
     "J|J11|15|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|15|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|15|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
-    "J|J11|15|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|15|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|1|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|1|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
@@ -1480,7 +1477,6 @@
     "J|J11|9|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|9|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|9|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
-    "J|J11|9|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|9|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J12|10|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J12]",
     "J|J12|10|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J12]",
@@ -2759,6 +2755,10 @@
     "G|marketplace-install|policy-dep-deny|bin": "#3703",
     "G|native-plugin|org-deny|native": "#3703",
     "G|native-plugin|org-enables-gate|native": "#3703",
-    "G|native-plugin|policy-dep-deny|native": "#3703"
+    "G|native-plugin|policy-dep-deny|native": "#3703",
+    "J|J11|11|O6": "#7822",
+    "J|J11|12|O6": "#7822",
+    "J|J11|15|O6": "#7822",
+    "J|J11|9|O6": "#7822"
   }
 }
