@@ -233,3 +233,37 @@ def test_an_ssh_source_marks_only_the_repository_it_names(
     dep = DependencyReference.parse(row)
 
     assert noted_ssh_user(dep.host, dep.port, dep.repo_url) == noted
+
+
+@pytest.mark.parametrize("prefer_ssh", [False, True], ids=["default", "ssh-flag"])
+@pytest.mark.parametrize(
+    ("source", "contact"),
+    [
+        (
+            "ssh://deploy@git.example.com:2222/team/repo.git",
+            "ssh://deploy@git.example.com:2222/team/repo.git",
+        ),
+        ("ssh://deploy@git.example.com/team/repo.git", "deploy@git.example.com:team/repo.git"),
+    ],
+    ids=["declared-port", "default-port"],
+)
+def test_a_reread_ssh_source_keeps_its_user_and_port_at_the_url_boundary(
+    _fresh_ssh_sources, monkeypatch, source: str, contact: str, prefer_ssh: bool
+) -> None:
+    """The shorthand row an ``ssh://user@host[:port]`` command-line source is written
+    as builds its SSH URL with that source's user and port, with or without --ssh
+    (#7482 review: the shared URL-building boundary restores the noted reference)."""
+    from apm_cli.core.ssh_origins import note_ssh_source
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    declared = DependencyReference.parse(source)
+    note_ssh_source(declared)
+    row = DependencyReference.parse(declared.to_canonical())
+    downloader = GitHubPackageDownloader(
+        protocol_pref=ProtocolPreference.SSH if prefer_ssh else None
+    )
+
+    assert downloader._build_repo_url(row.repo_url, use_ssh=True, dep_ref=row) == contact
