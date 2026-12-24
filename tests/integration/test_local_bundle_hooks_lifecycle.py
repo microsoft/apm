@@ -1003,6 +1003,15 @@ def test_uninstall_bundle_path_with_the_gate_off_never_guesses_an_alias(
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash", "Bash"]}
     before = tree_bytes(consumer)
 
+    # Both copies recorded this path as their source (#7261): refused as ambiguous.
+    refused = output(world.apm(consumer, "uninstall", str(bundle), expect=1))
+    assert "matches 2 installed local bundles (hookpkg, team-hooks)" in refused, refused
+    assert "Run 'apm uninstall <installed-name>'" in refused, refused
+    assert tree_bytes(consumer) == before
+
+    # With no kept source (as an earlier install left it), neither copy can be matched.
+    (consumer / ".apm-local" / "local-bundle-sources.json").unlink()
+    before = tree_bytes(consumer)
     refused = output(world.apm(consumer, "uninstall", str(bundle), expect=1))
     assert "hookpkg, team-hooks recorded no content identity" in refused, refused
     assert "Run 'apm uninstall <installed-name>'" in refused, refused
