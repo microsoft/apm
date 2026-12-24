@@ -1,0 +1,27 @@
+{
+  "issue": 7680,
+  "pr": 7722,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, a relocated harness root (CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME) that is a directory junction into a package was not refused by apm uninstall -g: the #7355 package-root gate and the hook cleanup root asked Path.is_symlink(), which is false for a junction, so uninstall exited 0 and removed the hook files APM had placed inside the package. One owner, path_security.is_user_link (a symlink or a name-surrogate reparse point), now answers whether a root is a link at every -g link gate (uninstall/local_bundle._configured_root_into_package, hook_bundle._linked_root and _users_link_to, local_bundle_hook_configs), so a junction root into a package is refused with the package-root steps, and a junction the user made to a regular folder still uninstalls as a plain root. A root whose hooks folder sits below a regular file (CODEX_HOME naming a file) counts as no link, as Path.is_symlink() judged it, so it never stops another target's cleanup.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "links.scope_policy",
+    "transaction.failed_command_preserves_state",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_package_root_refusal_in_process.py::test_a_junction_root_into_a_package_is_refused_like_a_link",
+    "tests/integration/test_user_scope_package_root_refusal_in_process.py::test_a_junction_root_outside_any_package_uninstalls_as_a_plain_root[plain-root]",
+    "tests/integration/test_user_scope_package_root_refusal_in_process.py::test_a_junction_root_outside_any_package_uninstalls_as_a_plain_root[junction-root]",
+    "tests/unit/commands/test_uninstall_junction_root_refusal.py::test_a_claude_config_dir_junction_into_a_package_is_refused",
+    "tests/unit/commands/test_uninstall_junction_root_refusal.py::test_a_name_surrogate_reparse_root_into_a_package_is_refused",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_refuses_a_claude_root_junction_into_a_package[junction]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_uninstall_g_refuses_a_claude_root_junction_into_a_package[plain-folder]",
+    "tests/integration/test_user_scope_linked_root_uninstall_lifecycle.py::test_a_hook_root_that_is_a_regular_file_never_stops_another_targets_cleanup"
+  ],
+  "why_missed": "The #7355 cells built the relocated root as a symlink only, and every link gate asked Path.is_symlink(); no cell made or faked a junction, the one link shape is_symlink() misses.",
+  "negative_control": "At 9e2e36cb source (main, v1.0.1) with these tests: test_a_junction_root_into_a_package_is_refused_like_a_link fails 'assert result.exit_code == 1' with 'assert 0 == 1' (output '[+] Removed hooks from local bundle 'nb-hooked''); test_a_name_surrogate_reparse_root_into_a_package_is_refused fails 'assert found is not None' with 'assert None is not None'. Both [plain-root] and [junction-root] cells pass there and at the fix. The Windows-only e2e cell [junction] runs apm uninstall -g against a real mklink /J junction (rc 1, tree byte-same; [plain-folder] uninstalls); it is proven only by the Windows Compatibility Gate. test_a_hook_root_that_is_a_regular_file_never_stops_another_targets_cleanup fails at 1180e709 (the first #7722 head) with apm uninstall -g -> 1 '[x] Error uninstalling packages: [Errno 20] Not a directory: .../codex-home-file/hooks', and passes at 9e2e36cb and at the fix."
+}

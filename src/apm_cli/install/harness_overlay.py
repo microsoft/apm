@@ -649,6 +649,18 @@ def _deploy_roots(name: str, *, legacy_skill_paths: bool = False) -> tuple[str, 
     return tuple(sorted(root for root in roots if root and root != "."))
 
 
+def _checked_roots(name: str, legacy_skill_paths: bool) -> tuple[str, ...]:
+    """The folders the install validates or writes for harness *name* (#7700).
+
+    Target roots are validated in the default skill layout before
+    ``--legacy-skill-paths`` moves skills home, so a legacy run checks both layouts.
+    """
+    roots = set(_deploy_roots(name))
+    if legacy_skill_paths:
+        roots.update(_deploy_roots(name, legacy_skill_paths=True))
+    return tuple(sorted(roots))
+
+
 def withhold_symlinked_personal(ctx) -> tuple[str, ...]:
     """Withhold a detected personal harness whose deploy root is a symlink (#7633):
     deployment refuses to write through a link, and a personal harness never
@@ -664,10 +676,10 @@ def withhold_symlinked_personal(ctx) -> tuple[str, ...]:
     from apm_cli.utils.path_security import first_symlink_component
 
     legacy = bool(getattr(ctx, "legacy_skill_paths", False))
-    team_roots = {root for name in team for root in _deploy_roots(name, legacy_skill_paths=legacy)}
+    team_roots = {root for name in team for root in _checked_roots(name, legacy)}
     withheld: dict[str, str] = {}
     for name in personal:
-        for root in _deploy_roots(name, legacy_skill_paths=legacy):
+        for root in _checked_roots(name, legacy):
             try:
                 linked = first_symlink_component(ctx.project_root, ctx.project_root / root)
             except (OSError, ValueError):
