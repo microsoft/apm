@@ -62,8 +62,8 @@ Claude. Observed on Copilot CLI 1.0.112; pinned by an integration test.
 AGENT_PLUGIN_TYPE = "agent_plugin"
 
 NativeRoutes = Mapping[str, frozenset[str]]
-"""Dependency keys a run routes natively, admitted or parked, to the harnesses that
-load them (#7465). A record-less plugin's servers stay out of exactly those."""
+"""Dependency keys a run routes natively, admitted or parked, to the harnesses its
+servers stay out of (:func:`withheld_service_harnesses`, #7465)."""
 
 
 def native_routes(*parts: Mapping[str, Collection[str]] | None) -> NativeRoutes:
@@ -73,6 +73,17 @@ def native_routes(*parts: Mapping[str, Collection[str]] | None) -> NativeRoutes:
         for key, harnesses in (part or {}).items():
             merged[key] = merged.get(key, frozenset()) | frozenset(harnesses)
     return MappingProxyType(merged)
+
+
+def withheld_service_harnesses(routed: Collection[str], targets: Any) -> frozenset[str]:
+    """The harnesses a natively routed plugin's MCP and LSP servers stay out of (#7465).
+
+    Those that load it natively (*routed*), and those its effective *targets* leave
+    out, where it deploys nothing loose: its servers reach exactly the harnesses that
+    get its skills and hooks loose. Install and update both judge it here.
+    """
+    names = {getattr(target, "name", target) for target in targets or ()}
+    return frozenset(routed) | (frozenset({CLAUDE, COPILOT}) - names)
 
 
 _PROJECT_PREFIX = "apm-p-"
@@ -201,7 +212,7 @@ def locked_native_keys(
         if not selections:
             selections.append((declared() if declared is not None else None) or {})
         try:
-            routed, _targets = _routed_harnesses(
+            routed, effective = _routed_harnesses(
                 dep,
                 _build_package_info(dep, install_path),
                 targets,
@@ -211,7 +222,7 @@ def locked_native_keys(
         except (OSError, ValueError):  # AgentPluginError is a ValueError
             continue
         if routed:  # any native route, as install's claude_native_keys records it
-            keys[key] = frozenset(routed)
+            keys[key] = withheld_service_harnesses(routed, effective)
     return native_routes(keys)
 
 

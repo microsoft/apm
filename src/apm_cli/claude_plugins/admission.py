@@ -82,6 +82,9 @@ class ClaudeNativePlugin:
     warning: str | None = None
     approved_pin: str | None = None
     harnesses: frozenset[str] = frozenset({CLAUDE})
+    # The harnesses its servers stay out of (scopes.withheld_service_harnesses); empty
+    # means ``harnesses`` (#7465).
+    service_withheld: frozenset[str] = frozenset()
     # Admitted as an Agent Plugin (always native), not a Claude-format plugin.
     agent_plugin: bool = False
     # The lock status a park records (#6825 review): denied for an org policy
@@ -661,6 +664,9 @@ def plan_native_claude_plugin(
     )
     if not harnesses:
         return None
+    from apm_cli.native_plugins.scopes import withheld_service_harnesses
+
+    withheld = withheld_service_harnesses(harnesses, targets)
     root = Path(package_info.install_path)
     from apm_cli.security.trust_fingerprint import seal_native_plugin
 
@@ -679,6 +685,7 @@ def plan_native_claude_plugin(
             fingerprint,
             parked=f"Parked native plugin {package_name}: {why}\n    {step}",
             harnesses=harnesses,
+            service_withheld=withheld,
             parked_status=status,
         )
 
@@ -733,6 +740,7 @@ def plan_native_claude_plugin(
             fingerprint,
             parked=note,
             harnesses=harnesses,
+            service_withheld=withheld,
             held=True,
         )
     parked = None
@@ -762,6 +770,7 @@ def plan_native_claude_plugin(
         warning=warning,
         approved_pin=getattr(verdict, "pin", None) if parked is None else None,
         harnesses=harnesses,
+        service_withheld=withheld,
         parked_status=None if parked is None else verdict.exec_status,
         keep_only=bin_step if parked is None and ships_bin and skip_bin else None,
     )
@@ -807,9 +816,8 @@ def queue_native_claude(
         return
     native_keys = getattr(ctx, "claude_native_keys", None)
     if native_keys is not None:
-        native_keys[package_name] = native_keys.get(package_name, frozenset()) | frozenset(
-            plugin.harnesses
-        )
+        withheld = getattr(plugin, "service_withheld", None) or plugin.harnesses
+        native_keys[package_name] = native_keys.get(package_name, frozenset()) | frozenset(withheld)
     if plugin.warning and diagnostics is not None:
         diagnostics.warn(plugin.warning, package=package_name)
     if plugin.parked and plugin.held:
