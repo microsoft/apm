@@ -576,14 +576,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/approve.py::_record_declaration | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "installed-files-differ"
-      ]
-    },
-    {
       "id": "src/apm_cli/commands/approve.py::_report_policy_block | apm policy status --no-cache",
       "command": "apm policy status --no-cache",
       "placeholders": []
@@ -6609,6 +6601,14 @@
       "placeholders": [],
       "catalog": [
         "llm-tls-bootstrap-missing"
+      ]
+    },
+    {
+      "id": "src/apm_cli/security/approve_remedy.py::approve_blocker | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "installed-files-differ"
       ]
     },
     {

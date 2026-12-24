@@ -490,6 +490,7 @@ def _check_required_executable_untrusted(
     exec_policy: ExecutablesPolicy,
     *,
     dep_names: set[str] | DependencyPolicyIndex | None = None,
+    policy: ApmPolicy | None = None,
 ) -> CheckResult:
     """Check 4b: required-executable packages must be TRUSTED, not parked.
 
@@ -542,7 +543,7 @@ def _check_required_executable_untrusted(
     messages: list[str] = []
     from ..security.approve_remedy import untrusted_remedy
 
-    remedy, reasons = untrusted_remedy(untrusted, exec_policy)
+    remedy, reasons = untrusted_remedy(untrusted, exec_policy, policy=policy)
     if untrusted:
         messages.append(f"{len(untrusted)} required executable(s) present but untrusted. {remedy}")
     if misnamed:
@@ -1781,7 +1782,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         return result
     if _run(
         _check_required_executable_untrusted(
-            required, lockfile, policy.executables, dep_names=dep_names
+            required, lockfile, policy.executables, dep_names=dep_names, policy=policy
         )
     ):
         return result

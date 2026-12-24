@@ -29,7 +29,6 @@ from apm_cli.core.remediation import (
     EXECUTABLES_APPROVED,
     EXECUTABLES_DENIED,
     EXECUTABLES_UNAPPROVED,
-    INSTALLED_FILES_DIFFER,
     LOCKFILE_RECORDS_INCONSISTENT,
 )
 from apm_cli.core.scope import manifest_file
@@ -199,7 +198,6 @@ def _load_org_policy(project_root: Path, logger: CommandLogger | None = None) ->
 
     One command resolves its policy once (#4178): the result is memoized per
     command logger, so a miss is reported once however many trust readers ask.
-
     A blocking outcome raises :class:`PolicyViolationError`; an outcome that
     leaves no usable policy is reported and yields an empty policy.
     """
@@ -465,13 +463,7 @@ def explain_decision(package: str, *, logger: CommandLogger, global_scope: bool 
 
     Shows, per executable type the package declares, whether it is allowed,
     which precedence layer decided, and which lower-authority layers were
-    shadowed by that decision.
-
-    Backs the ``apm policy explain <pkg>`` subcommand.
-
-    Example:
-
-        apm policy explain owner/repo
+    shadowed by that decision. Backs ``apm policy explain <pkg>``.
     """
     manifest = _find_manifest(global_scope=global_scope)
     (package,) = _canonical_specs(manifest, (package,))
@@ -622,6 +614,7 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
     _echo_abbreviation_footer(abbreviated)
     # The keys are listed: each step names its concrete command, never a template (#7371).
     parked = [decl for decl, row in rows if any(not allowed for _t, (allowed, _l) in row)]
+    _echo_restore_first(declarations)
     if blocked_count:  # the legend whenever an [x] row prints
         trust = _approve_line(manifest, parked, logger=logger)
         layers = _approvable(manifest, parked, logger=logger)[1]
@@ -644,9 +637,18 @@ def _approvable(
     unliftable = _unliftable_denies(manifest, False, deny, declarations, logger=logger)
     blocked = {id(d): layer for d, layer in unliftable}
     denied = _policy_denials(manifest, list(declarations), logger=logger)
-    approvable = [d for d in declarations if id(d) not in blocked and _identity(d) not in denied]
+    held = set(blocked) | {id(d) for d in declarations if not d.content_verified}
+    approvable = [d for d in declarations if id(d) not in held and _identity(d) not in denied]
     layers = set(blocked.values()) | ({"org policy"} if denied else set())
     return approvable, sorted(layers)
+
+
+def _echo_restore_first(declarations: Sequence[ExecutableDeclaration]) -> None:
+    """Before any approve step, the restore approve needs for an edited package (#7566)."""
+    from ..security.approve_remedy import approve_blocker
+
+    for decl in (d for d in declarations if not d.content_verified):
+        _rich_info(f"{_identity(decl)}: {approve_blocker(None, _identity(decl), decl)}")
 
 
 def _approve_line(
@@ -674,9 +676,8 @@ def _find_declaration(
     declaring a lookalike name. ``acme/hooky#1.0.0`` still finds a replaced
     ``acme/hooky``, but a partial name never matches, and a name that matches
     more than one installed package is refused rather than guessed: a wrong
-    match would grant or deny execution for another package. Rows that share one
-    approval key (declared names a ``replace:`` rule points at one source) are one
-    package to trust.
+    match would grant or deny execution for another package. Rows sharing one approval
+    key (names a ``replace:`` rule points at one source) are one package to trust.
     """
 
     def _original_versioned(decl: ExecutableDeclaration) -> bool:
@@ -751,6 +752,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         _echo_abbreviation_footer(abbreviated)
         # The keys are known: name the command that pins them, never an <package> template
         # (#7371). A package org policy denies is left out: approving cannot lift it.
+        _echo_restore_first(pending)
         command = _approve_line(manifest, pending, logger=logger)
         if command:
             _rich_info(EXECUTABLES_UNAPPROVED.with_command(command).sentence(), symbol="info")
@@ -1427,14 +1429,12 @@ def _record_declaration(
     when the package was refused. Appends to *abbreviated* when a listed line
     was abbreviated.
     """
+    from ..security.approve_remedy import approve_blocker
     from ..security.trust import record_pins
 
     identity = _identity(decl)
     if not decl.content_verified:
-        _rich_error(
-            f"{identity}: installed files differ from apm.lock.yaml; not approved. "
-            f"{INSTALLED_FILES_DIFFER.sentence()}"
-        )
+        _rich_error(f"{identity}: {approve_blocker(None, identity, decl)}")
         return None
     pins = _pins_for(decl)
     if decl.native_plugin and decl.install_path:
@@ -1549,10 +1549,8 @@ def _record_and_save(
     bundles: Sequence[PendingBundle] = (),
     declared: dict | None = None,
 ) -> None:
-    """Record pinned approvals for *declarations* (and *bundles*' exact-key grants) and
-    persist the store once, after one first-approval impact check over all of them.
-
-    Naming a package clears its deny in the same store, mirroring how
+    """Pin *declarations* (and *bundles*' exact-key grants); save the store once, after one
+    first-approval impact check. Naming a package clears its deny in the same store, mirroring how
     ``apm deny`` drops the matching allow; ``--all`` and ``--recommended``
     (*bulk*) skip denied packages instead of lifting them. Callers refuse a
     named package another layer still denies before any write (#4923).
@@ -1792,8 +1790,7 @@ def _policy_denials(
     logger: CommandLogger | None,
     bundles: Sequence[PendingBundle] = (),
 ) -> dict[str, str]:
-    """``{identity: reason}`` for each of *declarations* and *bundles* a blocking org
-    dependency policy denies (:func:`~apm_cli.security.approve_remedy.approval_policy_denials`)."""
+    """``{identity: reason}`` for *declarations* and *bundles* org dependency policy denies."""
     if not declarations and not bundles:
         return {}
     from ..security.approve_remedy import approval_policy_denials

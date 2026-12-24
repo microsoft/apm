@@ -1602,8 +1602,7 @@ def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) ->
     """Warn once per run about approvals that are not pinned to content.
 
     Only a grant that deploys is named (a deny wins over it: nothing deploys
-    unreviewed), and its pin step is the concrete command (#7541).
-    """
+    unreviewed); its pin step names the keys approve accepts (#7541, #7566)."""
     global _CONTENT_BLIND_WARNED
     if _CONTENT_BLIND_WARNED or ctx is None or logger is None:
         return
@@ -1615,9 +1614,10 @@ def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) ->
     if not grants:
         return
     _CONTENT_BLIND_WARNED = True
-    from .approve_remedy import approve_keys_command, unliftable_deny
+    from .approve_remedy import approve_blockers, approve_keys_command
 
-    pin = approve_keys_command(p for p, t in grants if not unliftable_deny(ctx, (p,), (t,)))
+    causes = approve_blockers({p for p, _t in grants}, None, ctx=ctx)
+    pin = approve_keys_command(p for p, _t in grants if causes.get(p) is None)
     shown = ", ".join(f"{package} ({exec_type})" for package, exec_type in grants[:3])
     more = f" and {len(grants) - 3} more" if len(grants) > 3 else ""
     noun = "approval is" if len(grants) == 1 else "approvals are"

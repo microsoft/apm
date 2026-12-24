@@ -42,10 +42,16 @@ def remedy_user_scope() -> bool:
     return bound_user_scope() or is_user_workspace(Path.cwd())
 
 
-def unliftable_layers(keys: Iterable[str], exec_policy: Any) -> dict[str, str | None]:
-    """Each of *keys* mapped to the layer of a deny approving it cannot lift, else ``None``."""
-    from types import SimpleNamespace
+def approve_blockers(
+    keys: Iterable[str], policy: Any, *, ctx: Any = None, manifest: Path | None = None
+) -> dict[str, str | None]:
+    """Each of *keys* mapped to the cause ``apm approve <key>`` exits 1, else ``None``.
 
+    Judged by :func:`approve_blocker` over the packages installed in the running
+    command's scope (*manifest*) and its trust context (*ctx*, else built from the
+    complete org *policy*, ``bin_deploy`` included); the dependency policy counts
+    when *policy* is given.
+    """
     from apm_cli.core.scope import scope_manifest_path
 
     from .executables import exec_trust_context_for_project
@@ -53,12 +59,54 @@ def unliftable_layers(keys: Iterable[str], exec_policy: Any) -> dict[str, str | 
     keys = list(keys)
     if not keys:
         return {}
-    ctx = exec_trust_context_for_project(
-        scope_manifest_path(Path.cwd(), user_scope=remedy_user_scope()),
-        policy=SimpleNamespace(executables=exec_policy),
-        migrate_user_legacy=False,
+    if manifest is None:
+        manifest = scope_manifest_path(Path.cwd(), user_scope=remedy_user_scope())
+    if ctx is None:
+        ctx = exec_trust_context_for_project(manifest, policy=policy, migrate_user_legacy=False)
+    found = _installed_declarations(manifest, keys)
+    denied = (
+        approval_policy_denials(manifest, list(found.values()), policy)
+        if policy is not None
+        else {}
     )
-    return {key: unliftable_deny(ctx, (key,), ALL_EXEC_TYPES) for key in keys}
+    return {key: approve_blocker(ctx, key, found.get(key), denied=denied) for key in keys}
+
+
+def _installed_declarations(manifest: Path, keys: list[str]) -> dict[str, Any]:
+    """The installed declaration ``apm approve`` would scan for each of *keys*."""
+    from apm_cli.commands.approve import scan_installed_executable_packages
+
+    wanted = {canonical_exec_identity(_strip_version(key)): key for key in keys}
+    found: dict[str, Any] = {}
+    for decl in scan_installed_executable_packages(manifest):
+        for name in (decl.package_key, decl.original_identity):
+            key = wanted.get(canonical_exec_identity(_strip_version(name))) if name else None
+            if key is not None:
+                found.setdefault(key, decl)
+    return found
+
+
+def approve_blocker(
+    ctx: Any, key: str, decl: Any = None, *, denied: dict | None = None
+) -> str | None:
+    """The cause ``apm approve <key>`` exits 1, else ``None``: the one predicate (#7566).
+
+    In approve's own order: installed bytes that differ from apm.lock.yaml, a blocking
+    org dependency policy (*denied*, from :func:`approval_policy_denials`), then a deny
+    approving cannot lift (:func:`unliftable_deny`) on a type the package declares
+    (*decl*; every type when it is not installed). Every printed approve remedy with
+    known keys names a key only when this is ``None``.
+    """
+    if decl is not None and not decl.content_verified:
+        from apm_cli.core.remediation import INSTALLED_FILES_DIFFER
+
+        step = INSTALLED_FILES_DIFFER.for_scope(user_scope=remedy_user_scope()).sentence()
+        return f"installed files differ from apm.lock.yaml; not approved. {step}"
+    if decl is not None and (denied or {}).get(_strip_version(decl.package_key)):
+        return denied[_strip_version(decl.package_key)]
+    keys = (key,) if decl is None else (decl.package_key, key)
+    layer = unliftable_deny(ctx, keys, decl.exec_types if decl else ALL_EXEC_TYPES)
+    return deny_cause(layer) if layer else None
 
 
 def deny_cause(layer: str) -> str:
@@ -145,23 +193,28 @@ def not_found_message(declarations: Iterable[Any], pkg: str, *, user_scope: bool
     return f"{pkg}: not found in installed packages; it is installed with a port, run {keys}"
 
 
-def untrusted_remedy(untrusted: list[str], exec_policy: Any) -> tuple[str, dict[str, str]]:
+def untrusted_remedy(
+    untrusted: list[str], exec_policy: Any, *, policy: Any = None
+) -> tuple[str, dict[str, str]]:
     """The remedy sentence for required executables left untrusted, and each package's reason.
 
-    The concrete command names the keys an approval can pin, through the one
-    liftability predicate approve and install use: a deny in any layer it cannot
-    lift leaves the key out (#7541).
+    The concrete command names the keys ``apm approve`` accepts (:func:`approve_blockers`
+    over the complete org *policy*); each other key is reported with its cause (#7541, #7566).
     """
     if not untrusted:
         return "", {}
-    layers = unliftable_layers(untrusted, exec_policy)
-    liftable = [pkg for pkg in untrusted if layers.get(pkg) is None]
+    if policy is None:
+        from types import SimpleNamespace
+
+        policy = SimpleNamespace(executables=exec_policy)
+    causes = approve_blockers(untrusted, policy)
+    liftable = [pkg for pkg in untrusted if causes.get(pkg) is None]
     command = approve_keys_command(liftable, user_scope=remedy_user_scope())
     remedy = (
         f"Trust them to deploy: `{command}`."
         if command
-        else "Approving cannot lift their denies: "
-        + "; ".join(f"{pkg}: {deny_cause(layers[pkg])}" for pkg in untrusted)
+        else "Approving cannot trust them yet: "
+        + "; ".join(f"{pkg}: {causes[pkg]}" for pkg in untrusted)
         + "."
     )
     if any(pkg in set(exec_policy.recommend or ()) for pkg in untrusted):
@@ -169,7 +222,7 @@ def untrusted_remedy(untrusted: list[str], exec_policy: Any) -> tuple[str, dict[
     reasons = {
         pkg: f"trust it with `{approve_keys_command([pkg], user_scope=remedy_user_scope())}`"
         if pkg in liftable
-        else deny_cause(layers[pkg])
+        else causes[pkg]
         for pkg in untrusted
     }
     return remedy, reasons
