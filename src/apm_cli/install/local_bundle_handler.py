@@ -68,7 +68,7 @@ def _deploy_with_hook_summary(
     before_deploy: Callable[[], None], deploy: Callable[[], dict]
 ) -> dict:
     """Include approval changes from both the scope recheck and deployment."""
-    from .local_bundle_hook_trust import collect_retired_sidecars
+    from .local_bundle_hook_retirement import collect_retired_sidecars
 
     with collect_retired_sidecars() as retired:
         before_deploy()

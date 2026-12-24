@@ -17,8 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Callable, Collection, Iterator
-from contextvars import ContextVar
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,6 +37,7 @@ from apm_cli.install.local_bundle_hook_entries import (
     add_record_only_bundles,
     configs_still_running,
 )
+from apm_cli.install.local_bundle_hook_retirement import record_retired_sidecar
 from apm_cli.install.local_bundle_hook_scope import (  # re-exported: the scope seam (R-LOC)
     BundleHookTargetsUnresolved as BundleHookTargetsUnresolved,
 )
@@ -352,20 +352,6 @@ def _hooks_prefixes(targets: Any) -> tuple[str, ...]:
     )
 
 
-_retired_sidecars: ContextVar[list[str] | None] = ContextVar("retired_sidecars", default=None)
-
-
-@contextlib.contextmanager
-def collect_retired_sidecars() -> Iterator[list[str]]:
-    """Collect changes from both the scope trust check and the bundle deploy."""
-    paths: list[str] = []
-    token = _retired_sidecars.set(paths)
-    try:
-        yield paths
-    finally:
-        _retired_sidecars.reset(token)
-
-
 def _retire_per_file(
     project_root: Path, targets: Any, item: UnadmittedBundleHooks, retain: Collection[str] = ()
 ) -> tuple[set[str], set[str]]:
@@ -406,8 +392,8 @@ def _retire_per_file(
             changed = write_per_file_bundle_record(
                 sidecar, item.slug, key, [v for v in files if v in kept or v in retain]
             )
-            if changed and (paths := _retired_sidecars.get()) is not None:
-                paths.append(f"{target.root_dir}/{_APM_HOOKS_SIDECAR}")
+            if changed:
+                record_retired_sidecar(f"{target.root_dir}/{_APM_HOOKS_SIDECAR}")
         except (OSError, ValueError, TypeError):
             unwritten.add(_record_value(sidecar, Path(project_root)))
     return kept, unwritten
