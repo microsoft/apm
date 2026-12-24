@@ -36,7 +36,7 @@ REPEATED = (
 )
 
 _MCP_ENTRY = "describes the server --mcp adds, which installs no bundle"
-_PACKAGE = "applies to a package argument, which a declared bundle's step does not repeat"
+_PACKAGE = "applies to the package arguments; typed_install_packages repeats it with them"
 NOT_REPEATED = MappingProxyType(
     {
         "global_": "core/remediation.py adds the command's scope to every remedy",
@@ -91,3 +91,27 @@ def typed_install_options() -> list[tuple[str, str | None]] | None:
         elif value:
             typed.append((option, str(value)))
     return typed
+
+
+def typed_install_packages() -> list[str] | None:
+    """The package arguments of the running ``apm install`` with the options that apply to
+    them (``--dev``, ``--skill``), as a retry repeats them (5047455894).
+
+    ``[]`` for ``apm update`` or an install with no package argument; ``None`` outside an
+    install or update, such as in a worker thread.
+    """
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    if ctx is None or ctx.command.name not in ("install", "update"):
+        return None
+    packages = [str(p) for p in ctx.params.get("packages") or ()]
+    if ctx.command.name != "install" or not packages:
+        return []
+    # A leading dash would read as an option in the printed command.
+    words = [f"./{p}" if p.startswith("-") else p for p in packages]
+    if ctx.params.get("dev"):
+        words.append("--dev")
+    for skill in ctx.params.get("skill_names") or ():
+        words += ["--skill", str(skill)]
+    return words

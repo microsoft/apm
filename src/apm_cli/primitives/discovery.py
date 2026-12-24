@@ -428,7 +428,17 @@ def unread_instructions(package: Path) -> dict[str, int]:
     Lists these folders only and opens no file. A link (a symbolic link or a Windows
     junction) is neither followed nor counted, wherever it points.
     """
+    return _unread_instruction_folders(package)[0]
+
+
+def _unread_instruction_folders(package: Path) -> tuple[dict[str, int], list[str]]:
+    """:func:`unread_instructions`, and the folders it could not read (5047455946).
+
+    A folder that can be listed but not searched raises from a stat; it is named, its
+    files are not counted, and the command goes on.
+    """
     unread: dict[str, int] = {}
+    unreadable: list[str] = []
     for base, patterns in (
         (".apm", DEPENDENCY_PRIMITIVE_PATTERNS),
         (".github", DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS),
@@ -444,21 +454,50 @@ def unread_instructions(package: Path) -> dict[str, int]:
             from ..compilation.inventory import CompileInventory
 
             inventory = CompileInventory.collect(folder, skip_links=True)
+            count = _count_unread(package, folder, inventory, read, unreadable)
         except (OSError, ValueError) as exc:  # a notice never fails the command
             logger.debug("Not listing %s: %s", folder, exc)
+            if isinstance(exc, OSError):
+                unreadable.append(_unreadable_folder(package, folder, exc))
             continue
-        count = sum(
-            1
-            for path in inventory.files_within(inventory.root)
-            if fnmatch.fnmatch(path.name, "*.instructions.md")
-            and not path.is_symlink()
-            and not _matches_any_pattern(
-                f"instructions/{relative_to(path, inventory.root).as_posix()}", read
-            )
-        )
         if count:
             unread[f"{base}/instructions"] = count
-    return unread
+    return unread, unreadable
+
+
+def _count_unread(
+    package: Path,
+    folder: Path,
+    inventory: CompileInventory,
+    read: list[str],
+    unreadable: list[str],
+) -> int:
+    """Nested instruction files under *folder* a flat read skips. A file it cannot stat
+    adds its folder to *unreadable* once; the readable files still count (5048093488)."""
+    count = 0
+    for path in inventory.files_within(inventory.root):
+        if not fnmatch.fnmatch(path.name, "*.instructions.md"):
+            continue
+        try:
+            if path.is_symlink():
+                continue
+        except OSError as exc:
+            if (named := _unreadable_folder(package, folder, exc)) not in unreadable:
+                unreadable.append(named)
+            continue
+        rel = relative_to(path, inventory.root).as_posix()
+        count += not _matches_any_pattern(f"instructions/{rel}", read)
+    return count
+
+
+def _unreadable_folder(package: Path, folder: Path, exc: OSError) -> str:
+    """The folder *exc* could not read, below *package*, as a printed path."""
+    named = Path(exc.filename) if isinstance(exc.filename, str) else folder
+    if named != folder and not named.is_relative_to(folder):
+        named = folder
+    if named.suffix == ".md":  # a file it could not stat: name the folder that holds it
+        named = named.parent
+    return relative_to(named, package).as_posix()
 
 
 def unread_instruction_notice(package: Path, name: str) -> str | None:
@@ -467,14 +506,19 @@ def unread_instruction_notice(package: Path, name: str) -> str | None:
     Project scope only: ``apm compile -g`` reads a package's sub-folders
     (``compilation/user_root_context.py``), so the line would be untrue there.
     """
-    unread = unread_instructions(package)
-    if not unread:
-        return None
-    return (
-        f"{printable_ascii_text(name)}: {sum(unread.values())} instruction file(s) in "
-        f"sub-folders of {' and '.join(unread)} were skipped; "
-        "dependency instructions are read from a flat layout"
-    )
+    unread, unreadable = _unread_instruction_folders(package)
+    shown = printable_ascii_text(name)
+    parts = []
+    if unread:
+        parts.append(
+            f"{shown}: {sum(unread.values())} instruction file(s) in "
+            f"sub-folders of {' and '.join(unread)} were skipped; "
+            "dependency instructions are read from a flat layout"
+        )
+    if unreadable:
+        folders = " and ".join(f"{shown}/{printable_ascii_text(f)}" for f in unreadable)
+        parts.append(f"could not read {folders}; its files were not counted")
+    return "; ".join(parts) or None
 
 
 class UnreadNotices:
