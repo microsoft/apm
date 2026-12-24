@@ -182,3 +182,31 @@ def test_a_shorthand_row_an_ssh_source_named_keys_its_remote_and_contacts_its_us
 
     assert key == remote
     assert reached == contact
+
+
+@pytest.mark.parametrize(
+    ("declared", "contact"),
+    [
+        ("ssh://git@github.com/o/r.git", "git@github.com:o/r.git"),
+        ("ssh://alice@github.com/o/r.git", "alice@github.com:o/r.git"),
+        ("https://github.com/o/r.git", "https://github.com/o/r"),
+    ],
+    ids=["ssh-git", "ssh-alice", "https-control"],
+)
+def test_an_explicit_ssh_reference_contacts_its_ssh_remote(
+    monkeypatch, declared: str, contact: str
+) -> None:
+    """A dependency declared as ``ssh://`` keeps github.com's HTTPS cache key, and the
+    cache contacts its SSH URL, as a shorthand under --ssh does; an explicit
+    ``https://`` reference keeps contacting HTTPS (#7483 review)."""
+    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    dep = DependencyReference.parse(declared)
+
+    key = cache_remote(dep)
+
+    assert key == "https://github.com/o/r"
+    assert (cache_contact(GitHubPackageDownloader(), dep, key) or key) == contact
