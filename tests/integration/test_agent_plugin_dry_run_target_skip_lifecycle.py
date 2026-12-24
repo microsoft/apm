@@ -975,3 +975,26 @@ def test_an_lsp_server_settles_the_verdict_like_an_mcp_server(
         assert installed.returncode == 1, _evidence(installed)
         assert "Installation failed" in text, _evidence(installed)
         assert _tree_bytes(project) == before, _evidence(installed)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_refused_rerun_with_an_unchanged_lockfile_restores_every_write(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#7570 review: a rerun under ``--only=apm`` reconciles no server, so the verdict
+    refuses beside the skipped plugin. Its lockfile is unchanged (nothing staged), yet
+    the refusal still rolls back what the run wrote: the ``.gitignore`` it recreated
+    is gone again and no byte changed."""
+    runner, env, project, policy, installed = _configured_mcp_world(
+        tmp_path, apm_binary_path, target
+    )
+    assert installed.returncode == 0, _evidence(installed)
+    (project / ".gitignore").unlink()
+    before = _tree_bytes(project)
+
+    rerun = runner.run(_with_policy(("install", "--only=apm"), policy), cwd=project, env=env)
+
+    assert rerun.returncode == 1, _evidence(rerun)
+    assert (rerun.stdout + rerun.stderr).isascii(), _evidence(rerun)
+    assert not (project / ".gitignore").exists(), _evidence(rerun)
+    assert _tree_bytes(project) == before, _evidence(rerun)
