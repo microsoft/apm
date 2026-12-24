@@ -106,7 +106,7 @@ def _tree(world: World, scope: str) -> dict[str, bytes]:
     }
 
 
-def _parked(world: World, scope: str, *, ci: bool) -> None:
+def _parked(world: World, scope: str, *, ci: bool) -> str:
     """Install p-exec at *scope* under org policy: its executables park until approved."""
     use_policy(world, "exec-gate-on")  # a real org policy whose executables gate is on
     if ci:
@@ -115,6 +115,48 @@ def _parked(world: World, scope: str, *, ci: bool) -> None:
     installed = driver.run(world, ["install"], scope=scope)
     assert installed.returncode == 0, _output(installed)
     assert (_root(world, scope) / "apm.lock.yaml").is_file(), _output(installed)
+    return _output(installed)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_approve_without_the_lockfile_prints_steps_that_reach_approval(
+    lifecycle_world: World, scope: str
+) -> None:
+    """With apm.lock.yaml deleted after a parked install, every step APM prints, run as
+    printed, leads to the approved and deployed executables, and no approve view says
+    everything is approved. Red on main 791e116e: approve names `--pending`, and
+    `--pending` says all packages are approved (#7756)."""
+    world = lifecycle_world
+    output = _parked(world, scope, ci=False)
+    approve = f"apm approve {'-g ' if scope == 'user' else ''}{identity(world, 'p-exec:git')}"
+    assert approve in output, output
+    manifest = _root(world, scope) / "apm.yml"
+    before = manifest.read_bytes()
+    install = "apm install -g" if scope == "user" else "apm install"
+    (_root(world, scope) / "apm.lock.yaml").unlink()
+
+    views = [f"apm approve {view}" for view in ("--pending", "--all")]
+    if scope == "user":
+        views = [f"{view} {flag}" for view in views for flag in ("-g", "--user")]
+    for view in views:
+        shown = _output(_run_verbatim(world, view, scope))
+        assert "approved." not in shown, shown
+        assert _QUOTED.findall(shown) == [install], shown
+    refused = _run_verbatim(world, approve, scope)
+    assert refused.returncode == 1, _output(refused)
+    assert _QUOTED.findall(_output(refused)) == [install], _output(refused)
+    assert manifest.read_bytes() == before, "a grant was written without the lockfile"
+
+    reinstalled = _run_verbatim(world, install, scope)
+    assert reinstalled.returncode == 0, _output(reinstalled)
+    assert _surfaces(world, scope) == set(), "parked until approved"
+    assert approve in _output(reinstalled), _output(reinstalled)
+    approved = _run_verbatim(world, approve, scope)
+    assert approved.returncode == 0, _output(approved)
+    assert _APPROVED.findall(_output(approved)) == [install], _output(approved)
+    deployed = _run_verbatim(world, install, scope)
+    assert deployed.returncode == 0, _output(deployed)
+    assert _surfaces(world, scope), _output(deployed)
 
 
 @pytest.mark.parametrize("ci", [True, False], ids=["ci", "no-ci"])

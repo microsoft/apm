@@ -31,6 +31,7 @@ from apm_cli.core.remediation import (
     EXECUTABLES_DENIED,
     EXECUTABLES_UNAPPROVED,
     INSTALLED_FILES_DIFFER,
+    LOCKFILE_MISSING,
     LOCKFILE_RECORDS_INCONSISTENT,
 )
 from apm_cli.core.scope import manifest_file
@@ -129,6 +130,25 @@ def _installed_identities(manifest: Path) -> frozenset[str]:
     return frozenset(
         canonical_approval_spec(row.get_unique_key(), lockfile, selected_key=row.get_unique_key())
         for row in lockfile.get_package_dependencies()
+    )
+
+
+def _unlocked_packages_remedy(manifest: Path) -> str | None:
+    """The next step when packages are installed but ``apm.lock.yaml`` is missing (#7756).
+
+    Without the lockfile no installed package can be matched to the identity a
+    grant names, so approve sends the user to the install that records it.
+    """
+    from ..deps.lockfile import get_lockfile_path
+
+    apm_modules = manifest.parent / "apm_modules"
+    if get_lockfile_path(manifest.parent).exists() or not apm_modules.is_dir():
+        return None
+    if all(entry.name.startswith(".") or not entry.is_dir() for entry in apm_modules.iterdir()):
+        return None
+    return (
+        "apm.lock.yaml is missing, so the installed packages cannot be checked. "
+        f"{LOCKFILE_MISSING.with_command(_install_command(manifest)).sentence()}"
     )
 
 
@@ -729,7 +749,9 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
     effective = _effective_trust_context(manifest, logger=logger)
     ctx = replace(effective, gate_enabled=True)
     bundles = _pending_bundles(manifest, ctx)
-    if not pending and not bundles:
+    if remedy := _unlocked_packages_remedy(manifest):
+        _rich_warning(remedy)
+    elif not pending and not bundles:
         _rich_success("All packages with executables are approved.")
         return
 
@@ -829,8 +851,12 @@ def _approve_all_pending(
 ) -> None:
     """Approve all installed packages with unapproved or changed executables."""
     pending = _pending_declarations(manifest, logger=logger)
+    remedy = _unlocked_packages_remedy(manifest)
+    if remedy is not None:
+        _rich_warning(remedy)
     if not pending:
-        _rich_success("All packages with executables are already approved.")
+        if remedy is None:
+            _rich_success("All packages with executables are already approved.")
         return
     pending = _without_policy_denied(manifest, pending, logger=logger)
     if pending:
@@ -1222,6 +1248,9 @@ def _report_not_found(
             f"binds its exact content. Run: {commands}",
             symbol="error",
         )
+        return
+    if remedy := _unlocked_packages_remedy(manifest):
+        _rich_error(f"{pkg}: {remedy}")
         return
     review = approve_command("--pending", user_scope=user_scope)
     _rich_error(f"{_not_found_message(declarations, pkg, user_scope=user_scope)}. Review: {review}")
