@@ -1,6 +1,6 @@
 {
   "issue": 7906,
-  "pr": null,
+  "pr": 7928,
   "fixed_in": "Unreleased",
   "summary": "apm audit --ci and apm install --frozen reported an unchanged deployment that apm 1.0.1 wrote with a parenthesised link it left as written (manual(v2).context.md) as drift after an upgrade, whenever the earlier-render proof could not find the package source file: a Kiro rule with a link in its description, a subpath or aliased package, an agent outside .apm/agents, or one target linked twice with two spellings. The proof (install/retired_renders.py _unrewritten_parenthesised) is now source-free: an old target with balanced parentheses, written as ../ steps plus a tail whose path components end the real target of today's link, that does not reach that target from the deployed file's folder, with every non-link span equal and the one locked hash; links are proven per position. install/retired_render_sources.py is removed. The existence check for a linked file now anchors at this deployment's apm_modules, so a project under a folder named apm_modules is checked live.",
   "failure_modes": [
