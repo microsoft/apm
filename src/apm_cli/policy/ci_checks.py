@@ -1229,12 +1229,9 @@ def _check_content_integrity(
 
         # Never destructive (RA-044): see install/local_edits.py.
         for bundle in sorted({drift.owner == LOCAL_BUNDLE_OWNER for drift in hash_mismatches}):
-            if bundle:
-                remedies.append(edited_bundle_clause())
-                continue
-            choices = edited_file_remediations(user_scope=user_scope)
+            choices = () if bundle else edited_file_remediations(user_scope=user_scope)
             remediations.extend(choices)
-            remedies.append(remediation.either(*choices))
+            remedies.append(edited_bundle_clause() if bundle else remediation.either(*choices))
     if local_drift:
         # install --frozen refuses the same local dependencies (#4447).
         parts.extend(local_drift)
