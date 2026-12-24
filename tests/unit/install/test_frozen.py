@@ -777,20 +777,20 @@ class TestFrozenRunEndToEnd:
         from apm_cli.install.frozen_withdrawal import after_frozen_verdict
         from apm_cli.models.results import InstallDisposition, InstallResult
 
-        request = replace(self._project(tmp_path), post_install_after_services=deferred)
+        # Nothing locked or deployed: the real frozen judges pass on their own.
+        _write_apm_yml(tmp_path)
+        _write_lockfile(tmp_path, [])
+        request = replace(
+            _make_request(project_dir=tmp_path, manifest_deps=[]),
+            post_install_after_services=deferred,
+        )
         retired: list[str] = []
 
         def _pipeline(_pkg, **_kwargs):
             after_frozen_verdict(lambda: retired.append("personal"))
             return InstallResult(disposition=InstallDisposition.SUCCESS, exit_code=0)
 
-        # The frozen lockfile judges pass: this cell is about when accept() runs.
-        with (
-            patch("apm_cli.install.pipeline.run_install_pipeline", new=_pipeline),
-            patch.object(InstallService, "enforce_frozen"),
-            patch.object(InstallService, "_enforce_frozen_deployed_hashes"),
-            patch.object(InstallService, "_enforce_frozen_no_rewrite"),
-        ):
+        with patch("apm_cli.install.pipeline.run_install_pipeline", new=_pipeline):
             result = InstallService().run(request)
 
         assert retired == ([] if deferred else ["personal"])

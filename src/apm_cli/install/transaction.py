@@ -315,6 +315,7 @@ class InstallTransaction:
         self._deploy_journal: DeployJournal | None = None
         self._journal_released = False
         self._journal_held_until_commit = False
+        self._install_ctx: Any = None  # the install whose deploys this journal records
         self._manifest_waits = False  # the manifest record settles after the deploy mark
         self._manifest_settle: Callable[[], None] | None = None
         self._created_target_roots: list[Path] = []
@@ -581,6 +582,7 @@ class InstallTransaction:
 
                 frozen = InstallService.frozen_disposition(ctx).withhold_lockfile_writes
                 self._journal_held_until_commit = frozen
+                self._install_ctx = ctx
             store_parent = get_apm_home() / "install-snapshots"
             # The pipeline's write root; replay matches it to the workspace root.
             root = getattr(ctx, "project_root", None) or _deploy_root_of(self.apm_modules_dir)
@@ -716,15 +718,16 @@ class InstallTransaction:
         journal = self._deploy_journal
         return journal is not None and bool(journal.units)
 
-    def release_deploy_targets(self, ctx: Any = None) -> None:
+    def release_deploy_targets(self) -> None:
         """Every gate that scans deployed bytes passed: keep the journal until the lock commits.
 
-        With nothing staged that settlement would run at once, before an install's
-        services verdict (*ctx*) can refuse and roll back: the journal then waits for
-        the services phase, which releases it once its verdict is settled (#7570 review).
+        With nothing staged that settlement would run at once, before the install's
+        services verdict can refuse and roll back: the journal then waits for the
+        services phase, which releases it once its verdict is settled (#7570 review).
         """
         from apm_cli.deps import lockfile_write_authority as authority
 
+        ctx, self._install_ctx = self._install_ctx, None
         if (
             ctx is not None
             and not ctx.lockfile_only
