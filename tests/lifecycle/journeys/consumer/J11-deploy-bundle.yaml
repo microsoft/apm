@@ -118,3 +118,8 @@ steps:
     files: ["*"]
     key_lines: ["Removed hooks from local bundle 'nb-inst'"]
 known_cells:
+  - id: local-bundle-sidecar-unannounced
+    law: O6
+    tracking: "#7822"
+    step: 9
+    match: 'apm-hooks\.json changed but no output line announces it'
