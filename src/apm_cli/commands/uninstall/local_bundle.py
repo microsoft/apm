@@ -262,6 +262,8 @@ def _refuse_replaced_slot(
             if _name_selects_slot(slug, bundle_scope)
             else _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE, user, name=slug)
         )
+        if path is None and _declared(slug, bundle_scope):
+            remedy = None
     else:
         keys = {k for k in identities.get(slug, ()) if k}
         keys |= {record.approval_key} if record and record.approval_key else set()
@@ -276,8 +278,15 @@ def _refuse_replaced_slot(
         entry = LOCAL_BUNDLE_UNINSTALL_SLOT
         if not _name_selects_slot(slug, bundle_scope):
             entry = LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE
-        remedy = _slot_remedy(entry, user, name=slug)
-    logger.error(f"'{package}' {why}; no changes were made. {remedy.sentence()}")
+        remedy = None if _declared(slug, bundle_scope) else _slot_remedy(entry, user, name=slug)
+    # A slot name an apm.yml entry would take gets no runnable step (#7277).
+    step = (
+        remedy.sentence()
+        if remedy is not None
+        else f"Local bundle '{slug}' shares its name with a dependency in apm.yml, so "
+        "uninstalling it by name would remove that dependency; the dependency was left untouched."
+    )
+    logger.error(f"'{package}' {why}; no changes were made. {step}")
     sys.exit(1)
 
 

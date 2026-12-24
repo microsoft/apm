@@ -913,7 +913,8 @@ def _follow(world, said: str):
     run its one 'apm uninstall ...' step."""
     if "Rename or move ./" in said:
         folder = said.split("Rename or move ./", 1)[1].split(",", 1)[0]
-        shutil.move(str(world.project / folder), str(world.root / f"moved-{folder}"))
+        if os.path.lexists(world.project / folder):
+            shutil.move(str(world.project / folder), str(world.root / f"moved-{folder}"))
     return _run(world, *shlex.split(_printed_step(said))[1:])
 
 
@@ -997,3 +998,72 @@ def test_a_failed_hook_removal_keeps_the_source_so_the_path_retry_finishes(lifec
     assert retried.returncode == 0 and _REMOVED in retried_said, retried_said
     assert not _slot_files(world.project, _SLOT), retried_said
     _assert_lock_matches_disk(world)
+
+
+def _declare_named_dependency(world) -> tuple[Path, dict[str, bytes]]:
+    """Declare and install local package 'nb-inst' (the slot's name) beside the bundles;
+    return apm.yml and the dependency's installed files, with their bytes."""
+    dep = world.root / "deps" / _SLOT
+    (dep / ".apm" / "skills" / "d1").mkdir(parents=True)
+    (dep / "apm.yml").write_text(f"name: {_SLOT}\nversion: 1.0.0\n", encoding="ascii")
+    (dep / ".apm" / "skills" / "d1" / "SKILL.md").write_text(
+        "---\nname: d1\ndescription: dep skill\n---\nbody dep\n", encoding="ascii"
+    )
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": [os.path.relpath(dep, world.project)]}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    installed, said = _run(world, "install")
+    assert installed.returncode == 0, said
+    copy = world.project / "apm_modules" / "_local" / _SLOT
+    files = {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()}
+    assert files, said
+    return manifest, files
+
+
+@pytest.mark.parametrize("source", ["gone", "kept", "unparsed"])
+def test_a_dependency_named_like_the_slot_is_never_removed_by_the_printed_text(
+    lifecycle_world, source
+):
+    """apm.yml declares a local package named like the slot ('nb-inst'). The refusal for
+    the replaced path A prints a step only where it removes B alone: B's path while its
+    source is *kept*, else the installed name, which uninstall selects as the bundle
+    before any apm.yml entry. Doing what it says leaves apm.yml and the dependency's
+    files byte for byte."""
+    world = lifecycle_world
+    typed_a, typed_b = _replaced(world, "keyed")
+    if source != "kept":
+        shutil.rmtree(os.path.realpath(world.project / typed_b))
+    if source == "unparsed":
+        # An entry whose literal text is the slot: unparsed, matched by its exact text.
+        manifest, files = world.project / "apm.yml", {}
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [_SLOT]}
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    else:
+        manifest, files = _declare_named_dependency(world)
+    declared = manifest.read_bytes()
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", typed_a)
+
+    assert refused.returncode == 1, said
+    assert _state(world) == before
+    if "run '" in said or "Run '" in said:
+        done, done_said = _follow(world, said)
+        assert done.returncode == 0 and _REMOVED in done_said, done_said
+        assert not _slot_files(world.project, _SLOT), done_said
+    copy = world.project / "apm_modules" / "_local" / _SLOT
+    assert manifest.read_bytes() == declared, said
+    if source == "unparsed":
+        # Uninstall by the bare name never selects that entry: it changes nothing.
+        kept = _state(world)
+        by_name, by_name_said = _run(world, "uninstall", _SLOT)
+        assert "no changes were made" in by_name_said or _REMOVED in by_name_said, by_name_said
+        assert manifest.read_bytes() == declared, by_name_said
+        if by_name.returncode != 0:
+            assert _state(world) == kept, by_name_said
+        return
+    assert {
+        p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
+    } == files, said
