@@ -1,6 +1,6 @@
 {
   "issue": 7890,
-  "pr": 7890,
+  "pr": 7920,
   "fixed_in": "Unreleased",
   "summary": "When two packages ship one identical hook and the ownership record .claude/apm-hooks.json holds an _apm_source that is not text for it (a list or an object, after a hand edit or damage), apm audit --ci, apm audit, apm install --frozen and apm install stopped with 'unhashable type': reinject_apm_source_from_sidecar passed the value to proving_owners, which looks owners up in a dict. A non-text owner now restores no marker, and the audit's hook state read (_merged_hook_states) treats that record as unreadable, as it does one that is not JSON, so apm audit --ci names it in the existing local-bundle-hooks line and exits 1; with one owner, or a number, it exited 1 without naming the record. Skipping the value alone would let apm install write a second copy of the hook, so the merge refuses the record by name through the existing refusal (_refuse_non_text_marker) and changes nothing; for a number, install exited 0 and wrote that copy.",
   "failure_modes": [
