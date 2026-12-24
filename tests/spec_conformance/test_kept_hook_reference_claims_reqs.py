@@ -156,3 +156,20 @@ def test_operators_inside_a_quoted_or_escaped_path_stay_one_word_and_claim_the_s
 
     assert posix_shell_words(command) == f"{home}/{_SCRIPT} && true"
     assert held.target_paths == [script]
+
+
+@pytest.mark.req("req-lk-024")
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX shell spellings of #7711")
+@pytest.mark.parametrize("name", ["John $Doe", "John `Doe`"], ids=["dollar", "backtick"])
+def test_a_double_quoted_path_reads_without_the_backslash_before_a_dollar_or_backtick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Inside double quotes APM writes ``\\$`` and ``\\```; the shell drops that backslash,
+    so the edited entry still runs the script and must claim it."""
+    home = tmp_path / name
+    command = f'"{posix_shell_word(f"{home}/{_SCRIPT}", quote=chr(34))}" --edited'
+
+    held, script = _held_by(tmp_path, monkeypatch, home, command)
+
+    assert posix_shell_words(command) == f"{home}/{_SCRIPT} --edited"
+    assert held.target_paths == [script]

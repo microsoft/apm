@@ -1172,9 +1172,9 @@ def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: 
     earlier = home.earlier_spellings(json_path.parent) if home else ()
     # The home forms are rewritten from the unquoted spelling an earlier APM wrote.
     homed = {
-        event: {earlier_form(key, earlier) for key in keys}
+        event: {earlier_form(key, earlier, own) for key in keys}
         | {
-            home_form(earlier_form(key, earlier), homes, own, new)
+            home_form(earlier_form(key, earlier, own), homes, own, new)
             for key in keys
             for new in ["", *absolute]
             if target.name in ("claude", "codex", "gemini")

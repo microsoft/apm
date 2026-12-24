@@ -350,3 +350,41 @@ def test_an_entry_in_the_1_0_1_spelling_of_a_spaced_root_inside_home_is_still_pr
     verdict = leaf_entry_verdict(profile, root / config, {"org/pkg", _LEAF})
 
     assert verdict(entry, "PreToolUse") is Leaf.PROVEN
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("argument", "proven"),
+    [("'\"$HOME\"/notes'", True), ("'$HOME/notes'", False)],
+    ids=["package-literal", "edited-literal"],
+)
+def test_only_apm_s_own_script_path_takes_the_earlier_spelling(
+    tmp_path, monkeypatch, argument: str, proven: bool
+) -> None:
+    """A package's own ``"$HOME"/notes`` argument was never respelled by APM: an entry
+    whose argument the user changed to ``$HOME/notes`` is not proven by the earlier form."""
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    home = tmp_path / "John Doe"
+    home.mkdir()
+    for key, value in {"HOME": home, "USERPROFILE": home, "APM_HOME": home / ".apm"}.items():
+        monkeypatch.setenv(key, str(value))
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / "x.sh").write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    command = "./scripts/x.sh '\"$HOME\"/notes'"
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    earlier = f"$HOME/.claude/hooks/pkg/scripts/x.sh {argument}"
+    entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": earlier}]}
+
+    verdict = leaf_entry_verdict(
+        _profile("claude"), home / ".claude" / "settings.json", {"org/pkg", _LEAF}
+    )
+
+    assert (verdict(entry, "PreToolUse") is Leaf.PROVEN) is proven

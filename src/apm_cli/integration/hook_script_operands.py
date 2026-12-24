@@ -286,10 +286,33 @@ def shell_words(command: str) -> list[str]:
     A quoted or escaped operator stays inside its word; a ``#`` is literal, as in
     ``shlex.split``. ValueError when no reading parses (the caller keeps every script).
     """
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(_double_quote_escapes(command), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
     return list(lexer)
+
+
+def _double_quote_escapes(command: str) -> str:
+    """*command* with ``\\$``, ``\\``` and backslash-newline decoded inside double quotes.
+
+    POSIX drops those backslashes there; ``shlex`` drops only the ones before ``"`` and
+    ``\\``, so ``"/John \\$Doe/a.sh"``, as APM writes it, would keep a backslash.
+    """
+    kept: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char, pair = command[index], command[index : index + 2]
+        if char == "\\" and quote != "'":
+            decoded = quote == '"' and pair in ("\\$", "\\`", "\\\n")
+            kept.append(("" if pair == "\\\n" else pair[1]) if decoded else pair)
+            index += 2
+            continue
+        if char in "'\"" and quote in ("", char):
+            quote = "" if quote else char
+        kept.append(char)
+        index += 1
+    return "".join(kept)
 
 
 def strip_comments(command: str) -> str:
@@ -555,8 +578,16 @@ def home_form(key: str, homes: list[str], own: str, new: str) -> str:
     return key
 
 
-def earlier_form(key: str, pairs: tuple[tuple[str, str], ...]) -> str:
-    """*key* as an APM before #7711 spelled its paths (one shell word since)."""
+def earlier_form(key: str, pairs: tuple[tuple[str, str], ...], own: str) -> str:
+    """*key* as an APM before #7711 spelled its paths into *own* (one shell word since).
+
+    Only a prefix right before a tail of *own* (``.claude/hooks/<leaf>/``, ``hooks/<leaf>/``)
+    is respelled: a package's own ``"$HOME"/notes`` literal stays byte-sensitive.
+    """
+    parts = own.split("/")
+    tails = ["/".join(parts[index:]) for index in range(len(parts) - 2)]
     for written, earlier in pairs:
-        key = key.replace(json.dumps(f"{written}/")[1:-1], json.dumps(f"{earlier}/")[1:-1])
+        for tail in tails:
+            found, put = json.dumps(f"{written}/{tail}"), json.dumps(f"{earlier}/{tail}")
+            key = key.replace(found[1:-1], put[1:-1])
     return key
