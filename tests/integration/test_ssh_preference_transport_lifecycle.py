@@ -1212,3 +1212,82 @@ def test_declared_dependency_behind_a_mirror_rewrite_installs(private_world: _Wo
     assert [
         row["resolved_commit"] for row in load_yaml(project / "apm.lock.yaml")["dependencies"]
     ] == [w.commit.sha]
+
+
+def test_a_rejected_token_does_not_fail_a_public_repository_behind_a_mirror(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``apm install acme/tools`` with a rejected GITHUB_APM_PAT, where a same-host
+    HTTPS rewrite serves the public repository to anonymous requests only. The clone
+    tries github.com anonymously first, so validation's git check after the REST 404
+    tries that order too: the install converges and no rejected-token request is the
+    one that decides (#7548 review)."""
+    if shutil.which("git") is None:
+        pytest.skip("git executable not available")
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    repos = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = repos.create("tools")
+    packages = LocalPackageFactory(repository.worktree / "p")
+    package = packages.create("tools")
+    packages.add_skill(package, _SKILL, _SKILL_TEXT)
+    shutil.copytree(package.root, repository.worktree, dirs_exist_ok=True)
+    shutil.rmtree(repository.worktree / "p")
+    commit = repos.commit(repository, message="Seed public mirror fixture")
+    pattern = re.compile(r"^/mirror-org/tools(?:\.git)?(?P<service>/.*)$")
+
+    def rejects_token(request: ScriptedRequest) -> ScriptedResponse | None:
+        if any(name.lower() == "authorization" for name, _ in request.headers):
+            return ScriptedResponse(
+                401, {"WWW-Authenticate": 'Basic realm="GitHub"'}, b"Bad credentials"
+            )
+        return None
+
+    def github(request: ScriptedRequest) -> ScriptedResponse:
+        match = pattern.match(request.path)
+        if (rejected := rejects_token(request)) is not None:
+            return rejected
+        if match is None:
+            return ScriptedResponse(404, {"Content-Type": "text/plain"}, b"Not Found")
+        return git_smart_http(repository.origin, request, match.group("service"))
+
+    def api(request: ScriptedRequest) -> ScriptedResponse:
+        return rejects_token(request) or ScriptedResponse(
+            404, {"Content-Type": "application/json"}, b'{"message":"Not Found"}'
+        )
+
+    handlers = {"github.com": github, "api.github.com": api}
+    policy = isolated.root / "org-policy.yml"
+    policy.write_text(_POLICY, encoding="ascii")
+    project = isolated.work_root / "public-mirror"
+    project.mkdir()
+    (project / ".github").mkdir()
+    dump_yaml(
+        {"name": "public-mirror", "version": "1.0.0", "targets": ["copilot"]}, project / "apm.yml"
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    with local_scripted_https_proxy(isolated.root / "tls", handlers) as proxy:
+        child = proxy.child_environment(env)
+        child.update(
+            PATH=os.pathsep.join(p for p in ("/usr/bin", "/bin") if Path(p).is_dir()),
+            GIT_ALLOW_PROTOCOL="file:https:ssh",
+            APM_NO_CACHE="1",
+            APM_PROGRESS="never",
+            APM_DISABLE_UPDATE_CHECK="1",
+            GITHUB_APM_PAT=_REWRITE_TOKEN,
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="url.https://github.com/mirror-org/.insteadOf",
+            GIT_CONFIG_VALUE_0="https://github.com/acme/",
+        )
+
+        result = runner.run(("install", "--policy", str(policy), _SLUG), cwd=project, env=child)
+
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        assert _REWRITE_TOKEN not in output, output
+        assert [
+            row["resolved_commit"] for row in load_yaml(project / "apm.lock.yaml")["dependencies"]
+        ] == [commit.sha], output
+        assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [_SLUG]
+        served = [r for r in proxy.requests_to("github.com") if r.path.startswith("/mirror-org/")]
+        assert served, [(r.host, r.target, r.status) for r in proxy.requests_to("github.com")]

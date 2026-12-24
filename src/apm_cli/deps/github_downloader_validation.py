@@ -1000,3 +1000,80 @@ def _ssh_attempt_allowed(downloader: GitHubPackageDownloader) -> bool:
     except ImportError:
         return False
     return downloader._protocol_pref == ProtocolPreference.SSH or downloader._allow_fallback
+
+
+def github_url_is_rewritten(dep_ref) -> bool:
+    """A github.com repository a configured Git URL rewrite (``insteadOf``) serves (#7548).
+
+    The REST API answers for github.com, not for the mirror Git reaches: when it
+    does not see the repository (401/403/404), existence is checked with ``git
+    ls-remote`` through the same vetted rewrite the download uses. An unsafe
+    rewrite raises ``GitUrlRewriteError`` here and the install refuses it; the
+    REST answer never passes it.
+    """
+    from .transport_selection import clone_url_rewrite
+
+    to_url = getattr(dep_ref, "to_github_url", None)
+    if getattr(dep_ref, "is_virtual", False) or not callable(to_url):
+        return False
+    if (getattr(dep_ref, "host", None) or default_host()) != "github.com":
+        return False
+    url = to_url()
+    # The exact clone URL Git uses (``.git``-suffixed): its longest-prefix rule decides.
+    return clone_url_rewrite(url if url.endswith(".git") else f"{url}.git") is not None
+
+
+def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_log) -> bool | None:
+    """Whether git reaches a rewritten github.com repository anonymously first (#7548).
+
+    The clone tries public github.com anonymously before any credential
+    (``unauth_first``), so the validation probe through the vetted rewrite follows
+    that order: a rejected token never fails a repository the download fetches.
+    None when that order does not apply (``--auth-first`` opt-out, or an SSH-first
+    plan); the caller's transport plan decides then.
+    """
+    from ..core.auth_outcome import AuthAttemptFailed
+    from ..utils.git_env import git_remote_refs
+    from .github_downloader import GitHubPackageDownloader
+    from .transport_selection import (
+        ProtocolPreference,
+        initial_transport_scheme,
+        protocol_pref_from_env,
+    )
+
+    if not isinstance(protocol_pref, ProtocolPreference):
+        protocol_pref = protocol_pref_from_env()
+    host = dep_ref.host or default_host()
+    if (
+        initial_transport_scheme(dep_ref, protocol_pref) != "https"
+        or auth_resolver.uses_public_github_anonymous_first(
+            host, port=dep_ref.port, host_type=dep_ref.host_type
+        )
+        is not True
+    ):
+        return None
+    url = dep_ref.to_github_url()
+    url = url if url.endswith(".git") else f"{url}.git"
+
+    def _ls_remote(_token: str | None, git_env: dict[str, str]):
+        result = git_remote_refs(url, timeout=30, env=git_env, options=("--heads", "--exit-code"))
+        if result.returncode != 0:
+            # auth-delegated: the resolver classifies and escalates.
+            raise AuthAttemptFailed(result=result)
+        return result
+
+    try:
+        auth_resolver.try_with_fallback(
+            host,
+            _ls_remote,
+            org=dependency_repository_owner(dep_ref),
+            port=dep_ref.port,
+            path=dep_ref.repo_url,
+            host_type=dep_ref.host_type,
+            unauth_first=True,
+            base_env=GitHubPackageDownloader(auth_resolver, protocol_pref=protocol_pref).git_env,
+            verbose_callback=verbose_log,
+        )
+    except AuthAttemptFailed:
+        return False
+    return True
