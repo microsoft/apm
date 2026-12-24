@@ -48,7 +48,6 @@ def test_deps_clean_prints_a_remedy_that_removes_only_the_link(
 ) -> None:
     """The printed remedy clears a refusal without changing the external directory."""
     world = lifecycle_world
-    world.env["COLUMNS"] = "30"
     target = world.root / "caf\u00e9 store"
     target.mkdir()
     (target / "keep.bin").write_bytes(b"keep\x00\xff")
