@@ -10,7 +10,10 @@ preference, and the transport owner (``deps/transport_selection.py``,
   spellings (#7469);
 * a private github.com repository given as a CLI argument is validated over
   SSH, so an inconclusive REST answer never decides that it does not exist
-  (#7486).
+  (#7486);
+* a GitLab subdirectory shorthand is probed and downloaded over SSH, and a
+  request for a package apm.yml declares over SSH is checked over SSH, with
+  and without a default registry (#7772).
 
 Egress oracles: every git child runs with ``GIT_TRACE`` written to a file, and
 the cells count ``git-remote-https`` execs (an HTTPS Git request) and read the
@@ -30,7 +33,8 @@ import shlex
 import shutil
 import subprocess
 import sys
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,6 +51,7 @@ from tests.utils.local_github_https_fixture import (
 )
 from tests.utils.local_package import LocalPackageFactory
 from tests.utils.local_scripted_https_proxy import (
+    ScriptedHttpsProxy,
     ScriptedRequest,
     ScriptedResponse,
     git_smart_http,
@@ -1051,3 +1056,246 @@ def test_github_token_never_reaches_a_different_rewrite_host(
             if any(_REWRITE_TOKEN in value for value in request.header_values())
         ]
         assert leaked == [], leaked
+
+
+_GITLAB_SKILL = f"gitlab.com/{_SLUG}/skills/{_SKILL}"
+_GITLAB_TOKEN = "LifecycleGitLabToken".ljust(40, "0")
+
+
+def _deployed_skill_text(project: Path) -> str:
+    """The SKILL.md bytes the one lock row deployed, read where the lock says."""
+    (row,) = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    (path,) = [p for p in row["deployed_files"] if p.endswith(f"{_SKILL}/SKILL.md")]
+    return (project / path).read_text(encoding="utf-8")
+
+
+_GITLAB_ENTRY = {"git": "gitlab.com/acme/tools", "path": f"skills/{_SKILL}"}
+
+
+@contextmanager
+def _gitlab_over_https(world: _World) -> Iterator[tuple[ScriptedHttpsProxy, dict[str, str]]]:
+    """Serve the repository at https://gitlab.com to a request carrying _GITLAB_TOKEN.
+
+    Yields the recording proxy and the env that routes a command's HTTPS through it.
+    """
+    origin = world.isolated.repository_root / "tools.git"
+    pattern = re.compile(r"^/acme/tools(?:\.git)?(?P<service>/.*)$")
+
+    def gitlab(request: ScriptedRequest) -> ScriptedResponse:
+        match = pattern.match(request.path)
+        if match is None:
+            return ScriptedResponse(404, {"Content-Type": "text/plain"}, b"Not Found")
+        if not any(_GITLAB_TOKEN in value for value in request.header_values()):
+            return ScriptedResponse(
+                401, {"WWW-Authenticate": 'Basic realm="GitLab"'}, b"Authentication required"
+            )
+        return git_smart_http(origin, request, match.group("service"))
+
+    with local_scripted_https_proxy(
+        world.isolated.root / "tls-gitlab", {"gitlab.com": gitlab}
+    ) as proxy:
+        routed = proxy.child_environment(world.env)
+        yield proxy, {key: value for key, value in routed.items() if world.env.get(key) != value}
+
+
+@pytest.mark.parametrize(
+    ("extra", "entry", "audits"),
+    [
+        ((), _GITLAB_ENTRY, True),
+        (("--skill", _SKILL), {**_GITLAB_ENTRY, "skills": [_SKILL]}, False),
+    ],
+    ids=["plain", "skill"],
+)
+def test_ssh_gitlab_subdirectory_shorthand_probes_and_clones_over_ssh(
+    world: _World, extra: tuple[str, ...], entry: dict[str, object], audits: bool
+) -> None:
+    """``apm install --ssh gitlab.com/<group>/<project>/<subdir>/<pkg>`` (also with
+    ``--skill``) probes every repository boundary and clones over SSH, so no HTTPS
+    request leaves; apm.yml records a transport-free ``git:`` value, and the repeated
+    install changes no bytes and stays on SSH (#7772). Without the flag, ``apm install``,
+    ``apm install --frozen`` and ``apm audit --ci`` then exit 0 with no network request
+    and the lockfile and deployed files unchanged."""
+    project = world.project(f"gitlab-subdir-{len(extra)}")
+    argv = ("install", "--ssh", "--policy", str(world.policy))
+
+    installed = world.run((*argv, _GITLAB_SKILL, *extra), project)
+
+    _ok(installed)
+    assert set(installed.ssh_targets) == {"git@gitlab.com"}, installed.output
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert not installed.connects_to("gitlab.com"), installed.https
+    assert installed.git_urls("ls-remote"), installed.git_calls
+    assert all(not url.startswith("https://") for _, url in installed.git_calls), (
+        installed.git_calls
+    )
+    assert len(installed.ssh_targets) > len(installed.git_urls("ls-remote")), installed.output
+    assert _deployed_skill_text(project) == _SKILL_TEXT
+    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [entry]
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["resolved_commit"] for row in locked] == [world.commit.sha], locked
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    repeated = world.run(argv, project)
+
+    _ok(repeated)
+    assert repeated.remote_https_execs == 0, repeated.git_calls
+    assert set(repeated.ssh_targets) <= {"git@gitlab.com"}, repeated.output
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+    steps = (("install",), ("install", "--frozen"), ("audit", "--ci"))
+    for flagless in steps if audits else steps[:2]:
+        step = world.run((*flagless, "--policy", str(world.policy)), project)
+
+        if flagless[0] == "install":
+            _ok(step)
+        else:
+            assert step.result.returncode == 0, step.output
+            assert "enforcement=block" in step.output, step.output
+            assert step.output.isascii(), step.output
+            assert "drift skipped" not in step.output, step.output
+        assert step.ssh_targets == (), (flagless, step.output)
+        assert step.git_calls == (), (flagless, step.git_calls)
+        assert step.https == (), (flagless, step.https)
+        assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before, flagless
+
+
+def test_gitlab_subdirectory_shorthand_without_ssh_preference_keeps_https(world: _World) -> None:
+    """Control, as on main e843f17f: with no SSH preference the subdirectory shorthand
+    probes over HTTPS (refused here), never tries SSH and changes nothing."""
+    project = world.project("gitlab-subdir-default")
+    before = LifecycleStateSnapshot.capture(project, targets=("copilot",))
+
+    result = world.run(("install", "--policy", str(world.policy), _GITLAB_SKILL), project)
+
+    assert result.result.returncode == 1, result.output
+    assert result.output.isascii(), result.output
+    assert result.ssh_targets == (), result.output
+    assert result.git_urls("ls-remote"), result.git_calls
+    assert all(url.startswith("https://gitlab.com/") for url in result.git_urls("ls-remote"))
+    assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+
+def test_gitlab_subdirectory_shorthand_without_ssh_preference_writes_https(
+    world: _World,
+) -> None:
+    """Control, as on main e843f17f: with no SSH preference and a GitLab token, the
+    subdirectory shorthand installs over HTTPS, never tries SSH, and apm.yml records
+    the probed boundary as ``git: https://...``."""
+    project = world.project("gitlab-subdir-https")
+    with _gitlab_over_https(world) as (proxy, extra):
+        installed = world.run(
+            ("install", "--policy", str(world.policy), _GITLAB_SKILL),
+            project,
+            GITLAB_APM_PAT=_GITLAB_TOKEN,
+            **extra,
+        )
+
+        _ok(installed)
+        assert proxy.requests_to("gitlab.com"), proxy.observations
+    assert installed.ssh_targets == (), installed.output
+    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [
+        {**_GITLAB_ENTRY, "git": "https://gitlab.com/acme/tools"}
+    ]
+    assert _deployed_skill_text(project) == _SKILL_TEXT
+
+
+def test_ssh_gitlab_subdirectory_shorthand_with_protocol_fallback_installs_over_https(
+    world: _World,
+) -> None:
+    """``apm install --ssh --allow-protocol-fallback`` of a GitLab subdirectory shorthand
+    with the SSH key refused tries every probe over SSH first, then the documented HTTPS
+    retry, and installs over HTTPS (#7772)."""
+    project = world.project("gitlab-subdir-fallback")
+    argv = ("install", "--ssh", "--allow-protocol-fallback", "--policy", str(world.policy))
+    with _gitlab_over_https(world) as (proxy, extra):
+        installed = world.run(
+            (*argv, _GITLAB_SKILL),
+            project,
+            GITLAB_APM_PAT=_GITLAB_TOKEN,
+            APM_TEST_SSH_REFUSE="1",
+            **extra,
+        )
+
+        _ok(installed)
+        assert proxy.requests_to("gitlab.com"), proxy.observations
+    probes = installed.git_urls("ls-remote")
+    assert probes, installed.git_calls
+    assert probes[0].startswith("git@gitlab.com:"), probes
+    assert any(url.startswith("https://gitlab.com/") for url in probes), probes
+    assert set(installed.ssh_targets) == {"git@gitlab.com"}, installed.output
+    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [_GITLAB_ENTRY]
+    assert _deployed_skill_text(project) == _SKILL_TEXT
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["resolved_commit"] for row in locked] == [world.commit.sha], locked
+
+
+def test_ssh_gitlab_subdirectory_shorthand_sends_no_token_over_https(world: _World) -> None:
+    """With GITLAB_APM_PAT set and an HTTPS origin that would accept it, ``apm install
+    --ssh`` of a GitLab subdirectory shorthand sends no HTTPS request, so the token
+    never leaves, and looks up no HTTPS credential (#7772)."""
+    project = world.project("gitlab-subdir-token")
+    with _gitlab_over_https(world) as (proxy, extra):
+        installed = world.run(
+            ("install", "--ssh", "--policy", str(world.policy), _GITLAB_SKILL),
+            project,
+            GITLAB_APM_PAT=_GITLAB_TOKEN,
+            **extra,
+        )
+
+        _ok(installed)
+        assert _GITLAB_TOKEN not in installed.output, installed.output
+        assert proxy.hosts_receiving(_GITLAB_TOKEN) == set(), proxy.observations
+        assert proxy.requests_to("gitlab.com") == (), proxy.observations
+    assert installed.remote_https_execs == 0, installed.git_calls
+    assert installed.credential_lookups == 0, installed.output
+    assert set(installed.ssh_targets) == {"git@gitlab.com"}, installed.output
+
+
+_DECLARED_SSH = f"ssh://git@github.com/{_SLUG}.git"
+_REGISTRY_HOST = "registry.example.test"
+
+
+@pytest.mark.parametrize(
+    ("registry", "extra", "entry"),
+    [
+        (False, (), {"git": _DECLARED_SSH}),
+        (False, ("--skill", _SKILL), {"git": _DECLARED_SSH, "skills": [_SKILL]}),
+        (True, (), {"git": _DECLARED_SSH}),
+        (True, ("--skill", _SKILL), {"git": _DECLARED_SSH, "skills": [_SKILL]}),
+    ],
+    ids=["bare", "skill", "default-registry", "default-registry-skill"],
+)
+def test_request_for_a_package_declared_over_ssh_is_checked_over_ssh(
+    private_world: _World, registry: bool, extra: tuple[str, ...], entry: dict[str, object]
+) -> None:
+    """``apm install <owner>/<repo>`` (bare or with ``--skill``), for a private package
+    declared in apm.yml as ``git: ssh://...``, is checked over SSH with and without a
+    default registry: no REST probe decides it does not exist, no HTTPS request
+    leaves and the registry is never asked (#7772)."""
+    w = private_world
+    name = f"declared-{'registry' if registry else 'plain'}-{len(extra)}"
+    project = w.project(name)
+    manifest = load_yaml(project / "apm.yml")
+    manifest["dependencies"] = {"apm": [{"git": _DECLARED_SSH}]}
+    if registry:
+        manifest["registries"] = {
+            "fixture": {"url": f"https://{_REGISTRY_HOST}/api"},
+            "default": "fixture",
+        }
+        enabled = w.run(("experimental", "enable", "registries"), project)
+        assert enabled.result.returncode == 0, enabled.output
+    dump_yaml(manifest, project / "apm.yml")
+    argv = ("install", "--policy", str(w.policy))
+    _ok(w.run(argv, project))
+
+    requested = w.run((*argv, _SLUG, *extra), project)
+
+    _ok(requested)
+    assert set(requested.ssh_targets) == {"git@github.com"}, requested.output
+    assert requested.remote_https_execs == 0, requested.git_calls
+    assert requested.https == (), requested.https
+    assert "doesn't exist" not in requested.output, requested.output
+    assert load_yaml(project / "apm.yml")["dependencies"]["apm"] == [entry]
+    assert _deployed_skill_text(project) == _SKILL_TEXT
+    locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert [row["resolved_commit"] for row in locked] == [w.commit.sha], locked

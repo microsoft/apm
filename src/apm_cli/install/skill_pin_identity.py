@@ -12,7 +12,7 @@ from apm_cli.install.package_resolution import (
     get_existing_dep_ref_for_identity,
     parsed_dependency_entries,
 )
-from apm_cli.models.apm_package import routes_unscoped_to_registry
+from apm_cli.models.apm_package import DependencyReference, routes_unscoped_to_registry
 
 
 def _registry_identity(dep_ref: Any) -> str:
@@ -113,14 +113,38 @@ def adopt_declared_version(
     return declared
 
 
-def probe_reference(dep_ref: Any, declared_ref: Any | None) -> Any:
+def probe_reference(
+    dep_ref: Any,
+    declared_ref: Any | None,
+    current_deps: builtins.list,
+    *,
+    catalog_source: bool = False,
+) -> Any:
     """Return *dep_ref* at the ref its declared ``git:`` entry names (#7646).
 
     A copy: a bare request leaves the entry, and so its own reference, alone.
+    A request without a scheme for a package that *current_deps* declares
+    over SSH is checked over SSH, as its install fetches it (#7772); a catalog
+    names its own source, so its request keeps that source's transport.
     """
+    from apm_cli.deps.transport_selection import initial_transport_scheme
+
+    declared = declared_ref or get_existing_dep_ref_for_identity(
+        current_deps, dep_ref.get_identity(), dependency_reference_cls=DependencyReference
+    )
+    probed = dep_ref
+    if (
+        not catalog_source
+        and not dep_ref.explicit_scheme
+        and initial_transport_scheme(declared) == "ssh"
+    ):
+        probed = copy.copy(dep_ref)
+        probed.explicit_scheme = "ssh"
+        probed.ssh_user = declared.ssh_user
+        probed.port = declared.port
     if declared_ref is None or declared_ref.source != "git" or dep_ref.reference:
-        return dep_ref
-    probed = copy.copy(dep_ref)
+        return probed
+    probed = copy.copy(probed)
     probed.reference = declared_ref.reference
     return probed
 

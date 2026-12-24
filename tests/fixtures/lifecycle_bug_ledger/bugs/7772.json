@@ -1,0 +1,28 @@
+{
+  "issue": 7772,
+  "pr": 7902,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --ssh gitlab.com/<group>/<project>/<subdir>/<pkg> (also with --skill) probed every repository boundary over HTTPS (with a GitLab token, the token went to the HTTPS origin), and the download used HTTPS because apm.yml recorded the probed boundary as git: https://...; and apm install <owner>/<repo>, bare or with --skill, with or without a default registry, for a package apm.yml declares as git: ssh://..., was validated over the shorthand transport (the github.com REST API), so a private repository reachable only over SSH failed as not accessible. The boundary probes now take the run's protocol preference and --allow-protocol-fallback, a probed shorthand under SSH keeps a transport-free git: value so the run's preference picks the download transport, and the probe of a request for a package declared over SSH takes the declared SSH scheme, user and port.",
+  "failure_modes": [
+    "outcome",
+    "auth"
+  ],
+  "properties": [
+    "outcome.transport_parity",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_gitlab_subdirectory_shorthand_probes_and_clones_over_ssh",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_gitlab_subdirectory_shorthand_sends_no_token_over_https",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_gitlab_subdirectory_shorthand_with_protocol_fallback_installs_over_https",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_gitlab_subdirectory_shorthand_without_ssh_preference_keeps_https",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_gitlab_subdirectory_shorthand_without_ssh_preference_writes_https",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_request_for_a_package_declared_over_ssh_is_checked_over_ssh",
+    "tests/unit/install/test_gitlab_resolver.py::test_probed_entry_keeps_a_probed_shorthand_transport_free_under_ssh",
+    "tests/unit/install/test_gitlab_resolver.py::test_probed_entry_round_trips_a_nested_group_on_a_self_hosted_gitlab",
+    "tests/unit/install/test_gitlab_resolver.py::test_every_boundary_candidate_is_probed_with_the_run_preference",
+    "tests/unit/install/test_declared_ssh_probe_reference.py::test_probe_reference_takes_the_declared_ssh_transport"
+  ],
+  "why_missed": "The SSH preference cells used two-segment shorthands, which need no boundary probe and persist as shorthand, so no cell drove the GitLab direct-shorthand resolver, which called the validator without the run's preference, or read back the git: https:// entry it wrote; and the declared-SSH cells only ran apm install from apm.yml, never a command-line request for a package apm.yml already declares over SSH, which is validated from the request's own shorthand.",
+  "negative_control": "tests/integration/test_ssh_preference_transport_lifecycle.py::test_gitlab_subdirectory_shorthand_without_ssh_preference_keeps_https (no preference: the boundary probes stay HTTPS and nothing is written) and tests/integration/test_ssh_preference_transport_lifecycle.py::test_gitlab_subdirectory_shorthand_without_ssh_preference_writes_https (no preference, HTTPS served: the install goes over HTTPS and apm.yml records git: https://gitlab.com/acme/tools) pass before and after. Mutations: dropping protocol_pref from the boundary probe -> test_ssh_gitlab_subdirectory_shorthand_probes_and_clones_over_ssh and test_ssh_gitlab_subdirectory_shorthand_sends_no_token_over_https fail; keeping the git: https:// entry -> the same two fail (the clone goes to https://gitlab.com/acme/tools.git); ignoring the declared SSH scheme in probe_reference -> all four test_request_for_a_package_declared_over_ssh_is_checked_over_ssh rows fail; looking the declaration up only under a default registry -> its [bare] and [skill] rows fail. On main (e843f17f) all seven SSH cells fail ([plain] and [skill] GitLab rows, the token cell, four declared rows): the GitLab cell names no reachable boundary, the token cell sees the GitLab token at gitlab.com, and each declared row fails as not accessible after GET api.github.com/repos/acme/tools (404)."
+}

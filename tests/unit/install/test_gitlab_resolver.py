@@ -202,3 +202,114 @@ class TestTryResolveGitlabDirectShorthand:
             _try_resolve_gitlab_direct_shorthand("gitlab.com/group/repo/skill", MagicMock())
         assert str(raised.value) == cause
         assert mock_validate.call_count == 2
+
+
+_PROBED = ("gitlab.com", "acme/tools", "skills/tools-skill")
+
+
+@pytest.mark.parametrize(
+    ("pref", "spec", "git"),
+    [
+        ("ssh", _PROBED, "gitlab.com/acme/tools"),
+        ("https", _PROBED, "https://gitlab.com/acme/tools"),
+        ("none", _PROBED, "https://gitlab.com/acme/tools"),
+        ("ssh", "https://gitlab.com/acme/tools.git", "https://gitlab.com/acme/tools"),
+        ("ssh", "git@gitlab.com:acme/tools.git", "git@gitlab.com:acme/tools.git"),
+    ],
+    ids=["ssh-probe", "https-probe", "no-preference-probe", "explicit-https", "explicit-ssh"],
+)
+def test_probed_entry_keeps_a_probed_shorthand_transport_free_under_ssh(
+    pref: str, spec, git: str
+) -> None:
+    """Under an SSH preference a probed shorthand persists its shorthand ``git:`` value,
+    so the run's preference reaches the download (#7772); any other preference or an
+    explicit scheme keeps the entry the serializer wrote."""
+    from apm_cli.deps.transport_selection import ProtocolPreference
+    from apm_cli.install.gitlab_resolver import probed_entry
+    from apm_cli.install.package_resolution import dependency_reference_to_yaml_entry
+    from apm_cli.models.apm_package import DependencyReference
+
+    if isinstance(spec, tuple):
+        dep_ref = DependencyReference.from_gitlab_shorthand_probe(*spec, None)
+    else:
+        dep_ref = DependencyReference.parse(spec)
+    entry = dependency_reference_to_yaml_entry(dep_ref)
+
+    kept = probed_entry(dep_ref, True, ProtocolPreference.from_str(pref))
+
+    assert kept == {**entry, "git": git}
+    assert probed_entry(dep_ref, False, ProtocolPreference.SSH) == entry
+    if isinstance(spec, tuple):
+        reparsed = DependencyReference.parse_from_dict(kept)
+        assert (reparsed.host, reparsed.repo_url, reparsed.virtual_path) == _PROBED
+
+
+def test_probed_entry_leaves_an_artifactory_boundary_alone() -> None:
+    """An Artifactory boundary probe is not a GitLab shorthand: its entry is unchanged."""
+    from apm_cli.deps.transport_selection import ProtocolPreference
+    from apm_cli.install.gitlab_resolver import probed_entry
+    from apm_cli.install.package_resolution import dependency_reference_to_yaml_entry
+    from apm_cli.models.apm_package import DependencyReference
+
+    dep_ref = DependencyReference.from_artifactory_boundary_probe(
+        "art.example.com", "artifactory/api/vcs/github", "acme", "tools", None, None
+    )
+
+    entry = probed_entry(dep_ref, True, ProtocolPreference.SSH)
+
+    assert entry == dependency_reference_to_yaml_entry(dep_ref)
+    assert entry["git"].startswith("https://art.example.com/artifactory/")
+
+
+def test_every_boundary_candidate_is_probed_with_the_run_preference() -> None:
+    """The run's protocol preference and fallback reach every boundary probe (#7772)."""
+    from apm_cli.deps.transport_selection import ProtocolPreference
+    from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
+
+    with (
+        patch("apm_cli.install.gitlab_resolver.identity_policy_refuses", return_value=False),
+        patch(
+            "apm_cli.install.gitlab_resolver._validate_package_exists",
+            side_effect=[False, True],
+        ) as mock_validate,
+    ):
+        resolved = _try_resolve_gitlab_direct_shorthand(
+            "gitlab.com/acme/tools/skills/tools-skill",
+            MagicMock(),
+            protocol_pref=ProtocolPreference.SSH,
+            allow_protocol_fallback=True,
+        )
+
+    assert resolved is not None
+    assert mock_validate.call_count == 2
+    assert {
+        (call.kwargs["protocol_pref"], call.kwargs["allow_protocol_fallback"])
+        for call in mock_validate.call_args_list
+    } == {(ProtocolPreference.SSH, True)}
+
+
+def test_probed_entry_round_trips_a_nested_group_on_a_self_hosted_gitlab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A probed ``group/sub/proj`` boundary on a self-hosted GitLab is written
+    transport-free under SSH and read back as the same project and path (#7772)."""
+    from apm_cli.deps.transport_selection import ProtocolPreference
+    from apm_cli.install.gitlab_resolver import probed_entry
+    from apm_cli.models.apm_package import DependencyReference
+
+    monkeypatch.setenv("GITLAB_HOST", "gitlab.corp.example")
+    dep_ref = DependencyReference.from_gitlab_shorthand_probe(
+        "gitlab.corp.example", "group/sub/proj", "skills/tools-skill", None
+    )
+
+    entry = probed_entry(dep_ref, True, ProtocolPreference.SSH)
+    reparsed = DependencyReference.parse_from_dict(entry)
+
+    assert entry == {"git": "gitlab.corp.example/group/sub/proj", "path": "skills/tools-skill"}
+    assert (reparsed.host, reparsed.repo_url, reparsed.virtual_path) == (
+        "gitlab.corp.example",
+        "group/sub/proj",
+        "skills/tools-skill",
+    )
+    assert reparsed.explicit_scheme is None
+    assert reparsed.get_identity() == dep_ref.get_identity()
