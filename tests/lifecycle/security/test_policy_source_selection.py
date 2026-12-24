@@ -1105,7 +1105,8 @@ def test_printed_policy_add_remedy_names_policy_add_and_loads_after_refusal(
     assert loaded.returncode == 1, _output(loaded)
     report = json.loads(loaded.stdout)
     added = report["policy"]["chain"][-1]
-    assert SOURCE_HOST in added and path in added, report["policy"]
+    parsed_added = urlparse(added.removeprefix("url:"))
+    assert parsed_added.hostname == SOURCE_HOST and parsed_added.path == path, report["policy"]
     (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
     assert not check["passed"] and any(DENIED_PACKAGE in d for d in check["details"])
     assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
