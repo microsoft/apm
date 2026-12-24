@@ -1,0 +1,24 @@
+{
+  "issue": 7891,
+  "pr": 7901,
+  "fixed_in": "Unreleased",
+  "summary": "A package argument can carry a credential (URL or scp userinfo, a query value, a token shape). The install record kept the argument as typed, and the next install's interrupted-install advice printed it; other printed retries repeated it too. One owner (utils/credential_rendering.py) now records and prints such a word as <your-package>, rewrites an older record on first read, and apm install refuses the placeholder before any write.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "auth.credentials_isolated",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_the_record_and_its_advice_never_hold_the_credential",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_a_record_written_before_the_fix_is_rewritten_on_first_read",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_no_file_apm_home_keeps_for_a_crashed_install_holds_the_credential",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_only_its_owner_can_read_the_record",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_the_uninstall_retry_names_the_placeholder",
+    "tests/unit/install/test_printed_retry_holds_no_credential.py::test_the_verbose_retry_of_an_unserved_package_names_the_placeholder",
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_as_printed"
+  ],
+  "why_missed": "Cells for the install record and its advice used plain package arguments only, and every printing site rendered the argument as typed; no cell fed a word that carries a credential.",
+  "negative_control": "On main e843f17f src: 10 cells fail, and test_only_its_owner_can_read_the_record passes (main already writes 0600 in 0700). Mutations, each killed: the record stores the raw word; an older record is not rewritten; the --verbose retry or the uninstall retry prints the raw word; apm install accepts <your-package>; the bundle step prints the raw word; the owner drops its token-shape or userinfo rule."
+}
