@@ -1410,8 +1410,9 @@ class GitCache:
                     # The contact never decides a later run: land the canonical origin.
                     run_git_text(
                         [
-                            *(git_exe, *_safe_git_args(), "-C", str(staged), "config"),
-                            *("remote.origin.url", promisor_url),
+                            git_exe,
+                            *_safe_git_args(),
+                            *("-C", str(staged), "config", "remote.origin.url", promisor_url),
                         ],
                         capture_output=True,
                         timeout=10,
@@ -1680,8 +1681,10 @@ class GitCache:
                 # bare's own origin stays its only one (#7483).
                 run_git_text(
                     [
-                        *(git_exe, *_safe_git_args(), "--git-dir", str(bare_dir), "config"),
-                        *("--remove-section", f"remote.{remote_url}"),
+                        git_exe,
+                        *_safe_git_args(),
+                        *("--git-dir", str(bare_dir), "config", "--remove-section"),
+                        f"remote.{remote_url}",
                     ],
                     capture_output=True,
                     timeout=10,
