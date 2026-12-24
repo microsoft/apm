@@ -371,6 +371,7 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
         kept_unproven_entries,
         target_user_scope,
     )
+    from apm_cli.integration.targets import posix_shell_words
 
     paths: list[Path] = []
     config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
@@ -418,17 +419,21 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
         kept = kept_unproven_entries(
             mine, {}, set(markers), (prefix, local) if local else (prefix,)
         )
-        commands = [
-            command.replace("\\", "/")
-            for event, entry in kept
-            for command in _ho._entry_commands(event, entry)
-        ]
+        raw = [command for event, entry in kept for command in _ho._entry_commands(event, entry)]
+        # As written, and as the shell reads a word #7711 quotes or escapes (one owner).
+        try:
+            read = [words for command in raw if (words := posix_shell_words(command))]
+        except ValueError:  # no reading parses: it may run any script, so all stay (fail safe)
+            read = None
+        commands = [command.replace("\\", "/") for command in raw] + (read or [])
         # Only the exact files a kept entry runs, matched as R135 matches them (an
         # anchored whole token); a retired entry's script goes (R94d).
         user_scope = target_user_scope(target)
         forms = _root_forms(target, project_root, user_scope)
 
         def runs(path: str) -> bool:
+            if read is None:
+                return True
             patterns = [_claimed_script_pattern({path}, forms, bare=not user_scope)]
             if local and path.startswith(root_prefix):
                 patterns.append(_claimed_script_pattern({path[len(root_prefix) :]}, [r"\./"]))

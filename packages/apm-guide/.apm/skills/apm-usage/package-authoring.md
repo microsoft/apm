@@ -414,7 +414,11 @@ to a hook, and the sidecar does not record it, install keeps that entry unowned
 script APM deployed for the package and the sidecar records nothing for it.
 An unreadable sidecar refuses the install; fix or remove it. `apm install -g` (user-scope, e.g.
 `~/.claude/settings.json`) rewrites `${PLUGIN_ROOT}` and relative `./`
-references so the user-scope config resolves without a fixed cwd. Where the
+references so the user-scope config resolves without a fixed cwd. On
+macOS/Linux each path a hook shell runs is one shell word: a space or other
+shell character in the home folder or a moved tool root (`CLAUDE_CONFIG_DIR`,
+`CODEX_HOME`, `COPILOT_HOME`) is backslash-escaped, and `$HOME` is written
+`"$HOME"` only when the home path needs it. Where the
 harness documents POSIX shell execution, the path is anchored to `$HOME` on
 macOS/Linux (for example `$HOME/.claude/hooks/<pkg>/run.sh`) so the file stays
 identical across machines: Claude Code shell-form `command` (not `args` exec
