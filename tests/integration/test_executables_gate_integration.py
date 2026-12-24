@@ -980,7 +980,11 @@ class TestApproveDenyCommandsIntegration:
             "local-declared-by-local",
         ],
     )
-    @pytest.mark.parametrize("neighbour", [None, "acme/.apm"], ids=["alone", "dot-apm-repo"])
+    @pytest.mark.parametrize(
+        "neighbour",
+        [None, "acme/.apm/apm.yml", "acme/.apm/README.md", "acme/hooks/package.json"],
+        ids=["alone", "dot-apm-repo", "dot-apm-repo-no-manifest", "hooks-repo"],
+    )
     def test_pending_without_lockfile_lists_each_install_layout(
         self,
         tmp_path: Path,
@@ -997,7 +1001,7 @@ class TestApproveDenyCommandsIntegration:
         (tmp_path / "apm.yml").write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
         tree = {f"{folder}/{name}": text for name, text in files.items()}
         if neighbour:
-            tree[f"{neighbour}/apm.yml"] = "name: plain\nversion: 1.0.0\n"
+            tree[neighbour] = "{}"
         for name, text in tree.items():
             path = tmp_path / "apm_modules" / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1009,6 +1013,33 @@ class TestApproveDenyCommandsIntegration:
         assert result.exit_code == 0, result.output
         assert f"  {listed}" in result.output.splitlines(), result.output
         assert "All packages with executables are approved" not in result.output
+
+    @pytest.mark.parametrize("repo", ["acme/.apm", "acme/hooks"])
+    def test_an_installed_repo_named_like_a_package_part_is_not_its_owner(
+        self, tmp_path: Path, monkeypatch, repo: str
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd
+        from apm_cli.install.cache_pin import write_marker
+
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        before = manifest.read_bytes()
+        root = tmp_path / "apm_modules" / repo
+        (root / "hooks").mkdir(parents=True)
+        (root / "hooks" / "session.json").write_text("{}")
+        (root / "package.json").write_text("{}")
+        write_marker(root, "a" * 40)
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+
+        pending = runner.invoke(approve_cmd, ["--pending"])
+        approve_all = runner.invoke(approve_cmd, ["--all"])
+
+        assert f"  {repo}: 1 hook(s)" in pending.output.splitlines(), pending.output
+        assert approve_all.exit_code == 1, approve_all.output
+        assert manifest.read_bytes() == before
 
     @pytest.mark.skipif(sys.platform != "linux", reason="the path is too long elsewhere")
     @pytest.mark.parametrize("hook", [False, True], ids=["no-hook", "hook-at-the-bottom"])

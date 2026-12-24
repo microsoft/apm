@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 # ``_local/<slot>/<name>`` holds a local package that another local package declares.
 _LOCAL_SLOT = re.compile(r"[0-9a-f]{12}")
+_PACKAGE_PARTS = (".apm", "hooks")
 _PLUGIN_MANIFESTS = ("plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json")
 
 
@@ -58,25 +59,31 @@ def is_namespace(folder: Path, read: ReadPackage) -> bool:
 
 
 def _may_hold_packages(folder: Path, read: ReadPackage) -> bool:
-    """Whether *folder* is not a package itself, judged without walking it."""
-    if folder.is_symlink() or _reads_as_package(folder, read):
-        return False
-    return folder.parent.name != "_local" or bool(_LOCAL_SLOT.fullmatch(folder.name))
+    """Whether *folder* is not known to be a package itself.
 
-
-def _reads_as_package(folder: Path, read: ReadPackage) -> bool:
-    """Whether the scan reads *folder* itself as a package, judged without walking it.
-
-    A walk would credit an ``owner/`` folder with the skills of its repositories,
-    and an ``owner/.apm`` or ``owner/hooks`` repository is not a part of ``owner``.
+    ``.apm/`` and ``hooks/`` alone prove little: each can be an ``owner/.apm`` or
+    ``owner/hooks`` repository. Beside another folder with executables they do not
+    count, so approve asks for the lockfile instead of hiding that folder.
     """
-    parts = [part for part in (folder / ".apm", folder / "hooks") if part.is_dir()]
-    own = {part.name for part in parts if not manifest_file(part).exists()}
+    if folder.is_symlink() or (
+        folder.parent.name == "_local" and not _LOCAL_SLOT.fullmatch(folder.name)
+    ):
+        return False
+    if _has_package_root_file(folder, read):
+        return False
+    return not _has_package_parts(folder) or any(
+        True for _ in _executables_below(folder, read, apart=_PACKAGE_PARTS)
+    )
+
+
+def _has_package_root_file(folder: Path, read: ReadPackage) -> bool:
+    """Whether *folder* holds a file only a package root has, judged without walking it.
+
+    A walk would credit an ``owner/`` folder with the skills of its repositories.
+    """
     return (
         manifest_file(folder).exists()
-        or ".apm" in own
         or (folder / "SKILL.md").is_file()
-        or ("hooks" in own and any((folder / "hooks").glob("*.json")))
         or (
             any((folder / name).is_file() for name in _PLUGIN_MANIFESTS)
             and read(folder).native_plugin
@@ -84,8 +91,28 @@ def _reads_as_package(folder: Path, read: ReadPackage) -> bool:
     )
 
 
-def _executables_below(folder: Path, read: ReadPackage) -> Iterator[tuple[Path, str]]:
+def _has_package_parts(folder: Path) -> bool:
+    """Whether *folder* has its own ``.apm/`` or hook files, not a repository so named.
+
+    A repository has its own manifest or the pin install writes at a package root.
+    """
+    from ..install.cache_pin import MARKER_FILENAME
+
+    return any(
+        part.is_dir()
+        and (part.name == ".apm" or any(part.glob("*.json")))
+        and not manifest_file(part).exists()
+        and not (part / MARKER_FILENAME).is_file()
+        for part in (folder / name for name in _PACKAGE_PARTS)
+    )
+
+
+def _executables_below(
+    folder: Path, read: ReadPackage, *, apart: tuple[str, ...] = ()
+) -> Iterator[tuple[Path, str]]:
     """Each folder below *folder* that declares executables, and what it declares.
+
+    The folders directly in *folder* named in *apart* are left out.
 
     An explicit stack: no depth limit hides a package or ends in a RecursionError.
     A folder that cannot be read is reported, never taken as having none.
@@ -95,7 +122,9 @@ def _executables_below(folder: Path, read: ReadPackage) -> Iterator[tuple[Path, 
         current = pending.pop()
         try:
             if current != folder and (
-                _reads_as_package(current, read) or (current / "bin").is_dir()
+                _has_package_root_file(current, read)
+                or _has_package_parts(current)
+                or (current / "bin").is_dir()
             ):
                 declaration = read(current)
                 if declaration.has_executables:
@@ -104,7 +133,10 @@ def _executables_below(folder: Path, read: ReadPackage) -> Iterator[tuple[Path, 
             children = [
                 child
                 for child in sorted(current.iterdir(), reverse=True)
-                if child.name != ".git" and child.is_dir() and not child.is_symlink()
+                if child.name != ".git"
+                and not (current == folder and child.name in apart)
+                and child.is_dir()
+                and not child.is_symlink()
             ]
         except OSError:
             yield current, "cannot be read"
