@@ -94,26 +94,29 @@ def _source_texts(named: str, live: Path, pinned_modules: Path | None = None) ->
     """
     parts = Path(named).parts
     roots = []
+    if "apm_modules" in parts:
+        index = parts.index("apm_modules")
+        roots.append(Path(*parts[: index + 3]))
+    if ".apm" in parts:
+        index = len(parts) - 1 - parts[::-1].index(".apm")
+        roots.append(Path(*parts[:index]))
+    if ".agents" in live.parts:
+        roots.append(Path(*live.parts[: live.parts.index(".agents")]))
     if pinned_modules is not None:
         # Audit replayed a pinned copy in scratch because the live
-        # ``apm_modules`` was rejected unverified (#7707 review): the
-        # source is read from that pinned copy only, and a package the
-        # pinned copy does not hold claims nothing -- never the live file.
-        if "apm_modules" not in parts:
-            return []
-        index = parts.index("apm_modules")
-        if index + 2 >= len(parts):
-            return []
-        roots.append(pinned_modules.joinpath(*parts[index + 1 : index + 3]))
-    else:
-        if "apm_modules" in parts:
-            index = parts.index("apm_modules")
-            roots.append(Path(*parts[: index + 3]))
-        if ".apm" in parts:
-            index = len(parts) - 1 - parts[::-1].index(".apm")
-            roots.append(Path(*parts[:index]))
-        if ".agents" in live.parts:
-            roots.append(Path(*live.parts[: live.parts.index(".agents")]))
+        # ``apm_modules`` was rejected unverified (#7707 review): package
+        # roots move into that pinned copy -- with their full path below
+        # ``apm_modules``, so a subpath package (or an Azure DevOps
+        # org/project/repo) is found whole -- and a package the pinned
+        # copy does not hold claims nothing, never the live file. The
+        # project's own ``.apm/`` sources are not package sources and
+        # are still read in place.
+        roots = [
+            pinned_modules.joinpath(*root.parts[root.parts.index("apm_modules") + 1 :])
+            if "apm_modules" in root.parts
+            else root
+            for root in roots
+        ]
     folders = [(root, *folder) for root in roots for folder in _source_folders(root, live)]
     # Only layouts that exist on disk are real source folders: a root-skill
     # layout needs its ``SKILL.md``, the others their folder.

@@ -669,6 +669,101 @@ def test_audit_proof_on_a_cold_checkout_checks_the_pinned_copy(
     assert [(f.path, f.kind) for f in marked] == [(rel, kind)]
 
 
+def test_audit_proof_reads_a_project_local_source_in_place_on_a_cold_checkout(
+    tmp_path,
+) -> None:
+    """#7707 review: audit supplies a pinned modules root even when the
+    deployment is the project's own ``.apm/`` primitive; only package
+    sources come from the pinned copy, so an unchanged pre-fix local
+    deployment still proves stale instead of failing ``audit --ci``."""
+    import os
+
+    from apm_cli.install.drift import DriftFinding
+
+    live, scratch = tmp_path / "live", tmp_path / "scratch"
+    rel = ".agents/skills/p-local/SKILL.md"
+    old = "../../context/manual(v2).context.md"
+    manual = live / ".apm" / "context" / "manual(v2).context.md"
+    manual.parent.mkdir(parents=True)
+    manual.write_text("# Manual\n", encoding="ascii")
+    source = live / ".apm" / "skills" / "p-local" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(f"Read [the manual]({old}).\n", encoding="ascii")
+    deployed = live / rel
+    deployed.parent.mkdir(parents=True)
+    deployed.write_bytes(f"Read [the manual]({old}).\n".encode("ascii"))
+    new = os.path.relpath(manual, deployed.parent).replace("\\", "/")
+    replayed = scratch / rel
+    replayed.parent.mkdir(parents=True)
+    replayed.write_text(f"Read [the manual]({new}).\n", encoding="ascii")
+    (scratch / "apm_modules").mkdir()
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(deployed.read_bytes()).hexdigest()}\n"
+    )
+    finding = DriftFinding(path=rel, kind="modified", inline_diff="diff")
+
+    marked = retired_renders.mark_stale(
+        [finding], scratch, live, lock=lock, pinned_modules=scratch / "apm_modules"
+    )
+
+    assert [(f.path, f.kind) for f in marked] == [(rel, "stale")]
+
+
+def test_audit_proof_finds_a_subpath_package_in_the_pinned_copy_on_a_cold_checkout(
+    tmp_path,
+) -> None:
+    """#7707 review: a package installed under a subpath (or an Azure
+    DevOps org/project/repo) keeps its full path inside the pinned copy,
+    so the proof finds its source instead of truncating the root to the
+    first two folders below ``apm_modules``."""
+    import os
+
+    from apm_cli.install.drift import DriftFinding
+
+    live, scratch = tmp_path / "live", tmp_path / "scratch"
+    rel = ".agents/skills/p-child/SKILL.md"
+    old = "../../context/manual(v2).context.md"
+    package = scratch / "apm_modules" / "org" / "repo" / "packages" / "child"
+    manual = package / ".apm" / "context" / "manual(v2).context.md"
+    manual.parent.mkdir(parents=True)
+    manual.write_text("# Manual\n", encoding="ascii")
+    source = package / ".apm" / "skills" / "p-child" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(f"Read [the manual]({old}).\n", encoding="ascii")
+    deployed = live / rel
+    deployed.parent.mkdir(parents=True)
+    deployed.write_bytes(f"Read [the manual]({old}).\n".encode("ascii"))
+    live_manual = (
+        live
+        / "apm_modules"
+        / "org"
+        / "repo"
+        / "packages"
+        / "child"
+        / ".apm"
+        / "context"
+        / "manual(v2).context.md"
+    )
+    new = os.path.relpath(live_manual, deployed.parent).replace("\\", "/")
+    replayed = scratch / rel
+    replayed.parent.mkdir(parents=True)
+    replayed.write_text(f"Read [the manual]({new}).\n", encoding="ascii")
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(deployed.read_bytes()).hexdigest()}\n"
+    )
+    finding = DriftFinding(path=rel, kind="modified", inline_diff="diff")
+
+    marked = retired_renders.mark_stale(
+        [finding], scratch, live, lock=lock, pinned_modules=scratch / "apm_modules"
+    )
+
+    assert [(f.path, f.kind) for f in marked] == [(rel, "stale")]
+
+
 def test_a_primitive_named_ancestor_folder_does_not_pick_the_layout(tmp_path) -> None:
     """#7707 review: the source layout comes from the path below the
     deployment root, so a project under a folder named ``agents`` still
