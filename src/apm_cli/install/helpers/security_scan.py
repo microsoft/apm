@@ -6,8 +6,50 @@ bidirectional overrides, etc.) that could be used to smuggle malicious payloads
 into prompts, skills, or agent definitions.
 """
 
+from pathlib import Path
+
 from apm_cli.install.deployable_source_plan import DeployableSourcePlan
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
+
+
+def _warn_unparsed_sources(
+    source_plan: DeployableSourcePlan, diagnostics: DiagnosticCollector
+) -> None:
+    """Name each of the project's own primitives that could not be parsed (#7748).
+
+    Reads the files the plan already lists. Only when no target deploys
+    instructions, so the plan lists none, is ``.apm/instructions`` walked. A
+    replayed package builds no root plan and does no work here.
+    """
+    from apm_cli.integration.base_integrator import BaseIntegrator
+    from apm_cli.primitives.discovery import (
+        _named_by_agent_classifier,
+        describe_parse_failures,
+    )
+    from apm_cli.primitives.models import PrimitiveCollection
+    from apm_cli.primitives.parser import parse_primitive_file
+
+    root = source_plan.source_root
+    failed = PrimitiveCollection()
+    suffixes = (".instructions.md", ".agent.md", ".context.md", ".memory.md")
+    paths = {root / relative for relative in source_plan.paths if relative.endswith(suffixes)}
+    rules = root / ".apm" / "instructions"
+    if rules.is_dir() and not any(path.name.endswith(".instructions.md") for path in paths):
+        for parent, _, names in BaseIntegrator.walk_source_tree(rules):
+            found = (Path(parent) / name for name in names if name.endswith(".instructions.md"))
+            paths.update(path for path in found if not path.is_symlink())
+    for path in sorted(paths):
+        try:
+            parse_primitive_file(path, source="local")
+        except Exception as error:
+            # Install's agent classification already names an undecodable agent file.
+            if not (
+                isinstance(error.__cause__, UnicodeDecodeError)
+                and _named_by_agent_classifier(path, str(root))
+            ):
+                failed.parse_failures[path] = error
+    for line in describe_parse_failures(failed, root):
+        diagnostics.warn(line)
 
 
 def _pre_deploy_security_scan(
@@ -28,6 +70,8 @@ def _pre_deploy_security_scan(
     """
     from apm_cli.security.gate import BLOCK_POLICY, SecurityGate
 
+    if package_name == "_local":
+        _warn_unparsed_sources(source_plan, diagnostics)
     verdict = source_plan.scan_security(policy=BLOCK_POLICY, force=force)
     if not verdict.has_findings:
         return True

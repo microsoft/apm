@@ -21,7 +21,6 @@ from .parser import parse_primitive_file, parse_skill_file
 
 if TYPE_CHECKING:
     from ..compilation.inventory import CompileInventory
-    from ..install.context import InstallContext
 
 logger = logging.getLogger(__name__)
 from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read  # noqa: E402
@@ -140,48 +139,17 @@ def _named_by_agent_classifier(file_path: str | Path, base_dir: str) -> bool:
     )
 
 
-def describe_parse_failures(
-    collection: PrimitiveCollection, base_dir: str | Path, *, skip: set[Path] | None = None
-) -> list[str]:
+def describe_parse_failures(collection: PrimitiveCollection, base_dir: str | Path) -> list[str]:
     """Return one ASCII line naming each project file that could not be parsed."""
     from ..utils.diagnostics import printable_ascii_text
 
     lines = []
     for path, error in collection.parse_failures.items():
-        if skip and path in skip:
-            continue
         # The parsers wrap the fault in a message that repeats the absolute path.
         reason = " ".join(str(error.__cause__ or error.__context__ or error).split())
         name = portable_relpath(path, Path(base_dir))
         lines.append(printable_ascii_text(f"{name}: could not be parsed: {reason}"))
     return lines
-
-
-def warn_unparsed_root_primitives(ctx: InstallContext) -> None:
-    """Name each of the project's own files that could not be parsed (#7748).
-
-    Scans the roots the integrators' link scan uses, so that scan reuses this
-    memoized discovery and stays quiet (#1507, #830).
-    """
-    if not ctx.root_has_local_primitives:
-        return
-    root = Path(ctx.source_root or ctx.project_root)
-    subdirs = (".apm",) if root.resolve() == Path.home().resolve() else (".apm", ".github")
-    for scan_root in (root / name for name in subdirs):
-        if not scan_root.is_dir():
-            continue
-        primitives = discover_primitives(
-            str(scan_root), report_undecodable=False, report_failures=False
-        )
-        # Install's agent classification already names an undecodable agent file.
-        named_elsewhere = {
-            path
-            for path, error in primitives.parse_failures.items()
-            if isinstance(error.__cause__, UnicodeDecodeError)
-            and _named_by_agent_classifier(path, str(root))
-        }
-        for line in describe_parse_failures(primitives, root, skip=named_elsewhere):
-            ctx.diagnostics.warn(line)
 
 
 def discover_for_compile(

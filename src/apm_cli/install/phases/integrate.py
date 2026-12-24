@@ -37,7 +37,6 @@ from apm_cli.install.template import (
     run_integration_template,
 )
 from apm_cli.integration.same_name_winners import integration_order
-from apm_cli.primitives.discovery import warn_unparsed_root_primitives
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -371,7 +370,6 @@ def _integrate_root_project(
     Returns a counter-delta dict, or ``None`` if root integration is
     not applicable or failed.
     """
-    warn_unparsed_root_primitives(ctx)
     if not ctx.root_has_local_primitives or not ctx.targets:
         return None
 
