@@ -1220,7 +1220,7 @@ def test_strict_ssh_empty_repository_is_a_validation_miss_as_on_main(
     git = shutil.which("git")
     assert git is not None
     empty = tmp_path / "empty.git"
-    subprocess.run([git, "init", "-q", "--bare", str(empty)], check=True)
+    subprocess.run([git, "init", "-q", "--bare", str(empty)], env=w.refusing, check=True)
     helper = w.isolated.root / "ssh_empty.py"
     helper.write_text(
         "import subprocess, sys\n"
@@ -1426,6 +1426,7 @@ def test_an_insteadof_rewrite_to_another_ssh_port_scans_that_port(
             "url.ssh://git@gitlab.com:2222/.insteadOf",
             "git@gitlab.com:",
         ],
+        env=w.refusing,
         check=True,
     )
     log = w.isolated.root / "ssh_rewrite.jsonl"
@@ -1493,8 +1494,12 @@ def test_strict_ssh_shorthand_resolves_past_a_refused_candidate(
     git = shutil.which("git")
     assert git is not None
     work = w.isolated.root / "skills-work"
-    subprocess.run([git, "clone", "-q", str(w.origin), str(work)], check=True)
-    subprocess.run([git, "-C", str(work), "mv", f"skills/{_SKILL_NAME}", _SKILL_NAME], check=True)
+    subprocess.run([git, "clone", "-q", str(w.origin), str(work)], env=w.refusing, check=True)
+    subprocess.run(
+        [git, "-C", str(work), "mv", f"skills/{_SKILL_NAME}", _SKILL_NAME],
+        env=w.refusing,
+        check=True,
+    )
     subprocess.run(
         [
             git,
@@ -1510,10 +1515,13 @@ def test_strict_ssh_shorthand_resolves_past_a_refused_candidate(
             "-qm",
             "skill at the root",
         ],
+        env=w.refusing,
         check=True,
     )
     origin = w.isolated.root / "skills.git"
-    subprocess.run([git, "clone", "-q", "--bare", str(work), str(origin)], check=True)
+    subprocess.run(
+        [git, "clone", "-q", "--bare", str(work), str(origin)], env=w.refusing, check=True
+    )
     for source in (
         "ssh://git@gitlab.com/acme/tools/skills.git",
         "git@gitlab.com:acme/tools/skills.git",
@@ -1528,6 +1536,7 @@ def test_strict_ssh_shorthand_resolves_past_a_refused_candidate(
                 "url.ssh://git@gitlab.com:2222/acme/tools/skills.git.insteadOf",
                 source,
             ],
+            env=w.refusing,
             check=True,
         )
     log = w.isolated.root / "ssh_port_routed.jsonl"
