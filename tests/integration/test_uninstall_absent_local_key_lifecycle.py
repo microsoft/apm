@@ -2,9 +2,14 @@
 
 PROMISE: uninstall of a local key that neither apm.yml nor the lockfile records says
 the package is not installed in the scope it ran in, exits 1, suggests no action and
-changes nothing (I7, I8) (source: issue #7534, commands/uninstall/engine.py).
+changes nothing (I7, I8). While a local bundle is deployed (project scope), its name
+or key is never called not installed: the line says hooks are what track it and prints
+``apm uninstall <name>`` only for a bundle with hooks (source: issue #7534,
+commands/uninstall/engine.py, commands/uninstall/local_bundle.py).
 CELL: OP=uninstall SRC=local SCOPE=project|user LOCK=present(one local dep)
 SELECT=_local/<absent key> | bare name matching nothing | installed key POLICY=enforcing(block)
+CELL: OP=uninstall SRC=local-bundle(path) SCOPE=project HOOKS=none|present
+SELECT=kit | _local/kit-1.0.0, then the printed step
 """
 
 from __future__ import annotations
