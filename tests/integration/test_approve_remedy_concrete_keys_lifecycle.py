@@ -89,6 +89,7 @@ def test_install_names_the_command_that_pins_a_content_blind_grant(
     installed = world.apm(consumer, "install")
 
     text = output(installed)
+    assert (installed.stdout + installed.stderr).isascii(), text
     assert not re.search(r"<\w+>", installed.stdout + installed.stderr), text
     pin = re.search(r"Pin: (apm approve \S+)", text)
     assert pin and "gitpkg" in pin.group(1), text
@@ -132,6 +133,7 @@ def test_audit_names_the_command_that_trusts_a_required_executable(
     audit = world.apm(consumer, "audit", "--ci", "-f", "json", expect=None)
 
     text = audit.stdout
+    assert (audit.stdout + audit.stderr).isascii(), text
     assert not re.search(r"<\w+>", text), text
     checks = {c.get("name"): c for c in json.loads(text).get("checks", [])}
     message = json.dumps(checks["required-executable-untrusted"])
