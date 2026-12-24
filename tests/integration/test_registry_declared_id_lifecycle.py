@@ -461,6 +461,32 @@ def test_the_notice_finds_the_registry_the_lockfile_records(
     _assert_declared_package(world, longer, _ALL)
 
 
+@pytest.mark.parametrize(
+    ("url", "token"),
+    [("http://127.0.0.1:9/apm", "fixture-token"), ("http://192.168.0.1:9/apm", None)],
+    ids=["credential-over-http", "http-not-loopback"],
+)
+def test_a_registry_the_client_refuses_never_stops_an_install(
+    tmp_path: Path, apm_binary_path: Path, url: str, token: str | None
+) -> None:
+    """The installed packages need no registry, so the notice may not demand one."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    with world.serve():
+        world.install()
+        manifest = load_yaml(world.project / "apm.yml")
+        manifest["registries"]["fixture"]["url"] = url
+        dump_yaml(manifest, world.project / "apm.yml")
+        if token:
+            config = world.isolated.config_root / "config.json"
+            settings = json.loads(config.read_text(encoding="utf-8"))
+            settings["registries"] = {"fixture": {"url": url, "token": token}}
+            config.write_text(json.dumps(settings), encoding="utf-8")
+        for command in _COMMANDS:
+            result = world.attempt(*command)
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert _notices(result) == []
+
+
 @pytest.mark.parametrize("default", [True, False], ids=["default", "registry-from-lock"])
 def test_an_install_into_another_root_prints_the_notice(
     tmp_path: Path, apm_binary_path: Path, default: bool
