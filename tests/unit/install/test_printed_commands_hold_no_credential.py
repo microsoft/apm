@@ -194,13 +194,14 @@ def test_no_file_apm_home_keeps_for_a_crashed_install_holds_the_credential(
     """Every file under APM home a killed install leaves: a new record never holds it; an
     old one stops holding it once the next install replays it."""
     if written == "before-the-fix":
-        _old_record(workspace, [_WORDS[0]])
+        journal = _old_record(workspace, [_WORDS[0]])
     else:
-        _killed_add(workspace, [_WORDS[0]])
+        journal = _killed_add(workspace, [_WORDS[0]])
         assert _SECRET.encode() not in _home_bytes()
 
     replay_abandoned_manifest(workspace, MagicMock(), workspace / "apm.yml")
 
+    assert not journal.path.exists()  # the replay retired it
     assert _SECRET.encode() not in _home_bytes()
 
 
@@ -269,40 +270,3 @@ def test_an_old_record_it_can_neither_rewrite_nor_remove_is_named_once(
     assert said.count(f"Could not rewrite or remove {journal.path}") == 1, said
     assert "Delete it." in said, said
     assert _SECRET not in said, said
-
-
-@pytest.mark.skipif(os.name == "nt", reason="the owner lock is a POSIX flock here")
-def test_a_record_a_live_install_owns_is_never_rewritten_or_removed(workspace: Path) -> None:
-    """5049167851: while another live process holds the record's owner lock, neither a
-    read nor the replay's clean changes it."""
-    import subprocess
-    import sys
-
-    from apm_cli.install.manifest_journal import _load
-    from apm_cli.install.manifest_restore import clean_record
-
-    journal = _old_record(workspace)
-    before = journal.path.read_bytes()
-    owner = subprocess.Popen(
-        [sys.executable, "-c", _HOLD_OWNER, str(journal.path)],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert owner.stdout is not None and owner.stdout.readline().strip() == "held"
-        _load(journal.path, workspace)
-        clean_record(workspace)
-        assert journal.path.read_bytes() == before
-    finally:
-        owner.kill()
-        owner.wait()
-
-
-_HOLD_OWNER = """
-import sys, time
-from pathlib import Path
-from apm_cli.install.locking import hold_record_owner
-hold_record_owner(Path(sys.argv[1]))
-print("held", flush=True)
-time.sleep(60)
-"""

@@ -22,7 +22,7 @@
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_an_old_record_it_can_neither_rewrite_nor_remove_is_named_once",
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_a_read_redacts_an_old_record_in_memory_and_writes_nothing",
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_the_locked_replay_cleans_an_old_record_it_keeps",
-    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_a_record_a_live_install_owns_is_never_rewritten_or_removed",
+    "tests/integration/test_install_record_live_owner.py::test_a_record_a_live_install_owns_is_never_rewritten_or_removed",
     "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_reads_an_old_install_record_without_changing_it"
   ],
   "why_missed": "Cells for the install record and its advice used plain package arguments only, and every printing site rendered the argument as typed; no cell fed a word that carries a credential.",
