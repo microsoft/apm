@@ -760,10 +760,7 @@ class InstallService:
             raise FrozenInstallError(
                 "--frozen: local dependency content does not match apm.lock.yaml.",
                 reasons=reasons,
-                tip=(
-                    "Restore the locked local content, or "
-                    f"{remediation.FROZEN_LOCAL_CONTENT_CHANGED.clause()}."
-                ),
+                tip=local_edits.frozen_local_content_tip(),
             )
 
     @staticmethod

@@ -445,6 +445,25 @@ def _root_word(root: str, *, windows: bool) -> str:
     return "'" + root.replace("'", "''") + "'"
 
 
+def frozen_local_content_tip() -> str:
+    """The tip when a frozen install finds changed local content, in its own --root (#7752).
+
+    Under ``--root DIR`` the process runs in DIR, so the command names it as the frozen
+    restore does (:func:`_root_word`); without it the text is the catalog entry's own.
+    """
+    import os
+
+    from apm_cli.core import remediation
+    from apm_cli.core.scope import InstallScope, get_deploy_root, get_source_root_override
+
+    accept = remediation.FROZEN_LOCAL_CONTENT_CHANGED
+    if get_source_root_override() is not None:
+        word = _root_word(str(get_deploy_root(InstallScope.PROJECT)), windows=os.name == "nt")
+        rooted = accept.command.replace(" --no-frozen", " --root {root} --no-frozen")
+        accept = accept.with_command(rooted).bind(root=word)
+    return f"Restore the locked local content, or {accept.clause()}."
+
+
 def frozen_deployed_tip(
     drifted,
     unresolved,

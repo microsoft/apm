@@ -4054,6 +4054,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_edits.py::frozen_local_content_tip | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-local-content-changed"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/local_edits.py::local_edit_hint | apm export-patch",
       "command": "apm export-patch",
       "placeholders": [],
@@ -4638,14 +4646,6 @@
       "placeholders": [],
       "catalog": [
         "frozen-target-dropped"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/service.py::InstallService._verify_frozen_local_content | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "catalog": [
-        "frozen-local-content-changed"
       ]
     },
     {
