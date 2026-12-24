@@ -1,0 +1,20 @@
+# Absorbed from tests/integration/test_install_dry_run_writes_nothing.py
+# (#7492, fixed by #7529): with an MCP server in play, `apm install --dry-run`
+# for a target whose config root is absent writes nothing, not even an empty
+# target directory. p-exec carries an MCP server; the project targets copilot,
+# so the cursor and claude roots do not exist when the dry runs start. I5 sees
+# the empty directory a dry run would create.
+id: T10/install/dry-run-absent-target-root/mcp
+promises: [P-INV-I5, P-INV-I7, P-INV-I8]
+cell: {OP: install, SRC: local-path, PRIM: mcp, SCOPE: project, GATE: approved, DRYRUN: on}
+world: {packages: [p-exec], targets: [copilot], scope: project}
+given:
+  - apm install p-exec
+  - apm approve p-exec
+  - apm install
+when:
+  - apm install --dry-run --target cursor
+  - apm install --dry-run --target claude
+then:
+  exit: 0
+  deployed: expected
