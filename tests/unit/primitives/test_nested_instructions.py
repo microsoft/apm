@@ -313,3 +313,36 @@ def test_a_sub_folder_it_can_list_but_not_search_is_named_and_compile_exits_0(
     assert result.exit_code == 0, said
     line = "could not read _local/dep/.apm/instructions/sub; its files were not counted"
     assert said.count(line) == 1, said
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes a non-root user obeys"
+)
+def test_a_folder_it_cannot_search_keeps_the_count_of_its_readable_siblings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5048093488: one unsearchable sub-folder (mode 0444) beside a readable one. The
+    notice names the unsearchable folder once and still counts the readable folder's
+    file. Red at e95085fe: one handler around the whole count dropped the sibling's."""
+    from click.testing import CliRunner
+
+    from apm_cli.commands.compile.cli import compile as compile_cmd
+
+    package = _project(
+        tmp_path,
+        ".apm/instructions/readable/x.instructions.md",
+        ".apm/instructions/y/z.instructions.md",
+    )
+    nested = package / ".apm" / "instructions" / "y"
+    nested.chmod(0o444)
+    monkeypatch.chdir(tmp_path)
+    try:
+        result = CliRunner().invoke(compile_cmd, ["--dry-run"])
+    finally:
+        nested.chmod(0o755)
+
+    said = " ".join(result.output.split())
+    assert result.exit_code == 0, said
+    assert said.count(_line()[len("[!] ") :]) == 1, said
+    line = "could not read _local/dep/.apm/instructions/y; its files were not counted"
+    assert said.count(line) == 1, said

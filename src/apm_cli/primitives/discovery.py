@@ -449,15 +449,7 @@ def _unread_instruction_folders(package: Path) -> tuple[dict[str, int], list[str
             from ..compilation.inventory import CompileInventory
 
             inventory = CompileInventory.collect(folder, skip_links=True)
-            count = sum(
-                1
-                for path in inventory.files_within(inventory.root)
-                if fnmatch.fnmatch(path.name, "*.instructions.md")
-                and not path.is_symlink()
-                and not _matches_any_pattern(
-                    f"instructions/{relative_to(path, inventory.root).as_posix()}", read
-                )
-            )
+            count = _count_unread(package, folder, inventory, read, unreadable)
         except (OSError, ValueError) as exc:  # a notice never fails the command
             logger.debug("Not listing %s: %s", folder, exc)
             if isinstance(exc, OSError):
@@ -466,6 +458,31 @@ def _unread_instruction_folders(package: Path) -> tuple[dict[str, int], list[str
         if count:
             unread[f"{base}/instructions"] = count
     return unread, unreadable
+
+
+def _count_unread(
+    package: Path,
+    folder: Path,
+    inventory: CompileInventory,
+    read: list[str],
+    unreadable: list[str],
+) -> int:
+    """Nested instruction files under *folder* a flat read skips. A file it cannot stat
+    adds its folder to *unreadable* once; the readable files still count (5048093488)."""
+    count = 0
+    for path in inventory.files_within(inventory.root):
+        if not fnmatch.fnmatch(path.name, "*.instructions.md"):
+            continue
+        try:
+            if path.is_symlink():
+                continue
+        except OSError as exc:
+            if (named := _unreadable_folder(package, folder, exc)) not in unreadable:
+                unreadable.append(named)
+            continue
+        rel = relative_to(path, inventory.root).as_posix()
+        count += not _matches_any_pattern(f"instructions/{rel}", read)
+    return count
 
 
 def _unreadable_folder(package: Path, folder: Path, exc: OSError) -> str:
