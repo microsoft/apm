@@ -128,8 +128,8 @@ def _root_command(command: str) -> str:
 
 # ``apm install`` options that take a value: the word after one is not a package.
 _INSTALL_VALUE_OPTIONS = frozenset(
-    {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as"}
-    | {"--parallel-downloads", "--mcp-version", "--registry"}
+    {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as", "--policy"}
+    | {"--audit", "--allow-insecure-host", "--parallel-downloads", "--mcp-version", "--registry"}
 )
 # An install that resolves, or names its frozen mode, is never frozen by CI.
 _INSTALL_RESOLVES = frozenset({"--update", "--refresh", "--mcp", "--frozen", "--no-frozen"})
@@ -1104,12 +1104,19 @@ AGENT_PLUGIN_MCP_UNPORTABLE = _entry(
     "apm pack --claude-plugin",
     "pack the MCP server in the legacy Claude plugin format",
 )
+# For the bundle's author; everyone else gets BUNDLE_COPY_CHANGED (#7593).
 BUNDLE_INTEGRITY_FAILED = _entry(
     "bundle-integrity-failed",
     "apm pack",
     "rebuild the bundle from its source",
     before="discard this copy",
     then="install the rebuilt bundle",
+)
+BUNDLE_COPY_CHANGED = _entry(
+    "bundle-copy-changed",
+    "apm install {bundle}",
+    "install the unchanged bundle",
+    before="delete this copy and get the bundle again from where you got it",
 )
 BUNDLE_PACKAGES_UNRECORDED = _entry(
     "bundle-packages-unrecorded",
