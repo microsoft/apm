@@ -365,3 +365,78 @@ def test_an_extra_parent_segment_is_not_an_unrewritten_parenthesised_link() -> N
     assert not retired_renders._unrewritten_parenthesised(
         "../../../context/manual(v2).context.md", source_texts
     )
+
+
+def _parenthesised_world(tmp_path, layout: str):
+    """A package in ``apm_modules`` whose *layout* file links the manual, deployed."""
+    import os
+
+    package = tmp_path / "apm_modules" / "org" / "p-linked"
+    manual = package / ".apm" / "context" / "manual(v2).context.md"
+    manual.parent.mkdir(parents=True)
+    manual.write_text("# Manual\n", encoding="ascii")
+    layouts = {
+        # layout: (source folder, deployed file, link text the source wrote)
+        "skill": (
+            package / ".apm" / "skills" / "p-linked",
+            tmp_path / ".agents" / "skills" / "p-linked" / "SKILL.md",
+            "../../context/manual(v2).context.md",
+        ),
+        "agent": (
+            package / ".apm" / "agents",
+            tmp_path / ".claude" / "agents" / "p-agent.md",
+            "../context/manual(v2).context.md",
+        ),
+        "nested-skill": (
+            package / ".apm" / "skills" / "p-linked" / "docs",
+            tmp_path / ".agents" / "skills" / "p-linked" / "docs" / "guide.md",
+            "../../../context/manual(v2).context.md",
+        ),
+        "root-skill": (
+            package,
+            tmp_path / ".agents" / "skills" / "p-linked" / "SKILL.md",
+            ".apm/context/manual(v2).context.md",
+        ),
+    }
+    source, live, old = layouts[layout]
+    source.mkdir(parents=True, exist_ok=True)
+    if layout == "root-skill":
+        (package / "SKILL.md").write_text("# Root\n", encoding="ascii")
+    live.parent.mkdir(parents=True)
+    live.write_text("deployed\n", encoding="ascii")
+    new = os.path.relpath(manual, live.parent).replace("\\", "/")
+    return live, f"Read [the manual]({new}).\n", old
+
+
+@pytest.mark.parametrize("layout", ["skill", "agent", "nested-skill", "root-skill"])
+def test_a_parenthesised_link_from_every_layout_is_an_earlier_render(tmp_path, layout) -> None:
+    """#7707 final review: install rewrites links for every primitive, so the
+    upgrade proof rebuilds the source folder from the deployed file's real
+    layout -- agent, nested skill member and root ``SKILL.md`` included."""
+    live, rendered, old = _parenthesised_world(tmp_path, layout)
+    deployed = f"Read [the manual]({old}).\n".encode("ascii")
+
+    assert retired_renders.trusts_earlier_spelling(
+        rendered, deployed, live, parenthesised_only=True
+    )
+
+
+@pytest.mark.parametrize(
+    "deployed",
+    [
+        # A user edit beside a genuine old link: not APM's render.
+        b"Read [the manual](../../context/manual(v2).context.md), edited.\n",
+        # A one-byte near-miss of the old link text.
+        b"Read [the manual](../../context/manual(v3).context.md).\n",
+        # The root-skill spelling, from a package with no root SKILL.md.
+        b"Read [the manual](.apm/context/manual(v2).context.md).\n",
+    ],
+    ids=["user-edited", "one-byte-near-miss", "wrong-layout"],
+)
+def test_a_resembling_parenthesised_link_is_not_claimed(tmp_path, deployed) -> None:
+    """#7707 adversarial cells: only the exact earlier render is claimed."""
+    live, rendered, _old = _parenthesised_world(tmp_path, "skill")
+
+    assert not retired_renders.trusts_earlier_spelling(
+        rendered, deployed, live, parenthesised_only=True
+    )

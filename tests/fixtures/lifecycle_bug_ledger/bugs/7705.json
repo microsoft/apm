@@ -2,7 +2,7 @@
   "issue": 7705,
   "pr": 7707,
   "fixed_in": "Unreleased",
-  "summary": "apm compile left a Markdown link to manual(v2).context.md pointing relative to the instruction file, so it broke from the root AGENTS.md, and warned the truncated path ../context/manual(v2 was not found. The link patterns stopped at the first closing parenthesis. They now keep one level of balanced parentheses (angle-bracket targets still match; two-level nesting is skipped), link-change counting compares complete destinations including fragments, and a parenthesised skill link an earlier apm (1.0.0 or 1.0.1) left as written still passes apm audit --ci and apm install --frozen as a stale render.",
+  "summary": "apm compile left a Markdown link to manual(v2).context.md pointing relative to the instruction file, so it broke from the root AGENTS.md, and warned the truncated path ../context/manual(v2 was not found. The link patterns stopped at the first closing parenthesis. They now keep one level of balanced parentheses (angle-bracket targets still match; two-level nesting is skipped), link-change counting compares complete destinations including fragments, and a parenthesised skill, agent, nested-skill or root-SKILL.md link an earlier apm (1.0.0 or 1.0.1) left as written still passes apm audit --ci and apm install --frozen as a stale render.",
   "failure_modes": [
     "reference",
     "outcome"
@@ -20,8 +20,11 @@
     "tests/unit/compilation/test_link_resolver.py::TestCompilationLinkResolution::test_parenthesised_context_filename_resolves",
     "tests/unit/compilation/test_link_resolver.py::TestCompilationLinkResolution::test_angle_bracket_target_is_still_matched",
     "tests/unit/compilation/test_link_resolver.py::TestCompilationLinkResolution::test_two_level_nested_parentheses_are_skipped",
-    "tests/unit/integration/test_base_integrator.py::TestResolveLinks::test_fragment_sibling_does_not_hide_a_rewrite"
+    "tests/unit/integration/test_base_integrator.py::TestResolveLinks::test_fragment_sibling_does_not_hide_a_rewrite",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_parenthesised_link_from_every_layout_still_verifies[agent]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_parenthesised_link_from_every_layout_still_verifies[nested-skill]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_parenthesised_link_from_every_layout_still_verifies[root-skill]"
   ],
-  "why_missed": "Every context-link cell used a plain filename; no cell put balanced parentheses in the target, an angle-bracket target beside it, or a fragment sibling next to a rewritten link, and no upgrade cell installed a parenthesised skill link with an earlier apm before running audit --ci and install --frozen on the new render.",
-  "negative_control": "On the PR base the compile cell warns 'Referenced file not found: ../context/manual(v2' and AGENTS.md keeps ../context/manual(v2).context.md; the angle-bracket row matches nothing under the first fix pattern; the fragment-sibling count is zero; and a skill installed with the pre-#7705 patterns fails audit --ci (drift) and install --frozen (hash mismatch) before the stale-render proof."
+  "why_missed": "Every context-link cell used a plain filename; no cell put balanced parentheses in the target, an angle-bracket target beside it, or a fragment sibling next to a rewritten link, and no upgrade cell installed a parenthesised link from a skill, agent, nested skill member or root SKILL.md with an earlier apm before running audit --ci and install --frozen on the new render.",
+  "negative_control": "On the PR base the compile cell warns 'Referenced file not found: ../context/manual(v2' and AGENTS.md keeps ../context/manual(v2).context.md; the angle-bracket row matches nothing under the first fix pattern; the fragment-sibling count is zero; and a skill, agent, nested skill member or root SKILL.md installed with the pre-#7705 patterns fails audit --ci (drift) and install --frozen (hash mismatch) before the stale-render proof."
 }

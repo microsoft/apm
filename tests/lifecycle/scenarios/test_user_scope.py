@@ -507,7 +507,15 @@ def _publish_linked(
         (source / ".apm" / "agents").mkdir()
         (source / ".apm" / "agents" / "p-agent.agent.md").write_text(
             "---\ndescription: An agent.\n---\n\n"
-            "Keep [the notes](../context/notes.context.md) in mind.\n",
+            "Keep [the notes](../context/notes.context.md) in mind.\n"
+            + ("Read [the manual](../context/manual(v2).context.md).\n" if parenthesised else ""),
+            encoding="ascii",
+        )
+    if parenthesised:
+        nested = source / ".apm" / "skills" / _LINKED / "docs" / "guide.md"
+        nested.parent.mkdir()
+        nested.write_text(
+            "Read [the manual](../../../context/manual(v2).context.md).\n",
             encoding="ascii",
         )
     if command:
@@ -845,6 +853,60 @@ def test_a_parenthesised_link_an_earlier_apm_left_still_verifies(
     assert frozen.returncode == 0, f"apm {version} {scope}: {_said(frozen)}"
     assert audited.returncode == 0, f"apm {version} {scope}: {_said(audited)}"
     assert (lock.read_bytes(), (root / _LINKED_SKILL).read_bytes()) == written
+
+
+def _publish_root_linked(world) -> str:
+    """A root ``SKILL.md`` package linking a parenthesised context file (#7707)."""
+    source = world.root / "p-root"
+    (source / ".apm" / "context").mkdir(parents=True)
+    (source / "SKILL.md").write_text(
+        "---\nname: p-root\ndescription: Links out.\n---\n\n"
+        "Read [the manual](.apm/context/manual(v2).context.md).\n",
+        encoding="ascii",
+    )
+    (source / ".apm" / "context" / "manual(v2).context.md").write_text(
+        "# Manual\n", encoding="ascii"
+    )
+    (source / "apm.yml").write_text("name: p-root\nversion: 1.0.0\n", encoding="ascii")
+    world.services.publish(f"{ORG}/p-root", source)
+    return f"{ORG}/p-root#v1.0.0"
+
+
+@pytest.mark.parametrize("shape", ("agent", "nested-skill", "root-skill"))
+def test_a_parenthesised_link_from_every_layout_still_verifies(lifecycle_world, shape) -> None:
+    """#7707 final review: an agent, a nested skill member and a root
+    ``SKILL.md`` deployed before #7705 keep their unrewritten parenthesised
+    link through ``apm audit --ci`` and ``apm install --frozen``."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    if shape == "root-skill":
+        spec, target = _publish_root_linked(world), "copilot"
+        deployed_rel, old = ".agents/skills/p-root/SKILL.md", ".apm/context/manual(v2).context.md"
+    elif shape == "agent":
+        spec, target = _publish_linked(world, agent=True, parenthesised=True), "claude"
+        deployed_rel, old = ".claude/agents/p-agent.md", "../context/manual(v2).context.md"
+    else:
+        spec, target = _publish_linked(world, parenthesised=True), "copilot"
+        deployed_rel = f".agents/skills/{_LINKED}/docs/guide.md"
+        old = "../../../context/manual(v2).context.md"
+    earlier = driver.run(
+        world,
+        ("install", spec, "--target", target),
+        scope="project",
+        preload=_OLD_LINK_PATTERNS,
+    )
+    assert earlier.returncode == 0, _said(earlier)
+    deployed = world.project / deployed_rel
+    assert f"[the manual]({old})" in deployed.read_text(encoding="ascii"), deployed_rel
+    written = ((world.project / "apm.lock.yaml").read_bytes(), deployed.read_bytes())
+
+    frozen = driver.run(world, ("install", "--frozen"), scope="project")
+    audited = driver.run(world, ("audit", "--ci"), scope="project")
+
+    assert frozen.returncode == 0, f"{shape}: {_said(frozen)}"
+    assert audited.returncode == 0, f"{shape}: {_said(audited)}"
+    assert ((world.project / "apm.lock.yaml").read_bytes(), deployed.read_bytes()) == written
 
 
 @pytest.mark.parametrize("shape", ("agent", "query", "command"))

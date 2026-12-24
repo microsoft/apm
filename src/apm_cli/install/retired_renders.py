@@ -449,17 +449,48 @@ def _earlier_links(
     return (links, parenthesised) if links else None
 
 
-def _source_texts(named: str, live: Path, prefixes: list[tuple[str, str]]) -> set[str]:
-    """The exact link texts a source skill could have written for *named*.
+def _source_folders(root: Path, live: Path) -> list[tuple[Path, bool]]:
+    """``(folder, root_skill)`` source folders *live* could deploy from, under *root*.
 
-    A skill's source folder is ``.apm/skills/<name>`` under its package root
-    (or under the scope root for a local skill), and *live* is the deployed
-    ``skills/<name>`` file, so the source folder is rebuilt from the package
-    root inside *named* -- below ``apm_modules/<owner>/<package>``, or above
-    its last ``.apm`` -- and from the scope root above *live*. Each spelling
+    Install rewrites links with the same pattern for every primitive, so the
+    folder is rebuilt from *live*'s own layout, preserving its primitive
+    directory and member subdirectory: a skill member from
+    ``.apm/skills/<name>`` (or a root ``skills/`` bundle, or the package root
+    itself for a root ``SKILL.md``), an agent from ``.apm/agents``, a command
+    from ``.apm/prompts``, an instruction from ``.apm/instructions``.
+    """
+    parts = live.parts
+    if "skills" in parts:
+        index = len(parts) - 1 - parts[::-1].index("skills")
+        if index + 2 < len(parts):
+            name, member = parts[index + 1], parts[index + 2 : -1]
+            return [
+                (root.joinpath(".apm", "skills", name, *member), False),
+                (root.joinpath("skills", name, *member), False),
+                (root.joinpath(*member), True),
+            ]
+    for segment, primitive in (
+        ("agents", "agents"),
+        ("commands", "prompts"),
+        ("prompts", "prompts"),
+        ("instructions", "instructions"),
+        ("rules", "instructions"),
+    ):
+        if segment in parts:
+            member = parts[parts.index(segment) + 1 : -1]
+            return [(root.joinpath(".apm", primitive, *member), False)]
+    return [(root / ".apm" / "skills" / live.parent.name, False)]
+
+
+def _source_texts(named: str, live: Path, prefixes: list[tuple[str, str]]) -> set[str]:
+    """The exact link texts *live*'s source file could have written for *named*.
+
+    The source folder is rebuilt from the package root inside *named* --
+    below ``apm_modules/<owner>/<package>``, or above its last ``.apm`` --
+    and from the scope root above *live* (a local primitive), in each case
+    at the layout :func:`_source_folders` derives from *live*. Each spelling
     of the two ends gives one exact text; nothing is normalized.
     """
-    name = live.parent.name
     parts = Path(named).parts
     roots = []
     if "apm_modules" in parts:
@@ -470,10 +501,20 @@ def _source_texts(named: str, live: Path, prefixes: list[tuple[str, str]]) -> se
         roots.append(Path(*parts[:index]))
     if ".agents" in live.parts:
         roots.append(Path(*live.parts[: live.parts.index(".agents")]))
+    folders = [(root, *folder) for root in roots for folder in _source_folders(root, live)]
+    # Only layouts that exist on disk are real source folders: a root-skill
+    # layout needs its ``SKILL.md``, the others their folder. When no source
+    # tree remains (it was removed after the proof), keep every candidate
+    # rather than refusing a genuine earlier render.
+    real = [
+        folder
+        for root, folder, root_skill in folders
+        if ((root / "SKILL.md").is_file() if root_skill else folder.is_dir())
+    ]
     texts = set()
-    for root in roots:
-        folder = root / ".apm" / "skills" / name
-        for source in _spellings(named, prefixes) | _spellings(os.path.realpath(named), prefixes):
+    for folder in real or [folder for _root, folder, _root_skill in folders]:
+        sources = _spellings(named, prefixes) | _spellings(os.path.realpath(named), prefixes)
+        for source in sources:
             for spelled in _spellings(str(folder), prefixes):
                 with contextlib.suppress(ValueError):
                     texts.add(os.path.relpath(source, spelled).replace("\\", "/"))

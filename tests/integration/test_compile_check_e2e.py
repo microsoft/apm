@@ -151,6 +151,7 @@ def test_a_readable_team_shapes_compile_without_a_warning(
     assert "Use pytest for tests." in (project / "AGENTS.md").read_text(encoding="utf-8")
     assert (project / "CLAUDE.md").is_file(), compiled
 
+
 def test_a_parenthesised_context_link_compiles_and_checks_clean(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
