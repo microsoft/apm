@@ -7,12 +7,13 @@ byte-for-byte unchanged, for a declared local bundle's server and a regular
 dependency's alike. A listed harness outside ``targets:`` gets none (a personal
 harness never gets a server in a shared file, #6608); one [i] line names it with
 ``apm targets add <name>``, which makes it a team harness the next install
-configures.
-CELL: OP=install SRC={local-bundle, local package} PRIM=mcp SCOPE=project
+configures. LSP keeps the team projection, as on main: a personal list's LSP
+servers land where a plain install puts them.
+CELL: OP=install SRC={local-bundle, local package} PRIM=mcp,lsp SCOPE=project
       TGT={each MCP-capable KNOWN_TARGETS harness outside the team, a mixed list,
       a team harness, none}
-OWNER: install/overlay_services.py ``team_service_decision`` (services get the
-stated targets that are the team's).
+OWNER: install/overlay_services.py ``mcp_service_decision`` (the MCP write gets the
+stated targets that are the team's; LSP keeps ``team_service_decision``).
 
 Red on main bb21d378: ``--target codex`` (or any harness outside ``targets:``)
 writes the server into ``.mcp.json`` for Claude Code and Copilot CLI.
@@ -224,7 +225,7 @@ def _named_once(result: CommandResult, names: str) -> None:
     lines = [
         line
         for line in (result.stdout + result.stderr).splitlines()
-        if "MCP and LSP servers go only to the project's targets" in line
+        if "MCP servers go only to the project's targets" in line
     ]
     assert len(lines) == 1, _evidence(result)
     assert f"; {names} " in lines[0] and f"apm targets add {names.replace(', ', ' ')}" in lines[0]
@@ -292,7 +293,7 @@ def test_the_printed_hint_makes_the_harness_a_team_one_the_next_install_configur
     assert f"[mcp_servers.{world.server}]" in config, _evidence(result)
     assert (world.project / ".mcp.json").read_bytes() == mcp_before, _evidence(added)
     assert world.lock()["mcp_target_servers"] == {"codex": [world.server]}
-    assert "MCP and LSP servers go only" not in result.stdout + result.stderr
+    assert "MCP servers go only" not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("target", _TEAM)
@@ -304,7 +305,7 @@ def test_a_team_target_writes_mcp_configuration_for_itself_only(
     result = world.apm("install", "--target", target)
 
     assert world.lock()["mcp_target_servers"] == {target: [world.server]}, _evidence(result)
-    assert "MCP and LSP servers go only" not in result.stdout + result.stderr
+    assert "MCP servers go only" not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("source", ["bundle", "package"])
@@ -316,7 +317,7 @@ def test_without_target_the_team_targets_get_the_server_as_before(
 
     result = world.apm("install")
 
-    assert "MCP and LSP servers go only" not in result.stdout + result.stderr
+    assert "MCP servers go only" not in result.stdout + result.stderr
     if source == "package":
         assert world.lock()["mcp_target_servers"] == {t: [world.server] for t in _TEAM}
         mcp = json.loads((world.project / ".mcp.json").read_text(encoding="utf-8"))
@@ -326,29 +327,35 @@ def test_without_target_the_team_targets_get_the_server_as_before(
         assert (world.project / ".agents/plugins/nb-hooked/.mcp.json").is_file()
 
 
-def test_an_lsp_server_goes_to_no_personal_target_and_the_install_succeeds(
+def _lsp_state(world: _World) -> dict:
+    """The LSP outcome: every LSP config file's bytes and the lockfile's LSP rows."""
+    files = {
+        rel: digest
+        for rel, digest in world.files().items()
+        if "lsp" in rel.lower() or rel.endswith("opencode.json")
+    }
+    lock = world.lock()
+    return {"files": files, **{k: lock.get(k) for k in ("lsp_servers", "lsp_target_servers")}}
+
+
+def test_an_lsp_server_with_a_personal_target_lands_as_a_plain_install_puts_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """An explicit list is exact for LSP too: with team targets claude and copilot and a
-    trusted LSP server, ``--target codex`` writes no LSP configuration anywhere and is
-    not refused for having no LSP-capable target (the empty set is the team projection
-    of a personal list, not an unsupported selection); the [i] line names codex."""
-    world = _World(tmp_path, apm_binary_path, "package")
+    """LSP control (#7278 is MCP only): with team targets claude and copilot and a
+    trusted LSP server, ``--target codex`` writes the LSP config a plain ``apm install``
+    writes, byte for byte, with the same lockfile LSP rows, as on main; the [i] line
+    names codex for its skipped MCP server."""
+    plain = _World(tmp_path / "plain", apm_binary_path, "package")
+    plain.declare_lsp()
+    plain.apm("install")
+    world = _World(tmp_path / "listed", apm_binary_path, "package")
     world.declare_lsp()
-    before = world.files()
 
     result = world.apm("install", "--target", "codex")
 
-    after = world.files()
-    lsp_files = [
-        rel
-        for rel in after
-        if rel not in before and ("lsp" in rel.lower() or rel.endswith("opencode.json"))
-    ]
-    assert lsp_files == [], _evidence(result)
-    assert result.returncode == 0, _evidence(result)
-    assert not (world.project / ".github" / "lsp.json").exists(), _evidence(result)
-    assert not (world.lock().get("lsp_target_servers") or {}), _evidence(result)
+    assert _lsp_state(world) == _lsp_state(plain), _evidence(result)
+    assert _lsp_state(world)["files"], _evidence(result)
+    assert (world.project / ".github" / "lsp.json").is_file(), _evidence(result)
     _named_once(result, "codex")
 
 
@@ -370,7 +377,7 @@ def test_codex_skips_a_bundle_server_it_cannot_run_with_one_warning(
     config = world.project / ".codex" / "config.toml"
     assert not config.exists() or world.server not in config.read_text("utf-8"), _evidence(result)
     assert (world.project / ".mcp.json").read_bytes() == mcp_before, _evidence(result)
-    assert "MCP and LSP servers go only" not in output, _evidence(result)
+    assert "MCP servers go only" not in output, _evidence(result)
 
 
 def test_list_json_still_flags_the_personal_harness_copies(
@@ -551,29 +558,34 @@ def test_a_personal_install_keeps_a_legacy_lock_without_mcp_ownership_as_read(
 
 
 @pytest.mark.parametrize("services", ["lsp-only", "mcp-and-lsp"])
-def test_a_personal_list_names_a_skipped_transitive_lsp_server_once(
+def test_a_personal_list_keeps_a_transitive_lsp_server_as_a_plain_install(
     tmp_path: Path, apm_binary_path: Path, services: str
 ) -> None:
-    """I7 (Copilot thread service_integration:324): on a first install, the local
-    dependency's only service is an LSP server (admitted, as a local package's is) that
-    the root apm.yml does not declare; ``--target codex`` writes no LSP config and the
-    [i] line names codex exactly once. With its MCP server skipped too, it still prints
-    once."""
-    world = _World(tmp_path, apm_binary_path, "package")
-    manifest = world.package_root / "apm.yml"
-    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-    data["dependencies"]["lsp"] = [_LSP_SERVER]
-    if services == "lsp-only":
-        data["dependencies"]["mcp"] = []
-    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
-    before = world.files()
+    """LSP control (Copilot thread service_integration:324): on a first install, the
+    local dependency ships an LSP server the root apm.yml does not declare;
+    ``--target codex`` writes the LSP config and lock rows a plain install writes, as
+    on main. The [i] line is about MCP: it names codex once when the MCP server is
+    skipped, and is absent when the dependency has no MCP server."""
+
+    def world_for(name: str) -> _World:
+        world = _World(tmp_path / name, apm_binary_path, "package")
+        manifest = world.package_root / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"]["lsp"] = [_LSP_SERVER]
+        if services == "lsp-only":
+            data["dependencies"]["mcp"] = []
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return world
+
+    plain = world_for("plain")
+    plain.apm("install")
+    world = world_for("listed")
 
     result = world.apm("install", "--target", "codex")
 
-    assert result.returncode == 0, _evidence(result)
-    assert not (world.project / ".github" / "lsp.json").exists(), _evidence(result)
-    _named_once(result, "codex")
-    added = [rel for rel in world.files() if rel not in before]
-    assert not [rel for rel in added if "lsp" in rel.lower()], _evidence(result)
-    assert not (world.lock().get("lsp_target_servers") or {}), _evidence(result)
-    assert not (world.lock().get("lsp_servers") or []), _evidence(result)
+    assert _lsp_state(world) == _lsp_state(plain), _evidence(result)
+    assert _lsp_state(world)["files"], _evidence(result)
+    if services == "lsp-only":
+        assert "MCP servers go only" not in result.stdout + result.stderr, _evidence(result)
+    else:
+        _named_once(result, "codex")
