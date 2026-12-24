@@ -221,3 +221,100 @@ def test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_
     assert [line for line in others if "time:" not in line] == [
         line for line in plain_lines if "time:" not in line
     ], _evidence(linked)
+
+
+def _compile_with_and_without(world: _World, add, remove) -> tuple[CommandResult, list[str]]:
+    """Compile with the links *add* makes and again after *remove*; return the linked
+    run and its 'Skipped' lines after asserting rc, output files and every other line
+    equal the plain compile and no outside content is rendered."""
+    add()
+    linked = world.apm("compile")
+    linked_outputs = world.outputs()
+    remove()
+    world.clear_outputs()
+    plain = world.apm("compile")
+    output = linked.stdout + linked.stderr
+    assert linked.returncode == plain.returncode == 0, _evidence(linked)
+    assert linked_outputs == world.outputs(), _evidence(linked)
+    for content in linked_outputs.values():
+        assert b"OUTSIDE-SECRET" not in content, _evidence(linked)
+    others = [line for line in output.splitlines() if "Skipped " not in line]
+    plain_lines = (plain.stdout + plain.stderr).splitlines()
+    assert [line for line in others if "time:" not in line] == [
+        line for line in plain_lines if "time:" not in line
+    ], _evidence(linked)
+    return linked, [line for line in output.splitlines() if "Skipped " in line]
+
+
+@pytest.mark.parametrize("target", ["codex", "claude"])
+def test_compile_names_only_instruction_links_not_agent_or_context_links(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#7535 names skipped instructions only: an agent file, a context file and an
+    agents root that link out of the package stay skipped and print no line."""
+    world = _World(tmp_path, apm_binary_path, target)
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    outdir = world.outside / "agents"
+    outdir.mkdir()
+    (outdir / "od.agent.md").write_text(_OUTSIDE_RULE, encoding="ascii")
+    apm_dir = world.installed / ".apm"
+    links = (
+        (apm_dir / "agents" / "leak.agent.md", world.outside / "leak.instructions.md"),
+        (apm_dir / "context" / "leak.context.md", world.outside / "memory.md"),
+        (apm_dir / "memory" / "leak.memory.md", world.outside / "memory.md"),
+        (world.installed / ".github" / "agents", outdir),
+    )
+
+    def add() -> None:
+        for link, target_path in links:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target_path, target_is_directory=target_path.is_dir())
+
+    def remove() -> None:
+        for link, _ in links:
+            link.unlink()
+
+    linked, skipped = _compile_with_and_without(world, add, remove)
+    assert skipped == [], _evidence(linked)
+
+
+def test_compile_names_the_package_path_when_apm_links_inside_the_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A package whose .apm links to a directory inside the package names a skipped
+    instruction by its .apm path, not by the directory the link points to."""
+    world = _World(tmp_path, apm_binary_path, "codex")
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    layout = world.installed / "layout"
+    layout.mkdir()
+    shutil.move(str(world.installed / ".apm"), str(layout / "shared"))
+    (world.installed / ".apm").symlink_to(layout / "shared", target_is_directory=True)
+    link = world.installed / _LINKS[0]
+
+    linked, skipped = _compile_with_and_without(
+        world,
+        lambda: link.symlink_to(world.outside / "leak.instructions.md"),
+        link.unlink,
+    )
+    assert skipped == [_warning(_LINKS[0])], _evidence(linked)
+
+
+def test_compile_shows_a_skipped_link_name_with_control_characters_as_printable(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A link file name carrying a newline and a terminal escape is named on one
+    printable line: the controls are shown as '?', never emitted."""
+    world = _World(tmp_path, apm_binary_path, "codex")
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    link = world.installed / ".apm" / "instructions" / "x\x1b[2Jy\nz.instructions.md"
+
+    linked, skipped = _compile_with_and_without(
+        world,
+        lambda: link.symlink_to(world.outside / "leak.instructions.md"),
+        link.unlink,
+    )
+    assert "\x1b" not in linked.stdout + linked.stderr, _evidence(linked)
+    assert skipped == [_warning(".apm/instructions/x?[2Jy?z.instructions.md")], _evidence(linked)

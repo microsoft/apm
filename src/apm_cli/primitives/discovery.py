@@ -14,7 +14,11 @@ from apm_cli.core.scope import manifest_file
 from ..constants import DEFAULT_SKIP_DIRS
 from ..utils import perf_stats
 from ..utils.exclude import should_exclude, validate_exclude_patterns
-from ..utils.path_security import ensure_path_within
+from ..utils.path_security import (
+    ensure_path_within,
+    filesystem_containment,
+    resolve_for_containment,
+)
 from ..utils.paths import portable_relpath, relative_to
 from .models import PrimitiveCollection
 from .parser import parse_primitive_file, parse_skill_file
@@ -481,6 +485,7 @@ def _scan_patterns(
     """
     if not base_dir.exists():
         return
+    shown_root = base_dir.name  # the package's own spelling, before any link resolves
     try:
         base_dir = base_dir.resolve()
     except OSError:
@@ -490,6 +495,7 @@ def _scan_patterns(
     all_patterns: list[str] = []
     for _primitive_type, type_patterns in patterns.items():
         all_patterns.extend(type_patterns)
+    instruction_patterns = patterns.get("instruction", [])
 
     if inventory is None:
         from ..compilation.inventory import CompileInventory
@@ -502,7 +508,9 @@ def _scan_patterns(
         if not _matches_any_pattern(rel_path, all_patterns):
             continue
         if package_root is not None and _links_outside(file_path, package_root):
-            collection.outside_package_links.append((source, f"{base_dir.name}/{rel_path}"))
+            # Only a skipped instruction is named (#7535); any other link stays skipped.
+            if _matches_any_pattern(rel_path, instruction_patterns):
+                collection.outside_package_links.append((source, f"{shown_root}/{rel_path}"))
             continue
         if not file_path.is_symlink() and file_path.is_file() and _is_readable(file_path):
             try:
@@ -515,12 +523,13 @@ def _scan_patterns(
 def _links_outside(file_path: Path, package_root: Path) -> bool:
     """Whether *file_path* is a link whose target lies outside *package_root*.
 
-    Resolves the link's path only; the target is never opened.
+    Resolves the link's path only; the target is never opened. Containment is
+    path_security's filesystem-aware verdict; an undecidable one counts as outside.
     """
     if not file_path.is_symlink():
         return False
-    target = Path(os.path.realpath(file_path))
-    return not target.is_relative_to(Path(os.path.realpath(package_root)))
+    target = resolve_for_containment(file_path)
+    return filesystem_containment(target, resolve_for_containment(package_root)) is not True
 
 
 def _outside_root_link(
@@ -530,21 +539,39 @@ def _outside_root_link(
     collection: PrimitiveCollection,
     source: str,
 ) -> bool:
-    """Record each primitive root of *base_dir* that is a link out of the package.
+    """Record each instruction root of *base_dir* that is a link out of the package.
 
-    A root is ``base_dir`` itself or the first directory of a pattern
-    (``instructions``, ``agents``, ...): discovery reads it when it is a real
-    directory. A link out of the package is named once and never entered.
+    A root is ``base_dir`` itself or the first directory of an instruction
+    pattern (``instructions``): discovery reads it when it is a real directory.
+    A link out of the package is named once and never entered; other primitive
+    roots stay unnamed (#7535 names skipped instructions only).
     Returns whether ``base_dir`` itself is such a link (nothing to scan).
     """
     if _links_outside(base_dir, package_root):
         collection.outside_package_links.append((source, base_dir.name))
         return True
-    roots = sorted({pattern.split("/", 1)[0] for group in patterns.values() for pattern in group})
+    roots = sorted({pattern.split("/", 1)[0] for pattern in patterns.get("instruction", [])})
     for root in roots:
         if _links_outside(base_dir / root, package_root):
             collection.outside_package_links.append((source, f"{base_dir.name}/{root}"))
     return False
+
+
+def outside_package_link_warnings(primitives: PrimitiveCollection) -> list[str]:
+    """One printable warning per package instruction skipped as a link out of its package.
+
+    Deduplicated on the raw (source, path) pair; both fields are shown with
+    control and non-ASCII characters replaced, so a file name cannot forge lines.
+    """
+    from ..utils.diagnostics import printable_ascii_text
+
+    pairs = dict.fromkeys(getattr(primitives, "outside_package_links", ()))
+    return [
+        f"Skipped {printable_ascii_text(path)} from "
+        f"{printable_ascii_text(source.removeprefix('dependency:'))}: it is a link that "
+        "resolves outside the package, so it was not compiled"
+        for source, path in pairs
+    ]
 
 
 def scan_directory_with_source(
