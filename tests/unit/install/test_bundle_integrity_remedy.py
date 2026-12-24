@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -21,6 +22,7 @@ from apm_cli.install.bundle_admission import (
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import shell_words
+from apm_cli.install.root_redirect import install_root_redirect
 from apm_cli.install.typed_options import NOT_REPEATED, REPEATED
 from apm_cli.policy.explicit_source import UNPRINTED_POLICY_SOURCE, explicit_policy_scope
 from apm_cli.utils.yaml_io import dump_yaml
@@ -152,6 +154,38 @@ def test_user_scope_names_the_user_scope_install(
         bind_remedy_scope(user_scope=True)
         message = _path_refusal(bundle, "./demo", "--as", "team")
     assert "'apm install -g ./demo --as team'" in message
+
+
+@pytest.mark.parametrize("root", ["out", "my out"])
+def test_the_step_keeps_the_deploy_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root: str
+) -> None:
+    """Both routes name ``--root``: without it the retry deploys into the project."""
+    monkeypatch.chdir(tmp_path)
+    bundle = _changed_bundle(tmp_path)
+    deploy_root = tmp_path / root
+    with install_root_redirect(deploy_root):
+        use_run_policy(lambda: None)
+        declared = declared_bundle_refusal(bundle, warn=False)
+        by_path = _path_refusal(bundle, "./demo", "--target", "claude")
+    assert declared is not None
+    named = f"apm install --root {shell_words([str(deploy_root.resolve())])}"
+    assert f"{named} ./demo --target claude" in by_path
+    assert re.search(rf"then run (['\"]){re.escape(named)}\1 to install", declared)
+
+
+def test_a_deploy_root_does_not_decide_who_the_author_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``apm pack`` runs in the user's project, not in the ``--root`` directory."""
+    bundle = _changed_bundle(tmp_path)
+    _project(tmp_path / "other", "other", monkeypatch)
+    _project(tmp_path / "source", "demo", monkeypatch)
+    with install_root_redirect(tmp_path / "other"):
+        assert "run 'apm pack'" in _path_refusal(bundle, "../demo")
+    monkeypatch.chdir(tmp_path / "other")
+    with install_root_redirect(tmp_path / "source"):
+        assert "apm pack" not in _path_refusal(bundle, "../demo")
 
 
 def test_the_author_is_still_told_to_repack(

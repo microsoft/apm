@@ -554,6 +554,7 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     the manifest that declares the bundle when it is ``None``.
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
+    from ..core.scope import InstallScope, get_source_root
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
     from .typed_options import typed_install_options
@@ -566,7 +567,8 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
         options = _RUN_OPTIONS
     words: list[str] = []
     if bundle_arg is not None:
-        if _is_bundle_source(Path.cwd(), bundle_info):
+        # Under --root the cwd is the deploy root; 'apm pack' runs where the user is.
+        if _is_bundle_source(get_source_root(InstallScope.PROJECT), bundle_info):
             return BUNDLE_INTEGRITY_FAILED.sentence()
         # Forward slashes work on every platform and need no quoting of their own.
         path = bundle_arg.replace(os.sep, "/")
