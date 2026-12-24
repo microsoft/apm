@@ -69,12 +69,15 @@ def test_compile_names_and_counts_the_file(
     assert "Failed to parse" not in text, text
 
 
-@pytest.mark.parametrize("target", ["claude", "codex"])
-def test_install_names_the_file(tmp_path: Path, apm_binary_path: Path, target: str) -> None:
+# claude deploys instructions, so it already refuses (exit 1); codex does not.
+@pytest.mark.parametrize(("target", "exit_code"), [("claude", 1), ("codex", 0)])
+def test_install_names_the_file(
+    tmp_path: Path, apm_binary_path: Path, target: str, exit_code: int
+) -> None:
     result = _run(tmp_path, apm_binary_path, ("install", "--no-policy"), target=target, bad=True)
 
     text = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode in (0, 1), text
+    assert result.returncode == exit_code, text
     assert text.count("could not be parsed") == 1, text
     assert "bad.instructions.md" in text, text
     assert "Warning: Failed to parse" not in text, text
