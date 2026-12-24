@@ -1,6 +1,6 @@
 {
   "issue": 7793,
-  "pr": 0,
+  "pr": 7922,
   "fixed_in": "Unreleased",
   "summary": "At user scope, when the user edited a deployed Copilot hook file and the package changed it too, apm install -g exited 1 but still rewrote apm.lock.yaml, and wrote the package's changed skill with its receipt. The commit gate's overwrite plan (install/commit_gate.py, install/gated_primitives.py) planned hook files for Kiro only, so the refusal came from the Copilot writer after the first write. The gate now plans Copilot hook files too (integration/copilot_hook_paths.py plan_copilot_hooks), at user scope; a project install keeps the edited file and records what else it wrote (R115).",
   "failure_modes": [
