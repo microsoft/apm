@@ -121,3 +121,14 @@ def test_a_folding_volume_is_asked_through_the_os_boundary(
     )
 
     assert _cursor_line([".agents/skills/x/SKILL.md", spelled], home) == _CURSOR_LINE
+
+
+def test_copilot_brings_vscode_local_sessions_reading_both_written_folders(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    entries = _deploy(home, *_DEPLOYED)
+
+    line = skill_read_overlap(
+        entries, ("claude", "copilot"), root=home, home=home, env={}, platform="linux"
+    )
+
+    assert line == OVERLAP_PREFIX + "VS Code (Local sessions) (~/.agents/skills, ~/.claude/skills)"
