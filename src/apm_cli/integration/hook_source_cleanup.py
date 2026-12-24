@@ -164,7 +164,9 @@ def clean_source_entries(
             # no caller of this loop restores it, and the next run must name it again.
             if leaves and not dry_run:
                 _name_recorded_edits(hooks, sidecar_data, leaves, keep)
-            kept = retained_records(hooks, sidecar_data, source_markers - leaves)
+            # Unsubtracted when no leaves: a bundle's markers match keyed records by ``in``.
+            retiring = source_markers - leaves if leaves else source_markers
+            kept = retained_records(hooks, sidecar_data, retiring)
             sidecar_out = rebuilt(hooks, kept)
             if leaves:
                 sidecar_out = _no_edit_records(sidecar_out, sidecar_data, leaves)

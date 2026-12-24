@@ -133,7 +133,10 @@ What gets removed, in order:
    `.gemini/settings.json`, and `.kiro/hooks/` that the removed packages
    contributed. Unless uninstall refuses first (see below), an unedited hook APM
    finds but cannot prove it wrote stays and still runs: uninstall names it and
-   gives the step to remove it. Remaining packages -- including transitive dependencies still
+   gives the step to remove it. A hook entry you edited, including one an
+   earlier install kept after you denied the package's hooks, makes uninstall
+   exit 1: it names the entry, changes nothing, and prints the step to restore
+   or delete it before running the same uninstall again. Remaining packages -- including transitive dependencies still
    required by another package -- have their hook entries rebuilt from the
    post-removal lockfile. If a remaining package owns merged hooks but its
    directory is missing from `apm_modules/`, uninstall exits 1 before making
@@ -382,6 +385,14 @@ that reaches a bundle script only through your own wrapper, an encoded PowerShel
 printed delete list.
 
 Uninstalling a package that is not installed exits 1, names it, and changes nothing.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | `Uninstall complete`, or a `--dry-run` preview. A hook entry that stays because APM cannot prove it wrote it, or because you moved it, is named with the step to remove it; the command still exits 0. A local bundle uninstall that keeps the bundle's other files exits 0. |
+| `1` | A refusal before any change, which names what stopped it and the step to take: a package that is not installed or cannot be selected, a missing or unreadable `apm.yml`, an org policy violation, an edited or unproven tracked file or hook entry (including an edited entry an earlier denied install kept), a linked hook or MCP config, or a dotfiles link that resolves nowhere. Also a failure after removal started (a file that cannot be deleted, an MCP, LSP, hook or native plugin cleanup failure, or a lockfile that cannot be saved): it prints no `Uninstall complete`, and earlier removals are not rolled back. |
+| `2` | Usage error: no package named, or an unknown option. |
 
 ## Related
 

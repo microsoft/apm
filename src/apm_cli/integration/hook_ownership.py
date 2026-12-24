@@ -1692,7 +1692,7 @@ def edited_entries_left_by_removal(
                 # Only an edited copy refuses; a user's own entry is kept, named (S27).
                 own = [pair for pair in kept if not _has_provenance(*pair, sidecar, owner)]
                 if users is not None:
-                    users += _user_entry_notice(own, owner, shown)
+                    users += _user_entry_notice(own, owner, shown, removed_files)
                 kept = [pair for pair in kept if pair not in own]
             if (  # R143a (N2): the other scope has a lock AND deploys THIS config
                 kept
@@ -1703,7 +1703,9 @@ def edited_entries_left_by_removal(
             if kept:
                 from apm_cli.integration.hook_edited_notice import _edited_notice
 
-                notices += _edited_notice(kept, owner, shown, refusing=refusing)
+                notices += _edited_notice(  # a moved entry: named once, never refused
+                    kept, owner, shown, refusing=refusing, owners={owner}, kept_lines=users
+                )
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for name in sorted(_claimed_packages(removed_files, parent)):
             scripts = _script_prefixes(config.target_key, parent, name)
@@ -1722,25 +1724,6 @@ def edited_entries_left_by_removal(
                     else _unrecorded_notice(kept, shown, target.root_dir, state)
                 )
     return notices
-
-
-def edited_entry_notice(
-    project_root: Path, target, markers: set[str], owner: str, *, refusing: bool = False
-) -> list[str]:
-    """The notices for *owner*'s unproven candidates left in *target*'s merged config (R94, R100).
-
-    Empty when the config is linked at project scope, has no readable
-    sidecar, or holds no candidate of *markers*.
-    """
-    view = _target_view(project_root, target)
-    if view is None:
-        return []
-    _sidecar_path, sidecar, hooks, shown = view
-    kept = kept_unproven_entries(hooks, sidecar, markers)
-    kept = [(e, entry) for e, entry in kept if not named_once(project_root / shown, e, entry)]
-    from apm_cli.integration.hook_edited_notice import _edited_notice
-
-    return _edited_notice(kept, owner, shown, refusing=refusing)
 
 
 def named_once(json_path: Path, event: Any, entry: dict, by: str = "notice") -> bool:
@@ -1809,26 +1792,32 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
     not kept for a user's byte-identical twin: that would make the twin
     look proven, and the next run would remove it.
     """
-    on_disk = Counter(
-        _content_key(entry)
-        for entries in hooks.values()
+    from apm_cli.integration import hook_moved_entry
+
+    on_disk = Counter(  # per event: a copy under another event never stands in for it
+        (event, (_content_key(entry), hook_moved_entry.owner_of(entry["_apm_source"])))
+        for event, entries in hooks.items()
         if isinstance(entries, list)
         for entry in entries
         if _owned_entry(entry) and entry["_apm_source"] in markers
     )
     retained: dict[str, list[dict]] = {}
-    seen: set[tuple[str, str]] = set()  # *markers* spell one owner: one slot per content (R163)
+    seen: set[tuple] = set()  # one slot per content and owner, its aliases grouped (R163)
+    moved = hook_moved_entry.moved_records(hooks, sidecar, markers, kept)
     for event, records in sidecar.items():
         for record in records if isinstance(records, list) else ():
             if not (_owned_entry(record) and record["_apm_source"] in markers):
                 continue
-            key = _content_key(record)
-            if (event, key) in seen:
+            key = _content_key(record), hook_moved_entry.owner_of(record["_apm_source"])
+            kept_tag = hook_moved_entry.is_kept(record)
+            if (event, key, kept_tag) in seen:
                 continue
-            seen.add((event, key))
-            if on_disk[key]:
-                on_disk[key] -= 1
-            elif any(e == event and _same_slot(record, entry, event) for e, entry in kept):
+            seen.add((event, key, kept_tag))
+            if on_disk[(event, key)] and not kept_tag:
+                on_disk[(event, key)] -= 1
+            elif id(record) in moved or any(
+                e == event and _same_slot(record, entry, event) for e, entry in kept
+            ):
                 retained.setdefault(event, []).append(record)
     return retained
 
@@ -1857,13 +1846,15 @@ def _claimed_packages(files, parent: str) -> set[str]:
     }
 
 
-def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
+def _user_entry_notice(entries: list, owner: str, shown: str, removed=()) -> list[str]:
     """One [!] line per user entry left in a removed *owner*'s slot (S27); exit 0."""
     from apm_cli.core.remediation import kept_note
+    from apm_cli.integration import hook_moved_entry
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    lines = []
-    for event, entry in entries:
+    kept = hook_moved_entry.without_script_runners(entries, removed)
+    lines, rest = hook_moved_entry.moved_lines(kept, shown, {owner})
+    for event, entry in rest:
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
         slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])
@@ -1875,13 +1866,16 @@ def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
 
 
 def _has_provenance(event: str, entry: dict, sidecar: dict, owner: str) -> bool:
-    """Whether *entry* is an edited copy of one of *owner*'s records in its slot (S27)."""
+    """Whether *entry* is an edited copy of an *owner* record in its slot (S27, not a kept twin)."""
+    from apm_cli.integration.hook_moved_entry import _key, is_kept
     from apm_cli.integration.hook_shared_scope import edited_copy_of
 
     return any(
         edited_copy_of(event, entry, record)
         for record in sidecar.get(event) or ()
-        if _owned_entry(record) and record["_apm_source"] == owner
+        if _owned_entry(record)
+        and record["_apm_source"] == owner
+        and not (is_kept(record) and _key(entry) == _key(record))
     )
 
 
@@ -1952,6 +1946,7 @@ def kept_unproven_entries(
     of the owner, one running its deployed *scripts* (S4). A deleted entry's
     record names nothing (S3); others never return (S5); each returns once.
     """
+    from apm_cli.integration import hook_moved_entry
     from apm_cli.integration.hook_candidate_scope import runs_another_owners_script
 
     records = [
@@ -1962,12 +1957,13 @@ def kept_unproven_entries(
         if _owned_entry(record) and record["_apm_source"] in markers
     ]
     kept: list[tuple[str, dict]] = []
+    moved = hook_moved_entry.moved_entries(hooks, records)  # named only, never proven
     for event, entries in hooks.items():
         for entry in entries if isinstance(entries, list) else ():
             if not isinstance(entry, dict) or "_apm_source" in entry:
                 continue
             if records:
-                candidate = any(
+                candidate = any(entry is m for _e, m in moved) or any(
                     record_event == event and _same_slot(record, entry, event)
                     for record_event, record in records
                 )
@@ -1978,7 +1974,7 @@ def kept_unproven_entries(
                     for prefix in scripts
                 )
             candidate = candidate and not runs_another_owners_script(event, entry, sidecar, markers)
-            if candidate and (event, entry) not in kept:
+            if candidate and ((event, entry) not in kept or any(entry is m for _e, m in moved)):
                 kept.append((event, entry))
     return kept
 
