@@ -1,0 +1,22 @@
+{
+  "issue": 7744,
+  "pr": 7774,
+  "fixed_in": "Unreleased",
+  "summary": "A hook entry a user moved to another event, or edited in place, in ~/.claude/settings.json was kept by a denied, narrowed or codex-native retire but never named, or named once and then never again, because the retire dropped its sidecar record; an edited copy under a second event of one package was not named either. The retire now names a moved entry, keeps the record of every entry it leaves (restore_records, as the uninstall and orphan retires do), and edited_records counts copies per (event, content).",
+  "failure_modes": [
+    "observation",
+    "ownership"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "why_missed": "The kept-entry cells ran one command each; no cell ran a second command after a target retire, moved an entry to another event, or edited one copy of a hook a package deploys under two events.",
+  "regression_tests": [
+    "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_an_uninstall_after_a_denied_install_names_the_moved_entry_again",
+    "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_a_repeated_denied_install_names_the_moved_entry_again",
+    "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_an_edited_copy_is_named_under_either_event_of_a_two_event_package",
+    "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it"
+  ],
+  "negative_control": "red-first: at the parent commit the four cells fail (the later command prints no kept line, and the edited first-event copy is not named); drop the _restore_claims call in target_filter.announced_reconcile and the again cells fail."
+}
