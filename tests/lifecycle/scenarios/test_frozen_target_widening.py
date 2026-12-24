@@ -470,3 +470,134 @@ def test_install_keeps_the_skill_whole_beside_a_file_of_your_own(lifecycle_world
     assert law_c.capture(roots) == settled, "a second install changed the project"
     audited = driver.run(world, ("audit", "--ci"))
     assert audited.returncode == 0, audited.stdout + audited.stderr
+
+
+_NOTES = "notes.md"
+
+
+def _local_skill_installed(world, *, native: bool, rewritten: bool) -> tuple[str, dict]:
+    """A local package's skill installed for claude: SKILL.md beside ref.md. *native*
+    makes the package itself the skill; *rewritten* adds a reference to a package doc
+    outside the skill, which APM rewrites at deploy. Returns the deployed folder and
+    the bytes of each file it holds."""
+    use_policy(world, "allow")
+    name = "sk" if native else "s"
+    skill = world.project / "pkgs" / name if native else world.project / "pkgs/pk/.apm/skills/s"
+    docs = "../docs/guide.md" if native else "../../../docs/guide.md"
+    extra = f" and [guide]({docs})" if rewritten else ""
+    skill.mkdir(parents=True)
+    body = f"---\nname: {name}\ndescription: {name}\n---\nSee [ref](ref.md){extra}.\n"
+    (skill / "SKILL.md").write_text(body, encoding="ascii")
+    (skill / "ref.md").write_text("ref\n", encoding="ascii")
+    guide = (skill / docs).resolve()
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    guide.write_text("guide\n", encoding="ascii")
+    if not native:
+        (world.project / "pkgs/pk/apm.yml").write_text("name: pk\nversion: 1.0.0\n", "ascii")
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    installed = driver.run(world, ("install", f"./pkgs/{'sk' if native else 'pk'}"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    folder = f".claude/skills/{name}"
+    shipped = {
+        p.name: p.read_bytes() for p in sorted((world.project / folder).iterdir()) if p.is_file()
+    }
+    assert set(shipped) == {"SKILL.md", "ref.md"}, shipped
+    return folder, shipped
+
+
+def _rows_dropped(world, rows: list[str]) -> None:
+    """Drop *rows* from the dependency's ``deployed_files``; the hashes, the
+    ``deployments`` ledger and every deployed file stay (#7381's edit)."""
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dependency,) = lock["dependencies"]
+    for row in rows:
+        dependency["deployed_files"].remove(row)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+
+# Each case: (native, rewritten SKILL.md, rows dropped, a file of the user's own in the folder).
+_KEPT_CASES = {
+    "folder-row-own-file": (False, False, "folder", True),
+    "folder-row-own-file-rewritten": (False, True, "folder", True),
+    "folder-row-untouched-rewritten": (False, True, "folder", False),
+    "all-rows-rewritten": (False, True, "all", False),
+    "native-folder-row-own-file": (True, False, "folder", True),
+    "native-folder-row-own-file-rewritten": (True, True, "folder", True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_KEPT_CASES))
+def test_one_install_keeps_a_skill_whose_lock_rows_are_missing(lifecycle_world, case) -> None:
+    """#7697: with lock rows of a deployed skill missing, ONE ``apm install --no-frozen``
+    keeps every file its package ships, byte-equal (v1.0.0 and 1.0.1 removed them as
+    stale, or left them unrecorded for the next install to remove); a file of the user's
+    own stays byte-same, out of the lock, named once. A second install changes nothing;
+    both ``--frozen`` paths and ``audit --ci`` pass."""
+    world = lifecycle_world
+    native, rewritten, dropped, own_file = _KEPT_CASES[case]
+    folder, shipped = _local_skill_installed(world, native=native, rewritten=rewritten)
+    rows = [folder] + ([f"{folder}/{n}" for n in shipped] if dropped == "all" else [])
+    _rows_dropped(world, rows)
+    if own_file:
+        (world.project / folder / _NOTES).write_text("my notes\n", encoding="ascii")
+    roots = law_c.world_roots(world)
+
+    installed = driver.run(world, ("install", "--no-frozen"))
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, said
+    assert (installed.stdout + installed.stderr).isascii(), said
+    assert "stale" not in said, said
+    for name, data in shipped.items():
+        assert (world.project / folder / name).read_bytes() == data, (name, said)
+    lock_text = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    if own_file:
+        assert (world.project / folder / _NOTES).read_text(encoding="ascii") == "my notes\n"
+        assert _NOTES not in lock_text, lock_text
+        assert said.count("not managed by APM") == 1, said
+    else:
+        (dependency,) = yaml.safe_load(lock_text)["dependencies"]
+        assert set(rows) <= set(dependency["deployed_files"]), dependency
+    settled = law_c.capture(roots)
+    again = driver.run(world, ("install", "--no-frozen"))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert law_c.capture(roots) == settled, "a second install changed the project"
+    for name, result in _legs(world).items():
+        assert result.returncode == 0, (name, result.stdout + result.stderr)
+    assert law_c.capture(roots) == settled, "a passing leg changed the project"
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unchanged", "edited"])
+def test_a_file_its_package_no_longer_ships_is_cleaned_only_when_unchanged(
+    lifecycle_world, edited: bool
+) -> None:
+    """Control for #7697: with the folder row missing and a file of the user's own in
+    the folder, a member the package dropped upstream is removed when it is unchanged
+    since deploy and kept, byte-same, when the user edited it; the shipped SKILL.md
+    and the user's file stay. 1.0.1 removed SKILL.md as well."""
+    world = lifecycle_world
+    folder, shipped = _local_skill_installed(world, native=False, rewritten=False)
+    _rows_dropped(world, [folder])
+    (world.project / folder / _NOTES).write_text("my notes\n", encoding="ascii")
+    dropped = world.project / folder / "ref.md"
+    if edited:
+        dropped.write_text("my ref\n", encoding="ascii")
+    (world.project / "pkgs/pk/.apm/skills/s/ref.md").unlink()
+
+    installed = driver.run(world, ("install", "--no-frozen"))
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, said
+    assert (world.project / folder / "SKILL.md").read_bytes() == shipped["SKILL.md"], said
+    assert (world.project / folder / _NOTES).read_text(encoding="ascii") == "my notes\n"
+    lock_text = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    if edited:  # as with every row present: kept, still recorded, named once
+        assert dropped.read_text(encoding="ascii") == "my ref\n", said
+        assert said.count(f"Kept {folder}/ref.md: edited since APM deployed it") == 1, said
+    else:
+        assert not dropped.exists(), said
+        assert f"{folder}/ref.md" not in lock_text, lock_text
