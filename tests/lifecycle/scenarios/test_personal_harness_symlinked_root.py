@@ -58,7 +58,9 @@ def _team(world: TeamWorld) -> None:
     ana.commit_push("team declares agent-skills")
 
 
-def _govern(world: TeamWorld, dev: Dev) -> None:
+def _govern(
+    world: TeamWorld, dev: Dev, allow: tuple[str, ...] = ("agent-skills", "claude")
+) -> None:
     """Enforce an org policy (block) that allows the team's and the personal harness."""
     org = "policy-7633"
     tree = world.root / f"policy-src-{org}"
@@ -67,7 +69,7 @@ def _govern(world: TeamWorld, dev: Dev) -> None:
         "name": org,
         "version": "1.0",
         "enforcement": "block",
-        "compilation": {"target": {"allow": ["agent-skills", "claude"]}},
+        "compilation": {"target": {"allow": list(allow)}},
     }
     (tree / "apm-policy.yml").write_text(yaml.safe_dump(document), encoding="utf-8")
     world.base.services.publish(f"{org}/.github", tree, tag=None)
@@ -229,3 +231,90 @@ def test_a_harness_named_by_target_flag_keeps_the_refusal(tmp_path: Path, lifecy
     assert bob.snapshot() == before, ("I7 a refused install changed the clone", args)
     assert not (bob.project / "apm.lock.yaml").exists(), args
     assert _claude_warnings(result) == [], args
+
+
+# #7700: with --legacy-skill-paths, target roots are still validated in the default
+# skill layout, where a personal Cursor deploys skills to .agents/skills. A team
+# Claude install with .agents/skills linked must withhold that personal Cursor, as
+# it does without the flag, instead of refusing the whole install.
+_CLAUDE_TEAM_SKILL = ".claude/skills/review/SKILL.md"
+_AGENTS_LINK = ".agents/skills"
+_CURSOR_REMEDY = "apm targets remove cursor --local"
+LEGACY = {"legacy-skill-paths": ("--legacy-skill-paths",), "default-layout": ()}
+
+
+def _claude_team(world: TeamWorld) -> None:
+    ana = world.dev("ana")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team declares claude")
+
+
+def _cursor_developer(world: TeamWorld, *, linked: bool = True) -> Dev:
+    """Carol has Cursor in HOME; her clone links .agents/skills to a shared folder."""
+    carol = world.dev("carol", harness="cursor")
+    _govern(world, carol, allow=("claude", "cursor"))
+    (carol.project / "shared").mkdir()
+    (carol.project / ".agents").mkdir()
+    if linked:
+        (carol.project / _AGENTS_LINK).symlink_to("../shared", target_is_directory=True)
+    return carol
+
+
+def _cursor_warnings(result) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    return [line for line in lines if line.startswith("[!]") and "cursor" in line]
+
+
+@pytest.mark.parametrize("flags", list(LEGACY.values()), ids=list(LEGACY))
+def test_a_personal_harness_behind_a_linked_agents_folder_is_withheld_in_either_layout(
+    tmp_path: Path, lifecycle_world, flags: tuple[str, ...]
+) -> None:
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _claude_team(world)
+    carol = _cursor_developer(world)
+    before = carol.snapshot()
+
+    result = carol.apm("install", *flags)
+
+    args = _args(result)
+    assert result.returncode == 0, ("TEAM-INSTALL-FAILED by a personal harness", args)
+    after = carol.snapshot()
+    assert (carol.project / _CLAUDE_TEAM_SKILL).read_text(encoding="utf-8") == _SKILL, args
+    assert (carol.project / "apm.lock.yaml").is_file(), ("no lockfile written", args)
+    assert after[_AGENTS_LINK] == before[_AGENTS_LINK] == "symlink:../shared", args
+    assert not (carol.project / ".cursor" / "skills").exists(), args
+    assert not any((carol.project / "shared").iterdir()), ("wrote through the link", args)
+    warnings = _cursor_warnings(result)
+    assert len(warnings) == 1, ("exactly one [!] line must name the withheld harness", args)
+    assert _AGENTS_LINK in warnings[0] and _CURSOR_REMEDY in warnings[0], (warnings, args)
+    assert "[x]" not in result.stdout + result.stderr, args
+
+    repeat = carol.apm("install", *flags)
+    assert repeat.returncode == 0, _args(repeat)
+    assert carol.snapshot() == after, ("I2 a converged install changed bytes", _args(repeat))
+
+
+def test_control_a_regular_agents_folder_deploys_the_personal_cursor_in_its_legacy_folder(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """Negative control, green on main: with no link, --legacy-skill-paths deploys the
+    personal Cursor to .cursor/skills beside the team's Claude skill."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _claude_team(world)
+    carol = _cursor_developer(world, linked=False)
+
+    result = carol.apm("install", "--legacy-skill-paths")
+
+    args = _args(result)
+    assert result.returncode == 0, args
+    assert _cursor_warnings(result) == [], args
+    assert (carol.project / _CLAUDE_TEAM_SKILL).read_text(encoding="utf-8") == _SKILL, args
+    assert (carol.project / ".cursor/skills/review/SKILL.md").read_text(
+        encoding="utf-8"
+    ) == _SKILL, args
