@@ -16,12 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration._marketplace_pack_kit import (
-    MarketplacePackWorld,
-    output,
-    tree_bytes,
-    write,
-)
+from tests.integration._marketplace_pack_kit import MarketplacePackWorld, tree_bytes, write
 from tests.integration.test_local_bundle_hooks_lifecycle import (
     _allow,
     _hook_entries,
@@ -152,7 +147,8 @@ def test_uninstall_of_a_bundle_without_other_files_names_its_mcp_server_or_nothi
 
     removed = world.apm(consumer, "uninstall", "pkga")
 
-    assert "Removed hooks from local bundle 'pkga'" in output(removed), output(removed)
+    text = " ".join((removed.stdout + removed.stderr).split())
+    assert "Removed hooks from local bundle 'pkga'" in text, text
     assert _hook_entries(consumer) == {}
     assert _stay_lines(removed) == (
         [f"[i] This bundle's MCP server(s) stay installed: {server}. {_HOOKS_ONLY}"]
@@ -183,7 +179,8 @@ def test_uninstall_names_the_mcp_server_of_a_renamed_bundle(
 
     removed = world.apm(consumer, "uninstall", "team-hooks")
 
-    assert "Removed hooks from local bundle 'team-hooks'" in output(removed), output(removed)
+    text = " ".join((removed.stdout + removed.stderr).split())
+    assert "Removed hooks from local bundle 'team-hooks'" in text, text
     assert _stay_lines(removed) == [
         "[i] This bundle's MCP server(s) stay installed: pkga-server. 1 file(s) from local "
         f"bundles stay installed (not tracked per bundle). {_HOOKS_ONLY}"
