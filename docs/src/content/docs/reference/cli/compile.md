@@ -69,9 +69,10 @@ Under `targets: []` (the team commits no harness files), a plain
 `apm compile` writes only the team's `AGENTS.md`: harness-neutral team
 content, never a harness's own root file and never your personal file
 (`apm compile --target <harness>` writes that). In a git checkout outside CI,
-compile writes the team's instructions for a personal Claude Code (one
+compile can write the team's instructions for a personal Claude Code (one
 `targets:` does not declare) into an APM-marked section of `CLAUDE.local.md`;
-see [Personal instructions](../targets/#personal-instructions). A hand-written `AGENTS.md` without
+see [Personal instructions](../targets/#personal-instructions) for when it skips
+that file. A hand-written `AGENTS.md` without
 markers is left untouched: compile prints one `[i]` line naming the
 `<!-- apm:start -->` and `<!-- apm:end -->` markers (with
 `compilation.agents_md.mode: managed_section`) that let APM write the team's
@@ -252,7 +253,7 @@ without a valid Build ID, hand-authored files, and symbolic links are retained.
 | Flag | Description |
 |------|-------------|
 | `--watch` | Re-run compilation on file changes. See [Watch mode](#watch-mode). |
-| `--validate` | Validate primitives and exit. No files written. |
+| `--validate` | Validate primitives and exit. No files written. Fails and names any project file whose frontmatter cannot be parsed. |
 | `--dry-run` | Show placement decisions without writing files or running `pre-compile` scripts. |
 | `-v, --verbose` | Show source attribution and optimizer analysis. |
 
@@ -440,6 +441,8 @@ re-runs compilation automatically.
   `.github/agents/`.
 - Triggers on changes to primitive files (such as `*.instructions.md`,
   `*.agent.md`, `SKILL.md`) and `apm.yml`; other `.md` edits are ignored.
+  A file saved in place, created, or renamed into place (an editor's atomic
+  save) counts as a change; editor swap and backup files do not.
 - Editing `apm.yml`'s `target:` / `targets:` mid-session takes effect on
   the next file event; no need to restart the watcher. The CLI `--target`
   flag, when passed to `apm compile --watch`, still outranks `apm.yml`.

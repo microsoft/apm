@@ -751,6 +751,171 @@ def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_check
     assert (git_dir / "apm" / "harness-overlay.json").is_file()
 
 
+_WORKTREE_LINE = "\tworktree = ../../../sub\n"
+
+
+def _included(header: str):
+    """A rewrite moving ``core.worktree`` into a file the config includes under *header*."""
+
+    def rewrite(config: Path, text: str) -> None:
+        (config.parent / "worktree.inc").write_text("[core]\n" + _WORKTREE_LINE, "utf-8")
+        text = text.replace(_WORKTREE_LINE, "", 1)
+        config.write_text(f"{text}{header}\n\tpath = worktree.inc\n", "utf-8")
+
+    return rewrite
+
+
+def _past_the_cap(config: Path, text: str) -> None:
+    pad = ("\t# " + "x" * 76 + "\n") * 1000
+    config.write_text(text.replace(_WORKTREE_LINE, pad + _WORKTREE_LINE, 1), "utf-8")
+    assert config.stat().st_size > 1 << 16
+
+
+def _malformed(line: str):
+    """A rewrite adding *line*, which Git rejects, before ``core.worktree``."""
+
+    def rewrite(config: Path, text: str) -> None:
+        config.write_text(text.replace(_WORKTREE_LINE, line + _WORKTREE_LINE, 1), "utf-8")
+
+    return rewrite
+
+
+# #7581: a config is this checkout's only when it was fully read and fully evaluated.
+_UNREAD_CONFIGS = {
+    "long-config": _past_the_cap,
+    "include": _included("[include]"),
+    "include-cased": _included("[Include]"),
+    "includeIf": _included('[includeIf "gitdir:../"]'),
+    "includeIf-cased": _included('[INCLUDEIF "onbranch:main"]'),
+    "includeIf-spaced": _included('[ includeIf "gitdir:x" ]'),
+    "includeIf-userinfo": _included(
+        '[includeIf "hasconfig:remote.*.url:https://user:password@host/**"]'
+    ),
+    "includeIf-control": _included('[includeIf "gitdir:a\x1b[31mb"]'),
+    "malformed-key": _malformed("\t!not a setting\n"),
+    "malformed-header": _malformed("[core ]\n"),
+}
+# The include header as the refusal shows it: userinfo masked, control characters
+# replaced, so a credential or a terminal escape in the config is never printed.
+_SHOWN_INCLUDES = {
+    "includeIf-userinfo": '[includeIf "hasconfig:remote.*.url:https://***@host/**"]',
+    "includeIf-control": '[includeIf "gitdir:a?[31mb"]',
+}
+
+
+# APM may turn off personal settings only for a Git config Git itself refuses (#7581,
+# #7753): each row is one header or line form, written as bytes, that must read the
+# same way to `git config --file <config> --list` and to APM, core.worktree included.
+_GIT_CONFIG_FORMS = {
+    "plain": b"[core]\n\tworktree = a\n",
+    "section-cased": b"[Core]\n\tWorkTree = a\n",
+    "section-subsection": b'[core "x"]\n\tworktree = a\n',
+    "section-subsection-tab": b'[core\t"x"]\n\tworktree = a\n',
+    "section-subsection-empty": b'[core ""]\n\tworktree = a\n',
+    "section-subsection-escaped-quote": b'[core "a\\"b"]\n\tworktree = a\n',
+    "section-subsection-bracket": b'[core "a]b"]\n\tworktree = a\n',
+    "section-dotted": b"[core.sub]\n\tworktree = a\n",
+    "section-dash": b"[my-sec]\n\tk = v\n[core]\n\tworktree = a\n",
+    "header-then-key": b"[core] worktree = a\n",
+    "header-then-comment": b"[core] # c\n\tworktree = a\n",
+    "key-tab-indent": b"[core]\n\t\tworktree = a\n",
+    "key-no-indent": b"[core]\nworktree = a\n",
+    "key-dash": b"[core]\n\tmy-key = v\n\tworktree = a\n",
+    "key-without-value": b"[core]\n\tbare\n\tworktree = a\n",
+    "key-empty-value": b"[core]\n\tworktree =\n",
+    "key-spaced-equals": b"[core]\n\tworktree \t=\t a \t\n",
+    "value-continued": b"[core]\n\tworktree = a\\\nb\n",
+    "value-continued-quoted": b'[core]\n\tworktree = "a\\\nb"\n',
+    "value-semicolon-comment": b"[core]\n\tworktree = a ; c\n",
+    "value-hash-comment": b"[core]\n\tworktree = a # c\n",
+    "value-quoted-semicolon": b'[core]\n\tworktree = "a;b"\n',
+    "value-quote-mid": b'[core]\n\tworktree = a"b c"d\n',
+    "value-escapes": b"[core]\n\tworktree = a\\tb\\\\c\n",
+    "value-nul": b"[core]\n\tworktree = a\x00b\n",
+    "value-latin1": b"[user]\n\tname = caf\xe9\n[core]\n\tworktree = a\n",
+    "comments-first": b"# c\n; c\n[core]\n\tworktree = a\n",
+    "key-before-any-section": b"k = v\n[core]\n\tworktree = a\n",
+    "crlf": b"[core]\r\n\tworktree = a\r\n",
+    "lone-cr": b"[core]\r\tworktree = a\n",
+    "utf8-bom": b"\xef\xbb\xbf[core]\n\tworktree = a\n",
+    "no-final-newline": b"[core]\n\tworktree = a",
+    "backslash-at-eof": b"[core]\n\tworktree = a\\",
+    "empty": b"",
+    "reject-unknown-escape": b"[core]\n\tworktree = a\\qb\n",
+    "reject-unclosed-quote": b'[core]\n\tworktree = "a\n',
+    "reject-key-underscore": b"[core]\n\tmy_key = v\n",
+    "reject-key-digit-first": b"[core]\n\t1key = v\n",
+    "reject-key-non-ascii": b"[core]\n\tk\xc3\xa9 = v\n",
+    "reject-section-underscore": b"[my_sec]\n\tk = v\n",
+    "reject-section-non-ascii": b"[c\xc3\xb6re]\n\tk = v\n",
+    "reject-section-space-inside": b"[core ]\n\tk = v\n",
+    "reject-section-space-before": b"[ core]\n\tk = v\n",
+    "reject-section-empty": b"[]\n\tk = v\n",
+    "reject-section-unclosed": b"[core\n\tk = v\n",
+    "reject-subsection-space-after": b'[core "x" ]\n\tk = v\n',
+    "reject-subsection-newline": b'[core "a\nb"]\n\tk = v\n',
+    "reject-subsection-unquoted": b"[core x]\n\tk = v\n",
+    "reject-indent-form-feed": b"[core]\n\x0ck = v\n",
+    "reject-indent-vertical-tab": b"[core]\n\x0bk = v\n",
+    "reject-indent-nbsp": b"[core]\n\xc2\xa0k = v\n",
+    "reject-key-then-junk": b"[core]\n\tk v\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_GIT_CONFIG_FORMS))
+def test_apm_reads_a_git_config_as_git_does(tmp_path: Path, form: str) -> None:
+    from apm_cli.core.git_checkout import _core_settings
+
+    config = tmp_path / "config"
+    data = _GIT_CONFIG_FORMS[form]
+    config.write_bytes(data)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    git = ("git", "config", "--file", str(config), "--no-includes")
+    listed = subprocess.run([*git, "--list"], cwd=tmp_path, env=env, capture_output=True)
+    worktree = subprocess.run([*git, "core.worktree"], cwd=tmp_path, env=env, capture_output=True)
+    read = _core_settings(data.decode("utf-8", errors="replace"))
+
+    assert (listed.returncode == 0) == isinstance(read, dict), (form, listed.stderr)
+    assert (listed.returncode == 0) == (not form.startswith("reject-")), form
+    if isinstance(read, dict):
+        git_worktree = (
+            worktree.stdout.decode().removesuffix("\n") if worktree.returncode == 0 else None
+        )
+        assert read.get("worktree") == git_worktree, form
+
+
+def _refused_line(project: Path, named: Path, target: str) -> str:
+    """The one line refusing *project*'s ``.git`` file naming *named* (#7510, #7581)."""
+    head = f"Ignoring this clone's personal harness record {project / '.git'} ("
+    tail = "APM writes no personal file until it can read it; "
+    from apm_cli.policy._remote import command_path_argument
+
+    shape = target.removeprefix("copied-submodule-")
+    if shape not in _UNREAD_CONFIGS:
+        return (
+            f"{head}the .git file names {named}, which is not this checkout's Git "
+            f"directory): {tail}correct or remove that .git file, then rerun."
+        )
+    config = named / "config"
+    off = "only personal settings are off for this checkout; the team install is complete"
+    if shape.startswith("include") and shape != "includeIf-spaced":  # Git rejects that one
+        include = _SHOWN_INCLUDES.get(shape) or next(
+            ln for ln in config.read_text("utf-8").splitlines() if "nclude" in ln.lower()
+        )
+        return (
+            f"{head}the Git config {config} includes other files ({include}), so APM cannot "
+            f"tell whether its Git directory is this checkout's; {off}): {tail}to use personal "
+            f"settings here, remove every [include] and [includeIf] section from {config} "
+            "(copy the settings the included files set into that file first), then rerun."
+        )
+    return (
+        f"{head}the Git config {config} is over 64 KiB or has a line APM cannot read, so APM "
+        f"cannot tell whether its Git directory is this checkout's; {off}): {tail}to use "
+        f"personal settings here, keep {config} under 64 KiB with no line "
+        f"`git config --file {command_path_argument(str(config))} --list` rejects, then rerun."
+    )
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -758,7 +923,7 @@ def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_check
         "plain-folder",
         "no-head-objects",
         "copied-submodule",
-        "copied-submodule-long-config",
+        *(f"copied-submodule-{shape}" for shape in _UNREAD_CONFIGS),
         "bare-repository",
         "bare-key-only",
     ],
@@ -768,7 +933,7 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
 ) -> None:
     """#7510: a ``.git`` file naming another checkout's ``.git``, a folder that is no Git
     directory, a copy of a submodule still reaching the original's (its ``core.worktree``
-    names the original, even past the first 64 KiB of its config) or a bare repository
+    names the original, in a config not fully read or evaluated) or a bare repository
     (``core.bare`` true, a bare ``bare`` key included) is not this checkout's; it stays
     refused with the step that fixes that ``.git`` file, and nothing is written anywhere
     (the original's record included)."""
@@ -786,14 +951,12 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
         project = sub.parent / "sub2"
         shutil.copytree(sub, project)
         named = project / "../.git/modules/sub"
-        if target == "copied-submodule-long-config":
-            # core.worktree past the first 64 KiB of the config still names the original
+        if target != "copied-submodule":
+            # its core.worktree still names the original, in a config not fully read
             config = sub.parent / ".git" / "modules" / "sub" / "config"
             text = config.read_text(encoding="utf-8")
-            assert "\tworktree = ../../../sub\n" in text
-            pad = ("\t# " + "x" * 76 + "\n") * 1000
-            config.write_text(text.replace("\tworktree =", pad + "\tworktree =", 1), "utf-8")
-            assert config.stat().st_size > 1 << 16
+            assert _WORKTREE_LINE in text
+            _UNREAD_CONFIGS[target.removeprefix("copied-submodule-")](config, text)
     else:
         if target == "other-repository":
             named = _repo(tmp_path / "other") / ".git"
@@ -819,11 +982,7 @@ def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_p
     with invocation_scope():
         error = unreadable_state(project)
         assert error is not None and error.path == project / ".git", error
-        assert unreadable_line(error) == (
-            f"Ignoring this clone's personal harness record {project / '.git'} (the .git file "
-            f"names {named}, which is not this checkout's Git directory): APM writes no "
-            "personal file until it can read it; correct or remove that .git file, then rerun."
-        )
+        assert unreadable_line(error) == _refused_line(project, named, target), target
         with pytest.raises(OverlayStateUnreadable):
             overlay.save_receipt(project, receipt)
     assert {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")} == before
