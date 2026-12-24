@@ -1676,22 +1676,27 @@ class GitCache:
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
-            if is_partial and contact and remote_url == contact != url:
-                # A filtered fetch by URL records that URL as a promisor remote; the
-                # bare's own origin stays its only one (#7483).
-                run_git_text(
-                    [
-                        git_exe,
-                        *_safe_git_args(),
-                        *("--git-dir", str(bare_dir), "config", "--remove-section"),
-                        f"remote.{remote_url}",
-                    ],
-                    capture_output=True,
-                    timeout=10,
-                    env=cached_repo_env(tried[-1][1]),
-                    stdin=subprocess.DEVNULL,
-                )
+            _drop_contact_promisor(remote_url, tried[-1][1])
 
+        def _drop_contact_promisor(remote_url: str, fetch_env: dict[str, str]) -> None:
+            """A filtered fetch by URL records that URL as a promisor remote; the bare's
+            own origin stays its only one (#7483), whichever fetch succeeded."""
+            if not (is_partial and contact and remote_url == contact != canonical):
+                return
+            run_git_text(
+                [
+                    git_exe,
+                    *_safe_git_args(),
+                    *("--git-dir", str(bare_dir), "config", "--remove-section"),
+                    f"remote.{remote_url}",
+                ],
+                capture_output=True,
+                timeout=10,
+                env=cached_repo_env(fetch_env),
+                stdin=subprocess.DEVNULL,
+            )
+
+        canonical = url
         start = contact or self._moved.get(url, url)
         try:
             run_moved_once(
@@ -1717,6 +1722,7 @@ class GitCache:
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
+            _drop_contact_promisor(url, fetch_env)
         else:
             if tried[-1][0] != url and not contact:
                 self._record_move(bare_dir, url, tried[-1][0])

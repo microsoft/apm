@@ -561,3 +561,50 @@ def test_a_warm_partial_bare_fetching_over_a_contact_stays_trusted(tmp_path: Pat
     assert (checkout / "alpha" / "file.txt").read_text(encoding="utf-8") == "alpha two\n"
     bare_dir = cache._db_root / (cache_shard_key(_CANONICAL) + _PARTIAL_BARE_SUFFIX)
     assert cache._bare_trusted(bare_dir, url=_CANONICAL)
+
+
+def test_a_refused_sha_fetch_over_a_contact_leaves_the_partial_bare_trusted(tmp_path: Path):
+    """#7483 review: when the server refuses a fetch by SHA, the cache broadens to its
+    refspecs over the same contact. That filtered fetch by URL records the contact as a
+    promisor remote too; it is removed as on the SHA path, so the bare stays trusted
+    and the next lookup reuses it."""
+    import subprocess as sp
+
+    from apm_cli.cache import git_cache
+    from apm_cli.cache.git_cache import _PARTIAL_BARE_SUFFIX
+    from apm_cli.cache.url_normalize import cache_shard_key
+
+    work, bare, first = _contact_world(tmp_path)
+    cache = GitCache(tmp_path / "cache")
+    contact = bare.as_uri()
+    cache.get_checkout(_CANONICAL, first, locked_sha=first, sparse_paths=["alpha"], contact=contact)
+    second = _push_second_commit(work, bare)
+    real_run = git_cache.run_git_text
+
+    def refuse_sha_fetch(args, **kwargs):
+        if "fetch" in args and args[-1] == second:  # the server allows no fetch by SHA
+            raise sp.CalledProcessError(128, args, output="", stderr="not our ref")
+        return real_run(args, **kwargs)
+
+    with patch("apm_cli.cache.git_cache.run_git_text", side_effect=refuse_sha_fetch):
+        checkout = cache.get_checkout(
+            _CANONICAL, second, locked_sha=second, sparse_paths=["alpha"], contact=contact
+        )
+
+    assert (checkout / "alpha" / "file.txt").read_text(encoding="utf-8") == "alpha two\n"
+    bare_dir = cache._db_root / (cache_shard_key(_CANONICAL) + _PARTIAL_BARE_SUFFIX)
+    sections = sp.run(
+        ["git", "--git-dir", str(bare_dir), "config", "--get-regexp", r"^remote\."],
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert contact not in sections, sections
+    assert cache._bare_trusted(bare_dir, url=_CANONICAL)
+    landed = bare_dir.stat().st_ino
+    assert (
+        cache.get_checkout(
+            _CANONICAL, second, locked_sha=second, contact=contact, sparse_paths=["alpha"]
+        )
+        == checkout
+    )
+    assert bare_dir.stat().st_ino == landed
