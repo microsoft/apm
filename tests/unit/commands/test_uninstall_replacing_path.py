@@ -1,59 +1,44 @@
-"""The printed path step for a replaced slot selects that slot alone (#7261).
+"""One bare-name rule selects a local bundle by name, for uninstall and its steps (#7277).
 
-When uninstall refuses a path because another bundle now holds its slot, it
-prints the path of the bundle there only while running that step would select
-that slot and no other; otherwise the caller prints the installed-name step. A
-path that reads as an option is printed as ``./<path>``.
+``apm uninstall <name>`` selects installed local bundle *name* unless a bundle-shaped
+path of that name is here (selected as a path first). The refusal for a replaced
+bundle path prints a name step only where this same rule selects the slot.
 """
 
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
 
-from apm_cli.commands.uninstall.local_bundle import (
-    _bundle_identity,
-    _BundleScope,
-    _replacing_path,
-)
-from apm_cli.install.local_bundle_pending import BundleSource
+from apm_cli.commands.uninstall.local_bundle import _BundleScope, _name_selects
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
 
 _SLOT = "nb-inst"
 
 
-def _bundle(at: Path) -> str:
-    at.mkdir(parents=True)
-    (at / "plugin.json").write_text(json.dumps({"id": _SLOT, "version": "1.0.0"}))
-    return os.path.realpath(at)
-
-
 @pytest.mark.parametrize(
-    ("typed", "holders", "expected"),
+    ("name", "here", "installed", "expected"),
     [
-        pytest.param("bundle-b", {_SLOT: "key"}, "bundle-b", id="the-slot-alone-holds-it"),
-        pytest.param("-b", {_SLOT: "key"}, "./-b", id="an-option-like-path-gets-a-dot-prefix"),
-        pytest.param("bundle-b", {_SLOT: "key", "cc": "key"}, None, id="two-slots-hold-it"),
-        pytest.param("bundle-b", {_SLOT: "old", "cc": "key"}, None, id="another-slot-holds-it"),
-        pytest.param("bundle-b", {_SLOT: "key", "kl": None}, None, id="a-keyless-slot-may-be-it"),
-        pytest.param("gone", {_SLOT: "key"}, None, id="the-path-is-gone"),
+        pytest.param(_SLOT, None, {_SLOT}, True, id="installed-bare-name"),
+        pytest.param(_SLOT, None, {"cc"}, False, id="not-installed"),
+        pytest.param(_SLOT, "bundle", {_SLOT}, False, id="a-bundle-folder-of-that-name"),
+        pytest.param(_SLOT, "file", {_SLOT}, True, id="a-plain-file-of-that-name"),
+        pytest.param("_local/nb-inst", None, {"_local/nb-inst"}, False, id="a-key-form"),
+        pytest.param("nb-inst@m", None, {"nb-inst@m"}, False, id="a-marketplace-form"),
     ],
 )
-def test_the_printed_path_selects_the_replacing_slot_alone(
-    tmp_path, monkeypatch, typed, holders, expected
-):
+def test_the_one_bare_name_rule(tmp_path, monkeypatch, name, here, installed, expected) -> None:
     monkeypatch.chdir(tmp_path)
-    resolved = _bundle(tmp_path / typed) if typed != "gone" else str(tmp_path / typed)
-    key = _bundle_identity(Path(resolved))[1] if typed != "gone" else "key"
-    identities = {slug: {key if held == "key" else held} for slug, held in holders.items()}
+    if here == "bundle":
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "plugin.json").write_text(json.dumps({"id": name, "version": "1"}))
+    elif here == "file":
+        (tmp_path / name).write_text("not a bundle\n")
     scope = _BundleScope(
-        root=tmp_path, targets=None, lock_dir=tmp_path / "apm_modules", apm_package=None
+        root=Path(tmp_path), targets=None, lock_dir=tmp_path / "apm_modules", apm_package=None
     )
 
-    printed = _replacing_path(BundleSource(typed, resolved), _SLOT, identities, scope)
-
-    assert printed == expected
+    assert _name_selects(name, scope, installed) is expected

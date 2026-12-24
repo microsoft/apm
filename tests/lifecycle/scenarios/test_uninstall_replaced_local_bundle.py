@@ -56,6 +56,15 @@ _NO_HOOKS = (
 _REMOVED = f"Removed hooks from local bundle '{_SLOT}'"
 
 
+def _name_step(source: str, scope: str = "project") -> str:
+    """The one step a refusal for a replaced path prints: the installed name (#7277)."""
+    command = "apm uninstall -g" if scope == "user" else "apm uninstall"
+    return (
+        f"Run '{command} {_SLOT}' to uninstall the bundle installed as '{_SLOT}' "
+        f"(from {source}) instead."
+    )
+
+
 def _twin(
     world,
     label: str,
@@ -224,15 +233,16 @@ def test_uninstall_of_a_replaced_path_names_the_bundle_installed_from_its_path(
     refused, said = _run(world, "uninstall", typed_a)
 
     assert refused.returncode == 1, said
+    source_b = os.path.realpath(world.project / typed_b)
     assert (
         f"'{typed_a}' is no longer installed: local bundle '{_SLOT}' now holds the bundle "
-        f"installed from {typed_b}; no changes were made. Run 'apm uninstall {typed_b}' "
-        "to uninstall that bundle instead." in said
+        f"installed from {typed_b}; no changes were made. {_name_step(source_b)}" in said
     ), said
     assert _state(world) == before  # B's hooks, scripts, lock rows and record (I4, I5, I7)
     _assert_lock_matches_disk(world)
-    # The printed hint, executed: it uninstalls B exactly as main does.
-    hinted, hinted_said = _run(world, "uninstall", typed_b)
+    # The printed step, run as printed: it uninstalls B by its installed name, as main
+    # does; a parked B has no hooks to remove and says so, changing nothing.
+    hinted, hinted_said = _run(world, *shlex.split(_printed_step(said))[1:])
     if hooks_present:
         assert hinted.returncode == 0 and _REMOVED in hinted_said, hinted_said
         assert not (world.project / _HOOKS).exists()
@@ -452,12 +462,12 @@ def test_a_relative_path_from_another_directory_prints_a_step_that_works_there(
 
     refused, said = _run(deeper, "uninstall", typed_a, scope="user")
 
-    step = f"apm uninstall -g {shlex.quote(os.path.realpath(b))}"
+    step = f"apm uninstall -g {_SLOT}"
     assert refused.returncode == 1, said
     assert (
         f"'{typed_a}' is no longer installed: local bundle '{_SLOT}' now holds the bundle "
-        f"installed from {typed_b}; no changes were made. Run '{step}' to uninstall that "
-        "bundle instead." in said
+        f"installed from {typed_b}; no changes were made. "
+        f"{_name_step(os.path.realpath(b), 'user')}" in said
     ), said
     assert _state(world) == before
     # The printed step, run as printed from the same directory.
@@ -489,12 +499,12 @@ def test_a_typed_path_that_now_names_another_bundle_prints_the_installed_source(
 
     refused, said = _run(world, "uninstall", typed_current)
 
-    step = f"apm uninstall {shlex.quote(os.path.realpath(b))}"
+    step = f"apm uninstall {_SLOT}"
     assert refused.returncode == 1, said
     assert (
         f"'{typed_current}' is no longer installed: local bundle '{_SLOT}' now holds the "
-        f"bundle installed from {typed_current}; no changes were made. Run '{step}' to "
-        "uninstall that bundle instead." in said
+        f"bundle installed from {typed_current}; no changes were made. "
+        f"{_name_step(os.path.realpath(b))}" in said
     ), said
     assert _state(world) == before
     # The printed step, run as printed.
@@ -610,8 +620,8 @@ def test_a_replacing_source_that_now_holds_another_installed_bundle_prints_the_n
 
 
 def test_a_source_typed_with_a_leading_dash_prints_a_step_that_runs(lifecycle_world):
-    """B was installed from a path typed '-b'. The refusal for A prints that path
-    as './-b', not as an option: run as printed, it removes B's hooks."""
+    """B was installed from a path typed '-b'. The refusal for A prints the installed
+    name, never that option-like path: run as printed, it removes B's hooks."""
     world = lifecycle_world
     a, b = _twin(world, "a"), _twin(world, "b")
     _consumer(world, "keyed", a, b)
@@ -627,12 +637,12 @@ def test_a_source_typed_with_a_leading_dash_prints_a_step_that_runs(lifecycle_wo
     assert refused.returncode == 1, said
     assert (
         f"'{typed_a}' is no longer installed: local bundle '{_SLOT}' now holds the bundle "
-        "installed from -b; no changes were made. Run 'apm uninstall ./-b' to uninstall "
-        "that bundle instead." in said
+        "installed from -b; no changes were made. "
+        f"{_name_step(os.path.realpath(world.project / '-b'))}" in said
     ), said
     assert _state(world) == before
-    # The printed step, run as printed.
-    hinted, hinted_said = _run(world, "uninstall", "./-b")
+    # The printed step, run as printed: the name, never the option-like path.
+    hinted, hinted_said = _run(world, *shlex.split(_printed_step(said))[1:])
     assert hinted.returncode == 0 and _REMOVED in hinted_said, hinted_said
     assert not (world.project / _HOOKS).exists()
     _assert_lock_matches_disk(world)
@@ -751,9 +761,9 @@ _WINDOWS_SHELL = (
 
 
 def test_a_replacing_path_is_quoted_for_the_shell_that_runs_the_step(lifecycle_world):
-    """B was installed from a path with a space. On Windows the refusal for A quotes
-    that path in double quotes, as cmd and PowerShell read it, never in POSIX single
-    quotes; run as printed, the step removes B's hooks."""
+    """B was installed from a path with a space. Under a Windows shell the refusal for A
+    prints the installed name, which needs no quoting; run as printed, it removes B's
+    hooks."""
     world = lifecycle_world
     a, b = _twin(world, "a"), _twin(world, "b")
     _consumer(world, "keyed", a, b)
@@ -767,7 +777,7 @@ def test_a_replacing_path_is_quoted_for_the_shell_that_runs_the_step(lifecycle_w
     refused, said = _run(world, "uninstall", typed_a, preload=_WINDOWS_SHELL)
 
     assert refused.returncode == 1, said
-    assert "Run 'apm uninstall \"b dir\"' to uninstall that bundle instead." in said, said
+    assert _printed_step(said) == f"apm uninstall {_SLOT}", said
     assert _state(world) == before
     hinted, hinted_said = _run(world, *shlex.split(_printed_step(said))[1:])
     assert hinted.returncode == 0 and _REMOVED in hinted_said, hinted_said
@@ -1025,23 +1035,23 @@ def _declare_named_dependency(world) -> tuple[Path, dict[str, bytes]]:
 def test_a_dependency_named_like_the_slot_is_never_removed_by_the_printed_text(
     lifecycle_world, source
 ):
-    """apm.yml declares a local package named like the slot ('nb-inst'). The refusal for
-    the replaced path A prints a step only where it removes B alone: B's path while its
-    source is *kept*, else the installed name, which uninstall selects as the bundle
-    before any apm.yml entry. Doing what it says leaves apm.yml and the dependency's
-    files byte for byte."""
+    """apm.yml declares local package 'nb-inst' (the slot's bare name), its source kept
+    or gone; or an entry whose literal text is 'nb-inst' that does not parse. The
+    refusal for the replaced path A prints the installed-name step where uninstall's
+    own name rule selects the slot, and none otherwise. Doing what it says removes only
+    B's hooks; apm.yml, the dependency's lock entry and its files stay byte for byte."""
     world = lifecycle_world
     typed_a, typed_b = _replaced(world, "keyed")
     if source != "kept":
         shutil.rmtree(os.path.realpath(world.project / typed_b))
     if source == "unparsed":
-        # An entry whose literal text is the slot: unparsed, matched by its exact text.
-        manifest, files = world.project / "apm.yml", {}
+        manifest = world.project / "apm.yml"
         data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
         data["dependencies"] = {"apm": [_SLOT]}
         manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     else:
         manifest, files = _declare_named_dependency(world)
+        entry = _lock_entry(world, f"_local/{_SLOT}")
     declared = manifest.read_bytes()
     before = _state(world)
 
@@ -1049,21 +1059,77 @@ def test_a_dependency_named_like_the_slot_is_never_removed_by_the_printed_text(
 
     assert refused.returncode == 1, said
     assert _state(world) == before
-    if "run '" in said or "Run '" in said:
-        done, done_said = _follow(world, said)
-        assert done.returncode == 0 and _REMOVED in done_said, done_said
-        assert not _slot_files(world.project, _SLOT), done_said
-    copy = world.project / "apm_modules" / "_local" / _SLOT
-    assert manifest.read_bytes() == declared, said
     if source == "unparsed":
-        # Uninstall by the bare name never selects that entry: it changes nothing.
-        kept = _state(world)
+        assert "run '" not in said and "Run '" not in said, said
+        # Uninstall by the bare name selects neither that entry nor the bundle.
         by_name, by_name_said = _run(world, "uninstall", _SLOT)
-        assert "no changes were made" in by_name_said or _REMOVED in by_name_said, by_name_said
-        assert manifest.read_bytes() == declared, by_name_said
-        if by_name.returncode != 0:
-            assert _state(world) == kept, by_name_said
+        assert by_name.returncode == 1, by_name_said
+        assert (
+            f"{_SLOT} is not installed: no apm.yml dependency or local bundle has that name"
+            in by_name_said
+        ), by_name_said
+        assert _state(world) == before, by_name_said
         return
+    done, done_said = _follow(world, said)
+    assert done.returncode == 0 and _REMOVED in done_said, done_said
+    assert not _slot_files(world.project, _SLOT), done_said
+    copy = world.project / "apm_modules" / "_local" / _SLOT
+    assert manifest.read_bytes() == declared, done_said
+    assert _lock_entry(world, f"_local/{_SLOT}") == entry, done_said
     assert {
         p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
-    } == files, said
+    } == files, done_said
+
+
+def _lock_entry(world, key: str):
+    """The lockfile's dependency entry for *key* (``_local/<name>``), as read."""
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    deps = lock.get("dependencies") or []
+    found = [d for d in deps if isinstance(d, dict) and key in json.dumps(d)]
+    assert found, sorted(lock)
+    return found
+
+
+def test_a_slot_installed_from_a_lock_key_spelling_never_removes_that_dependency(
+    lifecycle_world,
+):
+    """Copilot on #7277: B was installed from a folder typed '_local/dep', and the lock
+    maps that same token to the declared local dependency 'dep'. The refusal for A
+    prints the installed-name step, never that path: run as printed, it removes only
+    B's hooks; apm.yml, the dependency's lock entry and its files stay byte for byte."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    _consumer(world, "keyed", a, b)
+    dep = world.root / "deps" / "dep"
+    (dep / ".apm" / "skills" / "d1").mkdir(parents=True)
+    (dep / "apm.yml").write_text("name: dep\nversion: 1.0.0\n", encoding="ascii")
+    (dep / ".apm" / "skills" / "d1" / "SKILL.md").write_text(
+        "---\nname: d1\ndescription: dep skill\n---\nbody dep\n", encoding="ascii"
+    )
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": [os.path.relpath(dep, world.project)]}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    shutil.copytree(b, world.project / "_local" / "dep")
+    typed_a = _typed(world, a)
+    for args in (("install",), ("install", typed_a), ("install", "_local/dep")):
+        installed, said = _run(world, *args)
+        assert installed.returncode == 0, said
+    copy = world.project / "apm_modules" / "_local" / "dep"
+    files = {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()}
+    assert files and _slot_files(world.project, _SLOT)
+    declared, entry = manifest.read_bytes(), _lock_entry(world, "_local/dep")
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", typed_a)
+
+    assert refused.returncode == 1, said
+    assert _state(world) == before
+    done, done_said = _follow(world, said)
+    assert manifest.read_bytes() == declared, done_said
+    assert _lock_entry(world, "_local/dep") == entry, done_said
+    assert {
+        p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
+    } == files, done_said
+    assert done.returncode == 0 and _REMOVED in done_said, done_said
+    assert not _slot_files(world.project, _SLOT), done_said

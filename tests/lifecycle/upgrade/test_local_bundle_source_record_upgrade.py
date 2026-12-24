@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -141,8 +140,8 @@ def test_the_candidate_reads_a_1_0_1_record_with_only_the_resolved_source(
 
     assert (
         f"'{typed_a}' is no longer installed: local bundle 'nb-inst' now holds the bundle "
-        f"installed from {resolved_b}; no changes were made. Run 'apm uninstall "
-        f"{shlex.quote(resolved_b)}' to uninstall that bundle instead." in refused
+        f"installed from {resolved_b}; no changes were made. Run 'apm uninstall nb-inst' "
+        f"to uninstall the bundle installed as 'nb-inst' (from {resolved_b}) instead." in refused
     ), refused
     assert _state(project) == before
     hooks = {k: v for k, v in before.items() if k.startswith(_HOOKS.as_posix())}

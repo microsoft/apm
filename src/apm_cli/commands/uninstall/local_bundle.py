@@ -36,8 +36,6 @@ class _BundleScope:
     targets: Any
     lock_dir: Path
     apm_package: Any
-    # apm.yml's dependencies as uninstall selects them, before any bundle (#7277).
-    declared: tuple = ()
 
 
 def _bundle_identity(path: Path) -> tuple[str, str] | None:
@@ -66,6 +64,15 @@ def _is_bare_name(package: str) -> bool:
     return not DependencyReference.is_local_path(package) and not any(
         sep in package for sep in ("/", "@", ":")
     )
+
+
+def _name_selects(name: str, discovery: _BundleScope, installed: set[str] | None = None) -> bool:
+    """Whether ``apm uninstall <name>`` selects local bundle *name* in *discovery*: the one
+    bare-name rule of :func:`select_local_bundles` (#7277). A bundle-shaped path of that
+    name is selected as a path first; apm.yml and the lockfile are never read here."""
+    if not _is_bare_name(name) or _is_bundle_path(name):
+        return False
+    return name in (_installed_slugs(discovery) if installed is None else installed)
 
 
 def _deployed(bundle_scope: _BundleScope) -> dict[str, Any]:
@@ -228,10 +235,11 @@ def _refuse_replaced_slot(
     source, resolved and as typed at install (1.0.1 recorded only the resolved
     path, shown as is); a 1.0.0 record has none, so its content
     key decides, and with no key either the path is refused rather than guessed.
-    A slot with no hooks deployed or parked keeps the default refusal.
+    A slot with no hooks deployed or parked keeps the default refusal. The step it
+    prints is a name step, only where uninstall's own bare-name rule selects that
+    slot in *bundle_scope* (the selector's scope); never a path (#7277).
     """
     from ...core.remediation import (
-        LOCAL_BUNDLE_UNINSTALL_REPLACING,
         LOCAL_BUNDLE_UNINSTALL_SLOT,
         LOCAL_BUNDLE_UNINSTALL_SLOT_FROM,
         LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE,
@@ -239,12 +247,12 @@ def _refuse_replaced_slot(
     from ...core.scope import is_user_scope
     from ...install.local_bundle_handler import bundle_source
     from ...install.local_bundle_pending import slot_record
-    from ...install.manifest_journal import shell_words
 
     record = slot_record(bundle_scope.lock_dir, slug, bundle_scope.root)
     if slug not in _owned(bundle_scope) and not (record and record.exec_types):
         return
     user = is_user_scope(scope)
+    source = None
     if record is not None and record.source is not None:
         if bundle_source(package) == record.source.resolved:
             return  # the slot's own source, e.g. repacked in place
@@ -252,18 +260,7 @@ def _refuse_replaced_slot(
             f"is no longer installed: local bundle '{slug}' now holds the bundle "
             f"installed from {record.source.typed}"
         )
-        path = _replacing_path(record.source, slug, identities, bundle_scope)
-        remedy = (
-            _slot_remedy(LOCAL_BUNDLE_UNINSTALL_REPLACING, user, path=shell_words([path]))
-            if path is not None
-            else _slot_remedy(
-                LOCAL_BUNDLE_UNINSTALL_SLOT_FROM, user, name=slug, source=record.source.resolved
-            )
-            if _name_selects_slot(slug, bundle_scope)
-            else _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE, user, name=slug)
-        )
-        if path is None and _declared(slug, bundle_scope):
-            remedy = None
+        source = record.source.resolved
     else:
         keys = {k for k in identities.get(slug, ()) if k}
         keys |= {record.approval_key} if record and record.approval_key else set()
@@ -275,66 +272,19 @@ def _refuse_replaced_slot(
             else f"cannot be matched to local bundle '{slug}': its install recorded neither "
             "its source nor its content"
         )
-        entry = LOCAL_BUNDLE_UNINSTALL_SLOT
-        if not _name_selects_slot(slug, bundle_scope):
-            entry = LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE
-        remedy = None if _declared(slug, bundle_scope) else _slot_remedy(entry, user, name=slug)
-    # A slot name an apm.yml entry would take gets no runnable step (#7277).
-    step = (
-        remedy.sentence()
-        if remedy is not None
-        else f"Local bundle '{slug}' shares its name with a dependency in apm.yml, so "
-        "uninstalling it by name would remove that dependency; the dependency was left untouched."
-    )
+    if _name_selects(slug, bundle_scope):
+        step = (
+            _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_FROM, user, name=slug, source=source)
+            if source
+            else _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT, user, name=slug)
+        ).sentence()
+    elif _is_bundle_path(slug):
+        # ./<slug> is taken as a path first; once it moves, the name selects the slot.
+        step = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE, user, name=slug).sentence()
+    else:
+        step = f"Local bundle '{slug}' cannot be selected by name here, so no step is printed."
     logger.error(f"'{package}' {why}; no changes were made. {step}")
     sys.exit(1)
-
-
-def _replacing_path(
-    source: Any,
-    slug: str,
-    identities: dict[str, set[str | None]],
-    bundle_scope: _BundleScope,
-) -> str | None:
-    """The path that uninstalls slot *slug*, recorded at *source*, from this directory.
-
-    The path as typed while it still resolves to the recorded source, else the
-    recorded resolved path while it exists, and only while the bundle there selects
-    *slug* alone; else ``None`` (uninstall it by name). A path that reads as an
-    option is printed as ``./<path>``.
-    """
-    from ...install.local_bundle_handler import bundle_source
-
-    if not os.path.exists(source.resolved):
-        return None
-    identity = _bundle_identity(Path(source.resolved))
-    if identity is None:
-        return None
-    package_id, key = identity
-    matches, keyless = _candidates(source.resolved, key, identities, bundle_scope)
-    # The rules of _path_slug: one match and no keyless slot, else its own name.
-    if matches:
-        selects = matches == [slug] and not keyless
-    else:
-        selects = package_id == slug and set(keyless) <= {slug}
-    if not selects:
-        return None
-    for path in (source.typed, source.resolved):
-        if bundle_source(path) == source.resolved and not _declared(path, bundle_scope):
-            return f"./{path}" if path.startswith("-") else path
-    return None
-
-
-def _declared(package: str, bundle_scope: _BundleScope) -> bool:
-    """Whether uninstall would select an apm.yml entry for *package* before any bundle."""
-    status = select_manifest_dependency(package, list(bundle_scope.declared), None).status
-    return status is not DependencySelectionStatus.NOT_FOUND
-
-
-def _name_selects_slot(slug: str, bundle_scope: _BundleScope) -> bool:
-    """Whether ``apm uninstall <slug>`` selects that installed slot (#7277): a path of
-    that name in this directory, or a manifest entry, is selected before the name."""
-    return not os.path.lexists(slug) and not _declared(slug, bundle_scope)
 
 
 def _slot_remedy(entry: Any, user_scope: bool, **values: str):
@@ -398,7 +348,6 @@ def select_local_bundles(
             logger.error(f"Local bundle hooks could not be located: {bundle_scope}")
             sys.exit(1)
         return [], None
-    bundle_scope = replace(bundle_scope, declared=tuple(current_deps))
     # A target whose root -g cannot search has unreadable hook records: it is left out of
     # the lookup only, and a bundle refuses, naming it. Files behind a hooks folder that
     # cannot be searched, under a readable root, are the link preflight's (#7279, #7326).
@@ -413,7 +362,7 @@ def select_local_bundles(
     path_slugs = [
         _path_slug(package, discovery, scope=scope, logger=logger) for package in bundle_paths
     ]
-    slugs = [name for name in names if name in installed] + path_slugs
+    slugs = [name for name in names if _name_selects(name, discovery, installed)] + path_slugs
     if blocked:
         # The target's hook records cannot be read, so its hooks cannot be ruled out:
         # refuse rather than remove the rest and leave those behind (I7).
@@ -1528,7 +1477,7 @@ def uninstall_local_bundles(
     # nothing, and the retry is the same command. A later failure keeps it again (#7277).
     command = _uninstall_command(is_user_scope(scope))
     retry = "then run the same command again"
-    if all(_name_selects_slot(slug, bundle_scope) for slug in slugs):
+    if all(_name_selects(slug, bundle_scope) for slug in slugs):
         retry = f"then run '{command} {' '.join(slugs)}' again"
     forgotten: dict[str, dict] = {}
     try:

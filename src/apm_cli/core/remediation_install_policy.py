@@ -598,16 +598,13 @@ LOCAL_BUNDLE_UNINSTALL_BY_NAME = _entry(
     "apm uninstall <installed-name>",
     "remove one installed local bundle's hooks",
 )
-# A bundle path whose slot another bundle now holds (#7243, #7261): uninstall that one.
-LOCAL_BUNDLE_UNINSTALL_REPLACING = _entry(
-    "local-bundle-uninstall-replacing", "apm uninstall {path}", "uninstall that bundle instead"
-)
+# A bundle path whose slot another bundle now holds (#7243, #7261): uninstall it by name.
 LOCAL_BUNDLE_UNINSTALL_SLOT = _entry(
     "local-bundle-uninstall-slot",
     "apm uninstall {name}",
     "uninstall the bundle installed as '{name}' instead",
 )
-# The name step when ./<name> or a manifest entry would take the name instead (#7277).
+# The name step when a bundle-shaped ./<name> would be selected as a path first (#7277).
 LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE = _entry(
     "local-bundle-uninstall-slot-move",
     "apm uninstall {name}",
