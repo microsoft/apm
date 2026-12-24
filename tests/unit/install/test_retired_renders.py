@@ -353,3 +353,15 @@ def test_a_frozen_user_scope_markdown_write_hashes_nothing_more(
         assert retired_renders.frozen_user_scope()
         frozen = hashes_for(home / "frozen.md")
     assert frozen == plain
+
+
+def test_an_extra_parent_segment_is_not_an_unrewritten_parenthesised_link() -> None:
+    """#7707 review: only the exact source text is trusted, so an extra
+    ``../`` pointing at a different file is refused."""
+    source_texts = {"../../context/manual(v2).context.md"}
+    assert retired_renders._unrewritten_parenthesised(
+        "../../context/manual(v2).context.md", source_texts
+    )
+    assert not retired_renders._unrewritten_parenthesised(
+        "../../../context/manual(v2).context.md", source_texts
+    )
