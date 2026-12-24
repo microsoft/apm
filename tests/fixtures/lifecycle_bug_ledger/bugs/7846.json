@@ -1,5 +1,6 @@
 {
   "issue": 7846,
+  "pr": 7887,
   "fixed_in": "Unreleased",
   "summary": "Windows retry and remediation commands double-quoted paths that PowerShell or cmd could expand. The shared renderer now prints a quoted placeholder for those words, and a bound deploy root tries a safe relative path before asking for substitution.",
   "failure_modes": [
