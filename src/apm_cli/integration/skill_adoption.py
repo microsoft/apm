@@ -353,15 +353,23 @@ def adoption_baselines(
     return {path: compute_file_hash(path) for path in members}
 
 
-def all_files_receipted(destination: Path, held: Callable[[Path], bool]) -> bool:
-    """Return whether every file under *destination* still holds its receipted bytes."""
+def all_files_receipted(
+    destination: Path, held: Callable[[Path], bool], files: list[Path] | None = None
+) -> bool:
+    """Return whether every file under *destination* still holds its receipted bytes.
+
+    *files*, when given, collects the files the one walk visits.
+    """
     if destination.is_symlink() or not destination.is_dir():
         return True
-    return all(
-        not (Path(directory) / name).is_symlink() and held(Path(directory) / name)
-        for directory, _directories, filenames in os.walk(destination)
-        for name in filenames
-    )
+    for directory, _directories, filenames in os.walk(destination):
+        for name in filenames:
+            path = Path(directory) / name
+            if path.is_symlink() or not held(path):
+                return False
+            if files is not None:
+                files.append(path)
+    return True
 
 
 def installing_commit(package_info: Any) -> str | None:
@@ -620,14 +628,18 @@ def skill_tree_baselines(
         return session.baseline(path, targets)
 
     reclaimed = reclaimed_members(integrator, source, destination, ignore=ignore, owner=owner)
-    if all_files_receipted(destination, session.receipt_held):
+    receipted: list[Path] = []
+    if all_files_receipted(destination, session.receipt_held, receipted):
         # A shipped member the deployments ledger still vouches for stays this
         # package's, even when its deployed_files row is gone (#7697).
-        shipped = _rendered_members(
-            source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
-        )
-        vouched = {path: trusted(path) for path in shipped if path.is_file() and not owned(path)}
-        return {**{path: digest for path, digest in vouched.items() if digest}, **reclaimed}
+        rowless = [path for path in receipted if not owned(path)]
+        if rowless:
+            shipped = _rendered_members(
+                source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
+            )
+            vouched = {path: trusted(path) for path in rowless if path in shipped}
+            reclaimed = {path: digest for path, digest in vouched.items() if digest} | reclaimed
+        return reclaimed
     return {
         **_render_baselines(
             integrator, source, destination, ignore, owned, owner, commit, plan, targets, trusted
