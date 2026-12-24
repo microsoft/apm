@@ -184,7 +184,7 @@ _TRACKED_BY_HOOKS = (
 
 def local_bundle_truth(package: str) -> str | None:
     """The line for *package*, a bare name or ``_local/`` key no dependency answers to,
-    while local bundles are deployed in the bound scope; None when none are (#7534).
+    while local bundles are deployed in the project; None when none are (#7534).
 
     It never says "not installed": a bundle from a path is tracked only by its hooks,
     so ``apm uninstall <name>`` is the step only for a bundle with hooks of that name.
@@ -193,8 +193,9 @@ def local_bundle_truth(package: str) -> str | None:
     from ...core.scope import InstallScope, get_apm_dir, get_manifest_path
     from ...install.local_bundle_hook_trust import local_bundle_paths
 
-    scope = InstallScope.USER if bound_user_scope() else InstallScope.PROJECT
-    if not local_bundle_paths(get_apm_dir(scope)):
+    # Project scope only; user scope keeps its lines (#7830).
+    scope = InstallScope.PROJECT
+    if bound_user_scope() or not local_bundle_paths(get_apm_dir(scope)):
         return None
     bundle_scope = _resolve_scope(scope, get_manifest_path(scope), None)
     hooked = set() if isinstance(bundle_scope, str) else _installed_slugs(bundle_scope)
