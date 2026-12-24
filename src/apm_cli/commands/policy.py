@@ -394,6 +394,7 @@ def status(policy_source, no_cache, as_json, output_format, check, global_):
             project_root,
             policy_override=policy_source,
             no_cache=no_cache,
+            policy_flag="--policy-source",
             **({"user_scope": True} if global_ else {}),  # names the -g layer
         )
     except Exception as e:
