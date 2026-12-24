@@ -601,3 +601,69 @@ def test_a_file_its_package_no_longer_ships_is_cleaned_only_when_unchanged(
     else:
         assert not dropped.exists(), said
         assert f"{folder}/ref.md" not in lock_text, lock_text
+
+
+def test_a_skill_with_no_lock_rows_and_a_file_of_your_own_survives_two_installs(
+    lifecycle_world,
+) -> None:
+    """#7697 review: every lock row of skill ``s`` is missing, its folder holds a file of
+    the user's own, and a sibling skill of the same package keeps its rows. One install
+    records each file ``s`` ships again, byte-equal, and leaves the user's file byte-same
+    and unrecorded; a second install changes nothing; frozen and audit pass."""
+    world = lifecycle_world
+    sibling = world.project / "pkgs/pk/.apm/skills/t"
+    sibling.mkdir(parents=True)
+    (sibling / "SKILL.md").write_text("---\nname: t\ndescription: t\n---\nT.\n", "ascii")
+    folder, shipped = _local_skill_installed(world, native=False, rewritten=False)
+    members = [f"{folder}/{name}" for name in shipped]
+    _rows_dropped(world, [folder, *members])
+    (world.project / folder / _NOTES).write_text("my notes\n", encoding="ascii")
+    roots = law_c.world_roots(world)
+
+    installed = driver.run(world, ("install", "--no-frozen"))
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, said
+    assert "stale" not in said, said
+    for name, data in shipped.items():
+        assert (world.project / folder / name).read_bytes() == data, (name, said)
+    assert (world.project / folder / _NOTES).read_text(encoding="ascii") == "my notes\n"
+    lock_text = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert _NOTES not in lock_text, lock_text
+    (dependency,) = yaml.safe_load(lock_text)["dependencies"]
+    assert set(members) <= set(dependency["deployed_files"]), dependency
+    assert (world.project / ".claude/skills/t/SKILL.md").is_file(), said
+    settled = law_c.capture(roots)
+    again = driver.run(world, ("install", "--no-frozen"))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert law_c.capture(roots) == settled, "a second install changed the project"
+    for name, result in _legs(world).items():
+        assert result.returncode == 0, (name, result.stdout + result.stderr)
+    assert law_c.capture(roots) == settled, "a passing leg changed the project"
+
+
+def test_a_skill_with_some_lock_rows_missing_and_no_install_record_is_kept(
+    lifecycle_world,
+) -> None:
+    """#7697 review: the folder row and one file row are missing and this machine holds
+    no record of the earlier install (a fresh clone). One install keeps every file the
+    skill ships, byte-equal, with no error, and a second install changes nothing."""
+    world = lifecycle_world
+    folder, shipped = _local_skill_installed(world, native=False, rewritten=True)
+    _rows_dropped(world, [folder, f"{folder}/ref.md"])
+    for records in (world.home / ".apm", world.apm_home):
+        shutil.rmtree(records / "deployment-receipts", ignore_errors=True)
+    roots = law_c.world_roots(world)
+
+    installed = driver.run(world, ("install", "--no-frozen"))
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, said
+    assert (installed.stdout + installed.stderr).isascii(), said
+    assert "stale" not in said, said
+    for name, data in shipped.items():
+        assert (world.project / folder / name).read_bytes() == data, (name, said)
+    settled = law_c.capture(roots)
+    again = driver.run(world, ("install", "--no-frozen"))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert law_c.capture(roots) == settled, "a second install changed the project"

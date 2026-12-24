@@ -29,6 +29,7 @@ from apm_cli.integration.skill_adoption import (
     self_owned,
     skill_tree_baselines,
     tree_equals_install_output,
+    trusted_output,
 )
 from apm_cli.integration.skill_bundle_routes import promoted_skill_name
 from apm_cli.integration.skill_discovery import (
@@ -1009,8 +1010,7 @@ class SkillIntegrator(BaseIntegrator):
                     and not is_managed
                     and not is_self_overwrite
                     and not unchanged
-                    # A folder holding this install's rendered output is not the user's (#7697).
-                    and not tree_equals_install_output(rewriter, sub_skill_path, target, ignore)
+                    and not trusted_output(rewriter, sub_skill_path, target, ignore, managed_files)
                 ):
                     # A personal writer never overwrites a tracked file, --force or not (F-E).
                     if force and BaseIntegrator.check_collision(

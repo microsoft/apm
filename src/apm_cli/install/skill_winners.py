@@ -822,14 +822,11 @@ def keeps_skipped_member(integrator, path) -> bool:
 
 
 def kept_folder(integrator, source: Path, destination: Path, ignore, owned) -> None:
-    """A folder kept as the user's keeps each lock-recorded member its package ships (#7697)."""
-    from apm_cli.integration.skill_adoption import _rendered_members
+    """A folder kept as the user's keeps each member its package still owns (#7697)."""
+    from apm_cli.integration.skill_adoption import keep_shipped_members
 
     integrator._skill_can_complete = False
-    sess, walk = integrator._materialization_session, integrator.walk_source_tree
-    for member in _rendered_members(source, destination, walk_source=walk, ignore=ignore):
-        if sess and member.is_file() and integrator._skill_path_entry(member, sess.root) in owned:
-            integrator._skill_member_skipped(member)
+    keep_shipped_members(integrator, source, destination, ignore, owned)
 
 
 def note_member_owners(integrator, entries, owner: str) -> None:

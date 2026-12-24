@@ -19,7 +19,7 @@ from __future__ import annotations
 import filecmp
 import os
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -153,6 +153,40 @@ def _rendered_members(
     return expected
 
 
+def keep_shipped_members(
+    integrator: Any,
+    source: Path,
+    destination: Path,
+    ignore: Callable[[str, list[str]], list[str]],
+    rows: Collection[str],
+) -> None:
+    """Keep each shipped file of a folder kept as the user's that stays this package's (#7697).
+
+    A member the lock records is kept. A member without a row is recorded again when
+    this installation's trusted receipt vouches for the bytes it holds (the trust of
+    :func:`skill_tree_baselines`), so the lock claims it again. A file with neither,
+    such as one of the user's own, is never kept or recorded.
+    """
+    from apm_cli.install.skill_winners import keeps_skipped_member
+
+    session = integrator._materialization_session
+    targets = integrator._skill_targets or ()
+    shipped = _rendered_members(
+        source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
+    )
+    for member in shipped:
+        if not member.is_file() or not keeps_skipped_member(integrator, member):
+            continue
+        entry = integrator._skill_path_entry(member, session.root)
+        if entry in rows:
+            integrator._skill_member_skipped(member)
+            continue
+        digest = session.baseline(member, targets)
+        if digest and compute_file_hash(member) == digest:
+            integrator._skill_session_hashes[entry] = digest
+            integrator._skill_files.append(member)
+
+
 def kept_copy_is_stale(
     source: Path,
     destination: Path,
@@ -251,6 +285,41 @@ def tree_equals_install_output(
             resolve_links=integrator.resolve_links,
         )
     )
+
+
+def trusted_output(
+    integrator: Any,
+    source: Path,
+    destination: Path,
+    ignore: Callable[[str, list[str]], list[str]],
+    rows: Collection[str] | None,
+) -> bool:
+    """Whether *destination* holds this install's output and its copy would accept it (#7697).
+
+    Besides equal bytes, every member needs the baseline the copy path trusts under the
+    same lock *rows*: this installation's receipt or the whole-tree adoption of
+    :func:`skill_tree_baselines`. Without one (a fresh clone with rows missing) the
+    folder is kept rather than refused.
+    """
+    if not tree_equals_install_output(integrator, source, destination, ignore):
+        return False
+    session = integrator._materialization_session
+    if session is None or rows is None:
+        return True
+    root, targets = session.root, integrator._skill_targets or ()
+    folder = integrator._skill_path_entry(destination, root)
+
+    def claimed(path: Path) -> bool:
+        member = integrator._skill_path_entry(path, root)
+        return member in rows or (path == destination / "SKILL.md" and folder in rows)
+
+    adopted = skill_tree_baselines(
+        integrator, source, destination, ignore=ignore, owned=claimed, force=False
+    )
+    shipped = _rendered_members(
+        source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
+    )
+    return all(path in adopted or session.baseline(path, targets) for path in shipped)
 
 
 def adoption_baselines(
