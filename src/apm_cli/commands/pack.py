@@ -181,6 +181,18 @@ def _parse_marketplace_filter(
     return tuple(requested)
 
 
+def _preview_native_files(native, logger: CommandLogger, envelope: dict | None = None) -> None:
+    if not logger.dry_run:
+        return
+    for path, _, _ in native.writes:
+        if path not in native.modes:  # Internal ownership state is not a plugin output.
+            continue
+        if envelope is None:
+            logger.dry_run_notice(f"Would write {path}")
+        else:
+            envelope["plugin_manifests"]["dry_run"].append(str(path))
+
+
 def _build_pack(
     options: BuildOptions, logger: CommandLogger, marketplace_filter: str | None, check_clean: bool
 ):
@@ -738,6 +750,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                     "path": Path(sub.payload.bundle_path).as_posix(),
                     "files": list(sub.payload.files),
                 }
+        _preview_native_files(native, logger, envelope)
         if drift_metadata_enrichment is not None:
             envelope["metadata_enrichment"] = drift_metadata_enrichment.to_json_dict()
             metadata_warnings = set(drift_metadata_enrichment.warnings)
@@ -753,6 +766,8 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         if drift_gate_failed:
             ctx.exit(4)
         return
+
+    _preview_native_files(native, logger)
 
     if implicit_check_clean_dry_run:
         logger.dry_run_notice("--check-clean is read-only; no pack outputs were written.")

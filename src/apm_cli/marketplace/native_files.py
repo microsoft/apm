@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from ..bundle.plugin_exporter import export_plugin_bundle
 from ..core.plugin_manifest import PLUGIN_ECOSYSTEM_PATHS
 from ..core.scope import manifest_file
+from ..models.apm_package import APMPackage
 from ..utils.atomic_io import atomic_copy_if_unchanged, lstat_identity
 from ..utils.path_security import is_link_stat
 from .migration import ConfigSource, detect_config_source, load_marketplace_config
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
     from ..core.command_logger import CommandLogger
 
 
-_RECORD = ".apm-native-files.json"
+_RECORD = "marketplace-native.json"
 _FILES = ("plugin.json", ".mcp.json", "hooks.json", PLUGIN_ECOSYSTEM_PATHS["claude"])
 
 
@@ -44,23 +45,38 @@ def _native_name(name: str) -> bool:
     )
 
 
-def _ownership(path: Path) -> dict[str, str]:
+def _ownership(path: Path) -> dict[str, dict[str, str]]:
     raw = _regular(path)
     if raw is None:
         return {}
     try:
         record = json.loads(raw)
         if isinstance(record, dict) and set(record) == {"apm-native-v1"}:
-            hashes = record["apm-native-v1"]
-            if (
+            entries = record["apm-native-v1"]
+            if isinstance(entries, dict) and all(
                 isinstance(hashes, dict)
                 and all(_native_name(name) for name in hashes)
                 and all(isinstance(v, str) and len(v) == 64 for v in hashes.values())
+                for hashes in entries.values()
             ):
-                return hashes
+                return entries
     except ValueError:
         pass
     raise ValueError(f"Cannot overwrite authored file {path}")
+
+
+def _staging_inputs(root: Path) -> set[Path] | None:
+    """Include exporter metadata and generated destinations even with explicit includes."""
+    manifest = manifest_file(root)
+    includes = APMPackage.from_apm_yml(manifest).includes
+    if not isinstance(includes, list):
+        # Without includes, hook resources may refer to arbitrary project files.
+        return None
+    components = includes
+    paths = {root / name.replace("\\", "/") for name in components}
+    paths.update(root / name for name in (*_FILES, ".lsp.json", "apm_modules", "apm.lock.yaml"))
+    paths.add(manifest)
+    return paths
 
 
 def _render(root: Path, owned: dict[str, str]) -> dict[str, tuple[bytes, int]]:
@@ -69,15 +85,33 @@ def _render(root: Path, owned: dict[str, str]) -> dict[str, tuple[bytes, int]]:
     with TemporaryDirectory() as temp:
         source = Path(temp) / "source" / root.name
 
+        inputs = _staging_inputs(root)
+
         def ignore(folder, names):
             parent = Path(folder)
-            excluded = {".git", ".venv", "node_modules", _RECORD}
+            excluded = {".git", ".venv", "node_modules"}
             for name in names:
                 path = parent / name
-                if path.relative_to(root).as_posix() in owned:
+                if (
+                    name in excluded
+                    or path.relative_to(root).as_posix() in owned
+                    or (
+                        inputs is not None
+                        and not any(
+                            path.is_relative_to(p) or p.is_relative_to(path) for p in inputs
+                        )
+                    )
+                ):
                     excluded.add(name)
-                elif name not in excluded and is_link_stat(path.lstat()):
+                elif is_link_stat(path.lstat()):
                     raise ValueError(f"Cannot stage linked plugin input {path}")
+                elif (
+                    path == root / ".apm"
+                    and path.is_dir()
+                    and set(path.iterdir()) == {path / _RECORD}
+                ):
+                    # A state-only directory must not suppress the root plugin layout.
+                    excluded.add(name)
             return excluded
 
         shutil.copytree(root, source, ignore=ignore, symlinks=True)
@@ -107,13 +141,7 @@ class NativePlan:
     drift: list[str] = field(default_factory=list)
     modes: dict[Path, int] = field(default_factory=dict)
 
-    def add(self, root: Path, check: bool, reserved: set[Path]) -> None:
-        record = root / _RECORD
-        if record in reserved:
-            raise ValueError(f"Multiple writers for {record}")
-        reserved.add(record)
-        identity = lstat_identity(record)
-        owned = _ownership(record)
+    def add(self, root: Path, check: bool, reserved: set[Path], owned: dict[str, str]) -> None:
         generated = _render(root, owned)
         for name, (data, mode) in generated.items():
             path = root / name
@@ -139,10 +167,6 @@ class NativePlan:
                 self.writes.append((path, data, expected))
                 self.modes[path] = mode
             owned[name] = hashlib.sha256(data).hexdigest()
-        if not check:
-            raw = (json.dumps({"apm-native-v1": owned}, sort_keys=True, indent=2) + "\n").encode()
-            if raw != _regular(record):
-                self.writes.append((record, raw, identity))
 
     def publish(self) -> None:
         with TemporaryDirectory() as temp:
@@ -190,6 +214,14 @@ def prepare_native_files(options: BuildOptions, check: bool, logger: CommandLogg
         for ecosystem in project_manifest_ecosystems(targets, options.bundle_format):
             reserved.add(project / PLUGIN_ECOSYSTEM_PATHS[ecosystem])
 
+    record = project / ".apm" / _RECORD
+    if record.parent.resolve() != project.resolve() / ".apm":
+        raise ValueError(f"Invalid marketplace state directory {record.parent}")
+    if record in reserved:
+        raise ValueError(f"Multiple writers for {record}")
+    reserved.add(record)
+    identity = lstat_identity(record)
+    entries = _ownership(record)
     seen = set()
     for entry in config.packages:
         if not entry.is_local:
@@ -205,5 +237,10 @@ def prepare_native_files(options: BuildOptions, check: bool, logger: CommandLogg
             raise ValueError(f"Invalid local plugin path {root}")
         if manifest_file(root).is_file():
             plan.notices.extend(pack_policy_preflight(root, logger))
-            plan.add(root, check, reserved)
+            key = "./" if root == project else "./" + root.relative_to(project).as_posix()
+            plan.add(root, check, reserved, entries.setdefault(key, {}))
+    if not check and plan.writes:
+        raw = (json.dumps({"apm-native-v1": entries}, sort_keys=True, indent=2) + "\n").encode()
+        if raw != _regular(record):
+            plan.writes.append((record, raw, identity))
     return plan

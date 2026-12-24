@@ -240,7 +240,7 @@ def test_invalid_marketplace_returns_json_build_error(catalog, tmp_path):
     assert "owner" in error["message"]
 
 
-def test_publish_script_hook(plugin):
+def test_publish_script_hook(plugin, tmp_path):
     source = plugin / ".apm/hooks/scripts/probe.py"
     source.parent.mkdir()
     source.write_text("print('done')\n")
@@ -261,7 +261,9 @@ def test_publish_script_hook(plugin):
     if os.name != "nt":
         assert published.stat().st_mode & 0o111
     assert (plugin / "hooks/scripts/data/settings.txt").read_text() == "helper"
-    owned = json.loads((plugin / ".apm-native-files.json").read_text())["apm-native-v1"]
+    assert not (plugin / ".apm-native-files.json").exists()
+    state = json.loads((tmp_path / ".apm/marketplace-native.json").read_text())
+    owned = state["apm-native-v1"]["./plugins/demo"]
     assert owned["hooks/scripts/probe.py"] == hashlib.sha256(source.read_bytes()).hexdigest()
     first = snapshot(plugin)
     pack("--marketplace", "all")
@@ -281,3 +283,94 @@ def test_publish_script_hook(plugin):
     published.write_text("edited")
     assert "probe.py" in pack("--marketplace", "all", code=1)
     assert published.read_text() == "edited"
+
+
+@pytest.fixture
+def skill(plugin):
+    manifest = plugin / "apm.yml"
+    config = load_yaml_str(manifest.read_text())
+    config["includes"] = ["skills/"]
+    dump_yaml(config, manifest)
+    path = plugin / "skills/demo/SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nname: demo\ndescription: Demo skill\n---\nDemo\n")
+    return path
+
+
+def make_link(link, target):
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError as exc:
+        pytest.skip(f"Cannot create symlinks on this platform: {exc}")
+
+
+def test_excluded_docs_link_does_not_block_native_pack(plugin, skill, tmp_path, monkeypatch):
+    docs = plugin / "docs"
+    version = docs / "v1"
+    version.mkdir(parents=True)
+    latest = docs / "latest"
+    make_link(latest, version)
+    with monkeypatch.context() as m:
+        m.chdir(plugin)
+        pack("--format", "plugin", "-o", str(tmp_path / "out"))
+    bundle = tmp_path / "out/demo-1.0.0"
+    assert (bundle / "skills/demo/SKILL.md").read_bytes() == skill.read_bytes()
+    pack("--marketplace", "all")
+    assert (plugin / "plugin.json").read_bytes() == (bundle / "plugin.json").read_bytes()
+    assert latest.is_symlink() and latest.resolve() == version
+
+
+def test_selected_linked_skill_refused_before_publication(plugin, skill, tmp_path):
+    source = skill.rename(plugin / "source.md")
+    make_link(skill, source)
+    before = snapshot(tmp_path)
+    assert "SKILL.md" in pack("--marketplace", "all", code=1)
+    assert skill.is_symlink()
+    assert snapshot(tmp_path) == before
+
+
+def test_native_preview_matches_publication(plugin, tmp_path):
+    before = snapshot(tmp_path)
+    args = ["--marketplace", "all", "--dry-run"]
+    text = pack(*args)
+    result = CliRunner().invoke(pack_cmd, [*args, "--json"])
+    assert result.exit_code == 0, result.output
+    preview = json.loads(result.stdout)["plugin_manifests"]
+    assert preview["written"] == []
+    assert snapshot(tmp_path) == before
+
+    authored = snapshot(plugin)
+    pack("--marketplace", "all")
+    created = snapshot(plugin).keys() - authored.keys()
+    assert "hooks.json" in {p.name for p in created}
+    assert set(preview["dry_run"]) == {str(plugin / p) for p in created}
+    for path in created:
+        assert str(plugin / path) in text
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires named pipes")
+def test_unselected_files_are_not_staged(plugin, skill):
+    os.mkfifo(plugin / "unrelated.pipe")
+    pack("--marketplace", "all")
+    assert (plugin / "plugin.json").is_file()
+
+
+def test_ownership_is_keyed_by_relative_source(plugin, tmp_path):
+    from shutil import copytree
+
+    other = copytree(plugin, plugin.parent / "other")
+    config = load_yaml_str((tmp_path / "apm.yml").read_text())
+    config["marketplace"]["packages"].append(
+        {"name": "other", "source": "./plugins/other", "description": "Other"}
+    )
+    dump_yaml(config, tmp_path / "apm.yml")
+    pack("--marketplace", "all")
+    record = tmp_path / ".apm/marketplace-native.json"
+    entries = json.loads(record.read_text())["apm-native-v1"]
+    assert set(entries) == {"./plugins/demo", "./plugins/other"}
+    assert all("plugin.json" in entry for entry in entries.values())
+    assert not (other / ".apm-native-files.json").exists()
+    (other / "plugin.json").write_text("{}")
+    before = snapshot(tmp_path)
+    assert "plugin.json" in pack("--marketplace", "all", code=1)
+    assert snapshot(tmp_path) == before

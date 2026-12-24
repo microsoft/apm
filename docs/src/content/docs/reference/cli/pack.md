@@ -29,9 +29,10 @@ Bundles are target-agnostic. The consumer's project decides where files land at 
 Run `apm pack --marketplace all` to publish the catalog and the native
 files in each local plugin folder that has an `apm.yml`. Commit the generated
 `plugin.json`, any `.mcp.json` from `dependencies.mcp`, and the hook outputs
-(`hooks.json` and `.claude-plugin/plugin.json`) alongside
-`.apm-native-files.json`, which records their hashes. Consumers install
-these folders directly. The bundle output directory stays separate.
+(`hooks.json` and `.claude-plugin/plugin.json`) alongside the
+marketplace project’s `.apm/marketplace-native.json`. This record stores hashes
+by relative plugin source so subsequent packs can distinguish generated files
+from authored files. Consumers install the plugin folders directly. The bundle output directory stays separate.
 
 Use `--check-clean` with the marketplace selection to check existing generated
 files without writing. Missing files produce a notice. Pack refuses to replace
