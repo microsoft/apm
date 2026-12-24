@@ -17,8 +17,13 @@ if TYPE_CHECKING:
 
 # ``_local/<slot>/<name>`` holds a local package that another local package declares.
 _LOCAL_SLOT = re.compile(r"[0-9a-f]{12}")
-_PACKAGE_PARTS = (".apm", "hooks")
-_PLUGIN_MANIFESTS = ("plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json")
+_PLUGIN_FOLDERS = (".claude-plugin", ".codex-plugin")
+# The folders in a package that alone can make the scan read executables from it.
+_PACKAGE_PARTS = (".apm", "bin", "hooks")
+# What an ``.apm/`` of a package holds itself.
+_OWN_FOLDERS = {".apm": ("hooks", "skills", "extensions")}
+# Every folder directly in a package that the scan reads.
+_SCANNED_FOLDERS = (*_PACKAGE_PARTS, "skills", *_PLUGIN_FOLDERS)
 
 
 def unread_packages(manifest: Path, read: ReadPackage) -> list[str]:
@@ -56,41 +61,56 @@ def unlocked_packages_remedy(install_command: str) -> str:
 def is_namespace(folder: Path, read: ReadPackage) -> bool:
     """Whether *folder* only holds packages (``owner/``), so no grant may name it."""
     return _may_hold_packages(folder, read) and (
-        bool(_repository_parts(folder)) or any(True for _ in _executables_below(folder, read))
+        _holds_repository(folder) or any(True for _ in _executables_below(folder, read))
     )
 
 
 def _unread_below(owner: Path, read: ReadPackage) -> list[tuple[Path, str]]:
     """What :func:`unread_packages` names below *owner*.
 
-    A repository named ``hooks`` can make the scan see hooks where the walk finds
-    none. It is named too, so skipping *owner* never looks like an all-clear.
+    A repository named ``hooks`` or ``bin`` can make the scan see executables where
+    the walk finds none. The folders it read are named then, so skipping *owner*
+    never looks like an all-clear.
     """
     found = list(_executables_below(owner, read))
-    parts = _repository_parts(owner)
-    if found or not parts or not read(owner).has_executables:
+    if found or not _holds_repository(owner) or not read(owner).has_executables:
         return found
-    return [(part, "cannot be checked without apm.lock.yaml") for part in parts]
+    scanned = [owner / name for name in _SCANNED_FOLDERS if (owner / name).is_dir()]
+    return [(part, "cannot be checked without apm.lock.yaml") for part in scanned or [owner]]
 
 
 def _may_hold_packages(folder: Path, read: ReadPackage) -> bool:
     """Whether *folder* is not known to be a package itself.
 
-    ``.apm/`` and ``hooks/`` alone prove little: each can be an ``owner/.apm`` or
-    ``owner/hooks`` repository. Beside another folder with executables they do not
-    count, so approve asks for the lockfile instead of hiding that folder.
+    Its own ``.apm/``, ``bin/``, ``hooks/`` or plugin folder proves little: each can be
+    a repository so named. Beside other executables they do not count, so approve asks
+    for the lockfile instead of hiding them. A folder that cannot be read may hold
+    packages too: the walk reports it.
     """
     if folder.is_symlink() or (
         folder.parent.name == "_local" and not _LOCAL_SLOT.fullmatch(folder.name)
     ):
         return False
-    if _has_package_root_file(folder, read):
-        return False
-    return (
-        bool(_repository_parts(folder))
-        or not _has_package_parts(folder)
-        or any(True for _ in _executables_below(folder, read, apart=_PACKAGE_PARTS))
-    )
+    try:
+        if _has_package_root_file(folder, read):
+            return False
+        if _holds_repository(folder):
+            return True
+        if _has_plugin_folder(folder, read):
+            own = _SCANNED_FOLDERS
+        elif _has_package_parts(folder):
+            own = _PACKAGE_PARTS
+        else:
+            return True
+        walks = [(folder, own), *((folder / name, _OWN_FOLDERS.get(name, ())) for name in own)]
+        return any(
+            True
+            for start, apart in walks
+            if start.is_dir() and start.name != "skills"
+            for _ in _executables_below(start, read, apart=apart)
+        )
+    except OSError:
+        return True
 
 
 def _has_package_root_file(folder: Path, read: ReadPackage) -> bool:
@@ -98,49 +118,67 @@ def _has_package_root_file(folder: Path, read: ReadPackage) -> bool:
 
     A walk would credit an ``owner/`` folder with the skills of its repositories.
     """
+    from ..install.cache_pin import MARKER_FILENAME
+
     return (
-        manifest_file(folder).exists()
+        manifest_file(folder).is_file()
         or (folder / "SKILL.md").is_file()
-        or (
-            any((folder / name).is_file() for name in _PLUGIN_MANIFESTS)
-            and read(folder).native_plugin
-        )
+        or (folder / MARKER_FILENAME).is_file()
+        or ((folder / "plugin.json").is_file() and read(folder).native_plugin)
     )
 
 
-def _repository_parts(folder: Path) -> list[Path]:
-    """The ``.apm`` and ``hooks`` folders in *folder* that are repositories so named.
+def _has_plugin_folder(folder: Path, read: ReadPackage) -> bool:
+    """Whether *folder* reads as a plugin through its ``.claude-plugin/`` or the like."""
+    return (
+        any((folder / name / "plugin.json").is_file() for name in _PLUGIN_FOLDERS)
+        and read(folder).native_plugin
+    )
 
-    A repository has its own manifest, ``SKILL.md`` or plugin manifest, or the pin
-    install writes at a package root. It proves an owner with or without executables.
-    So does its own ``.apm/``, or a ``hooks/hooks/`` with hook files: a package has
-    neither.
+
+def _holds_repository(folder: Path) -> bool:
+    """Whether a folder directly in *folder* is a repository, so *folder* is an owner."""
+    try:
+        return any(
+            _is_repository(child)
+            for child in folder.iterdir()
+            if child.name != ".git" and child.is_dir() and not child.is_symlink()
+        )
+    except OSError:  # the walk reports a folder that cannot be read
+        return False
+
+
+def _is_repository(folder: Path) -> bool:
+    """Whether *folder* is a package root of its own, whatever its name.
+
+    It has a manifest, ``SKILL.md``, plugin manifest or the pin install writes at a
+    package root; or folders of its own that a part of a package does not have.
     """
     from ..install.cache_pin import MARKER_FILENAME
 
-    root_files = ("SKILL.md", *_PLUGIN_MANIFESTS, MARKER_FILENAME)
-    return [
-        part
-        for part in (folder / name for name in _PACKAGE_PARTS)
-        if part.is_dir()
-        and (
-            manifest_file(part).exists()
-            or any((part / name).is_file() for name in root_files)
-            or (part / ".apm").is_dir()
-            or (part.name == "hooks" and any((part / "hooks").glob("*.json")))
-        )
-    ]
+    return (
+        manifest_file(folder).is_file()
+        or (folder / "SKILL.md").is_file()
+        or (folder / MARKER_FILENAME).is_file()
+        or (folder.name not in _PLUGIN_FOLDERS and (folder / "plugin.json").is_file())
+        or (folder / ".apm").is_dir()
+        or (folder.name != ".apm" and _has_files(folder / "hooks", "*.json"))
+        or (_has_files(folder / "bin", "*") and not (folder / "bin" / "SKILL.md").is_file())
+    )
 
 
 def _has_package_parts(folder: Path) -> bool:
-    """Whether *folder* has its own ``.apm/`` or hook files, not a repository so named."""
-    repositories = _repository_parts(folder)
+    """Whether *folder* has its own ``.apm/``, ``bin/`` or hook files, not a repository's."""
     return any(
         part.is_dir()
-        and part not in repositories
-        and (part.name == ".apm" or any(part.glob("*.json")))
+        and not _is_repository(part)
+        and (part.name == ".apm" or _has_files(part, "*.json" if part.name == "hooks" else "*"))
         for part in (folder / name for name in _PACKAGE_PARTS)
     )
+
+
+def _has_files(folder: Path, pattern: str) -> bool:
+    return any(path.is_file() for path in folder.glob(pattern))
 
 
 def _executables_below(
@@ -159,8 +197,8 @@ def _executables_below(
         try:
             if current != folder and (
                 _has_package_root_file(current, read)
+                or _has_plugin_folder(current, read)
                 or _has_package_parts(current)
-                or (current / "bin").is_dir()
             ):
                 declaration = read(current)
                 if declaration.has_executables:

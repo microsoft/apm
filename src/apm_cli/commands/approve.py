@@ -2028,7 +2028,12 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             if pkg_dir.name == "_local":
                 _scan_dir(pkg_dir)
                 continue
-            decl = _unlocked_declaration(pkg_dir)
+            try:
+                decl = _unlocked_declaration(pkg_dir)
+            except OSError:
+                if is_namespace(pkg_dir, _unlocked_declaration):
+                    continue  # unread_packages names the folder that cannot be read
+                raise
             # An owner folder is never listed, granted or denied as a package.
             if decl.has_executables and not is_namespace(pkg_dir, _unlocked_declaration):
                 results.append(decl)
