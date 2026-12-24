@@ -14,6 +14,7 @@ Each bundle format brings its own integrity check; the policy gate and the
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -559,7 +560,9 @@ def _changed_bundle_step(
         if _is_bundle_source(Path.cwd(), bundle_info):
             return BUNDLE_INTEGRITY_FAILED.sentence()
         # Forward slashes work on every platform and need no quoting of their own.
-        words.append(shlex.quote(bundle_arg.replace(os.sep, "/")))
+        path = bundle_arg.replace(os.sep, "/")
+        # A leading dash would read as an option in the printed command.
+        words.append(shlex.quote(f"./{path}" if path.startswith("-") else path))
     if target:
         names = target if isinstance(target, str) else ",".join(target)
         words += ["--target", shlex.quote(names)]
@@ -569,24 +572,36 @@ def _changed_bundle_step(
 
 
 def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
-    """Whether *directory* is the project the bundle is packed from.
+    """Whether packing *directory* gives the identity the bundle states.
 
     A consumer's project can share the bundle's name, so the version and description
-    the bundle states must be the project's too.
+    count too, each read where 'apm pack' reads it: the version from ``apm.yml``, the
+    rest from an authored ``plugin.json`` when the pack would use one.
     """
+    from ..bundle.formats import BundleFormat
+    from ..core.plugin_manifest import bundle_manifest_source, pack_written_manifests
     from ..core.scope import manifest_file
-    from ..utils.yaml_io import load_yaml
+    from ..deps.plugin_parser import synthesize_plugin_json_from_apm_yml
 
+    apm_yml = manifest_file(directory)
     try:
-        manifest = load_yaml(manifest_file(directory))
+        packed = synthesize_plugin_json_from_apm_yml(apm_yml)
+        version = packed.get("version") or "0.0.0"
+        if bundle_info.agent_plugin is None:
+            written = pack_written_manifests(directory, apm_yml, BundleFormat.CLAUDE_PLUGIN)
+            authored = bundle_manifest_source(directory, written)
+            if authored is not None:
+                text = authored.read_text(encoding="utf-8")  # sealed-source-exempt: the user's file
+                packed = json.loads(text)
     except (OSError, ValueError, yaml.YAMLError):
         return False
-    if not isinstance(manifest, dict) or manifest.get("name") != bundle_info.package_id:
-        return False
     stated = bundle_info.plugin_json
+    if not isinstance(packed, dict) or not stated.get("name"):
+        return False
+    packed = {**packed, "version": version}
     return all(
-        str(manifest.get(field)) == str(stated[field])
-        for field in ("version", "description")
+        str(packed.get(field)) == str(stated[field])
+        for field in ("name", "version", "description")
         if stated.get(field)
     )
 

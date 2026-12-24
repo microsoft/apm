@@ -20,7 +20,7 @@ from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.utils.yaml_io import dump_yaml
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.promise("P-OWN-remediation-advice", "P-LAW-outcome.printed_remedy_converges"),
 ]
 
@@ -68,8 +68,9 @@ def _project(root: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
         ("./demo", "claude", "'apm install ./demo --target claude'"),
         ("./my demo", None, "\"apm install './my demo'\""),
         ("./{demo}", None, "\"apm install './{demo}'\""),
+        ("-demo.zip", None, "'apm install ./-demo.zip'"),
     ],
-    ids=["path", "target", "space", "brace"],
+    ids=["path", "target", "space", "brace", "dash"],
 )
 def test_a_consumer_is_told_to_get_a_fresh_copy(
     tmp_path: Path,
@@ -125,6 +126,20 @@ def test_a_consumer_sharing_the_bundle_name_is_not_told_to_pack(
     assert "run 'apm pack'" in _path_refusal(bundle, "../demo")
     dump_yaml({**stated, field: "2.0.0"}, Path("apm.yml"))
     assert "apm pack" not in _path_refusal(bundle, "../demo")
+
+
+def test_the_author_is_recognised_by_the_manifest_the_pack_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An authored plugin.json gives the bundle its description, apm.yml its version."""
+    bundle = _changed_bundle(tmp_path)
+    stated = {"name": "demo", "version": "1.0.0", "description": "Authored"}
+    (bundle / "plugin.json").write_text(json.dumps(stated), encoding="ascii")
+    _project(tmp_path / "source", "demo", monkeypatch)
+    dump_yaml({"name": "demo", "version": "1.0.0", "description": "Other"}, Path("apm.yml"))
+    assert "apm pack" not in _path_refusal(bundle, "../demo")
+    Path("plugin.json").write_text(json.dumps({**stated, "version": "0.9.0"}), encoding="ascii")
+    assert "run 'apm pack'" in _path_refusal(bundle, "../demo")
 
 
 def test_a_declared_bundle_reruns_the_manifest_install(
