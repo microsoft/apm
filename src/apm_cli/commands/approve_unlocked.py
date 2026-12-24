@@ -31,6 +31,9 @@ _PLUGIN_FOLDERS = (".claude-plugin", ".codex-plugin")
 _PACKAGE_FOLDERS = (".apm", "bin", "hooks", "skills", *_PLUGIN_FOLDERS)
 
 
+_UNCHECKED = "cannot be checked without apm.lock.yaml"
+
+
 def unread_packages(manifest: Path, read: ReadPackage) -> list[str]:
     """Each folder with executables that is no known package, and what it declares.
 
@@ -68,6 +71,8 @@ def is_known_package(folder: Path, read: ReadPackage) -> bool:
     directly in ``apm_modules/``: that needs a file only a package root has, since an
     owner folder holds nothing but repositories, and no other package in it.
     """
+    if folder.is_symlink():
+        return False  # read without apm.lock.yaml only as unread (5045549785)
     if folder.parent.name == "_local" and not _LOCAL_SLOT.fullmatch(folder.name):
         return True
     try:
@@ -87,11 +92,16 @@ def _unread_in(folder: Path, read: ReadPackage) -> list[tuple[Path, str]]:
     folders, such as the ``package.json`` of an ``owner/hooks`` repository. Those
     folders are named then.
     """
+    if folder.is_symlink():
+        return [(folder, _UNCHECKED)]
     found = list(_executables_below(folder, read))
-    if found or not read(folder).has_executables:
-        return found
+    try:
+        if found or not read(folder).has_executables:
+            return found
+    except OSError:
+        return [(folder, "cannot be read")]
     parts = [folder / name for name in _PACKAGE_FOLDERS if (folder / name).is_dir()]
-    return [(part, "cannot be checked without apm.lock.yaml") for part in parts or [folder]]
+    return [(part, _UNCHECKED) for part in parts or [folder]]
 
 
 def _executables_below(
@@ -115,6 +125,7 @@ def _executables_below(
                     yield current, declaration.summary_line()
                     continue
             if current != folder and current.is_symlink():
+                yield current, _UNCHECKED
                 continue
             children = _child_folders(current, links=True)
         except OSError:
