@@ -450,18 +450,20 @@ Kiro IDE and CLI V3 target layout.
 
 - **Detection.** `.devin/` directory. Included in `all`.
 - **Deploy directory.** `.devin/` and `.agents/` at project scope;
-  `~/.config/devin/` at user scope, or `$XDG_CONFIG_HOME/devin` when set
+  `~/.config/devin/` (or `$XDG_CONFIG_HOME/devin` when set) on Linux/macOS and
+  `%APPDATA%\devin` on Windows at user scope
   ([file locations](https://docs.devin.ai/cli/reference/configuration/config-file#file-locations)).
 - **Supported primitives.** skills, MCP, and `AGENTS.md` compilation. Rules,
   agents, and hooks are out of scope for this initial target.
 - **File conventions.**
-  - instructions: compiled into `AGENTS.md`
-    ([AGENTS.md](https://docs.devin.ai/cli/extensibility/agents-md))
+  - instructions: compiled into `AGENTS.md` (project) or
+    `~/.config/devin/AGENTS.md` / `%APPDATA%\devin\AGENTS.md` (user)
+    ([Rules & AGENTS.md](https://docs.devin.ai/cli/extensibility/rules#global-rules))
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
-    `~/.config/devin/skills/<name>/SKILL.md` (user)
-    ([skills](https://docs.devin.ai/cli/extensibility/skills))
+    `~/.config/devin/skills/<name>/SKILL.md` / `%APPDATA%\devin\skills\<name>\SKILL.md` (user)
+    ([skills](https://docs.devin.ai/cli/extensibility/skills/overview))
   - MCP: `mcpServers` in `.devin/mcp_config.json` (project) or
-    `~/.config/devin/mcp_config.json` (user)
+    `~/.config/devin/mcp_config.json` / `%APPDATA%\devin\mcp_config.json` (user)
     ([MCP configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration))
 
 ## intellij

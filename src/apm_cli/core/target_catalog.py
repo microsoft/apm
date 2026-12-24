@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from types import MappingProxyType
 
 from .deprecations import deprecation_message
@@ -25,6 +26,21 @@ class TargetDetection:
     """``(kind, path)`` harness markers, ``kind`` being ``"dir"`` or ``"file"``."""
     display_signal: str | None = None
     """Lowest-friction marker shown as "needs <path>" for an inactive target."""
+    non_exclusive_entries: tuple[str, ...] = ()
+    """Entries inside ``detect_root`` that do not by themselves identify this target."""
+
+
+def dir_matches_detection(directory: Path, detection: TargetDetection) -> bool:
+    """Return whether *directory* identifies *detection*'s target."""
+    if not directory.is_dir():
+        return False
+    if not detection.non_exclusive_entries:
+        return True
+    try:
+        entries = {entry.name for entry in directory.iterdir()}
+    except OSError:
+        return True
+    return not entries or not entries.issubset(detection.non_exclusive_entries)
 
 
 @dataclass(frozen=True)
@@ -277,6 +293,7 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             detect_root=("dir", ".devin"),
             detection_signals=(("dir", ".devin"),),
             display_signal=".devin/",
+            non_exclusive_entries=("hooks.v1.json",),
         ),
         "gemini": TargetDetection(
             outputs_summary="GEMINI.md + .gemini/agents/ + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",

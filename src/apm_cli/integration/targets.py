@@ -35,6 +35,7 @@ from apm_cli.core.target_catalog import (
     GOVERNANCE_SCAN_ORDER,
     TARGET_CAPABILITIES,
     TargetCapability,
+    dir_matches_detection,
     expand_all,
     normalize_target_name,
 )
@@ -648,6 +649,7 @@ class TargetProfile:
         # home; mirror that at user scope so `apm install -g` and
         # `apm compile --global` land where the tool reads.
         if self.name in USER_ROOT_VARIABLES:
+            new_root = _default_user_dir(self.name)
             configured = configured_user_root(self.name)
             if configured is not None:
                 # ``resolve`` collapses ``..`` so traversal segments cannot
@@ -1816,7 +1818,7 @@ def active_targets(
         for p in KNOWN_TARGETS.values()
         if p.detect_by_dir
         and _flag_gated(p, create_config=create_config)
-        and (root / p.root_dir).is_dir()
+        and dir_matches_detection(root / p.root_dir, p.capability.detection)
     ]
     if detected:
         return detected

@@ -22,6 +22,7 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
     pytest.mark.integration,
+    pytest.mark.e2e,
     pytest.mark.promise("P-OWN-accepted-target-vocabulary"),
 ]
 
@@ -348,3 +349,189 @@ def test_devin_mcp_preserves_env_references_even_when_set(
     user_data = json.loads(user_text)["mcpServers"]
     assert user_data["token-stdio"]["env"]["API_TOKEN"] == "${env:API_TOKEN}"
     assert user_data["token-http"]["headers"]["Authorization"] == "Bearer ${env:API_TOKEN}"
+
+
+def test_devin_user_scope_agents_md_compile(tmp_path: Path, apm_binary_path: Path) -> None:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    pkg = isolated.work_root / "devin-inst-pkg"
+    (pkg / ".apm" / "instructions").mkdir(parents=True)
+    (pkg / "apm.yml").write_text(
+        yaml.safe_dump({"name": "devin-inst-pkg", "version": "1.0.0"}),
+        encoding="utf-8",
+    )
+    (pkg / ".apm" / "instructions" / "global.instructions.md").write_text(
+        "---\ndescription: Global Devin rule\n---\n\nAlways verify before shipping.\n",
+        encoding="utf-8",
+    )
+
+    isolated.config_root.mkdir(parents=True, exist_ok=True)
+    (isolated.config_root / "apm.yml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "user-consumer",
+                "version": "1.0.0",
+                "targets": ["devin"],
+                "dependencies": {"apm": [str(pkg)]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    env = isolated.subprocess_env()
+
+    res_install = runner.run(
+        ("install", "-g", "--target", "devin", "--no-policy"),
+        cwd=project,
+        env=env,
+        scenario_id="devin-user-agents-install",
+    )
+    assert res_install.returncode == 0, res_install.stdout + res_install.stderr
+
+    res_compile = runner.run(
+        ("compile", "-g"),
+        cwd=project,
+        env=env,
+        scenario_id="devin-user-agents-compile",
+    )
+    assert res_compile.returncode == 0, res_compile.stdout + res_compile.stderr
+    assert res_compile.stdout.isascii() and res_compile.stderr.isascii()
+
+    user_agents = isolated.home / ".config" / "devin" / "AGENTS.md"
+    assert user_agents.is_file()
+    assert "Always verify before shipping." in user_agents.read_text(encoding="utf-8")
+
+
+def test_windsurf_with_devin_hooks_v1_json_only_stays_byte_equal_to_windsurf_only(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A Windsurf project with only ``.devin/hooks.v1.json`` must not auto-detect ``devin``."""
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    def _snapshot(root: Path) -> dict[str, bytes]:
+        return {
+            p.relative_to(root).as_posix(): p.read_bytes()
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+            and p.relative_to(root).parts[0] not in {"apm_modules", ".apm-local", ".devin"}
+        }
+
+    shared_pkg = _make_local_skill_package(tmp_path)
+
+    def _setup_windsurf_project(
+        env_dir: Path, *, with_hooks_v1: bool
+    ) -> tuple[IsolatedApmEnvironment, Path]:
+        iso = IsolatedApmEnvironment.create(env_dir, base_env=dict(os.environ))
+        proj = iso.work_root / "ws-consumer"
+        (proj / ".windsurf").mkdir(parents=True)
+        if with_hooks_v1:
+            (proj / ".devin").mkdir()
+            (proj / ".devin" / "hooks.v1.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+        (proj / "apm.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "name": "ws-consumer",
+                    "version": "1.0.0",
+                    "dependencies": {
+                        "apm": [str(shared_pkg)],
+                        "mcp": [
+                            {
+                                "name": "local-stdio",
+                                "registry": False,
+                                "transport": "stdio",
+                                "command": "/bin/true",
+                            }
+                        ],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        return iso, proj
+
+    iso_base, baseline = _setup_windsurf_project(tmp_path / "base", with_hooks_v1=False)
+    iso_hooks, with_hooks = _setup_windsurf_project(tmp_path / "hooks", with_hooks_v1=True)
+
+    res_base = runner.run(
+        ("install", "--no-policy"),
+        cwd=baseline,
+        env=iso_base.subprocess_env(),
+        scenario_id="ws-baseline",
+    )
+    res_hooks = runner.run(
+        ("install", "--no-policy"),
+        cwd=with_hooks,
+        env=iso_hooks.subprocess_env(),
+        scenario_id="ws-with-hooks-v1",
+    )
+    assert res_base.returncode == 0, res_base.stdout + res_base.stderr
+    assert res_hooks.returncode == 0, res_hooks.stdout + res_hooks.stderr
+    assert _snapshot(with_hooks) == _snapshot(baseline)
+    assert not (with_hooks / ".devin" / "mcp_config.json").exists()
+
+    # Adding another Devin-documented file (e.g. .devin/config.json) auto-detects devin.
+    (with_hooks / ".devin" / "config.json").write_text("{}\n", encoding="utf-8")
+    res_devin = runner.run(
+        ("install", "--no-policy"),
+        cwd=with_hooks,
+        env=iso_hooks.subprocess_env(),
+        scenario_id="ws-plus-devin-config",
+    )
+    assert res_devin.returncode == 0, res_devin.stdout + res_devin.stderr
+    assert (with_hooks / ".devin" / "mcp_config.json").is_file()
+
+
+def test_devin_windows_user_root_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.integration import user_root_paths
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.integration.user_root_paths import configured_user_root, resolve_user_root
+    from apm_cli.lens.readers.records import READERS
+
+    fake_home = tmp_path / "home"
+    fake_appdata = fake_home / "AppData" / "Roaming"
+    fake_appdata.mkdir(parents=True)
+    custom_appdata = tmp_path / "custom_appdata"
+    custom_appdata.mkdir(parents=True)
+
+    monkeypatch.setattr(user_root_paths, "_is_windows", lambda: True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    # With custom APPDATA set -> resolves under APPDATA/devin
+    monkeypatch.setenv("APPDATA", str(custom_appdata))
+    assert configured_user_root("devin") == custom_appdata / "devin"
+    assert resolve_user_root("devin") == custom_appdata / "devin"
+    profile_custom = KNOWN_TARGETS["devin"].for_scope(user_scope=True)
+    assert profile_custom is not None
+    assert profile_custom.root_dir == str((custom_appdata / "devin").resolve(strict=False))
+
+    # With APPDATA pointing to the default roaming dir -> treated as default root
+    monkeypatch.setenv("APPDATA", str(fake_appdata))
+    assert configured_user_root("devin") is None
+    assert resolve_user_root("devin") == fake_home / "AppData" / "Roaming" / "devin"
+    profile_win = KNOWN_TARGETS["devin"].for_scope(user_scope=True)
+    assert profile_win is not None
+    assert profile_win.root_dir == "AppData/Roaming/devin"
+
+    # With APPDATA unset -> falls back to ~/AppData/Roaming/devin
+    monkeypatch.delenv("APPDATA", raising=False)
+    assert configured_user_root("devin") is None
+    assert resolve_user_root("devin") == fake_home / "AppData" / "Roaming" / "devin"
+    profile_fallback = KNOWN_TARGETS["devin"].for_scope(user_scope=True)
+    assert profile_fallback is not None
+    assert profile_fallback.root_dir == "AppData/Roaming/devin"
+
+    # Lens declares Windows user-scope sources under ${APPDATA:-~/AppData/Roaming}/devin
+    devin_record = READERS["devin"]
+    win_templates = {
+        s.path_template for s in devin_record.sources if s.scope == "user" and "windows" in s.os
+    }
+    assert win_templates == {
+        "${APPDATA:-~/AppData/Roaming}/devin/skills",
+        "${APPDATA:-~/AppData/Roaming}/devin/mcp_config.json",
+        "${APPDATA:-~/AppData/Roaming}/devin/AGENTS.md",
+    }
