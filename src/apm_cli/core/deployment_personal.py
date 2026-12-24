@@ -232,9 +232,15 @@ def writing_for(*targets: str) -> Iterator[None]:
         _WRITER.reset(token)
 
 
-def writing_personally() -> bool:
-    """Whether the enclosed deploy writes only for this install's personal harnesses."""
-    return personal_writer(*_WRITER.get())
+def team_row_under_personal_write(session: Any, value: str) -> bool:
+    """Whether the enclosed deploy writes only for personal harnesses and the lockfile,
+    the team's record, claims *value* (#7697: the lock wins). adopt_personal_receipts
+    claims a personal-only path with this clone's own receipt record, so a claim no
+    receipt record holds is the lock's."""
+    if session is None or not personal_writer(*_WRITER.get()):
+        return False
+    receipts = {id(record) for record in session._records.values()}
+    return any(id(claim) not in receipts for claim in session._claims.get(value, ()))
 
 
 def personal_force_replaced(rel_path: str, target_path: Path | None = None) -> str | None:

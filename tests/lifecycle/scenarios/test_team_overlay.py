@@ -6996,3 +6996,26 @@ def test_only_the_selected_skills_of_a_package_are_named_as_cross_read(tmp_path:
     assert not (bob.project / ".claude" / "skills" / "build").exists(), args
     told = [line for line in output.splitlines() if "is also read by your team's" in line]
     assert len(told) == 1 and "'review'" in told[0], (told, args)
+
+
+def test_a_personal_write_leaves_a_render_the_team_still_claims_byte_for_byte(
+    tmp_path: Path,
+) -> None:
+    """Control for the lock-wins fold: the team lock AND Bob's personal receipt claim the
+    tracked render, and the team keeps claiming it. Bob's install, with a note of his
+    own in the folder, neither rewrites nor drops it: bytes unchanged, git clean but for
+    his note, the lock still claims it."""
+    bob, rel = _dual_claimed_render(TeamWorld(tmp_path))
+    before = (bob.project / rel).read_bytes()
+    note = bob.project / rel.rsplit("/", 1)[0] / "my-notes.md"
+    note.write_text("my own notes\n", encoding="utf-8")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / rel).read_bytes() == before, args
+    assert _tracked(bob, rel), args
+    changed = bob.git("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+    assert [line for line in changed if not line.endswith("my-notes.md")] == [], args
+    assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
