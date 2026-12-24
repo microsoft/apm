@@ -1,0 +1,25 @@
+{
+  "issue": 7758,
+  "pr": 7834,
+  "fixed_in": "Unreleased",
+  "summary": "apm install acme/team/skills#1.0.0 --skill <name> rewrote the declared registry id acme/team/skills as id acme/team plus path skills, which is another package. A request now keeps the declared id with or without a version, and install and audit warn about an entry whose registry also serves the longer id.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_a_request_keeps_the_declared_registry_id",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_a_typed_version_moves_only_the_version",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_a_missing_version_error_names_the_declared_id",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_control_an_undeclared_request_still_reads_as_a_path",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_a_split_id_is_reported_with_a_restore_that_works",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_control_changed_bytes_of_the_locked_package_are_still_refused",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_a_json_audit_report_stays_parseable_beside_the_notice",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_control_a_sub_path_that_is_no_package_prints_nothing",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_control_a_shorthand_path_prints_nothing"
+  ],
+  "why_missed": "The tests of #7646 covered an id of three parts only for a request without a version; the typed-version cells used ids of two parts, where both readings are the same package.",
+  "negative_control": "On main 213c1032 (APM 1.0.1) 14 of 43 cells fail for ids of three parts with a typed version: the entry becomes the shorter id plus a path, or the install looks up the shorter id and fails. The undeclared-package control passes on both."
+}
