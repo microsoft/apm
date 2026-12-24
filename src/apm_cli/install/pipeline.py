@@ -945,7 +945,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
             _run_phase("audit", _audit_phase, ctx)
         commit_point_seam_for_tests()
-        services.release_deploy_targets(ctx, transaction, lockfile_only=lockfile_only)
+        transaction.release_deploy_targets(ctx)
 
         # ------------------------------------------------------------------
         # Phase: native plugin registration (#2703, #3921), LAST: after the lockfile

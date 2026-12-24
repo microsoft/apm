@@ -716,10 +716,23 @@ class InstallTransaction:
         journal = self._deploy_journal
         return journal is not None and bool(journal.units)
 
-    def release_deploy_targets(self) -> None:
-        """Every gate that scans deployed bytes passed: keep the journal until the lock commits."""
+    def release_deploy_targets(self, ctx: Any = None) -> None:
+        """Every gate that scans deployed bytes passed: keep the journal until the lock commits.
+
+        With nothing staged that settlement would run at once, before an install's
+        services verdict (*ctx*) can refuse and roll back: the journal then waits for
+        the services phase, which releases it once its verdict is settled (#7570 review).
+        """
         from apm_cli.deps import lockfile_write_authority as authority
 
+        if (
+            ctx is not None
+            and not ctx.lockfile_only
+            and ctx.reconcile_services is not None
+            and authority.nothing_staged()
+        ):
+            ctx.journal_awaits_services = self
+            return
         with self._lock:
             journal = self._deploy_journal
             if journal is None or self._journal_released:

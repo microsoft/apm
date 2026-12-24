@@ -32,21 +32,6 @@ def run(ctx: InstallContext) -> None:
             held.release_deploy_targets()
 
 
-def release_deploy_targets(ctx: InstallContext, transaction, *, lockfile_only: bool) -> None:
-    """Release the deploy journal once the gates that scan deployed bytes passed.
-
-    With nothing staged its settlement would run at once, before the services
-    verdict below can refuse and roll back; the journal then waits for :func:`run`
-    (#7570 review).
-    """
-    from apm_cli.deps.lockfile_write_authority import nothing_staged
-
-    if not lockfile_only and ctx.reconcile_services is not None and nothing_staged():
-        ctx.journal_awaits_services = transaction
-        return
-    transaction.release_deploy_targets()
-
-
 def _reconcile(ctx: InstallContext) -> None:
     reconcile = ctx.reconcile_services
     if reconcile is None:
