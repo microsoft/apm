@@ -1646,7 +1646,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/marketplace/doctor.py::run_doctor | apm marketplace migrate",
+      "id": "src/apm_cli/commands/marketplace/doctor.py::collect_doctor_checks | apm marketplace migrate",
       "command": "apm marketplace migrate",
       "placeholders": [],
       "catalog": [
