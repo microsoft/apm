@@ -61,7 +61,6 @@ from ..install.errors import (
     PolicyViolationError,
 )
 from ..utils.console import (
-    _rich_echo,
     _rich_error,
     _rich_info,
     _rich_success,
@@ -69,7 +68,7 @@ from ..utils.console import (
 from ._helpers import discover_project_manifest, refuse_home_manifest
 
 
-def _handle_lock_error(e: Exception, verbose: bool) -> None:
+def _handle_lock_error(e: Exception, verbose: bool, logger: InstallLogger) -> None:
     """Render a pipeline error and exit.
 
     Centralises error rendering for the ``apm lock`` command so the
@@ -79,13 +78,8 @@ def _handle_lock_error(e: Exception, verbose: bool) -> None:
     if isinstance(e, AuthenticationError):
         _rich_error(str(e))
         if e.diagnostic_context:
-            _rich_echo(e.diagnostic_context, err=True)
-        _rich_echo(
-            "Tip: run 'apm doctor' to diagnose auth and connectivity.",
-            color="blue",
-            symbol="info",
-            err=True,
-        )
+            logger.error_detail(e.diagnostic_context)
+        logger.error_tip("Tip: run 'apm doctor' to diagnose auth and connectivity.")
     elif isinstance(e, (DirectDependencyError, PolicyViolationError)):
         _rich_error(str(e))
     else:
@@ -277,7 +271,7 @@ def _run_lock(
     except click.UsageError:
         raise
     except Exception as e:
-        _handle_lock_error(e, verbose)
+        _handle_lock_error(e, verbose, logger)
 
     from apm_cli.install.summary import exit_unless_install_result_allows_success
 
