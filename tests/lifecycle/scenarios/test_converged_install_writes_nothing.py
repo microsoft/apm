@@ -20,6 +20,8 @@ replays, so the replay cell fails on that driver.
 from __future__ import annotations
 
 import json
+import shutil
+import stat
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -31,6 +33,7 @@ from tests.lifecycle.oracles import project_stamps, project_writes
 from tests.lifecycle.scenarios._kit import Scenario
 from tests.lifecycle.snapshot import capture_stamps, touched
 from tests.lifecycle.world import World, use_policy
+from tests.lifecycle.world.services import ORG
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
@@ -95,6 +98,47 @@ def test_a_converged_install_replays_its_record_and_still_touches_nothing(
     rewritten = touched(before, capture_stamps(world.project, (*_PINS, *_DURABLE)))
     assert not rewritten, "a replayed install wrote:\n" + "\n".join(rewritten)
     scenario.finish()
+
+
+_FAST = "[i] install fast path: "
+
+
+def _modes(root: Path, rels) -> dict[str, int]:
+    return {rel: stat.S_IMODE((root / rel).stat().st_mode) for rel in rels}
+
+
+@pytest.mark.promise("P-LAW-replay.equals_full_run")
+def test_a_converged_install_with_an_executable_file_takes_the_no_op_path(
+    lifecycle_world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7352: a converged install of a git package whose skill ships a 0o755 script
+    takes the no-op fast path, and every deployed file keeps its bytes and its mode."""
+    world = lifecycle_world
+    tree = tmp_path / "p-skill"
+    shutil.copytree(world.packages["p-skill"].spec, tree)
+    script = tree / "skills" / "p-skill" / "scripts" / "run.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\necho ok\n", encoding="ascii")
+    script.chmod(0o755)
+    world.services.override_repository(f"{ORG}/p-skill", tree)
+    _ok(world, "install", world.packages["p-skill:git"].spec)
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    deployed = sorted(
+        rel for dep in lock["dependencies"] for rel in dep.get("deployed_file_hashes") or {}
+    )
+    modes = _modes(world.project, deployed)
+    assert any(mode & 0o111 for mode in modes.values()), f"precondition: no executable {modes}"
+    before = capture_stamps(world.project, (*_PINS, *_DURABLE))
+    monkeypatch.setitem(world.env, "APM_INSTALL_FAST_PATH", "trace")
+
+    result = driver.run(world, ("install",))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    decisions = [line for line in result.stderr.splitlines() if line.startswith(_FAST)]
+    assert decisions == [f"{_FAST}no-op (desired state already deployed)"], decisions
+    assert _modes(world.project, deployed) == modes
+    rewritten = touched(before, capture_stamps(world.project, (*_PINS, *_DURABLE)))
+    assert not rewritten, "a converged install wrote:\n" + "\n".join(rewritten)
 
 
 def _tree(root: Path) -> dict[str, tuple]:
