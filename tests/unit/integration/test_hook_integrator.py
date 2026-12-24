@@ -5570,13 +5570,16 @@ def test_hook_write_helpers_distinguish_empty_ownership():
     owned = (Counter({("Stop", ""): 1}), frozenset())
     markers = frozenset({"empty-hooks"})
 
-    assert empty_hook_write_suppressed(0, empty, False)
-    assert not empty_hook_write_suppressed(1, empty, False)
-    assert not empty_hook_write_suppressed(0, owned, False)
+    assert empty_hook_write_suppressed(0, empty, {}, markers)
+    assert not empty_hook_write_suppressed(1, empty, {}, markers)
+    assert not empty_hook_write_suppressed(0, owned, {}, markers)
     # Only this package's sidecar claims keep the cleanup write path.
-    assert not empty_hook_write_suppressed(0, empty, True)
-    assert sidecar_claims_for({"Stop": [{"_apm_source": "empty-hooks"}]}, markers)
-    assert not sidecar_claims_for({"Stop": [{"_apm_source": "sibling-pkg"}]}, markers)
+    own_claim = {"Stop": [{"_apm_source": "empty-hooks"}]}
+    sibling_claim = {"Stop": [{"_apm_source": "sibling-pkg"}]}
+    assert not empty_hook_write_suppressed(0, empty, own_claim, markers)
+    assert empty_hook_write_suppressed(0, empty, sibling_claim, markers)
+    assert sidecar_claims_for(own_claim, markers)
+    assert not sidecar_claims_for(sibling_claim, markers)
     assert not sidecar_claims_for({}, markers)
     log = MagicMock()
     target: dict = {}

@@ -219,7 +219,8 @@ def sidecar_claims_for(sidecar: dict[str, Any], markers: frozenset[str]) -> bool
 def empty_hook_write_suppressed(
     hooks_integrated: int,
     owned_before: OwnedHooks,
-    own_sidecar_claims: bool,
+    sidecar_data: dict[str, Any],
+    owned_markers: frozenset[str],
 ) -> bool:
     """Whether a merge contributed and owned nothing, so its config write must be skipped (#7190).
 
@@ -229,7 +230,9 @@ def empty_hook_write_suppressed(
     sidecar claims belonging to this package keep the old cleanup write path (#5551);
     a shared sidecar holding another package's live claims does not.
     """
-    return not (hooks_integrated or owned_before[0] or own_sidecar_claims)
+    return not (
+        hooks_integrated or owned_before[0] or sidecar_claims_for(sidecar_data, owned_markers)
+    )
 
 
 def suppressed_hook_result(
