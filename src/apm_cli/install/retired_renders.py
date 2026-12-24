@@ -534,14 +534,16 @@ def _source_texts(named: str, live: Path) -> list[str]:
         return []
     if len(matches) != 1:
         return []
-    from apm_cli.utils.sealed_probe import read_package_text
+    from apm_cli.utils.sealed_probe import read_package_text, reraise_integrity
 
     try:
         # A package source: read through the sealed probe, so a member
         # changed after its seal is refused instead of proving a claim
-        # from edited bytes (#6704); a refusal claims nothing.
+        # from edited bytes (#6704). An unreadable source claims nothing;
+        # the integrity refusal itself propagates.
         text = read_package_text(matches[0])
-    except (OSError, UnicodeDecodeError, RuntimeError):
+    except (OSError, UnicodeDecodeError) as exc:
+        reraise_integrity(exc)
         return []
     return _link_target().split(text)[1::2]
 

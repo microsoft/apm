@@ -511,6 +511,33 @@ def test_a_parenthesised_link_with_no_candidate_layout_is_not_claimed(tmp_path) 
     )
 
 
+def test_a_source_changed_after_its_seal_is_refused_not_unclaimed(tmp_path) -> None:
+    """#7707 review: a sealed source edited after its seal is an integrity
+    refusal that propagates, never a quiet claim-nothing."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.sealed_files import SealedImageChangedError, seal_image
+
+    live, rendered, old = _parenthesised_world(tmp_path, "skill")
+    package = tmp_path / "apm_modules" / "org" / "p-linked"
+    rel = ".apm/skills/p-linked/SKILL.md"
+    source = package / rel
+    deployed = f"Read [the manual]({old}).\n".encode("ascii")
+
+    with invocation_scope():
+        seal_image(
+            package,
+            {},
+            {rel: hashlib.sha256(source.read_bytes()).hexdigest()},
+            owner="p-linked",
+        )
+        source.write_text(f"Read [the manual]({old}), edited.\n", encoding="ascii")
+
+        with pytest.raises(SealedImageChangedError, match=r"nothing was recorded"):
+            retired_renders.trusts_earlier_spelling(
+                rendered, deployed, live, parenthesised_only=True
+            )
+
+
 def test_swapped_parenthesised_links_are_not_claimed(tmp_path) -> None:
     """#7707 review: each old link must match the source's link at the same
     position, so two genuine source links swapped in the deployed file --
