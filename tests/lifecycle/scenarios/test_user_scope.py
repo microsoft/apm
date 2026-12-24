@@ -718,7 +718,7 @@ _EARLIER_LINK_ROOT = (
 
 # The link-spelling proof switched off: an earlier lock is refused and drifts again.
 _LINK_PROOF_OFF = (
-    "import apm_cli.install.retired_renders as r\nr._earlier_links = lambda *args: None\n"
+    "import apm_cli.install.retired_renders as r\nr._earlier_links = lambda *args, **kwargs: None\n"
 )
 _KEPT = re.compile(r"^\[i\] (.*kept unchanged.*)$", re.M)
 

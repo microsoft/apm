@@ -440,11 +440,7 @@ def _earlier_links(
             for folder in folders:
                 with contextlib.suppress(ValueError):
                     written.add(os.path.relpath(source, folder).replace("\\", "/"))
-        if parenthesised_only:
-            if not _unrewritten_parenthesised(old, _source_texts(named, live, prefixes)):
-                return None
-            parenthesised = True
-        elif old not in written:
+        if parenthesised_only or old not in written:
             if not _unrewritten_parenthesised(old, _source_texts(named, live, prefixes)):
                 return None
             parenthesised = True
@@ -517,7 +513,9 @@ def trusts_earlier_spelling(
     that rewrites it with *rendered* passes none: equal content is all it needs.
     """
     return (
-        _trusted_link_entry(rendered, deployed, live, expected, parenthesised_only=parenthesised_only)
+        _trusted_link_entry(
+            rendered, deployed, live, expected, parenthesised_only=parenthesised_only
+        )
         is not None
     )
 

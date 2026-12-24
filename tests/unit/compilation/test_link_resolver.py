@@ -372,18 +372,27 @@ class TestCompilationLinkResolution:
             compiled_output=base_dir / "AGENTS.md",
         )
 
-        assert result == "[Versioned](.apm/context/manual(v2).context.md)"
+        compiled = base_dir / "AGENTS.md"
+        compiled.write_text(result, encoding="utf-8")
+        assert compiled.read_text(encoding="utf-8") == (
+            "[Versioned](.apm/context/manual(v2).context.md)"
+        )
         assert validate_link_targets(content, source_file.parent) == []
 
-    def test_angle_bracket_target_is_still_matched(self):
+    def test_angle_bracket_target_is_still_matched(self, base_dir):
         """#7707 review: ``<x(y.md>`` keeps matching, as before the fix."""
-        content = "[a](<x(y.md>)"
+        source = base_dir / "AGENTS.md"
+        source.write_text("[a](<x(y.md>)", encoding="utf-8")
+        content = source.read_text(encoding="utf-8")
         assert UnifiedLinkResolver.LINK_PATTERN.findall(content) == [("a", "<x(y.md>")]
         assert LINK_PATH_TARGET.findall(content) == ["<x(y.md>"]
 
-    def test_two_level_nested_parentheses_are_skipped(self):
+    def test_two_level_nested_parentheses_are_skipped(self, base_dir):
         """#7707 review: one balanced level only; ``x((y)).md`` is not a link."""
-        assert UnifiedLinkResolver.LINK_PATTERN.findall("[a](x((y)).md)") == []
+        source = base_dir / "AGENTS.md"
+        source.write_text("[a](x((y)).md)", encoding="utf-8")
+        content = source.read_text(encoding="utf-8")
+        assert UnifiedLinkResolver.LINK_PATTERN.findall(content) == []
 
 
 class TestContextValidation:
