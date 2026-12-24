@@ -1,0 +1,156 @@
+"""A partial install of a re-spelled package keeps one lock entry (#7831).
+
+An enterprise host keeps ``owner/repo`` casing in the lock key. After apm.yml
+changes only that casing, a partial install must replace the package's row, not
+add a second one, and must still retire the files its new version dropped.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from apm_cli.deps.lockfile import LockFile
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration.test_lock_identity_case_matrix import GHES, _run, _skill_repo, _world
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-reference.distinct_declarations_distinct_slots"),
+]
+
+# The hermetic worlds start from an empty environment; Windows needs these to run git.
+_PLATFORM_ENV = {
+    name: os.environ[name]
+    for name in ("SYSTEMDRIVE", "SYSTEMROOT", "ALLUSERSPROFILE", "PATH", "PATHEXT")
+    if os.name == "nt" and name in os.environ
+}
+_OTHER = f"{GHES}/Team/Other"
+
+
+def _declare(project: Path, *entries: tuple[str, str]) -> None:
+    manifest = load_yaml(project / "apm.yml")
+    manifest["dependencies"] = {"apm": [{"git": name, "ref": ref} for name, ref in entries]}
+    dump_yaml(manifest, project / "apm.yml")
+
+
+def _lock(project: Path) -> LockFile:
+    lock = LockFile.read(project / "apm.lock.yaml")
+    assert lock is not None
+    return lock
+
+
+def _owners(lock: LockFile) -> set[str]:
+    return {owner for record in lock.deployment_ledger.records.values() for owner in record.owners}
+
+
+def _release_without_notes(worktree: Path, env: dict[str, str]) -> None:
+    """Publish v1.2.0 of the case-skill package without its notes.md."""
+    for args in (
+        ("rm", "--quiet", ".apm/skills/case-skill/notes.md"),
+        ("commit", "--quiet", "-m", "v3"),
+        ("tag", "v1.2.0"),
+        ("push", "--quiet", "origin", "HEAD:refs/heads/main", "refs/tags/v1.2.0"),
+    ):
+        subprocess.run(("git", *args), cwd=worktree, env={**env, **_PLATFORM_ENV}, check=True)
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [("org/repo",), ("org/repo#v1.2.0", "--skill", "*")],
+    ids=["bare", "skill-reset"],
+)
+def test_respelled_package_replaces_its_row_and_retires_dropped_files(
+    tmp_path: Path, apm_binary_path: Path, request_: tuple[str, ...]
+) -> None:
+    isolated, env, project = _world(tmp_path, [])
+    env.update(_PLATFORM_ENV)
+    skill = project / ".claude" / "skills" / "case-skill"
+    _declare(project, ("Org/Repo", "v1.0.0"), ("Team/Other", "v1.0.0"))
+
+    def apm(*args: str) -> None:
+        result, _ = _run(apm_binary_path, project, env, GHES, *args)
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, f"{args}: {output}"
+        assert output.isascii(), output
+
+    apm("install")
+    before = _lock(project)
+    assert set(before.dependencies) == {f"{GHES}/Org/Repo", _OTHER}
+    assert (skill / "notes.md").is_file()
+
+    _release_without_notes(isolated.repository_root / "repo-worktree", isolated.subprocess_env())
+    _declare(project, ("org/repo", "v1.2.0"), ("Team/Other", "v1.0.0"))
+    apm("install", *request_)
+
+    after = _lock(project)
+    assert set(after.dependencies) == {f"{GHES}/org/repo", _OTHER}
+    assert _owners(after) == {f"{GHES}/org/repo", _OTHER}
+    assert after.dependencies[_OTHER].to_dict() == before.dependencies[_OTHER].to_dict()
+    assert not (skill / "notes.md").exists()
+    assert "body v2" in (skill / "SKILL.md").read_text(encoding="utf-8")
+    apm("install", "--frozen")
+    apm("audit", "--ci")
+
+
+def test_control_partial_install_of_another_package_keeps_every_row(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    _, env, project = _world(tmp_path, [])
+    env.update(_PLATFORM_ENV)
+    _declare(project, ("Org/Repo", "v1.0.0"), ("Team/Other", "v1.0.0"))
+    result, _ = _run(apm_binary_path, project, env, GHES, "install")
+    assert result.returncode == 0, result.stdout + result.stderr
+    before = (project / "apm.lock.yaml").read_bytes()
+
+    result, _ = _run(apm_binary_path, project, env, GHES, "install", "Team/Other")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (project / "apm.lock.yaml").read_bytes() == before
+
+
+def test_control_packages_differing_only_in_case_stay_two_rows_where_case_counts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """On a host that is not GitHub, Org/Tool and org/tool are two packages."""
+    host = "gitlab.corp.test"
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    env = repositories.url_rewrite_subprocess_env_many(
+        [
+            (_skill_repo(repositories, "upper"), f"https://{host}/Org/Tool.git"),
+            (_skill_repo(repositories, "lower"), f"https://{host}/org/tool.git"),
+        ]
+    )
+    env.update(
+        HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", APM_E2E_TESTS="1"
+    )
+    env.update(_PLATFORM_ENV)
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    upper = {"git": f"https://{host}/Org/Tool.git", "ref": "v1.0.0"}
+    lower = {"git": f"https://{host}/org/tool.git", "ref": "v1.0.0", "alias": "lower-tool"}
+    manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
+
+    def install(entries: list[dict], *args: str) -> None:
+        dump_yaml({**manifest, "dependencies": {"apm": entries}}, project / "apm.yml")
+        result, _ = _run(apm_binary_path, project, env, None, "install", *args)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    install([upper])
+    assert set(_lock(project).dependencies) == {f"{host}/Org/Tool"}
+    install([upper, lower], f"https://{host}/org/tool.git")
+
+    after = _lock(project)
+    assert set(after.dependencies) == {f"{host}/Org/Tool", f"{host}/org/tool"}
+    assert _owners(after) == {f"{host}/Org/Tool", f"{host}/org/tool"}
+    for name in ("upper", "lower"):
+        assert (project / ".claude" / "skills" / name / "SKILL.md").is_file()

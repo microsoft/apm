@@ -165,6 +165,8 @@ class InstallContext:
     partial_rescued_dep_keys: frozenset[str] = frozenset()  # resolve
     # Roots `apm update` migrated to a subdirectory (#5669): dropped like those.
     retired_dep_keys: frozenset[str] = frozenset()  # update
+    # Rows renamed to the casing apm.yml now uses, old -> new key (#7831).
+    respelled_dep_keys: dict[str, str] = field(default_factory=dict)  # resolve
     # Dropped entries kept for retry: undeleted files or their dropped ancestors.
     partial_pinned_dep_keys: frozenset[str] = frozenset()  # cleanup
     dependency_graph: Any = None  # resolve
