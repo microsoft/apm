@@ -718,7 +718,8 @@ def _demo_bundle(root: Path, skill: str) -> None:
     """A packed local bundle holding *skill*; its pack recorded :data:`_PACKED_SKILL`."""
     (root / "skills" / "hello").mkdir(parents=True, exist_ok=True)
     (root / "plugin.json").write_text('{"name": "demo", "version": "1.0.0"}', encoding="ascii")
-    (root / "skills" / "hello" / "SKILL.md").write_text(skill, encoding="ascii")
+    # Bytes, not text: Windows text mode writes CRLF; the digest is of LF (5048093538).
+    (root / "skills" / "hello" / "SKILL.md").write_bytes(skill.encode("ascii"))
     digest = hashlib.sha256(_PACKED_SKILL.encode("ascii")).hexdigest()
     lock = {"lockfile_version": "1", "pack": {"bundle_files": {"skills/hello/SKILL.md": digest}}}
     (root / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="ascii")
