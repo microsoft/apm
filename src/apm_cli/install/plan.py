@@ -313,8 +313,6 @@ def build_update_plan(
     Returns:
         A frozen :class:`UpdatePlan` summarising the diff.
     """
-    from apm_cli.drift import splits_id_alike
-
     old_entries: dict[str, LockedDependency] = {}
     if old_lockfile is not None:
         from apm_cli.deps.lockfile import _SELF_KEY
@@ -334,12 +332,7 @@ def build_update_plan(
         seen_keys.add(key)
         old = old_entries.get(key)
         new_hash = (resolved_content_hashes or {}).get(key)
-        same_source = (
-            old is not None
-            and old.matches_replacement(dep)
-            # One key can name two registry packages, split differently (#7758).
-            and (getattr(dep, "source", None) != "registry" or splits_id_alike(dep, old))
-        )
+        same_source = old is not None and old.matches_replacement(dep)
         new_ref, new_commit = _extract_new_ref_and_commit(dep)
         new_ref = _recorded_ref(dep, old, new_ref)
         # Unannotated registry dep (cached, not re-downloaded): no concrete
