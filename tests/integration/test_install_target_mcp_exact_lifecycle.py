@@ -343,8 +343,8 @@ def test_an_lsp_server_with_a_personal_target_lands_as_a_plain_install_puts_it(
 ) -> None:
     """LSP control (#7278 is MCP only): with team targets claude and copilot and a
     trusted LSP server, ``--target codex`` writes the LSP config a plain ``apm install``
-    writes, byte for byte, with the same lockfile LSP rows, as on main; the [i] line
-    names codex for its skipped MCP server."""
+    writes, byte for byte, with the same lockfile LSP rows, as on main (the MCP side
+    of the same run is the personal-harness cells' promise)."""
     plain = _World(tmp_path / "plain", apm_binary_path, "package")
     plain.declare_lsp()
     plain.apm("install")
@@ -356,7 +356,6 @@ def test_an_lsp_server_with_a_personal_target_lands_as_a_plain_install_puts_it(
     assert _lsp_state(world) == _lsp_state(plain), _evidence(result)
     assert _lsp_state(world)["files"], _evidence(result)
     assert (world.project / ".github" / "lsp.json").is_file(), _evidence(result)
-    _named_once(result, "codex")
 
 
 def test_codex_skips_a_bundle_server_it_cannot_run_with_one_warning(
@@ -564,8 +563,7 @@ def test_a_personal_list_keeps_a_transitive_lsp_server_as_a_plain_install(
     """LSP control (Copilot thread service_integration:324): on a first install, the
     local dependency ships an LSP server the root apm.yml does not declare;
     ``--target codex`` writes the LSP config and lock rows a plain install writes, as
-    on main. The [i] line is about MCP: it names codex once when the MCP server is
-    skipped, and is absent when the dependency has no MCP server."""
+    on main. With no MCP server in play no [i] line is printed, as on main."""
 
     def world_for(name: str) -> _World:
         world = _World(tmp_path / name, apm_binary_path, "package")
@@ -586,6 +584,4 @@ def test_a_personal_list_keeps_a_transitive_lsp_server_as_a_plain_install(
     assert _lsp_state(world) == _lsp_state(plain), _evidence(result)
     assert _lsp_state(world)["files"], _evidence(result)
     if services == "lsp-only":
-        assert "MCP servers go only" not in result.stdout + result.stderr, _evidence(result)
-    else:
-        _named_once(result, "codex")
+        assert "servers go only" not in result.stdout + result.stderr, _evidence(result)
