@@ -515,9 +515,9 @@ def hand_authored_root_context_blocks_write(
     protected_paths.add(path)
     if canonical_name == "AGENTS.md":
         # Law A: never advise deleting the team's own AGENTS.md; name the opt-in instead.
-        from .claude_agents_md import _managed_section_markers
+        from .claude_agents_md import _compilation_config, _managed_section_markers
 
-        start, end = _managed_section_markers(base_dir)
+        start, end = _managed_section_markers(_compilation_config(base_dir).get("agents_md"))
         opt_in = AGENTS_MD_HAND_AUTHORED.bind(start=start, end=end)
         note = InfoNotice(
             f"Protected {rel_path}: hand-authored file will not be overwritten. "

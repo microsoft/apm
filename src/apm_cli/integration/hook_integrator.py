@@ -67,6 +67,7 @@ from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as 
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_config_io import read_per_file_hook
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
+from apm_cli.integration.hook_event_casing import _emit_hook_event_diagnostics
 from apm_cli.integration.hook_file_routing import hook_package_label
 from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
 from apm_cli.integration.hook_native_formats import (
@@ -126,7 +127,14 @@ from apm_cli.integration.hook_shared_scope import (
     unreadable_root,
     wipe_owner,
 )
-from apm_cli.integration.hook_source_cleanup import owned_hooks, retired_since, still_owned
+from apm_cli.integration.hook_source_cleanup import (
+    empty_hook_write_suppressed,
+    inject_defaults,
+    owned_hooks,
+    retired_since,
+    still_owned,
+    suppressed_hook_result,
+)
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,
@@ -279,82 +287,6 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
     },
 }
 
-# Expected hook event naming convention per target.
-# Used to warn when a package author deploys events whose casing does not
-# match the target's convention AND no explicit rename mapping exists.
-_HOOK_EVENT_EXPECTED_CASING: dict[str, str] = {
-    "copilot": "camelCase",
-    "vscode": "PascalCase",
-    "claude": "PascalCase",
-    "cursor": "camelCase",
-    "codex": "PascalCase",
-    "gemini": "PascalCase",
-    "antigravity": "PascalCase",
-    "windsurf": "PascalCase",
-    "kiro": "PascalCase",
-}
-
-
-def _detect_event_casing(name: str) -> str | None:
-    """Return 'camelCase', 'PascalCase', or None for an event name string."""
-    if not name or not name[0].isalpha():
-        return None
-    if name[0].islower() and any(c.isupper() for c in name[1:]):
-        return "camelCase"
-    if name[0].isupper():
-        return "PascalCase"
-    return None
-
-
-def _sanitize_event_name(name: str) -> str:
-    """Return event name with non-printable-ASCII characters stripped, for safe logging."""
-    return "".join(c for c in name if 0x20 <= ord(c) <= 0x7E)
-
-
-def _emit_hook_event_diagnostics(
-    event_names: list[str],
-    target_key: str,
-    event_map: dict[str, str],
-) -> None:
-    """Log hook events per-target and warn on unmapped casing mismatches.
-
-    This is informational only -- it never blocks deployment.
-    """
-    if not event_names:
-        return
-    event_label = "hook event" if len(event_names) == 1 else "hook events"
-    _log.info(
-        "target %s: detected %s: %s",
-        target_key,
-        event_label,
-        ", ".join(sorted(_sanitize_event_name(n) for n in event_names)),
-    )
-    expected_casing = _HOOK_EVENT_EXPECTED_CASING.get(target_key)
-    if not expected_casing:
-        return
-    # Warn for events whose detected casing does not match the target convention
-    # and that are not covered by an explicit rename in event_map.
-    mismatched = [
-        n
-        for n in event_names
-        if _detect_event_casing(n) not in (None, expected_casing) and n not in event_map
-    ]
-    if mismatched:
-        example = "preToolUse" if expected_casing == "camelCase" else "PreToolUse"
-        safe_mismatched = sorted(_sanitize_event_name(n) for n in mismatched)
-        _rich_warning(
-            f"Hook events for target '{target_key}' may not be recognized: "
-            f"{', '.join(safe_mismatched)}. "
-            f"Target expects {expected_casing} (e.g. {example}). "
-            f"Rename events to match the {expected_casing} convention, then reinstall."
-        )
-        _log.debug(  # named above by _rich_warning (#5642)
-            "target %s: hook event casing mismatch (no mapping): %s",
-            target_key,
-            ", ".join(safe_mismatched),
-        )
-
-
 _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
     "claude": _MergeHookConfig(
         config_filename="settings.json",
@@ -446,7 +378,7 @@ class HookIntegrator(BaseIntegrator):
     #   VS Code:          https://code.visualstudio.com/docs/copilot/customization/hooks
     #   Claude Code:      https://code.claude.com/docs/en/hooks
     HOOK_COMMAND_KEYS: tuple[str, ...] = _HOOK_COMMAND_KEYS
-    replay_command_root: Path | None = None  # live user root, set only by audit replay
+    replay_command_root: Any = None  # audit replay's DeploymentFrame (frame / rel is live)
 
     @staticmethod
     def _iter_hook_entries(payload: dict) -> list[tuple[str, dict]]:
@@ -1361,17 +1293,7 @@ class HookIntegrator(BaseIntegrator):
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
 
         # Defaults never overwrite existing user fields.
-        injected_keys: list[str] = []
-        for key, value in config.top_level_defaults.items():
-            if key not in json_config:
-                json_config[key] = value
-                injected_keys.append(key)
-        if injected_keys:
-            _log.debug(
-                "Injected top_level_defaults into %s: %s",
-                config.config_filename,
-                injected_keys,
-            )
+        inject_defaults(json_config, config.config_filename, config.top_level_defaults, _log)
 
         for hook_file in hook_files:
             data = self._parse_hook_json(hook_file)
@@ -1565,6 +1487,8 @@ class HookIntegrator(BaseIntegrator):
         )  # fmt: skip
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
+        if empty_hook_write_suppressed(hooks_integrated, owned_before, sidecar_data, owned_markers):
+            return suppressed_hook_result(target_paths, scripts_copied, scripts_adopted)
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 

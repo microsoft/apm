@@ -682,6 +682,32 @@ def config_file_origin(path: str | os.PathLike[str]) -> Origin | None:
         return None
 
 
+_FIRST_RECORDED_MEMO = "config-file-first-recorded"
+
+
+def _note_first_record(key: str, recorded: dict[str, Any] | None) -> None:
+    """Remember, once per command, whether *key* had a record before this command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_FIRST_RECORDED_MEMO)
+    if memo is not None:
+        memo.setdefault(key, recorded is None)
+
+
+def first_recorded_this_command(path: str | os.PathLike[str]) -> bool:
+    """Whether *path*'s record did not exist before the running command wrote it."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_FIRST_RECORDED_MEMO)
+    if not memo:
+        return False
+    try:
+        key = _Store.load().lookup(Path(path))[0]
+    except _UnreadableStore:
+        return False
+    return memo.get(key, False) is True
+
+
 def _holds_entries(data: bytes) -> bool:
     """Whether a config holds any entry: a non-empty mapping or list at its top level.
 
@@ -803,10 +829,11 @@ def _note(
         return  # nothing written (a converged install records nothing, I2), or unrecorded
     store = _Store.load()
     # Its record file, with its history, is read before the record changes (#5037).
-    recorded = store.lookup(path)[1]
+    found, recorded = store.lookup(path)
     if origin is Origin.LEGACY and recorded is None and _bare_skeleton(after, skeleton):
         return  # a new legacy record never claims a bare skeleton (#5038, #5067)
     key = config_file_key(path)
+    _note_first_record(found, recorded)
     row: dict[str, Any] = {"origin": origin.value, "hash": _digest(after)}
     try:
         # The file's identity, so another path to it still finds this record (#5189).

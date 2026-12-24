@@ -12,8 +12,10 @@ import base64
 import json
 import os
 import shutil
+import stat
 import statistics
 import subprocess
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -1229,3 +1231,31 @@ def test_missing_codex_fails_the_cell_only_when_required(tmp_path: Path, monkeyp
     monkeypatch.setenv("CI", "true")
     with pytest.raises(pytest.skip.Exception, match=r"none found"):
         _use_qualified_codex(world)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX file permissions")
+def test_world_permissions_are_independent_of_umask(tmp_path: Path) -> None:
+    """World directories retain their intended modes under umask 002 (#7424)."""
+    root = tmp_path / "world"
+
+    # Build in a child process so the pytest worker's umask stays unchanged.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "from tests.lifecycle.world.builder import build_template\n"
+                "world = build_template(Path(sys.argv[1]))\n"
+                "world.services.close()\n"
+            ),
+            str(root),
+        ],
+        umask=0o002,
+        check=True,
+        timeout=300,
+    )
+
+    for directory in (root, root / "home", root / "home" / ".apm"):
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o755, directory

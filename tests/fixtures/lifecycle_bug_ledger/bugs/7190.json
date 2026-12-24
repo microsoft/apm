@@ -1,0 +1,27 @@
+{
+  "issue": 7190,
+  "pr": 7195,
+  "fixed_in": "Unreleased",
+  "summary": "A package or plugin contributing zero hook entries for a target (for example \"hooks\": {} in plugin.json) still made the hook integrator seed an empty hooks container and write the target's settings file, creating it when absent or rewriting an existing file (including Antigravity's empty reserved container). The integrator now returns before the create/write step when the merge contributed and owned no entries and no stale ownership sidecar is present, so the file is not created, an existing file stays byte-identical, and the skip message is unchanged; a package that contributes entries or previously owned entries keeps the normal merge/retire path.",
+  "failure_modes": [
+    "ownership",
+    "idempotency",
+    "observation"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "idempotency.byte_stable",
+    "filesystem.open_world_observation"
+  ],
+  "regression_tests": [
+    "tests/integration/test_empty_hook_source_skips_settings_lifecycle.py::test_empty_hook_document_installs_and_uninstalls_like_an_absent_field",
+    "tests/integration/test_empty_hook_source_skips_settings_lifecycle.py::test_empty_bundle_hooks_install_and_uninstall_like_an_absent_hook_field",
+    "tests/integration/test_empty_hook_source_skips_settings_lifecycle.py::test_empty_hook_document_keeps_existing_target_settings_byte_identical",
+    "tests/integration/test_empty_hook_source_skips_settings_lifecycle.py::test_a_package_with_one_hook_entry_writes_its_settings_as_before",
+    "tests/integration/test_empty_hook_source_skips_settings_lifecycle.py::test_previously_owned_hook_entries_are_retired_and_rest_of_file_is_preserved",
+    "tests/unit/integration/test_hook_integrator.py::test_empty_hook_document_keeps_antigravity_reserved_container_byte_identical",
+    "tests/unit/integration/test_hook_integrator.py::test_hook_write_helpers_distinguish_empty_ownership"
+  ],
+  "why_missed": "The hook integrator lifecycle cells exercised packages that deploy hook entries, so the empty-container write path was never compared against an install with no hooks field: the existing empty-document unit tests asserted the skip message and that no hook entry appeared, not that the target settings file was left absent or byte-identical, and none compared project and user scope or the local bundle route.",
+  "negative_control": "Against the previous implementation the lifecycle cell test_empty_hook_document_keeps_existing_target_settings_byte_identical is red for Antigravity: installing the empty-hooks package rewrites {\"apm\": {}, \"mine\": {\"Stop\": []}} to drop the empty apm container. Before the fix the project/user scope and bundle cells are red on the tree comparison (an empty hooks container is written to .claude/settings.json where the plain package writes no file). Mutation: letting empty_hook_write_suppressed treat antigravity's on-disk empty reserved container as a reason to write turns that cell red again."
+}

@@ -37,7 +37,11 @@ from ...native_plugins.scopes import native_harnesses, native_source_current
 from ...utils.path_security import PathTraversalError, ensure_path_within, safe_rmtree
 from ...utils.paths import portable_relpath
 from ...utils.realpath_win import release_held
-from .hook_keeps import _hook_keeps_before_cleanup, _warn_emptied_hook_files_kept
+from .hook_keeps import (
+    _hook_keeps_before_cleanup,
+    _warn_emptied_hook_files_kept,
+    note_kept_hook_path,
+)
 from .local_survivors import (
     _reintegration_error_detail,
     _surviving_local_refs_at_install_path,
@@ -1191,16 +1195,43 @@ def _preflight_uninstall_survivors(
     else:
         refs = [_parse_dependency_entry(entry) for entry in surviving_dependencies]
 
+    def hook_sources():
+        from ...core.scope import invocation_user_scope, manifest_file
+        from ...integration.hook_ownership import merged_hook_sources
+        from .recorded_targets import InvalidUninstallManifest, uninstall_hook_targets
+
+        if source_root is None:
+            return
+        user_scope = invocation_user_scope()
+        root = Path.home() if user_scope else source_root
+        try:
+            targets = uninstall_hook_targets(
+                root,
+                manifest_file(source_root),
+                lockfile,
+                user_scope=user_scope,
+                create_config=False,
+            )
+        except InvalidUninstallManifest:
+            return  # refuse_refused_hook_cleanup owns the invalid-manifest decision.
+        yield from merged_hook_sources(root, targets)
+
     installed_refs = [
         dep_ref
         for dep_ref in refs
         if dep_ref.get_unique_key() not in excluded
-        and not (source_root is not None and dep_ref.is_local and dep_ref.replacement is None)
+        and not (
+            source_root is not None
+            and dep_ref.is_local
+            and dep_ref.replacement is None
+            and dep_ref.get_install_path(modules_dir).exists()
+        )
     ]
     return preflight_reintegration_survivors(
         installed_refs,
         modules_dir,
         require_valid_installed=require_valid_installed,
+        hook_sources=hook_sources(),
     )
 
 
@@ -1598,6 +1629,7 @@ def _sync_integrations_after_uninstall(
         from apm_cli.core.remediation import KEPT_HOOK_PATH_NEXT_STEP, kept_note
         from apm_cli.integration.hook_ownership import named_link
 
+        note_kept_hook_path(path)
         logger.warning(  # one kept-note owner, with its next step (R143, class 3)
             kept_note(
                 f"managed hook path {named_link(path, display_path)}",

@@ -28,6 +28,7 @@ from tests.lifecycle.world.contract import World
 from tests.lifecycle.world.packages import MCP_SERVER
 from tests.lifecycle.world.services import ORG
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
     pytest.mark.e2e,
@@ -153,6 +154,120 @@ def test_approve_prints_the_install_that_converges_in_its_environment(
     assert all("policy" in warning.lower() for warning in warnings), warnings
     assert "up to date" in rerun or "verified against apm.lock.yaml" in rerun, rerun
     assert _tree(world, scope) == before
+
+
+@pytest.mark.parametrize(
+    ("drifted", "ci"),
+    [
+        pytest.param(False, False, id="verified"),
+        pytest.param(True, False, id="drifted"),
+        pytest.param(True, True, id="drifted-ci"),
+    ],
+)
+def test_first_approval_hint_pins_the_other_package(
+    lifecycle_world: World, drifted: bool, ci: bool
+) -> None:
+    """P-LAW-outcome.printed_remedy_converges: the first approval's advice pins p-exec."""
+    world = lifecycle_world
+    use_policy(world, "explicit-targets")
+    package = identity(world, "p-exec:git")
+    _declare(world, "project", "p-lsp:git", "p-exec:git")
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    del manifest["executables"]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    installed = driver.run(world, "apm install")
+    assert installed.returncode == 0, _output(installed)
+    assert _surfaces(world, "project")
+    hook = world.project / "apm_modules" / package / ".apm" / "hooks" / "session.json"
+    original = hook.read_bytes()
+    if drifted:
+        hook.write_bytes(original.replace(b"echo p-exec", b"echo drifted"))
+        assert hook.read_bytes() != original
+    if ci:
+        world.env["CI"] = "1"
+
+    before = _tree(world, "project")
+    first = driver.run(world, ["approve", identity(world, "p-lsp:git")])
+    assert first.returncode == 0, _output(first)
+    after_first = _tree(world, "project")
+    assert after_first == {**before, "apm.yml": manifest_path.read_bytes()}
+    (review,) = re.findall(r"^ +Review: (apm approve --pending)", first.stdout, re.MULTILINE)
+    pending = driver.run(world, review)
+    assert pending.returncode == 0, _output(pending)
+    assert _tree(world, "project") == after_first
+
+    (hint,) = re.findall(r"Approve them: (.+)", first.stdout)
+    commands = _QUOTED.findall(hint) or [hint]
+    for command in commands[:-1]:
+        ran = driver.run(world, command)
+        assert ran.returncode == 0, (command, _output(ran))
+        assert not _surfaces(world, "project"), "refresh must not approve parked executables"
+    before_hint_approval = _tree(world, "project")
+    ran = driver.run(world, commands[-1])
+    assert ran.returncode == 0, (commands[-1], _output(ran))
+    assert _tree(world, "project") == {
+        **before_hint_approval,
+        "apm.yml": manifest_path.read_bytes(),
+    }
+    install = "apm install --no-frozen" if ci else "apm install"
+    approve = f"apm approve {package}"
+    assert commands == ([install, approve] if drifted else [approve])
+    assert hook.read_bytes() == original
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    assert manifest["executables"]["allow"][package]["hooks"][".apm/hooks/session.json"]
+
+    (deploy,) = _APPROVED.findall(_output(ran))
+    deployed = driver.run(world, deploy)
+    assert deployed.returncode == 0, _output(deployed)
+    assert _surfaces(world, "project")
+    converged = _tree(world, "project")
+    for command in ("apm audit --ci", "apm install --frozen"):
+        checked = driver.run(world, command)
+        assert checked.returncode == 0, _output(checked)
+        assert _tree(world, "project") == converged
+
+
+def test_first_approval_hint_keeps_a_braced_local_path_as_data(
+    lifecycle_world: World, tmp_path: Path
+) -> None:
+    """P-LAW-outcome.printed_remedy_converges: a parked local package at
+    ./pkgs/{profile} beside a drifted p-exec does not break the first approval of
+    p-lsp: it is saved and the restore hint names the braced path verbatim. Red on
+    21e95868: rendering the hint raised (unbound placeholders) and nothing was saved."""
+    world = lifecycle_world
+    use_policy(world, "explicit-targets")
+    braced = "./pkgs/{profile}"
+    factory = LocalPackageFactory(tmp_path / "sources")
+    local = factory.create("p-profile", version="1.0.0")
+    entry = {"type": "command", "command": "echo p-profile"}
+    factory.add_hook(local, "profile", {"hooks": {"SessionStart": [{"hooks": [entry]}]}})
+    shutil.copytree(local.root, world.project / braced)
+    package = identity(world, "p-exec:git")
+    _declare(world, "project", "p-lsp:git", "p-exec:git")
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    del manifest["executables"]
+    manifest["dependencies"]["apm"].append(braced)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    installed = driver.run(world, "apm install")
+    assert installed.returncode == 0, _output(installed)
+    hook = world.project / "apm_modules" / package / ".apm" / "hooks" / "session.json"
+    original = hook.read_bytes()
+    hook.write_bytes(original.replace(b"echo p-exec", b"echo drifted"))
+
+    before = _tree(world, "project")
+    first = driver.run(world, ["approve", identity(world, "p-lsp:git")])
+    assert first.returncode == 0, _output(first)
+    assert _tree(world, "project") == {**before, "apm.yml": manifest_path.read_bytes()}
+    allow = yaml.safe_load(manifest_path.read_bytes())["executables"]["allow"]
+    assert set(allow) == {identity(world, "p-lsp:git")}
+    approve = f"apm approve '{braced}' {package}"
+    (hint,) = re.findall(r"Approve them: (.+)", first.stdout)
+    assert hint == (
+        "Run 'apm install' to restore the installed files from apm.lock.yaml, "
+        f'then run "{approve}".'
+    )
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
@@ -295,3 +410,298 @@ def test_a_parallel_download_failure_names_the_update_of_its_scope(
     assert ran.returncode == 0, _output(ran)
     again = driver.run(world, ["install"], scope=scope)
     assert again.returncode == 0, _output(again)
+
+
+# #7471: audit --ci prints its lockfile-drift remedies in the form that converges
+# under CI; quoted ('apm ...') or parenthesised ((apm ...)) in the check message.
+_AUDIT_REMEDY = re.compile(r"'(apm [^']*)'|\((apm install[^)]*)\)")
+
+
+def _audit_remedies(result) -> list[str]:
+    found = (quoted or bare for quoted, bare in _AUDIT_REMEDY.findall(_output(result)))
+    return list(dict.fromkeys(found))
+
+
+def _multi_skill_package(world: World) -> Path:
+    root = world.project.parent / "multi"
+    for name in ("first", "second"):
+        folder = root / ".apm" / "skills" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {name} skill.\n---\n{name}\n", encoding="ascii"
+        )
+    (root / "apm.yml").write_text("name: multi\nversion: 1.0.0\n", encoding="ascii")
+    return root
+
+
+def _set_manifest(world: World, scope: str, **updates: object) -> None:
+    manifest = _root(world, scope) / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    for key, value in updates.items():
+        data.setdefault("dependencies", {})[key] = value
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _audit_world(world: World, scope: str, *, ci: bool) -> tuple[str, str]:
+    """Policy on, CI as given; return where audit runs and the install it should name.
+
+    apm audit has no -g: the user installation is audited from APM_HOME, where every
+    remedy names its -g form; under CI an install names --no-frozen (#7471).
+    """
+    use_policy(world, "allow")
+    if ci:
+        world.env["CI"] = "1"
+    else:
+        world.env.pop("CI", None)
+    install = "apm install -g" if scope == "user" else "apm install"
+    return ("apm-home" if scope == "user" else "project"), (
+        f"{install} --no-frozen" if ci else install
+    )
+
+
+_SCOPES_AND_CI = (
+    pytest.mark.parametrize("ci", [True, False], ids=["ci", "no-ci"]),
+    pytest.mark.parametrize("scope", ["project", "user"]),
+)
+
+
+def _cells(test):
+    for mark in _SCOPES_AND_CI:
+        test = mark(test)
+    return test
+
+
+@_cells
+def test_audit_ci_names_the_install_that_locks_a_new_dependency(
+    lifecycle_world: World, scope: str, ci: bool
+) -> None:
+    """A dependency declared after the last install is unlocked: audit --ci's
+    ref-consistency remedy is the scoped install (`--no-frozen` under CI, `-g` audited
+    from APM_HOME); every printed step run verbatim where audit ran converges and the
+    next audit --ci is clean (#7471). Without CI the project text is main's. Red on
+    main under CI (`apm install`, which CI runs frozen) and from APM_HOME (no -g)."""
+    world = lifecycle_world
+    where, command = _audit_world(world, scope, ci=ci)
+    _declare(world, scope, "p-skill:git")
+    installed = driver.run(world, ["install"], scope=scope)
+    assert installed.returncode == 0, _output(installed)
+    _declare(world, scope, "p-skill:git", "p-exec:git")
+
+    audited = driver.run(world, ["audit", "--ci"], scope=where)
+
+    assert audited.returncode == 1, _output(audited)
+    assert f"run '{command}' to update lockfile" in _output(audited), _output(audited)
+    advised = _audit_remedies(audited)
+    assert command in advised, advised
+    for line in advised:
+        ran = _run_verbatim(world, line, where)
+        assert ran.returncode == 0, (line, _output(ran))
+    clean = driver.run(world, ["audit", "--ci"], scope=where)
+    assert clean.returncode == 0, _output(clean)
+
+
+@_cells
+def test_audit_ci_names_the_install_that_regenerates_a_skill_subset(
+    lifecycle_world: World, scope: str, ci: bool
+) -> None:
+    """A local package's declared skills subset grows after the last install: audit
+    --ci's skill-subset remedy names the scoped install; run verbatim where audit ran it
+    converges and the next audit --ci is clean (#7471). Without CI the project text is
+    main's."""
+    world = lifecycle_world
+    where, command = _audit_world(world, scope, ci=ci)
+    package = _multi_skill_package(world)
+    _declare(world, scope)
+    _set_manifest(world, scope, apm=[{"path": str(package), "skills": ["first"]}])
+    installed = driver.run(world, ["install"], scope=scope)
+    assert installed.returncode == 0, _output(installed)
+    _set_manifest(world, scope, apm=[{"path": str(package), "skills": ["first", "second"]}])
+
+    audited = driver.run(world, ["audit", "--ci"], scope=where)
+
+    assert audited.returncode == 1, _output(audited)
+    assert f"regenerate lockfile ({command})" in _output(audited), _output(audited)
+    advised = _audit_remedies(audited)
+    assert command in advised, advised
+    for line in advised:
+        ran = _run_verbatim(world, line, where)
+        assert ran.returncode == 0, (line, _output(ran))
+    clean = driver.run(world, ["audit", "--ci"], scope=where)
+    assert clean.returncode == 0, _output(clean)
+
+
+@_cells
+def test_audit_ci_names_the_install_that_reconciles_an_mcp_server(
+    lifecycle_world: World, scope: str, ci: bool
+) -> None:
+    """An MCP server declared after the last install is not in the lockfile: audit
+    --ci's config-consistency remedy names the scoped install; run verbatim where audit
+    ran it converges and the next audit --ci is clean (#7471). Without CI the project
+    text is main's."""
+    world = lifecycle_world
+    where, command = _audit_world(world, scope, ci=ci)
+    _declare(world, scope, "p-skill:git")
+    installed = driver.run(world, ["install"], scope=scope)
+    assert installed.returncode == 0, _output(installed)
+    server = {"name": "late-srv", "registry": False, "transport": "stdio", "command": "echo"}
+    _set_manifest(world, scope, mcp=[server])
+
+    audited = driver.run(world, ["audit", "--ci"], scope=where)
+
+    assert audited.returncode == 1, _output(audited)
+    expected = f"repeat '{command}' with the intended selection"
+    assert expected in _output(audited), _output(audited)
+    advised = _audit_remedies(audited)
+    assert command in advised, advised
+    for line in advised:
+        ran = _run_verbatim(world, line, where)
+        assert ran.returncode == 0, (line, _output(ran))
+    clean = driver.run(world, ["audit", "--ci"], scope=where)
+    assert clean.returncode == 0, _output(clean)
+
+
+def _installed_user_skill(world: World) -> Path:
+    """Install p-skill into the user installation; return its deployed SKILL.md."""
+    use_policy(world, "allow")
+    _declare(world, "user", "p-skill:git")
+    installed = driver.run(world, ["install"], scope="user")
+    assert installed.returncode == 0, _output(installed)
+    deployed = [
+        path
+        for path in world.home.rglob("SKILL.md")
+        if "p-skill" in path.parts
+        and not {"apm_modules", ".apm"} & set(path.relative_to(world.home).parts)
+    ]
+    assert deployed, _output(installed)
+    return deployed[0]
+
+
+def _drop_deployed_records(world: World, name: str) -> None:
+    """Remove every lockfile record of a deployed path naming *name*."""
+    lock_path = world.apm_home / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    for dependency in lock.get("dependencies") or []:
+        files = dependency.get("deployed_files") or []
+        dependency["deployed_files"] = [path for path in files if name not in path]
+        hashes = dependency.get("deployed_file_hashes") or {}
+        dependency["deployed_file_hashes"] = {
+            path: digest for path, digest in hashes.items() if name not in path
+        }
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("drift", ["deployed-file-missing", "deployed-file-unrecorded"])
+def test_audit_of_the_user_installation_prints_drift_remedies_with_g(
+    lifecycle_world: World, drift: str
+) -> None:
+    """#7555 drift lines, audited from APM_HOME: the re-sync remedy (a deployed file
+    removed) and the record remedy (a deployed file the lockfile does not record) name
+    `apm install -g`; each printed install run verbatim from APM_HOME converges and the
+    next audit --ci is clean (#7471 binds the audit's remedy scope). Red on main: they
+    print `apm install`, a project install in APM_HOME."""
+    world = lifecycle_world
+    skill = _installed_user_skill(world)
+    if drift == "deployed-file-missing":
+        skill.unlink()
+        promise = "to re-sync deployed files with the lockfile"
+    else:
+        _drop_deployed_records(world, "p-skill")
+        promise = "to record the deployed files in apm.lock.yaml"
+
+    audited = driver.run(world, ["audit", "--ci"], scope="apm-home")
+
+    output = _output(audited)
+    assert audited.returncode == 1, output
+    assert f"'apm install -g' {promise}" in output, output
+    advised = [line for line in _audit_remedies(audited) if line.startswith("apm install")]
+    # The user-scope form is -g, or --global where a catalog entry spells it so.
+    assert advised and all({"-g", "--global"} & set(shlex.split(line)) for line in advised), advised
+    for line in advised:
+        ran = _run_verbatim(world, line, "apm-home")
+        assert ran.returncode == 0, (line, _output(ran))
+    clean = driver.run(world, ["audit", "--ci"], scope="apm-home")
+    assert clean.returncode == 0, _output(clean)
+
+
+# -- a differing skill copy's printed step converges with a pinned selection (#7802) --
+
+_COPIES = {
+    "shadow": ("skills/doc-weaver", ".claude/skills/doc-weaver"),
+    "conflict": ("skills/a/doc-weaver", "skills/b/doc-weaver"),
+}
+_PINS = {"unpinned": None, "name-pin": "doc-weaver", "path-pin": "first"}
+_STEP = re.compile(r"Run '(apm install [^']*--skill [^']+)'")
+
+
+def _toolbox(world: World, layout: str) -> Path:
+    """A package with no apm.yml shipping two differing copies of one skill."""
+    root = world.project.parent / "toolbox"
+    for index, relative in enumerate(_COPIES[layout]):
+        folder = root / relative
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: doc-weaver\ndescription: d.\n---\ncopy-{index}\n", encoding="ascii"
+        )
+    return root
+
+
+def _pin(world: World, scope: str, spec: str, skills: list[str] | None) -> None:
+    project = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    entry: dict[str, object] = {"path": spec}
+    if skills is not None:
+        entry["skills"] = skills
+    data = {"name": scope, "version": "1.0.0", "targets": project.get("targets")}
+    data["dependencies"] = {"apm": [entry]}
+    manifest = _root(world, scope) / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _deployed_copies(world: World, scope: str) -> set[str]:
+    root = world.home if scope == "user" else world.project
+    return {
+        path.read_text(encoding="ascii").rsplit("\n", 2)[-2]
+        for path in root.rglob("doc-weaver/SKILL.md")
+        if not {"apm_modules", ".apm"} & set(path.relative_to(root).parts)
+    }
+
+
+@pytest.mark.promise("P-OWN-remediation-advice")
+@pytest.mark.parametrize("pin", sorted(_PINS))
+@pytest.mark.parametrize("layout", sorted(_COPIES))
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_differing_copy_step_converges_with_a_pinned_selection(
+    lifecycle_world: World, scope: str, layout: str, pin: str
+) -> None:
+    """#7802: apm.yml pins the package's skills (none, by name, or by the first copy's
+    path); every `--skill` step `apm install` prints for the differing copy, run as
+    printed, exits 0 with that copy on disk, apm.yml and apm.lock.yaml agreeing, and a
+    second install writing nothing. An unpinned install must print one."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    package = _toolbox(world, layout)
+    spec = str(package) if scope == "user" else "../toolbox"
+    first = _COPIES[layout][0]
+    _pin(world, scope, spec, None if _PINS[pin] is None else [_PINS[pin].replace("first", first)])
+
+    installed = driver.run(world, ["install"], scope=scope)
+    steps = list(dict.fromkeys(_STEP.findall(_output(installed))))
+    if pin != "unpinned" and not steps:  # the pin already covers the kept copy
+        assert installed.returncode == 0, _output(installed)
+        assert _deployed_copies(world, scope) == {"copy-0"}, _output(installed)
+        return
+    assert len(steps) == 1, _output(installed)
+    chosen = shlex.split(steps[0])[-1]
+    ran = _run_verbatim(world, steps[0], scope)
+    assert ran.returncode == 0, (steps[0], _output(ran))
+    assert _deployed_copies(world, scope) == {f"copy-{_COPIES[layout].index(chosen)}"}
+
+    manifest = yaml.safe_load((_root(world, scope) / "apm.yml").read_text(encoding="utf-8"))
+    assert chosen in manifest["dependencies"]["apm"][0]["skills"], manifest
+    lock = yaml.safe_load((_root(world, scope) / "apm.lock.yaml").read_text(encoding="utf-8"))
+    paths = [dep.get("skill_paths") for dep in lock["dependencies"]]
+    assert {"doc-weaver": chosen} in paths, paths
+    before = _tree(world, scope)
+    again = driver.run(world, ["install"], scope=scope)
+    assert again.returncode == 0, _output(again)
+    assert _tree(world, scope) == before, _output(again)

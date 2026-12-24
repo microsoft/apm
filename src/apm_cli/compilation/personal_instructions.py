@@ -58,7 +58,6 @@ def personal_compile_applies(project_root: Path) -> bool:
 
 def compile_personal_instructions(
     project_root: Path,
-    manifest_target,
     explicit_target,
     *,
     dry_run: bool,
@@ -69,22 +68,35 @@ def compile_personal_instructions(
     exclude: Iterable[str] = (),
     resolve_links: bool = True,
     with_constitution: bool = True,
+    harnesses: tuple[str, ...] | None = None,
+    notices=None,
 ) -> list[str]:
     """Write the team's instructions for each personal harness; returns the paths written.
+
+    *harnesses* are the personal harnesses to write for, less those org policy refuses
+    (named by the caller's check, #7468); None takes the project's own.
+    *notices* (``UnreadNotices``, shared with the team compile of this run) names each
+    dependency with instructions discovery does not read (#7574), on a dry run too.
 
     *redirected* (``apm compile --root``) writes nothing: the personal file belongs
     to this clone, not to the output folder. *local_only*, *exclude* and
     *resolve_links* (``--no-links``) select and render the instructions as the team
     compile does.
     """
-    if dry_run or not personal_compile_applies(project_root):
+    if not personal_compile_applies(project_root):
+        return []
+    if dry_run:
+        if notices is not None and harnesses and not (redirected or local_only):
+            notices.name_all(project_root)
         return []
     from apm_cli.install.overlay_state_file import name_unreadable, unreadable_state
 
     if (unreadable := unreadable_state(project_root)) is not None:
         name_unreadable(unreadable, warn)  # nothing personal is written until it reads
         return []
-    personal = _personal_harnesses(project_root, explicit_target)
+    if harnesses is None:  # else the split the compile froze before its scripts (#7520)
+        harnesses = _personal_harnesses(project_root, explicit_target)
+    personal = tuple(harnesses)
     if not personal:
         return []
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -102,6 +114,7 @@ def compile_personal_instructions(
         resolve_links=resolve_links,
         with_constitution=with_constitution,
         warn=warn,
+        notices=notices,
     )
     if not section:
         # No instruction left to render: an old section must not stay active.
@@ -225,13 +238,43 @@ def compile_team_split(project_root: Path, explicit_target):
     return manifest_split(project_root, APMPackage.from_apm_yml(manifest), explicit_target)
 
 
-def _personal_harnesses(project_root: Path, explicit_target) -> tuple[str, ...]:
+def policy_withheld_note(harness: str, why: str) -> str:
+    """The one line naming the personal instruction file org policy withholds (#7468)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    name = KNOWN_TARGETS[harness].personal_instruction_file or "its instruction file"
+    return f"Not writing {name} for your personal harness {harness}: {why}"
+
+
+def personal_harnesses(
+    project_root: Path, explicit_target, single_agents: bool = False
+) -> tuple[str, ...]:
+    """The personal harnesses this compile writes an instruction file for (before policy)."""
+    return _personal_harnesses(project_root, explicit_target, single_agents)
+
+
+def _personal_harnesses(
+    project_root: Path, explicit_target, single_agents: bool = False
+) -> tuple[str, ...]:
     from apm_cli.install.harness_overlay import personal_choice, personal_targets
+    from apm_cli.integration.targets import KNOWN_TARGETS
 
     split = compile_team_split(project_root, explicit_target)
     if split is None or split.mode == "legacy":
         return ()
-    return personal_targets(split, personal_choice(project_root)).harnesses
+    harnesses = personal_targets(split, personal_choice(project_root)).harnesses
+    if (
+        single_agents
+        and explicit_target is None
+        and split.mode == "inferred"
+        and not split.declared
+    ):
+        return tuple(
+            name
+            for name in harnesses
+            if KNOWN_TARGETS[name].personal_instruction_file != _SILENCES_AGENTS_MD
+        )
+    return harnesses
 
 
 def _render(
@@ -242,6 +285,7 @@ def _render(
     resolve_links: bool,
     with_constitution: bool,
     warn,
+    notices,
 ) -> str:
     """The team's instructions as compile renders them for a root context file: each
     instruction's links resolve from its own file, unless ``--no-links``, and the
@@ -255,8 +299,13 @@ def _render(
         discover_primitives_with_dependencies,
     )
 
-    discover = discover_primitives if local_only else discover_primitives_with_dependencies
-    primitives = discover(str(project_root), exclude_patterns=list(exclude) or None)
+    root, patterns = str(project_root), list(exclude) or None
+    if local_only:
+        primitives = discover_primitives(root, exclude_patterns=patterns)
+    else:
+        primitives = discover_primitives_with_dependencies(
+            root, exclude_patterns=patterns, notices=notices
+        )
     constitution = read_constitution(project_root) if with_constitution else None
     lead = render_block(constitution).rstrip() + "\n\n" if constitution else ""
     if not primitives.instructions:
@@ -281,9 +330,15 @@ class _TrackingUnknown(Exception):
 
 def _tracked(project_root: Path, names: Iterable[str]) -> frozenset[str]:
     """The *names* git tracks; raise :class:`_TrackingUnknown` when git cannot say."""
-    from apm_cli.install.overlay_state import git_run
+    from apm_cli.install.checkout_listing import ListingUnknownError, shared_tracked
+    from apm_cli.install.overlay_state import git_run, tracked_among
 
     wanted = sorted(set(names))
+    try:  # the compile's one checkout listing, when it shares one (#7446)
+        if (shared := shared_tracked(project_root)) is not None:
+            return tracked_among(wanted, shared)
+    except ListingUnknownError as unknown:
+        raise _TrackingUnknown(str(unknown)) from unknown
     done = git_run(project_root, "ls-files", "-z", "--", *wanted)
     if done is None:
         raise _TrackingUnknown("git could not run")

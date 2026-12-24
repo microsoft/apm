@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 from apm_cli.core.experimental import is_enabled
 from apm_cli.core.remediation import CANVAS_EXTENSIONS_BLOCKED, LOCAL_FILE_UNMANAGED
 from apm_cli.install.cache_pin import MARKER_FILENAME
+from apm_cli.install.deployed_paths import user_link_relpath
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
 from apm_cli.utils.path_security import (
@@ -70,6 +71,11 @@ _RESERVED_NAMES = frozenset(
         *(f"lpt{i}" for i in range(1, 10)),
     }
 )
+
+
+def _deploy_relpath(path: Path, project_root: Path) -> str:
+    """Return *path* relative to *project_root*, preserving followed user-link spelling."""
+    return user_link_relpath(path, project_root) or portable_relpath(path, project_root)
 
 
 def is_canvas_bundle_path(rel: str) -> bool:
@@ -402,27 +408,25 @@ class CanvasIntegrator(BaseIntegrator):
         if lost:
             return "skipped"
 
-        # Atomic collision pre-pass: a single unmanaged collision skips the
-        # entire bundle unless force is set.
-        collision = next(
-            (
-                rel
-                for _src, dest, rel in planned
-                if dest.exists()
-                and rel not in managed
-                and not force
-                and not self.survivor_owns(rel)
-            ),
-            None,
-        )
-        if collision is not None:
-            self._warn(
-                diagnostics,
-                f"Skipping canvas '{name}' -- local file exists at {collision} "
-                f"(not managed by APM). {LOCAL_FILE_UNMANAGED.sentence()}",
-                package_name,
-            )
-            return "skipped"
+        # Atomic collision pre-pass: a single symlink refusal or unmanaged
+        # collision skips the entire bundle before anything is written.
+        for _src, dest, rel in planned:
+            verdict = BaseIntegrator.collision_verdict(dest, rel, managed, force)
+            if verdict == "refuse":
+                self._warn(
+                    diagnostics,
+                    f"Skipping canvas '{name}' -- destination {rel} is a symlink.",
+                    package_name,
+                )
+                return "skipped"
+            if verdict == "skip":
+                self._warn(
+                    diagnostics,
+                    f"Skipping canvas '{name}' -- local file exists at {rel} "
+                    f"(not managed by APM). {LOCAL_FILE_UNMANAGED.sentence()}",
+                    package_name,
+                )
+                return "skipped"
 
         # A kept member (planned or dropped) leaves the whole bundle as it is.
         dropped = self._dropped_members(planned, project_root, prior_members)
@@ -517,7 +521,7 @@ class CanvasIntegrator(BaseIntegrator):
         extensions_dir: Path, project_root: Path, managed: set[str]
     ) -> dict[str, list[str]]:
         """Partition the managed canvas claims by bundle name once per call."""
-        prefix = portable_relpath(extensions_dir, project_root) + "/"
+        prefix = _deploy_relpath(extensions_dir, project_root) + "/"
         members: dict[str, list[str]] = {}
         for rel in managed:
             if rel.startswith(prefix):
@@ -579,7 +583,7 @@ class CanvasIntegrator(BaseIntegrator):
                     "",
                 )
                 return None
-            rel = portable_relpath(dest, project_root)
+            rel = _deploy_relpath(dest, project_root)
             planned.append((src, dest, rel))
         return planned
 

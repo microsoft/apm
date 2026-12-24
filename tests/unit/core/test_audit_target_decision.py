@@ -80,10 +80,13 @@ def test_deployment_fallback_runs_only_without_declared_or_recorded_targets(
             "project",
             ("copilot", "grok-cloud"),
         ),
+        # #7709: the user lockfile's rows come back under the scope legacy_scope
+        # infers ("project"), so the user audit asks for every row (scope=None).
+        pytest.param([("grok-cloud", "project")], None, ("grok-cloud",), id="user-lock-any-scope"),
     ],
 )
 def test_recorded_target_names(
-    records: list[tuple[str, str]] | None, scope: str, expected: tuple[str, ...]
+    records: list[tuple[str, str]] | None, scope: str | None, expected: tuple[str, ...]
 ) -> None:
     lock = LockFile(_deployments_present=True)
     if records is not None:
