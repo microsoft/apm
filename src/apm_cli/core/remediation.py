@@ -1239,13 +1239,11 @@ ORPHANED_PACKAGES_PRUNE = _entry(
 
 
 def apm_modules_symlink_remedy() -> str:
-    """Render a shell command that removes the link without traversing it."""
-    # Delete() is non-recursive for a Windows directory link as well as a file link.
-    command = (
-        'powershell -NoProfile -Command "(Get-Item -LiteralPath apm_modules -Force).Delete()"'
-        if os.name == "nt"
-        else "rm -- apm_modules"
-    )
+    command = "rm -- apm_modules"
+    if os.name == "nt":
+        # Delete() is non-recursive for a Windows directory link as well as a file link.
+        delete_link = "(Get-Item -LiteralPath apm_modules -Force).Delete()"
+        command = f'powershell -NoProfile -Command "{delete_link}"'
     return Remediation("apm-modules-symlink", command, "remove only the link").sentence()
 
 
