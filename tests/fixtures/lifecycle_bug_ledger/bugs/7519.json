@@ -1,5 +1,6 @@
 {
   "issue": 7519,
+  "pr": 7773,
   "fixed_in": "Unreleased",
   "summary": "In a narrow terminal, an error, an info line or the first line of a warning was split by real newlines inside a printed command and its path, so the copied command did not run.",
   "failure_modes": [
