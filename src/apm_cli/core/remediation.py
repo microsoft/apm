@@ -1099,12 +1099,19 @@ AGENT_PLUGIN_MCP_UNPORTABLE = _entry(
     "apm pack --claude-plugin",
     "pack the MCP server in the legacy Claude plugin format",
 )
+# For the bundle's author; everyone else gets BUNDLE_COPY_CHANGED (#7593).
 BUNDLE_INTEGRITY_FAILED = _entry(
     "bundle-integrity-failed",
     "apm pack",
     "rebuild the bundle from its source",
     before="discard this copy",
     then="install the rebuilt bundle",
+)
+BUNDLE_COPY_CHANGED = _entry(
+    "bundle-copy-changed",
+    "apm install {bundle}",
+    "install the unchanged bundle",
+    before="delete this copy and get the bundle again from where you got it",
 )
 BUNDLE_PACKAGES_UNRECORDED = _entry(
     "bundle-packages-unrecorded",

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -504,30 +505,74 @@ def test_approve_grants_the_printed_local_bundle_key(tmp_path: Path, apm_binary_
 def test_tampered_bundle_refusal_names_the_reason_and_remedy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """RA-038: an integrity refusal names its reason and catalog remedy, never an empty error."""
-    from apm_cli.core.remediation import BUNDLE_INTEGRITY_FAILED
+    """RA-038: an integrity refusal names its reason and catalog remedy, never an empty error.
+
+    #7593: the consumer cannot rebuild the bundle, so the remedy is a fresh copy, and
+    the printed command then installs it.
+    """
+    from apm_cli.core.remediation import BUNDLE_COPY_CHANGED
 
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _, bundle, _ = _packed_bundle(world, tmp_path)
     tampered = tmp_path / "tampered"
+    argument = tampered.as_posix()
     shutil.copytree(bundle, tampered)
     (tampered / "skills" / "hs" / "SKILL.md").write_text("# altered\n", encoding="utf-8")
     consumer = world.consumer("tamper-consumer", targets=("claude",))
     before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "install", str(tampered), "--no-policy", expect=1)
+    result = world.apm(consumer, "install", argument, expect=1)
     # One refusal, one stream: headline, reason and remedy all on stderr.
     stderr = " ".join(result.stderr.split())
     refusal = (
         "Bundle integrity check failed:",
         "Hash mismatch for skills/hs/SKILL.md",
-        BUNDLE_INTEGRITY_FAILED.sentence(),
+        BUNDLE_COPY_CHANGED.bind(bundle=shlex.quote(argument)).sentence(),
     )
     for part in refusal:
         assert part in stderr, result.stderr
         assert part not in result.stdout, result.stdout
     assert "Error installing dependencies" not in result.stdout + result.stderr
+    assert "apm pack" not in result.stdout + result.stderr
     assert tree_bytes(consumer) == before
+
+    # Take the printed steps: a fresh copy in place of this one, then the command as shown.
+    shutil.rmtree(tampered)
+    shutil.copytree(bundle, tampered)
+    printed = re.search(r"then run '(apm install [^']+)'", stderr)
+    assert printed, result.stderr
+    world.apm(consumer, *shlex.split(printed.group(1))[1:])
+    assert (consumer / ".claude" / "skills" / "hs" / "SKILL.md").is_file()
+    world.apm(consumer, "audit", "--ci")
+
+
+def test_a_tampered_bundle_at_user_scope_converges_by_the_printed_steps(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7593: ``install -g`` prints the ``-g`` form; a fresh copy and that command install it."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _, bundle, _ = _packed_bundle(world, tmp_path)
+    tampered = tmp_path / "tampered"
+    shutil.copytree(bundle, tampered)
+    (tampered / "skills" / "hs" / "SKILL.md").write_text("# altered\n", encoding="utf-8")
+    apm_home, home = Path(world.env["APM_HOME"]), Path(world.env["HOME"])
+    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    cwd = world.isolated.work_root
+    deployed = home / ".claude" / "skills" / "hs" / "SKILL.md"
+
+    refused = world.apm(cwd, "install", "-g", tampered.as_posix(), expect=1)
+    stderr = " ".join(refused.stderr.split())
+    assert "Bundle integrity check failed:" in stderr, refused.stderr
+    assert "apm pack" not in refused.stdout + refused.stderr
+    assert not deployed.exists()
+
+    shutil.rmtree(tampered)
+    shutil.copytree(bundle, tampered)
+    printed = re.search(r"then run '(apm install -g [^']+)'", stderr)
+    assert printed, refused.stderr
+    world.apm(cwd, *shlex.split(printed.group(1))[1:])
+    assert deployed.read_bytes() == (bundle / "skills" / "hs" / "SKILL.md").read_bytes()
+    world.apm(apm_home, "audit", "--ci")
 
 
 # -- the bundle's hook sidecar is in the config file records (#5039) -------------------

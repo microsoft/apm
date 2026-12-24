@@ -17,6 +17,7 @@ world:
     - apm init -y --name my-package
     - mkdir -p .apm/skills/review
     - touch .apm/skills/review/SKILL.md
+    - cp -r . ../author
 steps:
   - n: 1
     edit:
@@ -116,4 +117,41 @@ steps:
     files: []
     key_lines: [".lsp.json"]
     forbidden_lines: ["[x]", apm.lock.yaml does not record]
+  # Steps 9-11 (#7593): in the bundle's own source project a changed bundle still names
+  # 'apm pack', and that command as printed rebuilds it so the same install passes.
+  - n: 9
+    cwd: ../author
+    edit:
+      - append: ../author/.apm/skills/review/SKILL.md
+        text: "---\nname: review\ndescription: Review a diff.\n---\n\nList findings by severity.\n"
+      - replace: ../author/apm.yml
+        old: "# targets:\n"
+        new: "targets: [claude]\n"
+    run: [apm pack]
+    exit: 0
+    files: []
+    key_lines: [Claude plugin bundle ready]
+    forbidden_lines: ["[x]"]
+  - n: 10
+    cwd: ../author
+    edit:
+      - append: ../author/build/my-package-1.0.0/skills/review/SKILL.md
+        text: "Changed after packing.\n"
+    run: [apm install ./build/my-package-1.0.0]
+    exit: 1
+    files: []
+    key_lines: ["[x] Bundle integrity check failed:"]
+    forbidden_lines: [Traceback, get the bundle again]
+  - n: 11
+    cwd: ../author
+    hint:
+      from: 10
+      advice: apm pack
+      outcome:
+        has: {../author/build/my-package-1.0.0/skills/review/SKILL.md: ["List findings by severity."]}
+        lacks: {../author/build/my-package-1.0.0/skills/review/SKILL.md: [Changed after packing.]}
+    run: [apm pack, apm install ./build/my-package-1.0.0]
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]", Bundle integrity check failed]
 known_cells:

@@ -1,0 +1,119 @@
+"""A changed bundle's refusal names a step the reader can take (#7593)."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.core.remediation import bind_remedy_scope
+from apm_cli.install.bundle_admission import (
+    declared_bundle_refusal,
+    plugin_bundle_integrity,
+    use_run_policy,
+)
+from apm_cli.install.errors import InstallFailureAlreadyRendered
+from apm_cli.utils.yaml_io import dump_yaml
+
+pytestmark = pytest.mark.unit
+
+_FRESH_COPY = "Delete this copy and get the bundle again from where you got it"
+
+
+@pytest.fixture(autouse=True)
+def _no_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CI", raising=False)
+
+
+def _changed_bundle(root: Path) -> Path:
+    bundle = root / "demo"
+    (bundle / "skills" / "hello").mkdir(parents=True)
+    (bundle / "plugin.json").write_text('{"name": "demo"}', encoding="ascii")
+    (bundle / "skills" / "hello" / "SKILL.md").write_text("edited\n", encoding="ascii")
+    digest = hashlib.sha256(b"packed\n").hexdigest()
+    lock = {"lockfile_version": "1", "pack": {"bundle_files": {"skills/hello/SKILL.md": digest}}}
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    return bundle
+
+
+def _path_refusal(bundle: Path, argument: str, target: str | None = None) -> str:
+    logger = MagicMock()
+    check = plugin_bundle_integrity(
+        detect_local_bundle(bundle), logger, bundle_arg=argument, target=target
+    )
+    with pytest.raises(InstallFailureAlreadyRendered):
+        check(False)
+    (message,), _ = logger.refusal.call_args
+    assert message.isascii()
+    return message
+
+
+def _project(root: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    root.mkdir()
+    (root / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n", encoding="ascii")
+    monkeypatch.chdir(root)
+
+
+@pytest.mark.parametrize(
+    ("argument", "target", "command"),
+    [
+        ("./demo", None, "'apm install ./demo'"),
+        ("./demo", "claude", "'apm install ./demo --target claude'"),
+        ("./my demo", None, "\"apm install './my demo'\""),
+        ("./{demo}", None, "\"apm install './{demo}'\""),
+    ],
+    ids=["path", "target", "space", "brace"],
+)
+def test_a_consumer_is_told_to_get_a_fresh_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argument: str,
+    target: str | None,
+    command: str,
+) -> None:
+    _project(tmp_path / "consumer", "consumer", monkeypatch)
+    message = _path_refusal(_changed_bundle(tmp_path), argument, target)
+    assert f"{_FRESH_COPY}, then run {command}" in message
+    assert "apm pack" not in message
+
+
+def test_a_consumer_without_a_manifest_is_not_told_to_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert "apm pack" not in _path_refusal(_changed_bundle(tmp_path), "./demo")
+
+
+def test_user_scope_names_the_user_scope_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import click
+
+    monkeypatch.chdir(tmp_path)
+    bundle = _changed_bundle(tmp_path)
+    with click.Context(click.Command("install")):
+        bind_remedy_scope(user_scope=True)
+        assert "'apm install -g ./demo'" in _path_refusal(bundle, "./demo")
+
+
+def test_the_author_is_still_told_to_repack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the project the bundle was packed from, 'apm pack' does rebuild it."""
+    _project(tmp_path / "source", "demo", monkeypatch)
+    message = _path_refusal(_changed_bundle(tmp_path), "../demo")
+    assert "run 'apm pack' to rebuild the bundle from its source" in message
+
+
+def test_a_declared_bundle_reruns_the_manifest_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    use_run_policy(lambda: None)
+    refusal = declared_bundle_refusal(_changed_bundle(tmp_path), warn=False)
+    assert refusal is not None
+    assert f"{_FRESH_COPY}, then run 'apm install' to install" in refusal
+    assert "apm pack" not in refusal

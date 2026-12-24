@@ -183,7 +183,9 @@ def install_local_bundle(  # noqa: PLR0913
         )
 
         policy_subjects = bundle_policy_subjects(bundle_info)
-        verify_integrity = plugin_bundle_integrity(bundle_info, logger)
+        verify_integrity = plugin_bundle_integrity(
+            bundle_info, logger, bundle_arg=bundle_arg, target=target
+        )
         integrity_verified = False
 
         def integrity_check(require_hashes: bool) -> None:

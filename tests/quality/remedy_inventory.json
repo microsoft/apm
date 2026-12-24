@@ -3617,12 +3617,38 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/bundle_admission.py::bundle_integrity_outcome | apm pack",
+      "id": "src/apm_cli/install/bundle_admission.py::_changed_bundle_step | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "step": "J11:9",
+      "outcome": "with a fresh copy in place, the printed 'apm install' installs the declared bundle and apm.lock.yaml records ./received/my-pkg-1.0.0"
+    },
+    {
+      "id": "src/apm_cli/install/bundle_admission.py::_changed_bundle_step | apm install {bundle}",
+      "command": "apm install {bundle}",
+      "placeholders": [
+        "{bundle}"
+      ],
+      "catalog": [
+        "bundle-copy-changed"
+      ],
+      "step": "J11:7",
+      "outcome": "with a fresh copy in place, the printed 'apm install <path>' installs the bundle: .agents/skills/review/SKILL.md holds the packed text"
+    },
+    {
+      "id": "src/apm_cli/install/bundle_admission.py::_changed_bundle_step | apm pack",
       "command": "apm pack",
       "placeholders": [],
       "catalog": [
         "bundle-integrity-failed"
-      ]
+      ],
+      "step": "P02:11",
+      "outcome": "in the bundle's source project, 'apm pack' as printed rebuilds the changed bundle: skills/review/SKILL.md lacks the edit and the same install passes"
+    },
+    {
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_integrity_outcome | apm pack",
+      "command": "apm pack",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",

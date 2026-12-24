@@ -33,12 +33,14 @@ EXECUTED = frozenset(
 )
 
 COMPONENT_ONLY: dict[str, str] = {
+    "bundle-copy-changed": "its first step is manual (fetch the bundle again); "
+    "test_local_bundle_hooks_lifecycle takes it, then runs the printed command",
     "agent-plugin-mcp-unportable": "the advised command packs a different format; it does "
     "not clear the agent-plugin refusal, it sidesteps it",
     "agent-plugin-surfaces-dropped": "the advised command packs a different format; it does "
     "not clear the agent-plugin refusal, it sidesteps it",
-    "bundle-integrity-failed": "the advised command runs in the producer's source, not in "
-    "the consumer that saw the refusal; test_local_bundle_hooks_lifecycle pins the rendering",
+    "bundle-integrity-failed": "printed only in the producer's source; "
+    "test_bundle_integrity_remedy pins when it is chosen",
     "bundle-packages-unrecorded": "the refused bundle stays refused by design (#4646); the "
     "advised install of an allow-listed package runs in "
     "test_org_dependency_allow_local_bundle_lifecycle",

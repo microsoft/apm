@@ -1,0 +1,22 @@
+{
+  "issue": 7593,
+  "fixed_in": "Unreleased",
+  "summary": "When a packed bundle was changed after it was packed, apm install refused it and told every user to run 'apm pack' to rebuild it from its source. Only the bundle's author has that source: in a consumer's project the printed step packs the consumer's own project, or fails. The refusal now names a fresh copy of the bundle and the same install again (by path, with -g at user scope, or 'apm install' for a bundle apm.yml declares). 'apm pack' is still named when the bundle is installed by path from the project it was packed from. One owner picks the step, bundle_admission._changed_bundle_step, and both texts are catalog entries in core/remediation.py.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "why_missed": "The catalog proof listed bundle-integrity-failed as component-only because its command runs in the producer's source, and the integrity test compared the refusal with the catalog text; no cell ran the printed step in the consumer's project.",
+  "regression_tests": [
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[P02]",
+    "tests/integration/test_local_bundle_hooks_lifecycle.py::test_tampered_bundle_refusal_names_the_reason_and_remedy",
+    "tests/integration/test_local_bundle_hooks_lifecycle.py::test_a_tampered_bundle_at_user_scope_converges_by_the_printed_steps",
+    "tests/unit/install/test_bundle_integrity_remedy.py::test_a_consumer_is_told_to_get_a_fresh_copy",
+    "tests/unit/install/test_bundle_integrity_remedy.py::test_a_declared_bundle_reruns_the_manifest_install",
+    "tests/unit/install/test_bundle_integrity_remedy.py::test_the_author_is_still_told_to_repack"
+  ],
+  "negative_control": "On main 007144dd src the user-scope installed-CLI test fails because the refusal prints 'apm pack' to rebuild the bundle from its source; the project-scope one fails because the catalog has no bundle-copy-changed entry. The refusal itself (exit 1, nothing written) is the same on both, and so is the author's text."
+}

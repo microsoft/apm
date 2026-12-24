@@ -19,6 +19,11 @@ world:
     - python -m zipfile -c bundle-without-lock.zip nolock/my-pkg-1.0.0
     - rm -rf .apm .agents .github apm_modules apm.lock.yaml .gitignore nolock apm.yml
     - "python -c \"from pathlib import Path as P; P('apm.yml').write_text('name: consumer\\nversion: 1.0.0\\ntargets: [copilot]\\ndependencies:\\n  apm: []\\n')\""
+    - mkdir ../receiver ../declared
+    - cp apm.yml ../receiver/apm.yml
+    - cp apm.yml ../declared/apm.yml
+    - python -m zipfile -e dist/my-pkg-1.0.0.zip ../receiver/received
+    - python -m zipfile -e dist/my-pkg-1.0.0.zip ../declared/received
 steps:
   - n: 1
     run: [apm install ./dist/my-pkg-1.0.0.zip --target copilot]
@@ -51,4 +56,58 @@ steps:
     key_lines:
       - "[!] 'apm unpack' is deprecated and will be removed in a future release. Repack with the default plugin format, then run 'apm install <bundle-path>' to install the bundle."
     forbidden_lines: ["[!] No files were unpacked"]
+  # Steps 6-9: a received bundle changed after it was packed is refused with a step its
+  # consumer can take (#7593): put a fresh copy in its place (the edit restores the packed
+  # bytes), then run the printed command. By path in ../receiver, then declared in the
+  # apm.yml of ../declared; neither project has anything installed before.
+  - n: 6
+    cwd: ../receiver
+    edit:
+      - {replace: ../receiver/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Review the change., new: Changed.}
+    run: [apm install ./received/my-pkg-1.0.0]
+    exit: 1
+    files: []
+    key_lines:
+      - "[x] Bundle integrity check failed:"
+      - Delete this copy and get the bundle again from where you got it
+    forbidden_lines: [apm pack]
+  - n: 7
+    cwd: ../receiver
+    edit:
+      - {replace: ../receiver/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Changed., new: Review the change.}
+    hint:
+      from: 6
+      advice: apm install ./received/my-pkg-1.0.0
+      outcome: {has: {../receiver/.agents/skills/review/SKILL.md: [Review the change.]}}
+    run: [apm install ./received/my-pkg-1.0.0, apm audit --ci]
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 8
+    cwd: ../declared
+    edit:
+      - {replace: ../declared/apm.yml, old: "apm: []", new: "apm: [./received/my-pkg-1.0.0]"}
+      - {replace: ../declared/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Review the change., new: Changed.}
+    run: [apm install]
+    exit: 1
+    files: []
+    key_lines:
+      - "[x] Bundle integrity check failed:"
+      - Delete this copy and get the bundle again from where you got it
+    forbidden_lines: [apm pack]
+  - n: 9
+    cwd: ../declared
+    edit:
+      - {replace: ../declared/received/my-pkg-1.0.0/skills/review/SKILL.md, old: Changed., new: Review the change.}
+    hint:
+      from: 8
+      advice: apm install
+      outcome:
+        has:
+          ../declared/apm.lock.yaml: [./received/my-pkg-1.0.0]
+          ../declared/.agents/skills/review/SKILL.md: [Review the change.]
+    run: [apm install, apm audit --ci]
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
 known_cells:

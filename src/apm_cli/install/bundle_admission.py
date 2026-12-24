@@ -15,10 +15,13 @@ Each bundle format brings its own integrity check; the policy gate and the
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import yaml
 
 if TYPE_CHECKING:
     from functools import partial
@@ -539,11 +542,52 @@ def record_unpacked_files(output_dir: Path, files: Sequence[str], logger: Any) -
     lockfile.write(lockfile_path)
 
 
+def _changed_bundle_step(
+    bundle_info: Any, bundle_arg: str | None, target: str | Sequence[str] | None
+) -> str:
+    """The step that clears a changed bundle for whoever is installing it (#7593).
+
+    Only the bundle's author can rebuild it, so 'apm pack' is named only when the
+    bundle is installed by path from the project it was packed from. Anyone else needs
+    a fresh copy, then the same install: of *bundle_arg*, or of the manifest that
+    declares the bundle when it is ``None``.
+    """
+    from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
+
+    if bundle_arg is None:
+        return BUNDLE_COPY_CHANGED.bind(bundle="").with_command("apm install").sentence()
+    if _is_bundle_source(Path.cwd(), bundle_info.package_id):
+        return BUNDLE_INTEGRITY_FAILED.sentence()
+    # Forward slashes work on every platform and need no quoting of their own.
+    words = shlex.quote(bundle_arg.replace(os.sep, "/"))
+    if target:
+        names = target if isinstance(target, str) else ",".join(target)
+        words += f" --target {shlex.quote(names)}"
+    return BUNDLE_COPY_CHANGED.bind(bundle=words).sentence()
+
+
+def _is_bundle_source(directory: Path, package_id: str) -> bool:
+    """Whether *directory* is the project a bundle named *package_id* is packed from."""
+    from ..core.scope import manifest_file
+    from ..utils.yaml_io import load_yaml
+
+    try:
+        manifest = load_yaml(manifest_file(directory))
+    except (OSError, ValueError, yaml.YAMLError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("name") == package_id
+
+
 def bundle_integrity_outcome(
-    bundle_info: Any, require_hashes: bool
+    bundle_info: Any,
+    require_hashes: bool,
+    *,
+    bundle_arg: str | None = None,
+    target: str | Sequence[str] | None = None,
 ) -> tuple[str | None, str | None]:
-    """``(refusal, warning)`` of a plugin bundle's integrity check: one decision and
-    one text for every route a bundle is installed by (path argument or manifest)."""
+    """``(refusal, warning)`` of a plugin bundle's integrity check: one decision for
+    every route a bundle is installed by (path argument or manifest). *bundle_arg* and
+    *target* are the path route's, and only pick the command the refusal names."""
     if bundle_info.lockfile is None and require_hashes:
         return (
             "Bundle has no apm.lock.yaml, but org policy requires integrity hashes. "
@@ -560,13 +604,12 @@ def bundle_integrity_outcome(
     errors = verify_bundle_integrity(bundle_info.source_dir, bundle_info.lockfile)
     if not errors:
         return None, None
-    from ..core.remediation import BUNDLE_INTEGRITY_FAILED
-
+    step = _changed_bundle_step(bundle_info, bundle_arg, target)
     refusal = "\n".join(
         (
             "Bundle integrity check failed:",
             *(f"  {err}" for err in errors),
-            f"The bundle changed after it was packed. {BUNDLE_INTEGRITY_FAILED.sentence()}",
+            f"The bundle changed after it was packed. {step}",
         )
     )
     return refusal, None
@@ -719,13 +762,21 @@ def _classify_bundle(source: Path) -> tuple[Any, str | None]:
         return None, f"Cannot read local bundle {source}: {exc}\n{step}"
 
 
-def plugin_bundle_integrity(bundle_info: Any, logger: Any) -> IntegrityCheck:
+def plugin_bundle_integrity(
+    bundle_info: Any,
+    logger: Any,
+    *,
+    bundle_arg: str,
+    target: str | Sequence[str] | None = None,
+) -> IntegrityCheck:
     """Integrity check for a plugin bundle: its ``pack.bundle_files`` manifest."""
 
     def check(require_hashes: bool) -> None:
         from .errors import InstallFailureAlreadyRendered
 
-        refusal, warning = bundle_integrity_outcome(bundle_info, require_hashes)
+        refusal, warning = bundle_integrity_outcome(
+            bundle_info, require_hashes, bundle_arg=bundle_arg, target=target
+        )
         if not bundle_info.is_archive:
             key = _bundle_key(bundle_info.source_dir)
             _OUTCOMES[key] = (refusal, warning)
