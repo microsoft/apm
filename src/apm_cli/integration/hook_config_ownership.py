@@ -95,7 +95,9 @@ def read_merge_record(path: Path, project_root: Path, *, user_scope: bool) -> di
     )
     from apm_cli.utils.path_security import NotRegularFileError, open_regular_file
 
-    shown = display_path(path, None if user_scope else project_root, user_scope=user_scope)
+    # Name the record itself: a linked one's target is not the file to remove.
+    folder = display_path(path.parent, None if user_scope else project_root, user_scope=user_scope)
+    shown = f"{folder}/{path.name}"
     try:
         with open_regular_file(path, follow_links=True) as handle:
             raw = handle.read()

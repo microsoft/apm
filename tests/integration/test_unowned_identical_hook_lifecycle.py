@@ -209,6 +209,34 @@ def test_a_record_that_is_no_regular_file_is_refused_without_blocking(
     assert (world.root / world.config).read_bytes() == before
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need a privilege on Windows")
+@pytest.mark.parametrize("target", _TARGETS)
+def test_a_record_that_is_a_dead_link_refuses_and_the_printed_step_converges(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Keeping the entry past the dead link would exit 0 and leave audit failing for good."""
+    world = _world(tmp_path, apm_binary_path, target)
+    world.run("install")
+    record = world.root / world.record
+    before = (world.root / world.config).read_bytes()
+    record.unlink()
+    record.symlink_to("nowhere.json")
+    project = tree_digest(world.root)
+
+    refused = " ".join(world.run("install", code=1).split())
+
+    named = f"Fix or remove {world.record}, then re-run."
+    if target == "cursor":  # its preflight refuses any linked file, in its own words
+        named = f"{world.record} -> nowhere.json. Replace it with a regular file or remove it"
+    assert named in refused
+    assert tree_digest(world.root) == project
+    assert record.is_symlink()
+    record.unlink()
+    world.run("install")
+    assert (world.root / world.config).read_bytes() == before
+    world.run("audit", "--ci")
+
+
 @pytest.mark.parametrize("target", _TARGETS)
 def test_a_packaged_script_entry_is_adopted_again(
     tmp_path: Path, apm_binary_path: Path, target: str
@@ -254,6 +282,36 @@ def test_a_hook_running_another_packages_script_is_kept_and_passes_audit(
 
     assert len(kept) == 1 and "other's hook" in kept[0]  # hookpkg's own entry is adopted
     assert path.read_bytes() == before
+    world.run("audit", "--ci")
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_a_hook_running_a_companion_script_is_adopted_again(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A file copied beside the package's script is the package's too, so its hook is APM's."""
+    world = _world(tmp_path, apm_binary_path, target, "./bin/run.sh")
+    hooks = world.root.parent / "hookpkg" / ".apm" / "hooks"
+    (hooks / "bin").mkdir()
+    for name in ("run.sh", "helper.sh"):
+        (hooks / "bin" / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    world.run("install")
+    (helper,) = (world.root / KNOWN_TARGETS[target].root_dir).rglob("helper.sh")
+    command = f"bash {helper.relative_to(world.root).as_posix()}"
+    source = json.loads((hooks / "hooks.json").read_text(encoding="utf-8"))
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    source["hooks"]["PostToolUse"] = [entry]
+    (hooks / "hooks.json").write_text(json.dumps(source), encoding="utf-8")
+    world.run("install")
+    path, record = world.root / world.config, world.root / world.record
+    config, rows = path.read_bytes(), json.loads(record.read_text(encoding="utf-8"))
+    assert command.encode() in config
+    record.unlink()
+
+    assert not world.kept_lines(world.run("install"))
+
+    assert path.read_bytes() == config
+    assert json.loads(record.read_text(encoding="utf-8")) == rows
     world.run("audit", "--ci")
 
 

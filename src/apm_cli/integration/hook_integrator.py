@@ -1278,7 +1278,7 @@ class HookIntegrator(BaseIntegrator):
         # Load external ownership metadata before reconciling native entries.
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
         sidecar_data: dict = {}
-        if config.schema_strict and sidecar_path.exists():
+        if config.schema_strict and os.path.lexists(sidecar_path):  # a dead link too
             sidecar_data = read_merge_record(sidecar_path, project_root, user_scope=user_scope)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
