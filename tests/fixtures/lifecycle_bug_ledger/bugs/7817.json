@@ -1,5 +1,6 @@
 {
   "issue": 7817,
+  "pr": 7871,
   "fixed_in": "Unreleased",
   "summary": "When apm_modules is a symlink, apm deps clean names its target and prints a command that removes only the link instead of reporting an rmtree error.",
   "failure_modes": [
