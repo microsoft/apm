@@ -430,7 +430,7 @@ def _fetch_locked_registry(ctx: Any, locked: Any, destination: Path) -> Any:
     """
     from apm_cli.deps.registry.auth import dependency_ref_with_registry_name_from_lockfile
     from apm_cli.drift import has_complete_registry_pin
-    from apm_cli.install.registry_wiring import get_registry_resolver
+    from apm_cli.install.registry_wiring import get_registry_resolver, replay_locked_package
 
     resolver = get_registry_resolver(ctx)
     if resolver is None or not has_complete_registry_pin(locked):
@@ -442,12 +442,8 @@ def _fetch_locked_registry(ctx: Any, locked: Any, destination: Path) -> Any:
     key = reference.get_unique_key()
     held = resolver.last_resolutions.get(key)
     try:
-        return resolver.download_from_lockfile(
-            reference,
-            destination,
-            resolved_url=locked.resolved_url,
-            resolved_hash=locked.resolved_hash,
-            version=locked.version,
+        return replay_locked_package(
+            resolver, reference, destination, locked, ctx.existing_lockfile
         )
     except Exception:
         return None

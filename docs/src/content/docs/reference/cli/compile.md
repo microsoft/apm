@@ -69,9 +69,10 @@ Under `targets: []` (the team commits no harness files), a plain
 `apm compile` writes only the team's `AGENTS.md`: harness-neutral team
 content, never a harness's own root file and never your personal file
 (`apm compile --target <harness>` writes that). In a git checkout outside CI,
-compile writes the team's instructions for a personal Claude Code (one
+compile can write the team's instructions for a personal Claude Code (one
 `targets:` does not declare) into an APM-marked section of `CLAUDE.local.md`;
-see [Personal instructions](../targets/#personal-instructions). A hand-written `AGENTS.md` without
+see [Personal instructions](../targets/#personal-instructions) for when it skips
+that file. A hand-written `AGENTS.md` without
 markers is left untouched: compile prints one `[i]` line naming the
 `<!-- apm:start -->` and `<!-- apm:end -->` markers (with
 `compilation.agents_md.mode: managed_section`) that let APM write the team's
