@@ -20,6 +20,7 @@ replays, so the replay cell fails on that driver.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import stat
 from pathlib import Path, PurePosixPath
@@ -107,6 +108,7 @@ def _modes(root: Path, rels) -> dict[str, int]:
     return {rel: stat.S_IMODE((root / rel).stat().st_mode) for rel in rels}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 @pytest.mark.promise("P-LAW-replay.equals_full_run")
 def test_a_converged_install_with_an_executable_file_takes_the_no_op_path(
     lifecycle_world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
