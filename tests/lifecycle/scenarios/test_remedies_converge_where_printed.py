@@ -404,6 +404,92 @@ def test_approve_without_the_lockfile_still_approves_a_known_package(
     assert [key.split("#", 1)[0] for key in allowed] == ["flat"], allowed
 
 
+def test_approve_without_the_lockfile_names_a_package_installed_under_alias_local(
+    lifecycle_world: World,
+) -> None:
+    """Review thread 5046359719: ``alias: _local`` installs a package whose root holds a
+    SKILL.md hook into ``apm_modules/_local`` itself. With apm.lock.yaml deleted,
+    ``--pending`` and ``--all`` name ``_local`` with "cannot be checked without
+    apm.lock.yaml" and ``--all`` refuses with the install step, writing nothing; the
+    install run as printed lets ``--all`` finish. Red on 50e0dd1f: both report
+    everything approved."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _serve_authored(world, "acme/hooky", {"SKILL.md": _HOOKY})
+    manifest = _declare_entries(world, {"git": "acme/hooky", "alias": "_local"})
+    installed = _run_verbatim(world, "apm install", "project")
+    assert installed.returncode == 0, _output(installed)
+    assert (world.project / "apm_modules" / "_local" / "SKILL.md").is_file(), _output(installed)
+    before = manifest.read_bytes()
+    (world.project / "apm.lock.yaml").unlink()
+
+    pending = _run_verbatim(world, "apm approve --pending", "project")
+    refused = _run_verbatim(world, "apm approve --all", "project")
+
+    assert pending.returncode == 0, _output(pending)
+    assert refused.returncode == 1, _output(refused)
+    for result in (pending, refused):
+        shown = _output(result)
+        assert "_local: cannot be checked without apm.lock.yaml" in shown, shown
+        assert "approved." not in shown and _QUOTED.findall(shown) == ["apm install"], shown
+    assert manifest.read_bytes() == before, _output(refused)
+    ran = _run_verbatim(world, "apm install", "project")
+    assert ran.returncode == 0, _output(ran)
+    assert _run_verbatim(world, "apm approve --all", "project").returncode == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX folder layouts")
+def test_approve_without_the_lockfile_names_a_local_folder_the_scan_does_not_read(
+    lifecycle_world: World,
+) -> None:
+    """Review thread 5046359719: an ``apm_modules/_local`` the scan does not read as the
+    folder of path dependencies is named with "cannot be checked without apm.lock.yaml"
+    and ``--all`` refuses with the install step, writing nothing. Red on 50e0dd1f: its
+    packages are granted unread."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _serve_authored(world, "acme/plain", {"SKILL.md": _PLAIN_SKILL})
+    manifest = _declare_entries(world, "acme/plain")
+    installed = _run_verbatim(world, "apm install", "project")
+    assert installed.returncode == 0, _output(installed)
+    source = _layout(world.root / "layout-local", {"hooky/SKILL.md": _HOOKY})
+    (world.project / "apm_modules" / "_local").symlink_to(source, target_is_directory=True)
+    before = manifest.read_bytes()
+    (world.project / "apm.lock.yaml").unlink()
+
+    refused = _run_verbatim(world, "apm approve --all", "project")
+
+    shown = _output(refused)
+    assert refused.returncode == 1, shown
+    assert "_local: cannot be checked without apm.lock.yaml" in shown, shown
+    assert _QUOTED.findall(shown) == ["apm install"], shown
+    assert manifest.read_bytes() == before, shown
+
+
+def test_approve_without_the_lockfile_still_approves_a_local_path_package(
+    lifecycle_world: World,
+) -> None:
+    """Control for 5046359719: a path dependency installs into ``apm_modules/_local/<name>``;
+    without the lockfile ``--all`` still reads and approves it (green on 50e0dd1f and
+    after the fix)."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _layout(world.project / "pkgs" / "hooky", {"apm.yml": "name: hooky\nversion: 1.0.0\n"})
+    _layout(world.project / "pkgs" / "hooky", {"SKILL.md": _HOOKY})
+    manifest = _declare_entries(world, "./pkgs/hooky")
+    installed = _run_verbatim(world, "apm install", "project")
+    assert installed.returncode == 0, _output(installed)
+    assert (world.project / "apm_modules" / "_local" / "hooky").is_dir(), _output(installed)
+    (world.project / "apm.lock.yaml").unlink()
+
+    approved = _run_verbatim(world, "apm approve --all", "project")
+
+    assert approved.returncode == 0, _output(approved)
+    assert "cannot be checked" not in _output(approved), _output(approved)
+    allowed = yaml.safe_load(manifest.read_text(encoding="utf-8"))["executables"]["allow"]
+    assert len(allowed) == 1, allowed
+
+
 _LEGACY_GRANT = "acme/old:\n  hooks: true\n"
 
 
