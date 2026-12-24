@@ -1055,7 +1055,13 @@ def test_policy_add_layers_on_the_selected_source(lifecycle_world: World) -> Non
     report = json.loads(result.stdout)
     selected, added = report["policy"]["chain"]
     parsed_selected = urlparse(selected.removeprefix("url:"))
-    assert parsed_selected.hostname == SOURCE_HOST and added.endswith("allow.yml"), report["policy"]
+    parsed_added = urlparse(added)
+    assert (
+        parsed_selected.hostname == SOURCE_HOST
+        and parsed_selected.path == "/policies/deny.yml"
+        and parsed_added.scheme == "file"
+        and parsed_added.path == "allow.yml"
+    ), report["policy"]
     (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
     assert not check["passed"] and any(DENIED_PACKAGE in d for d in check["details"])
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
