@@ -36,6 +36,7 @@ pytestmark = [
 ]
 
 _RULES = "compilation:\n  target:\n    allow: [claude, copilot]\n"
+_GLOBAL_RULE = "---\ndescription: kind\n---\nBe kind.\n"
 _NEW_RULE = '---\ndescription: tabs\napplyTo: "**"\n---\nPrefer tabs.\n'
 
 
@@ -46,11 +47,18 @@ def _atomic_save(path: Path, text: str) -> None:
     os.replace(temp, path)
 
 
-def _watch(tmp_path: Path, binary: Path, save: Callable[[Path], None]) -> tuple[str, bool, Path]:
+def _watch(
+    tmp_path: Path,
+    binary: Path,
+    save: Callable[[Path], None],
+    setup: Callable[[Path], None] | None = None,
+) -> tuple[str, bool, Path]:
     """Start ``apm compile --watch`` under a blocking policy, let it settle, run *save*,
     and return what it printed after the save, whether it is alive, and the project."""
     scenario, project, _ = _world(tmp_path, binary, rules=_RULES)
     _git(project, scenario.env, "init", "-q")
+    if setup is not None:
+        setup(project)
     log = tmp_path / "watch.log"
     with log.open("w", encoding="ascii") as sink:
         watch = subprocess.Popen(
@@ -75,16 +83,27 @@ def _watch(tmp_path: Path, binary: Path, save: Callable[[Path], None]) -> tuple[
 def test_an_atomic_save_of_apm_yml_rebuilds_once_to_the_new_targets(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
+    copilot_existed_before_save: list[bool] = []
+
+    def setup(project: Path) -> None:
+        # A rule with no applyTo: only a copilot target renders it into copilot-instructions.md.
+        write(project / ".apm/instructions/kind.instructions.md", _GLOBAL_RULE)
+
     def save(project: Path) -> None:
+        copilot_existed_before_save.append(
+            (project / ".github" / "copilot-instructions.md").exists()
+        )
         _atomic_save(
             project / "apm.yml", "name: proj\nversion: 1.0.0\ntargets: [claude, copilot]\n"
         )
 
-    after, alive, project = _watch(tmp_path, apm_binary_path, save)
+    after, alive, project = _watch(tmp_path, apm_binary_path, save, setup)
 
+    # Only a rebuild that read the saved targets writes the copilot target's own output.
+    assert copilot_existed_before_save == [False], after
     assert alive, after
     assert after.count("Recompiled to") == 1, after
-    assert (project / "AGENTS.md").is_file(), after
+    assert (project / ".github" / "copilot-instructions.md").is_file(), after
     assert "Traceback" not in after and "[x]" not in after, after
 
 
