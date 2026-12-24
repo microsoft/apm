@@ -78,6 +78,13 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         evidence_url=OPENCODE_ROOTS_EVIDENCE,
         xdg_subdir="opencode",
     ),
+    "devin": UserRootVariable(
+        env_var="XDG_CONFIG_HOME",
+        default_dir=".config/devin",
+        tool_label="Devin",
+        evidence_url="https://docs.devin.ai/cli/reference/configuration/config-file#file-locations",
+        xdg_subdir="devin",
+    ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
         default_dir=".copilot",

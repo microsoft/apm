@@ -30,15 +30,16 @@ see [Primitive types](../primitive-types/).
 | windsurf        | `.windsurf/` + `.agents/` |     [x]      |   [ ]   |  [ ]   |  [x]   |   [x]    |  [ ]  | [x] |
 | kiro            | `.kiro/`               |     [x]      |   [x]   |  [x]   |  [x]   |   [ ]    |  [x]  | [x] |
 | pi              | `.pi/` + `.agents/` (`~/.pi/agent/` user scope) | [ ] | [ ] | [ ] | [x] | [x] | [ ] | [x] |
+| devin           | `.devin/` + `.agents/` (`~/.config/devin/` user scope) | [ ] | [ ] | [ ] | [x] | [ ] | [ ] | [x] |
 | intellij        | user MCP config; files via Copilot |    [x] (*)   | [x] (*) | [x] (*) | [x] (*) |   [ ]    | [x] (*) | [x] |
 | agent-skills    | `.agents/`             |     [ ]      |   [ ]   |  [ ]   |  [x]   |   [ ]    |  [ ]  | [ ] |
 | hermes          | `.agents/` (`~/.hermes/` user scope) | [ ] | [ ] | [ ] | [x] | [ ] | [ ] | [x] |
 | grok-bot        | `agent-data/` (`~/agent-data/` user scope) | [ ] | [ ] | [ ] | [x] | [ ] | [ ] | [ ] |
 
 Skills deploy to `.agents/skills/` for Copilot, Cursor, OpenCode,
-Gemini, Antigravity, Codex, Hermes and Pi project scope, and Windsurf by default
+Gemini, Antigravity, Codex, Hermes, Pi, and Devin project scope, and Windsurf by default
 (see [Skills convergence](#skills-convergence) below). Claude, Grok Build, Kiro,
-and Hermes and Pi user scope keep target-native skill directories.
+and Hermes, Pi, and Devin user scope keep target-native skill directories.
 
 (*) For `intellij`, file primitives route through the Copilot profile:
 instructions, prompts, agents, and hooks use `.github/`, while skills use
@@ -53,7 +54,7 @@ stable but explicit-only. See [Experimental](../experimental/).
 
 After a project install stages dependency instructions, the APM CLI requires a
 separate root-context compile for `claude`, `codex`, `gemini`, `opencode`,
-`hermes`, `pi`, and `grok-build`. It emits the
+`hermes`, `pi`, `devin`, and `grok-build`. It emits the
 [`req-tg-007`](../../specs/openapm-v01/#req-tg-007) reminder for those targets.
 All other targets in this matrix either deploy instructions as native per-file
 rules, do not support dependency instructions, or have no verified
@@ -98,6 +99,7 @@ runtime-specific configuration while compile only generates project output. Use
 | windsurf | `.windsurf/` directory                        |
 | kiro     | `.kiro/` directory                            |
 | pi       | `.pi/` directory                              |
+| devin    | `.devin/` directory                           |
 | intellij | Global `github-copilot/intellij/` config directory (MCP runtime discovery only) |
 
 IntelliJ-specific integration is MCP-only and writes JetBrains Copilot's
@@ -441,6 +443,26 @@ Kiro IDE and CLI V3 target layout.
 - **Project trust.** Pi loads project skills, prompts and MCP servers only after you trust
   the project (`pi --approve`, or a saved decision). A project install prints
   one `[i]` reminder; APM never writes Pi's `trust.json` or `settings.json`.
+
+## devin
+
+[Devin CLI](https://docs.devin.ai/cli/reference/configuration/config-file) native target.
+
+- **Detection.** `.devin/` directory. Included in `all`.
+- **Deploy directory.** `.devin/` and `.agents/` at project scope;
+  `~/.config/devin/` at user scope, or `$XDG_CONFIG_HOME/devin` when set
+  ([file locations](https://docs.devin.ai/cli/reference/configuration/config-file#file-locations)).
+- **Supported primitives.** skills, MCP, and `AGENTS.md` compilation. Rules,
+  agents, and hooks are out of scope for this initial target.
+- **File conventions.**
+  - instructions: compiled into `AGENTS.md`
+    ([AGENTS.md](https://docs.devin.ai/cli/extensibility/agents-md))
+  - skills: `.agents/skills/<name>/SKILL.md` (project) or
+    `~/.config/devin/skills/<name>/SKILL.md` (user)
+    ([skills](https://docs.devin.ai/cli/extensibility/skills))
+  - MCP: `mcpServers` in `.devin/mcp_config.json` (project) or
+    `~/.config/devin/mcp_config.json` (user)
+    ([MCP configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration))
 
 ## intellij
 

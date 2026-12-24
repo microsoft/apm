@@ -664,6 +664,8 @@ class TestRegistryUserScopeDiscovery(unittest.TestCase):
                 home.mkdir()
                 root = Path(directory) / "agent-root"
                 root.mkdir()
+                if variable.xdg_subdir:
+                    (root / variable.xdg_subdir).mkdir()
                 env = {variable.env_var: str(root)}
                 with patch.object(Path, "home", return_value=home), patch.dict(os.environ, env):
                     for runtimes in self._discover_both_paths(home):

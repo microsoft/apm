@@ -48,6 +48,7 @@ CONFIGS: dict[str, tuple[str, str]] = {
     "codex": ("p:.codex/config.toml", "h:.codex/config.toml"),
     "copilot": ("p:.mcp.json", "h:.copilot/mcp-config.json"),
     "cursor": ("p:.cursor/mcp.json", "h:.cursor/mcp.json"),
+    "devin": ("p:.devin/mcp_config.json", "h:.config/devin/mcp_config.json"),
     "gemini": ("p:.gemini/settings.json", "h:.gemini/settings.json"),
     "hermes": ("h:.hermes/config.yaml", "h:.hermes/config.yaml"),
     # JetBrains has one config under the platform config root (c:); an IDE

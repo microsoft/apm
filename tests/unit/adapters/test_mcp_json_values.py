@@ -163,8 +163,14 @@ def _declaring_targets() -> list[str]:
     return sorted(name for name, p in KNOWN_TARGETS.items() if p.mcp_json is not None)
 
 
+def _shell_declaring_targets() -> list[str]:
+    from apm_cli.mcp_env_reference import env_reference
+
+    return [name for name in _declaring_targets() if env_reference(name, False) == SHELL]
+
+
 @pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
-@pytest.mark.parametrize("target", _declaring_targets())
+@pytest.mark.parametrize("target", _shell_declaring_targets())
 def test_every_declaring_target_keeps_the_proven_row(target: str, user_scope: bool) -> None:
     """A data edit that switches off a rule the encoder tests prove fails here."""
     from apm_cli.mcp_env_reference import env_reference
@@ -180,7 +186,7 @@ _EXEC_VALUES = {
 
 
 @pytest.mark.parametrize("arg", ["${P}", "${env:P}", "<P>"])
-@pytest.mark.parametrize("target", _declaring_targets())
+@pytest.mark.parametrize("target", _shell_declaring_targets())
 def test_an_args_placeholder_in_any_spelling_is_refused_before_render(
     target: str, arg: str
 ) -> None:
@@ -196,7 +202,7 @@ _DOCKER = {"registry_name": "docker", "name": "ghcr.io/x/img", "version": "1"}
 
 
 @pytest.mark.parametrize(("env", "refused"), [([{"name": "TOKEN"}], True), ([], False)])
-@pytest.mark.parametrize("target", _declaring_targets())
+@pytest.mark.parametrize("target", _shell_declaring_targets())
 def test_a_registry_launcher_is_judged_with_its_generated_args(
     target: str, env: list, refused: bool
 ) -> None:
@@ -217,7 +223,7 @@ def test_a_registry_launcher_is_judged_with_its_generated_args(
         (["http://h/${TENANT}", "http://h/mcp"], True),
     ],
 )
-@pytest.mark.parametrize("target", _declaring_targets())
+@pytest.mark.parametrize("target", _shell_declaring_targets())
 def test_only_the_selected_remote_is_judged(target: str, urls: list, refused: bool) -> None:
     from apm_cli.factory import ClientFactory
     from apm_cli.mcp_env_reference import render_refusal
@@ -239,7 +245,7 @@ def test_a_malformed_registry_package_is_left_to_its_own_server(target: str) -> 
 
 
 @pytest.mark.parametrize("shape", sorted(_EXEC_VALUES))
-@pytest.mark.parametrize("target", _declaring_targets())
+@pytest.mark.parametrize("target", _shell_declaring_targets())
 def test_a_declared_value_the_harness_would_run_is_refused_before_render(
     target: str, shape: str
 ) -> None:

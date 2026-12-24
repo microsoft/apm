@@ -476,7 +476,7 @@ class TargetProfile:
     @property
     def skills_only(self) -> bool:
         """Return ``True`` when skills are the only primitive this target deploys."""
-        return set(self.primitives) == {"skills"}
+        return set(self.primitives) == {"skills"} and self.mcp_json is None
 
     @property
     def materializes_root(self) -> bool:
@@ -1245,6 +1245,32 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             evidence_url=_PI_DOCS + "mcp.md",
             allowed_keys=("command", "args", "env", "cwd", "type", "url", "headers"),
             name_equivalent=("-", "_"),
+        ),
+    ),
+    # Devin CLI (https://docs.devin.ai/cli/reference/configuration/config-file).
+    "devin": TargetProfile(
+        capability=TARGET_CAPABILITIES["devin"],
+        root_dir=".devin",
+        governance_dirs=(".devin",),
+        primitives={
+            "skills": PrimitiveMapping(
+                "skills", "/SKILL.md", "skill_standard", deploy_root=".agents"
+            ),
+        },
+        auto_create=False,
+        detect_by_dir=True,
+        user_supported=True,
+        user_root_dir=".config/devin",
+        user_primitive_overrides={
+            "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
+        },
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
+        mcp_json=McpJsonSpec(
+            adapter="apm_cli.adapters.client.pi:PiClientAdapter",
+            config_file="mcp_config.json",
+            label="Devin",
+            evidence_url="https://docs.devin.ai/cli/extensibility/mcp/configuration",
+            allowed_keys=("command", "args", "env", "type", "url", "headers"),
         ),
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace

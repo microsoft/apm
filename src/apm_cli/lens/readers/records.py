@@ -795,6 +795,34 @@ _PI = (
 )
 _PIH = "${PI_CODING_AGENT_DIR:-~/.pi/agent}"
 
+_DEVIN_DOCS = "https://docs.devin.ai/cli/extensibility/"
+_DEVIN_H = "${XDG_CONFIG_HOME:-~/.config}/devin"
+
+_DEVIN = ReaderRecord(
+    target="devin",
+    sources=(
+        ReaderSource(_P, "skills", ".agents/skills", "skill-dirs", _DEVIN_DOCS + "skills"),
+        ReaderSource(
+            _P,
+            "mcp",
+            ".devin/mcp_config.json",
+            "json",
+            _DEVIN_DOCS + "mcp/configuration",
+            keys=("mcpServers",),
+        ),
+        ReaderSource(_P, "instructions", "AGENTS.md", "file", _DEVIN_DOCS + "agents-md"),
+        ReaderSource(_U, "skills", f"{_DEVIN_H}/skills", "skill-dirs", _DEVIN_DOCS + "skills"),
+        ReaderSource(
+            _U,
+            "mcp",
+            f"{_DEVIN_H}/mcp_config.json",
+            "json",
+            _DEVIN_DOCS + "mcp/configuration",
+            keys=("mcpServers",),
+        ),
+    ),
+)
+
 _PI_RECORD = ReaderRecord(
     target="pi",
     sources=(
@@ -1468,6 +1496,7 @@ _ALL: tuple[ReaderRecord, ...] = (
     _OPENCLAW,
     _OPENCODE,
     _PI_RECORD,
+    _DEVIN,
     _WINDSURF,
 )
 

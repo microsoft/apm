@@ -195,6 +195,7 @@ _GOVERNED_DIRS = (
     ".claude",
     ".codex",
     ".cursor",
+    ".devin",
     ".gemini",
     ".github",
     ".grok",
