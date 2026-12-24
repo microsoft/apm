@@ -262,3 +262,48 @@ def test_by_name_step_under_root_or_global_converges_where_it_ran(
         assert rerun.returncode == 0, rerun_output
         assert (world.home / _SKILLS / "doc-weaver" / "SKILL.md").read_bytes() == differing
         assert _snapshot(world.project) == project_before
+
+
+def test_by_name_step_under_explicit_target_prints_no_command(
+    lifecycle_world: World,
+) -> None:
+    """#7770 review: explicit ``--target`` behaves like ``--root``. With no
+    declared targets, the differing-copy [i] line prints no command (the
+    step carries no --target, so running it as printed would deploy the
+    default tree beside the requested one); rerunning the same invocation
+    converges the requested target and writes no second tree."""
+    world = lifecycle_world
+    toolbox = world.project.parent / "toolbox"
+    toolbox.mkdir()
+    kept = _skill(toolbox, "skills/doc-weaver")
+    folder = toolbox / ".claude/skills/doc-weaver"
+    folder.mkdir(parents=True)
+    differing = (
+        b"---\nname: doc-weaver\ndescription: doc-weaver skill.\nlicense: other\n---\ndoc-weaver\n"
+    )
+    (folder / "SKILL.md").write_bytes(differing)
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("targets", None)
+    manifest["dependencies"] = {"apm": [{"path": str(toolbox), "skills": ["doc-weaver"]}]}
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+
+    for _ in range(2):  # rerun converges claude, writes no second tree
+        result = driver.run(world, ("install", "--target", "claude"))
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        lines = [
+            line
+            for line in output.splitlines()
+            if "[i]" in line and "'doc-weaver'" in line and "differs" in line
+        ]
+        assert len(lines) == 1, output
+        assert "--skill" not in lines[0], output
+        assert (world.project / _SKILLS / "doc-weaver" / "SKILL.md").read_bytes() == kept
+        # .git/apm/notices.json is bookkeeping, not a deployed tree.
+        tree = {k: v for k, v in _snapshot(world.project).items() if not k.startswith(".git/")}
+        if _ == 0:
+            after_first = tree
+        else:
+            assert tree == after_first

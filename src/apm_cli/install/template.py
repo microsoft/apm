@@ -790,8 +790,11 @@ def _integrate_materialization(
             diagnostics,
             package=dep_key,
             install_spec=_reinstall_spec(dep_ref),
-            root_active=ctx.source_root is not None
-            and Path(ctx.source_root).resolve() != Path(ctx.project_root).resolve(),
+            suppress_step=(
+                ctx.source_root is not None
+                and Path(ctx.source_root).resolve() != Path(ctx.project_root).resolve()
+            )
+            or (ctx.target_decision is not None and ctx.target_decision.from_flag),
         ):
             ctx.package_deployed_files[dep_key] = []
             return deltas
