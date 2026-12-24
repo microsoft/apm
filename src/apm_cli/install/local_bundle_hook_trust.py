@@ -37,7 +37,6 @@ from apm_cli.install.local_bundle_hook_entries import (
     add_record_only_bundles,
     configs_still_running,
 )
-from apm_cli.install.local_bundle_hook_retirement import record_retired_sidecar
 from apm_cli.install.local_bundle_hook_scope import (  # re-exported: the scope seam (R-LOC)
     BundleHookTargetsUnresolved as BundleHookTargetsUnresolved,
 )
@@ -361,6 +360,7 @@ def _retire_per_file(
     stays owned and visible instead of orphaned. A sidecar that cannot be rewritten keeps its
     record and is reported, so the deleted files' lock rows are still reconciled.
     """
+    from apm_cli.install.local_bundle_hook_retirement import record_retired_sidecar
     from apm_cli.integration import write_seam
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR
     from apm_cli.integration.hook_ownership import (
