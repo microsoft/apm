@@ -91,6 +91,13 @@
       ]
     },
     {
+      "id": "src/apm_cli/agent_plugins/errors.py::preflight_reintegration_survivors | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "step": "J28:13",
+      "outcome": "apm install deploys .claude/skills/team-two/SKILL.md and records team-two in apm.lock.yaml"
+    },
+    {
       "id": "src/apm_cli/bundle/agent_plugin_exporter.py::_agent_mcp_document | apm pack --claude-plugin",
       "command": "apm pack --claude-plugin",
       "placeholders": [],
