@@ -32,7 +32,6 @@ from tests.integration.test_local_bundle_hooks_lifecycle import (
     _packed_bundle,
     _run_hook,
 )
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -307,13 +306,6 @@ def _printed_approve(text: str, owner: str) -> str:
     return found[0]
 
 
-_RUN_WITHOUT_LOCK = KnownFailure(
-    "#7756",
-    "with apm.lock.yaml gone, approve finds no installed git package that apm_modules holds",
-    r"not found in installed packages",
-)
-
-
 @pytest.mark.parametrize("lock", ["present", "missing-at-print", "missing-at-run"])
 @pytest.mark.parametrize("scope", ["project", "user"])
 @pytest.mark.parametrize("owner", ["package", "bundle"])
@@ -331,9 +323,8 @@ def test_the_printed_approve_runs_as_printed_and_the_next_install_deploys(
     concrete; run as printed it exits 0 and a rerun changes no byte; the next install
     (the same command) exits 0, deploys the hooks, keeps the skill on disk, prints no
     approve remedy, and a further install changes no manifest or settings byte. A git
-    package approved with no lock left is a known failure (#7756)."""
-    if owner == "package" and lock == "missing-at-run":
-        request.applymarker(_RUN_WITHOUT_LOCK.mark())
+    package approved with no lock left is refused with the install that writes one
+    (#7756, closed by #7769); that step, run as printed, lets the approve converge."""
     if scope == "user":
         world, root = _user_world(tmp_path, apm_binary_path, {}, _POLICY)
         cwd, flag, deploy = world.isolated.work_root, ("-g",), world.isolated.home
@@ -364,6 +355,13 @@ def test_the_printed_approve_runs_as_printed_and_the_next_install_deploys(
     assert not re.search(r"<\w+>", command), command
     if lock == "missing-at-run":
         lockfile.unlink()
+        if owner == "package":
+            refused = world.apm(cwd, *shlex.split(command)[1:], expect=1)
+            step = re.search(r"Run '(apm install[^']*)'", output(refused))
+            assert step, output(refused)
+            words = shlex.split(step.group(1))
+            assert ("-g" in words) == (scope == "user"), output(refused)
+            world.apm(cwd, *words[1:])
     _run_twice(world, cwd, command, root / "apm.yml")
     installed = world.apm(cwd, "install", *flag, *target)
     assert "apm approve" not in output(installed), output(installed)
