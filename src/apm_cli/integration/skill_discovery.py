@@ -307,8 +307,7 @@ class SkillDiscovery:
         for group in self.conflicts:
             if tokens is not None:
                 named = any(
-                    {skill.folder_name, skill.name, skill.subpath} & set(tokens)
-                    for skill in group
+                    {skill.folder_name, skill.name, skill.subpath} & set(tokens) for skill in group
                 )
                 if not named or group[0].name.lower() in chosen_names:
                     continue  # unselected, or resolved by the selection

@@ -121,8 +121,13 @@ def test_skill_subset_conflict_notices_follow_the_selection(
         assert "[!]" in lines[0] and "'doc-weaver'" in lines[0], output
         assert "quill" not in output, output
     # Normal de-duplication of the identical hammer copy is [i], never [!].
+    # The doc-weaver [!] remedy legitimately names --skill skills/hammer (the
+    # kept selection), so only a [!] line about hammer itself would fail this.
     assert len(_dedup_info_lines(output)) == 1, output
-    assert not any("[!]" in line and "hammer" in line for line in output.splitlines()), output
+    assert not any(
+        "[!]" in line and ("'hammer'" in line or "identical" in line)
+        for line in output.splitlines()
+    ), output
     _assert_installed(world, sources)
 
 
