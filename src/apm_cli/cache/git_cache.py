@@ -647,7 +647,8 @@ class GitCache:
             sha,
             env=env,
             sparse_paths=sparse_paths,
-            promisor_url=(contact or self._moved.get(url, url)) if use_partial else None,
+            promisor_url=self._moved.get(url, url) if use_partial else None,
+            contact=contact,
         )
 
     def _inprocess_sparse_checkout(
@@ -1136,6 +1137,7 @@ class GitCache:
         env: dict[str, str] | None = None,
         sparse_paths: list[str] | None = None,
         promisor_url: str | None = None,
+        contact: str | None = None,
     ) -> Path:
         """Create a checkout at the specified SHA from the bare repo.
 
@@ -1159,6 +1161,8 @@ class GitCache:
             ``partialclonefilter=blob:none``. Sparse checkout then
             lazy-fetches only the blobs reachable from the cone
             (typically <2 MB instead of the full repo's blob set).
+            A *contact* (this run's transport, #7483) is origin only while the
+            blobs are fetched; the landed checkout names ``promisor_url``.
 
         Concurrency / write-deduplication
         ---------------------------------
@@ -1301,7 +1305,7 @@ class GitCache:
                             str(staged),
                             "config",
                             "remote.origin.url",
-                            promisor_url,
+                            contact or promisor_url,
                         ],
                         capture_output=True,
                         timeout=10,
@@ -1310,7 +1314,8 @@ class GitCache:
                         check=True,
                     )
                     subprocess_env = cached_repo_env(
-                        git_network_env(promisor_url, subprocess_env, worktree=staged), staged
+                        git_network_env(contact or promisor_url, subprocess_env, worktree=staged),
+                        staged,
                     )
                 if sparse_paths:
                     # Sparse-cone setup BEFORE checkout. Failures raise
@@ -1401,6 +1406,19 @@ class GitCache:
                     extra_git_args=_safe_git_args(),
                     strict=False,
                 )
+                if promisor_url and contact and contact != promisor_url:
+                    # The contact never decides a later run: land the canonical origin.
+                    run_git_text(
+                        [
+                            *(git_exe, *_safe_git_args(), "-C", str(staged), "config"),
+                            *("remote.origin.url", promisor_url),
+                        ],
+                        capture_output=True,
+                        timeout=10,
+                        env=subprocess_env,
+                        stdin=subprocess.DEVNULL,
+                        check=True,
+                    )
             except (RuntimeError, ValueError):
                 from ..utils.file_ops import robust_rmtree
 
@@ -1657,6 +1675,19 @@ class GitCache:
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
+            if is_partial and contact and remote_url == contact != url:
+                # A filtered fetch by URL records that URL as a promisor remote; the
+                # bare's own origin stays its only one (#7483).
+                run_git_text(
+                    [
+                        *(git_exe, *_safe_git_args(), "--git-dir", str(bare_dir), "config"),
+                        *("--remove-section", f"remote.{remote_url}"),
+                    ],
+                    capture_output=True,
+                    timeout=10,
+                    env=cached_repo_env(tried[-1][1]),
+                    stdin=subprocess.DEVNULL,
+                )
 
         start = contact or self._moved.get(url, url)
         try:

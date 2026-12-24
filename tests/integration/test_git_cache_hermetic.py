@@ -161,7 +161,13 @@ class TestGetCheckout:
             url, cache_shard_key(url), sha, env=None, partial=False, contact=None
         )
         mock_create.assert_called_once_with(
-            url, cache_shard_key(url), sha, env=None, sparse_paths=None, promisor_url=None
+            url,
+            cache_shard_key(url),
+            sha,
+            env=None,
+            sparse_paths=None,
+            promisor_url=None,
+            contact=None,
         )
 
     def test_refresh_ignores_existing_checkout(self, tmp_path: Path) -> None:
@@ -209,7 +215,13 @@ class TestGetCheckout:
             url, cache_shard_key(url), sha, env={"A": "1"}, partial=False, contact=None
         )
         mock_create.assert_called_once_with(
-            url, cache_shard_key(url), sha, env={"A": "1"}, sparse_paths=None, promisor_url=None
+            url,
+            cache_shard_key(url),
+            sha,
+            env={"A": "1"},
+            sparse_paths=None,
+            promisor_url=None,
+            contact=None,
         )
 
 
