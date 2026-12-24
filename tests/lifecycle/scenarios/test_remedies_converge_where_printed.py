@@ -32,6 +32,7 @@ from tests.lifecycle.world.packages import MCP_SERVER
 from tests.lifecycle.world.scopes import use_ado_pat
 from tests.lifecycle.world.services import ADO_HOST, ORG
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
 
@@ -59,6 +60,70 @@ _AGENT_PLUGIN = {
         ' "mcpServers": {"s": {"type": "stdio", "command": "printf"}}}'
     ),
 }
+
+
+@pytest.mark.parametrize("flags", [("--yes",), ()], ids=["yes", "no-prompt"])
+def test_deps_clean_prints_a_remedy_that_removes_only_the_link(
+    lifecycle_world: World, flags: tuple[str, ...]
+) -> None:
+    """The printed remedy clears a refusal without changing the external directory."""
+    world = lifecycle_world
+    target = world.root / "caf\u00e9 store"
+    target.mkdir()
+    (target / "keep.bin").write_bytes(b"keep\x00\xff")
+    roots = {"project": world.project, "external": target}
+    unlinked = ArtifactSnapshotSet.capture(roots)
+    modules = world.project / "apm_modules"
+    pointer = os.path.relpath(target, modules.parent)
+    try:
+        modules.symlink_to(pointer, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("creating a symlink needs privileges on Windows")
+    linked = ArtifactSnapshotSet.capture(roots)
+
+    refused = driver.run(world, ("deps", "clean", *flags))
+
+    assert ArtifactSnapshotSet.capture(roots) == linked
+    assert refused.returncode == 1, _output(refused)
+    assert refused.stderr.isascii() and refused.stdout.isascii()
+    assert refused.stderr.splitlines() == [f"[x] apm_modules is a symlink to {pointer!a}."]
+    (hint,) = refused.stdout.splitlines()
+    match = re.fullmatch(r"\[i\] Run '([^']+)' to remove only the link\.", hint)
+    assert match, hint
+    command = match[1]
+    removed = subprocess.run(
+        command if os.name == "nt" else shlex.split(command),
+        cwd=world.project,
+        env=world.env,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert removed.stdout.isascii() and removed.stderr.isascii()
+    assert ArtifactSnapshotSet.capture(roots) == unlinked
+
+    cleaned = driver.run(world, ("deps", "clean", "--yes"))
+
+    assert cleaned.returncode == 0, _output(cleaned)
+    assert cleaned.stdout.isascii() and cleaned.stderr.isascii()
+    assert ArtifactSnapshotSet.capture(roots) == unlinked
+
+
+def test_deps_clean_still_removes_a_real_directory(lifecycle_world: World) -> None:
+    """The normal clean removes its package directory and nothing else."""
+    project = lifecycle_world.project
+    before = ArtifactSnapshot.capture(project)
+    package = project / "apm_modules" / "testorg" / "testrepo"
+    package.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: testrepo\nversion: 1.0.0\n", encoding="ascii")
+
+    cleaned = driver.run(lifecycle_world, ("deps", "clean", "--yes"))
+
+    assert cleaned.returncode == 0, _output(cleaned)
+    assert cleaned.stdout.isascii() and cleaned.stderr.isascii()
+    assert ArtifactSnapshot.capture(project) == before
 
 
 def _output(result) -> str:
