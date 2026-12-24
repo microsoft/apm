@@ -7,9 +7,11 @@ cache, a missing platform package, or no version).
 
 from __future__ import annotations
 
+import inspect
 import os
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 from pathlib import Path
@@ -78,16 +80,46 @@ def _cmd_stub(bin_dir: Path, name: str, body: str) -> None:
     (bin_dir / f"{name}.cmd").write_text(f"@echo off\r\n{body}\r\n", encoding="ascii")
 
 
-def _pwsh_run(bin_dir: Path, args: list[str], env: dict[str, str]):
-    """Run pwsh with PATH isolated to the stubs (plus System32 on Windows for cmd.exe)."""
+def _pwsh_cell(test):
+    """A cell that runs pwsh: skipped without pwsh, and never beside another pwsh cell.
+
+    CI runs ``--dist loadgroup``, so the group keeps these cells on one worker. On
+    linux arm64 one pwsh died of SIGSEGV at cold start, before setup-copilot.ps1
+    printed anything, while two other workers cold-started pwsh for this module
+    (build-release run 49972804739; PowerShell/PowerShell#28119).
+    """
+    test = pytest.mark.xdist_group(name="copilot_pin_pwsh")(test)
+    return pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")(test)
+
+
+def _run_pwsh(argv: list[str], env: dict[str, str] | None = None):
+    """Run ``pwsh -NoProfile`` with *argv*; a pwsh killed by a signal fails as a crash.
+
+    Such a process never reached the script's verdict, so its exit code is no
+    refusal and no acceptance; reporting it as one hides the interpreter crash.
+    """
     pwsh = shutil.which("pwsh")
     assert pwsh is not None
+    result = subprocess.run(
+        [pwsh, "-NoProfile", *argv], capture_output=True, text=True, env=env, check=False
+    )
+    if result.returncode < 0:
+        number = -result.returncode
+        name = signal.Signals(number).name if number in signal.valid_signals() else str(number)
+        pytest.fail(
+            f"pwsh died of {name} before the script's verdict, an interpreter crash "
+            f"(stdout={result.stdout!r}, stderr={result.stderr!r})",
+            pytrace=False,
+        )
+    return result
+
+
+def _pwsh_run(bin_dir: Path, args: list[str], env: dict[str, str]):
+    """Run pwsh with PATH isolated to the stubs (plus System32 on Windows for cmd.exe)."""
     if os.name == "nt":
         system = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
         env = {**env, "PATH": f"{bin_dir}{os.pathsep}{system}"}
-    return subprocess.run(
-        [pwsh, "-NoProfile", "-File", *args], capture_output=True, text=True, env=env, check=False
-    )
+    return _run_pwsh(["-File", *args], env)
 
 
 def _setup(tmp_path: Path, args: list[str]) -> tuple[subprocess.CompletedProcess[str], Path]:
@@ -164,7 +196,7 @@ def test_runtime_setup_refuses_a_version_that_is_not_a_version(
 
 
 @pytest.mark.windows_compat
-@pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")
+@_pwsh_cell
 @pytest.mark.parametrize("version", ["npm:other-pkg", "file:../evil", "../path"])
 def test_windows_runtime_setup_refuses_a_version_that_is_not_a_version(
     tmp_path: Path, version: str
@@ -223,7 +255,7 @@ def test_an_older_cli_left_in_place_is_no_success(tmp_path: Path, version: str) 
 
 
 @pytest.mark.windows_compat
-@pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")
+@_pwsh_cell
 @pytest.mark.parametrize("npm_exit", [1, 0], ids=["npm-fails", "npm-leaves-old-cli"])
 def test_windows_setup_never_credits_an_older_cli(tmp_path: Path, npm_exit: int) -> None:
     """#6585 review: a failed versioned npm install, or one that leaves an older CLI,
@@ -286,7 +318,7 @@ def test_the_bash_pin_check_accepts_the_pin_only_as_a_whole_token() -> None:
 
 
 @pytest.mark.windows_compat
-@pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")
+@_pwsh_cell
 def test_the_windows_integration_pin_check_agrees_with_the_bash_check() -> None:
     """#6733 review: test-integration.ps1's own pin pattern, run as written, accepts
     and rejects the same outputs as check_copilot_cli_version.sh."""
@@ -302,18 +334,59 @@ def test_the_windows_integration_pin_check_agrees_with_the_bash_check() -> None:
         f"if (({quoted(output)}) -match $pinPattern) {{ 'T' }} else {{ 'F' }}"
         for output in _PIN_CASES
     )
-    result = subprocess.run(
-        [
-            shutil.which("pwsh"),
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            f"$copilotPin = '1.0.122'; {line}; {probes}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_pwsh(
+        ["-NonInteractive", "-Command", f"$copilotPin = '1.0.122'; {line}; {probes}"]
     )
     assert result.returncode == 0, result.stderr
     verdicts = dict(zip(_PIN_CASES, (row == "T" for row in result.stdout.split()), strict=True))
     assert verdicts == _PIN_CASES
+
+
+@pytest.mark.parametrize(
+    ("body", "crash"), [("kill -SEGV $$", "SIGSEGV"), ("kill -ABRT $$", "SIGABRT"), ("exit 1", "")]
+)
+def test_a_pwsh_killed_by_a_signal_fails_as_an_interpreter_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, crash: str
+) -> None:
+    """Build-release run 49972804739: pwsh died of SIGSEGV before setup-copilot.ps1
+    printed anything, and the cell read the -11 as the script's exit code."""
+    _stub(tmp_path, "pwsh", body)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    if not crash:  # negative control: an exit code is the script's verdict
+        assert _run_pwsh(["-File", "setup-copilot.ps1"]).returncode == 1
+        return
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _run_pwsh(["-File", "setup-copilot.ps1"])
+    assert str(failure.value).startswith(
+        f"pwsh died of {crash} before the script's verdict, an interpreter crash"
+    )
+
+
+# Cells that mention pwsh but never start the real one.
+_STUB_PWSH_CELLS = frozenset(
+    {
+        "test_a_pwsh_killed_by_a_signal_fails_as_an_interpreter_crash",
+        "test_every_cell_that_runs_pwsh_runs_one_at_a_time",
+    }
+)
+
+
+def test_every_cell_that_runs_pwsh_runs_one_at_a_time() -> None:
+    """Each cell that starts pwsh carries the module's xdist group (see _pwsh_cell)."""
+    cells = {
+        name: cell
+        for name, cell in globals().items()
+        if name.startswith("test_") and callable(cell) and name not in _STUB_PWSH_CELLS
+    }
+    runs_pwsh = {name for name, cell in cells.items() if "pwsh" in inspect.getsource(cell)}
+    assert runs_pwsh, "no cell starts pwsh; the check would pass vacuously"
+    ungrouped = sorted(
+        name
+        for name in runs_pwsh
+        if not any(
+            mark.name == "xdist_group" and mark.kwargs.get("name") == "copilot_pin_pwsh"
+            for mark in getattr(cells[name], "pytestmark", [])
+        )
+    )
+    assert ungrouped == []
