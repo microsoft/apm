@@ -497,6 +497,28 @@ def test_an_admitted_plugin_at_mixed_targets_writes_the_same_servers_on_every_ru
     assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(updated)
 
 
+def test_a_native_plugin_declared_for_claude_keeps_its_server_out_of_copilot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7465: at targets [claude, copilot], a native plugin whose dependency declares
+    ``targets: [claude]`` deploys nothing loose to Copilot, so its MCP server reaches
+    neither harness, on install, a repeat and update; --frozen and audit --ci agree.
+    Red with the routed harnesses alone as the withheld set: the server reaches
+    Copilot."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    (world.home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+        + _edge(world.bundle.as_posix(), "claude"),
+        encoding="utf-8",
+    )
+    expected: tuple[set[str], set[str]] = (set(), set())
+
+    for args in (("install", "-g"), ("install", "-g"), ("update", "-g", "-y")):
+        ran = world.run(*args)
+        assert _servers_by_harness(world.home) == expected, _evidence(ran)
+    _assert_frozen_and_audit_agree(world, expected)
+
+
 @pytest.mark.parametrize(
     ("targets", "expected"),
     [("[claude]", (set(), set())), ("[copilot]", (set(), {_SERVER}))],
