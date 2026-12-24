@@ -73,6 +73,7 @@ def test_the_record_and_its_advice_never_hold_the_credential(
 
     said = _said(logger)
     assert secret not in said, said
+    assert said.isascii(), said
     assert "apm install '<your-package>' ./x" in said, said
     assert "Type the package you gave in place of <your-package>" in said, said
     assert (workspace / "apm.yml").read_bytes() == _PRIOR
