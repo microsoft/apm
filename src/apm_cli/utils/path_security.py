@@ -1698,10 +1698,11 @@ def is_link_stat(info: os.stat_result) -> bool:
 
 
 def _existing_link(path: Path) -> bool:
-    """:func:`_is_link`, with a missing path counting as no link."""
+    """:func:`_is_link`, with a missing path counting as no link, also one below a
+    regular file (``<file>/hooks``), as ``Path.is_symlink()`` judged it (#7680)."""
     try:
         return _is_link(path)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
@@ -1710,7 +1711,7 @@ def is_user_link(path: Path) -> bool:
 
     A Windows junction counts like a symlink (#7680): ``Path.is_symlink()`` is false for
     one, so a ``CLAUDE_CONFIG_DIR`` junction into a package skipped the refusal. A missing
-    path is no link.
+    path, or one below a regular file, is no link.
     """
     return _existing_link(path)
 

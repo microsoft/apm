@@ -17,7 +17,7 @@ import pytest
 
 from apm_cli.commands.uninstall.local_bundle import _configured_root_into_package
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I7")]
 
 
 def _package_with_a_placed_script(tmp_path: Path) -> tuple[Path, Path]:
