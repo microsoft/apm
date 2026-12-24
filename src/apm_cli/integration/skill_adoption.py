@@ -552,7 +552,13 @@ def skill_tree_baselines(
 
     reclaimed = reclaimed_members(integrator, source, destination, ignore=ignore, owner=owner)
     if all_files_receipted(destination, session.receipt_held):
-        return reclaimed
+        # A shipped member the deployments ledger still vouches for stays this
+        # package's, even when its deployed_files row is gone (#7697).
+        shipped = _rendered_members(
+            source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
+        )
+        vouched = {path: trusted(path) for path in shipped if path.is_file() and not owned(path)}
+        return {**{path: digest for path, digest in vouched.items() if digest}, **reclaimed}
     return {
         **_render_baselines(
             integrator, source, destination, ignore, owned, owner, commit, plan, targets, trusted
