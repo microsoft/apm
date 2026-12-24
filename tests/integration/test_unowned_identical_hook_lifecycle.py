@@ -258,12 +258,12 @@ def test_a_user_record_that_is_no_regular_file_names_the_g_step_that_converges(
     before = config.read_bytes()
     record.unlink()
     os.mkfifo(record)
-    tree = _fifo_safe_tree(home / ".claude")
+    tree = _fifo_safe_tree(home)  # ~/.claude and ~/.apm (lock, records) alike
 
     refused = " ".join(user.run("install", "-g", code=1).split())
 
     assert _NOT_REGULAR.format(record=f"~/.claude/{_APM_HOOKS_SIDECAR}") in refused, refused
-    assert _fifo_safe_tree(home / ".claude") == tree
+    assert _fifo_safe_tree(home) == tree
     step = _printed_step(refused)
     assert "-g" in step, refused
     record.unlink()
