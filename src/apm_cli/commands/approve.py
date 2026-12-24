@@ -637,17 +637,25 @@ def _approvable(
     unliftable = _unliftable_denies(manifest, False, deny, declarations, logger=logger)
     blocked = {id(d): layer for d, layer in unliftable}
     denied = _policy_denials(manifest, list(declarations), logger=logger)
-    held = set(blocked) | {id(d) for d in declarations if not d.content_verified}
+    held = set(blocked) | {id(d) for d in declarations if _approve_refuses(d)}
     approvable = [d for d in declarations if id(d) not in held and _identity(d) not in denied]
     layers = set(blocked.values()) | ({"org policy"} if denied else set())
     return approvable, sorted(layers)
 
 
+def _approve_refuses(decl: ExecutableDeclaration) -> bool:
+    """Whether approve's recording refuses *decl* whatever the stores hold (5045313791)."""
+    from ..security.approve_remedy import pin_refusal
+
+    return not decl.content_verified or pin_refusal(decl) is not None
+
+
 def _echo_restore_first(declarations: Sequence[ExecutableDeclaration]) -> None:
-    """Before any approve step, the restore approve needs for an edited package (#7566)."""
+    """Before any approve step, why approve refuses a package (#7566): installed files
+    to restore, or definitions it cannot pin."""
     from ..security.approve_remedy import approve_blocker
 
-    for decl in (d for d in declarations if not d.content_verified):
+    for decl in (d for d in declarations if _approve_refuses(d)):
         _rich_info(f"{_identity(decl)}: {approve_blocker(None, _identity(decl), decl)}")
 
 
@@ -1429,7 +1437,7 @@ def _record_declaration(
     when the package was refused. Appends to *abbreviated* when a listed line
     was abbreviated.
     """
-    from ..security.approve_remedy import approve_blocker
+    from ..security.approve_remedy import approve_blocker, pin_refusal
     from ..security.trust import record_pins
 
     identity = _identity(decl)
@@ -1437,26 +1445,15 @@ def _record_declaration(
         _rich_error(f"{identity}: {approve_blocker(None, identity, decl)}")
         return None
     pins = _pins_for(decl)
-    if decl.native_plugin and decl.install_path:
-        from ..security.trust import apm_owned_reference
-
-        reference = apm_owned_reference(Path(decl.install_path))
-        if reference is not None:
-            _rich_error(
-                f"{identity}: {reference}; APM cannot pin files under .apm/ or apm.yml, "
-                "so this plugin cannot be approved. Ask the publisher to move them."
-            )
-            return None
+    refusal = pin_refusal(decl, pins)
+    if refusal is not None:
+        _rich_error(f"{identity}: {refusal}")
+        return None
     via = f" (via {decl.parent_name})" if decl.parent_name else ""
     _rich_info(f"{identity}{via} declares:", symbol="info")
     shown = _echo_pins(decl, pins)
     if abbreviated is not None:
         abbreviated.extend(shown)
-    unpinnable = [pin for pin in pins if pin.fingerprint is None]
-    if unpinnable:
-        for pin in unpinnable:
-            _rich_error(f"{identity}: cannot pin {pin.exec_type} '{pin.item}': {pin.error}")
-        return None
     narrowed = record_pins(allow, identity, decl.exec_types, pins)
     for exec_type in narrowed:
         count = sum(1 for pin in pins if pin.exec_type == exec_type)
