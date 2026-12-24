@@ -63,6 +63,7 @@ class TestRenderPostInstallSummary:
             stale_cleaned=0,
             elapsed_seconds=None,
             disposition=InstallDisposition.SUCCESS,
+            refused=False,
         )
 
     def test_renders_diagnostics_when_present(self) -> None:

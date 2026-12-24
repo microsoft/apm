@@ -25,6 +25,7 @@ from typing import Any
 from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED, kept_note
 from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
 from apm_cli.install.local_bundle_hook_configs import (
+    bundle_config_path,
     claims_of,
     config_key,
     set_aside_edited_scripts,
@@ -366,15 +367,10 @@ def _retire_per_file(
         write_per_file_bundle_record,
     )
 
-    per_file = _per_file_targets(targets)
-    prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in per_file)
     kept: set[str] = set()
     for value in item.hook_files:
-        hook_file = contained_bundle_path(project_root, value, prefixes)
-        if hook_file is None and Path(value).is_absolute():
-            # A root relocated outside HOME (COPILOT_HOME) records absolute rows (#7229).
-            found = _script_path(project_root, value, per_file)
-            hook_file = found[0] if found else None
+        # The edit check resolved the row the same way (#7229 absolute rows included).
+        hook_file = bundle_config_path(project_root, value, targets)
         if hook_file is not None and hook_file.is_file():
             # A failed removal leaves the file on disk; it is retained below.
             with contextlib.suppress(OSError):
@@ -578,21 +574,19 @@ class BundleHookRetirement:
 def _bundle_script_rows(lock_paths, targets: Any, slug: str, project_root: Path, known) -> set[str]:
     """Return the lock rows of hook scripts the hook integrator copied for *slug*."""
     from apm_cli.install.local_bundle_hook_configs import script_row_owner
+    from apm_cli.install.local_bundle_hook_entries import bundle_script_runner as runner
 
-    bases, key, known = _script_bases(targets), os.path.normcase(slug), {*known, slug}
+    bases, key, known = script_bases(targets), os.path.normcase(slug), {*known, slug}
+    runs = runner(project_root, targets, lock_paths)
     return {
         value
         for value in lock_paths
-        if os.path.normcase(script_row_owner(project_root, value, bases, known) or "") == key
+        if os.path.normcase(script_row_owner(project_root, value, bases, known, runs) or "") == key
     }
 
 
-def _script_bases(targets: Any) -> tuple[str, ...]:
-    """Each hook target's script directory parent, as the hook integrator lays it out.
-
-    Only the layout a target actually uses is matched, so a slug named
-    ``scripts`` never covers another bundle's Copilot scripts.
-    """
+def script_bases(targets: Any) -> tuple[str, ...]:
+    """Each hook target's script folder parent as the integrator lays it out (one per layout)."""
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
     return tuple(
@@ -615,10 +609,11 @@ def bundle_hook_leftovers(
     for slug, _key in _sidecar_identities(project_root, targets):
         found.setdefault(slug, set())
     from apm_cli.install.local_bundle_hook_configs import script_row_owner
+    from apm_cli.install.local_bundle_hook_entries import bundle_script_runner as runner
 
-    bases = _script_bases(targets)
+    bases, known, runs = script_bases(targets), {*found}, runner(project_root, targets, lock_paths)
     for value in lock_paths:
-        if owner := script_row_owner(Path(project_root), value, bases):
+        if owner := script_row_owner(Path(project_root), value, bases, known, runs):
             found.setdefault(owner, set()).add(value)
     return found
 

@@ -1,0 +1,258 @@
+"""A user-scope leaf marker is attributed through the lock that owns the package.
+
+Under ``-g`` hooks deploy under HOME while the package and its lock live under
+``$APM_HOME``. An older release's user-scope hook record names the package by its
+leaf folder name; that name counts as the package only when the lock owning the
+package's install path names no other dependency with the same leaf, and a
+project rooted at HOME, which shares the user-scope config files, does not name
+that leaf either. Project scope is unchanged.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from apm_cli.integration.hook_ownership import (
+    dependency_hook_source_marker,
+    legacy_source_marker_is_unambiguous,
+)
+from apm_cli.models.dependency.reference import DependencyReference
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I4")]
+
+_LEAF = "pkg"
+
+
+def _write_lock(root: Path, *repos: str) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    rows = [{"repo_url": repo} for repo in repos]
+    (root / "apm.lock.yaml").write_text(
+        yaml.safe_dump({"lockfile_version": "1", "dependencies": rows}), encoding="utf-8"
+    )
+
+
+def _package(modules_root: Path, repo: str = "org/pkg") -> SimpleNamespace:
+    ref = DependencyReference.parse(repo)
+    return SimpleNamespace(
+        install_path=ref.get_install_path(modules_root / "apm_modules"), dependency_ref=ref
+    )
+
+
+@pytest.fixture
+def homes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    return SimpleNamespace(home=home, apm_home=home / ".apm", tmp=tmp_path)
+
+
+def test_a_user_scope_leaf_marker_is_read_from_the_apm_home_lock(homes) -> None:
+    _write_lock(homes.apm_home, "org/pkg")
+    package = _package(homes.apm_home)
+
+    assert not (homes.home / "apm.lock.yaml").exists()
+    assert legacy_source_marker_is_unambiguous(package, homes.home, _LEAF) is True
+
+
+def test_an_unrelated_home_folder_lock_leaves_the_user_scope_marker_attributed(homes) -> None:
+    _write_lock(homes.apm_home, "org/pkg")
+    _write_lock(homes.home, "org/unrelated")
+    package = _package(homes.apm_home)
+
+    assert legacy_source_marker_is_unambiguous(package, homes.home, _LEAF) is True
+
+
+def test_a_home_folder_lock_naming_the_leaf_keeps_the_marker_unattributed(homes) -> None:
+    _write_lock(homes.apm_home, "org/pkg")
+    _write_lock(homes.home, "other/pkg")
+    package = _package(homes.apm_home)
+
+    assert legacy_source_marker_is_unambiguous(package, homes.home, _LEAF) is False
+
+
+def test_an_unreadable_home_folder_lock_keeps_the_marker_unattributed(homes) -> None:
+    _write_lock(homes.apm_home, "org/pkg")
+    (homes.home / "apm.lock.yaml").write_text("dependencies: [unclosed\n", encoding="utf-8")
+    package = _package(homes.apm_home)
+
+    assert legacy_source_marker_is_unambiguous(package, homes.home, _LEAF) is False
+
+
+def test_a_non_default_apm_home_lock_decides_its_package(homes, monkeypatch) -> None:
+    apm_home = homes.tmp / "elsewhere" / "apm"
+    monkeypatch.setenv("APM_HOME", str(apm_home))
+    _write_lock(apm_home, "org/pkg")
+    _write_lock(homes.apm_home, "other/pkg", "org/pkg")
+    package = _package(apm_home)
+
+    assert legacy_source_marker_is_unambiguous(package, homes.home, _LEAF) is True
+
+
+def test_two_user_scope_packages_sharing_a_leaf_keep_the_marker_unattributed(homes) -> None:
+    _write_lock(homes.apm_home, "org/pkg", "other/pkg")
+    package = _package(homes.apm_home)
+
+    assert legacy_source_marker_is_unambiguous(package, homes.home, _LEAF) is False
+
+
+def test_a_home_folder_project_package_reads_the_home_folder_lock(homes) -> None:
+    _write_lock(homes.home, "org/pkg")
+    _write_lock(homes.apm_home, "org/pkg", "other/pkg")
+    package = _package(homes.home)
+
+    assert legacy_source_marker_is_unambiguous(package, homes.home, _LEAF) is True
+    assert dependency_hook_source_marker(package.dependency_ref) != _LEAF
+
+
+def test_a_project_package_reads_the_project_lock(homes) -> None:
+    project = homes.tmp / "project"
+    _write_lock(project, "org/pkg", "other/pkg")
+    _write_lock(homes.apm_home, "org/pkg")
+    package = _package(project)
+
+    assert legacy_source_marker_is_unambiguous(package, project, _LEAF) is False
+
+
+def _claude(user_scope: bool):
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    return scoped_profile_or_none(KNOWN_TARGETS["claude"], user_scope=user_scope)
+
+
+def test_the_short_name_check_applies_at_user_scope_only(homes) -> None:
+    from apm_cli.integration.hook_ownership import leaf_entry_keep
+
+    json_path = homes.home / ".claude" / "settings.json"
+    markers = {"org/pkg", _LEAF}
+
+    assert leaf_entry_keep(_claude(False), json_path, markers) is None
+    assert leaf_entry_keep(_claude(True), json_path, {"org/pkg"}) is None
+    keep = leaf_entry_keep(_claude(True), json_path, markers)
+    assert keep is not None
+    assert keep({"_apm_source": "org/pkg", "hooks": []}, "PreToolUse") is False
+
+
+_ENTRY = {"_apm_source": _LEAF, "matcher": "Bash", "hooks": [{"command": "echo x"}]}
+
+
+def _profile(name: str):
+    from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
+
+    return scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=True)
+
+
+def _verdict(homes, name: str = "claude", **kwargs):
+    from apm_cli.integration.hook_ownership import leaf_entry_verdict
+
+    profile = _profile(name)
+    json_path = homes.home / profile.root_dir / "settings.json"
+    return leaf_entry_verdict(profile, json_path, {"org/pkg", _LEAF}, **kwargs)
+
+
+def _installed_without_hooks(homes) -> None:
+    _write_lock(homes.apm_home, "org/pkg")
+    package = homes.apm_home / "apm_modules" / "org" / "pkg"
+    package.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+
+
+def test_a_package_that_installs_no_hooks_now_gives_an_empty_render(homes, capsys) -> None:
+    from apm_cli.integration.hook_ownership import Leaf
+
+    _installed_without_hooks(homes)
+
+    assert _verdict(homes)(_ENTRY, "PreToolUse") is Leaf.EMPTY_RENDER
+    assert capsys.readouterr().out == ""
+    kept = _verdict(homes, keep_empty=True)(_ENTRY, "PreToolUse")
+    assert kept is Leaf.KEEP_AND_NAME
+    said = " ".join(capsys.readouterr().out.split())
+    assert "it does not match what org/pkg would install now" in said
+
+
+@pytest.mark.parametrize("name", ["claude", "codex", "cursor", "gemini"])
+def test_the_keep_predicate_keeps_an_entry_on_an_empty_render(homes, name: str) -> None:
+    from apm_cli.integration.hook_ownership import leaf_entry_keep
+
+    _installed_without_hooks(homes)
+    profile = _profile(name)
+    json_path = homes.home / profile.root_dir / "hooks.json"
+
+    assert leaf_entry_keep(profile, json_path, {"org/pkg", _LEAF})(_ENTRY, "PreToolUse") is True
+
+
+def test_a_package_missing_from_disk_is_kept_and_named_as_unreadable(homes, capsys) -> None:
+    from apm_cli.integration.hook_ownership import Leaf
+
+    _write_lock(homes.apm_home, "org/pkg")
+
+    assert _verdict(homes)(_ENTRY, "PreToolUse") is Leaf.KEEP_AND_NAME
+    said = " ".join(capsys.readouterr().out.split())
+    assert "APM could not read org/pkg to see what it would install now" in said
+
+
+@pytest.mark.parametrize("lock", ["missing", "other-package"])
+def test_a_leaf_no_lock_row_names_is_not_judged(homes, capsys, lock: str) -> None:
+    from apm_cli.integration.hook_ownership import Leaf
+
+    if lock == "other-package":
+        _write_lock(homes.apm_home, "org/unrelated")
+
+    assert _verdict(homes)(_ENTRY, "PreToolUse") is Leaf.NOT_GATED
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("lock", ["unreadable", "twins"])
+def test_an_unreadable_or_ambiguous_lock_keeps_and_names_the_entry(homes, capsys, lock) -> None:
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    if lock == "twins":
+        _write_lock(homes.apm_home, "org/pkg", "other/pkg")
+    else:
+        homes.apm_home.mkdir(parents=True)
+        (homes.apm_home / "apm.lock.yaml").write_text("dependencies: [unclosed\n", "utf-8")
+    json_path = homes.home / ".claude" / "settings.json"
+    verdict = leaf_entry_verdict(_claude(True), json_path, {"org/pkg", "other/pkg", _LEAF})
+
+    assert verdict(_ENTRY, "PreToolUse") is Leaf.KEEP_AND_NAME
+    assert "would install now" in " ".join(capsys.readouterr().out.split())
+
+
+def test_home_forms_rewrite_only_the_prefix_before_the_package_folder() -> None:
+    from apm_cli.integration.hook_ownership import _home_form
+
+    own = ".claude/hooks/pkg/"
+    key = '{"command": "$HOME/.claude/hooks/pkg/x.sh", "other": "$HOME/.claude/hooks/y/x.sh"}'
+
+    assert _home_form(key, ["$HOME"], own, "") == (
+        '{"command": ".claude/hooks/pkg/x.sh", "other": "$HOME/.claude/hooks/y/x.sh"}'
+    )
+    assert _home_form(key, ["$HOME"], own, "/h") == (
+        '{"command": "/h/.claude/hooks/pkg/x.sh", "other": "$HOME/.claude/hooks/y/x.sh"}'
+    )
+    assert _home_form('{"command": "~/.claude/hooks/pkg/x.sh"}', ["$HOME"], own, "") == (
+        '{"command": "~/.claude/hooks/pkg/x.sh"}'
+    )
+
+
+def test_a_root_local_spelling_is_never_a_user_scope_dependency_marker(homes) -> None:
+    _write_lock(homes.apm_home, "org/_local")
+    package = _package(homes.apm_home, "org/_local")
+
+    assert legacy_source_marker_is_unambiguous(package, homes.home, "_local") is False
+
+
+def test_the_user_s_own_hooks_are_never_gated_by_the_short_name_check(homes) -> None:
+    from apm_cli.integration.hook_ownership import leaf_entry_keep
+
+    assert (
+        leaf_entry_keep(
+            _claude(True), homes.home / ".claude" / "settings.json", {"org/_local", "_local"}
+        )
+        is None
+    )

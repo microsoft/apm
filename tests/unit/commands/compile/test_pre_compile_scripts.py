@@ -21,6 +21,7 @@ from click.testing import CliRunner
 
 from apm_cli.cli import cli
 from apm_cli.policy.discovery import discover_policy_with_chain as _REAL_DISCOVER_WITH_CHAIN
+from apm_cli.policy.discovery_support import PolicyFetchResult
 
 pytestmark = pytest.mark.component
 
@@ -87,7 +88,9 @@ def _commit_instruction(project: Path) -> None:
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apmhome"))
     monkeypatch.delenv("APM_NO_SCRIPTS", raising=False)
-    with patch("apm_cli.policy.discovery.discover_policy_with_chain", return_value=None):
+    # No org policy: discovery's real "absent" outcome, which compile routes (#7438).
+    absent = PolicyFetchResult(outcome="absent")
+    with patch("apm_cli.policy.discovery.discover_policy_with_chain", return_value=absent):
         yield tmp_path
 
 

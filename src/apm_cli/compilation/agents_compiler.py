@@ -20,7 +20,7 @@ from ..core.target_detection import (
     should_compile_gemini_md,
     target_without_compile_output,
 )
-from ..primitives.discovery import discover_primitives
+from ..primitives.discovery import discover_for_compile
 from ..primitives.models import Instruction, PrimitiveCollection
 from ..utils.path_security import PathTraversalError, ensure_path_within
 from ..utils.paths import portable_relpath, resolve_base_and_source_dirs
@@ -380,20 +380,13 @@ class AgentsCompiler:
         )
         try:
             if primitives is None:
-                if config.local_only:
-                    primitives = discover_primitives(
-                        str(self.source_dir),
-                        exclude_patterns=config.exclude,
-                        inventory=self._source_inventory,
-                    )
-                else:
-                    from ..primitives.discovery import discover_primitives_with_dependencies
-
-                    primitives = discover_primitives_with_dependencies(
-                        str(self.source_dir),
-                        exclude_patterns=config.exclude,
-                        inventory=self._source_inventory,
-                    )
+                primitives = discover_for_compile(
+                    str(self.source_dir),
+                    self.warnings,
+                    local_only=config.local_only,
+                    exclude_patterns=config.exclude,
+                    inventory=self._source_inventory,
+                )
 
             if isinstance(config.target, frozenset):
                 invalid_families = config.target - _KNOWN_COMPILE_FAMILIES
@@ -642,11 +635,13 @@ class AgentsCompiler:
             ),
         }
         if is_claude_only_target(getattr(self, "_agents_md_shape", config.target)):
+            inventory = self._source_inventory
             distributed_config["placement_map"] = pin_directory_placements(
                 distributed_config["placement_map"],
                 self.base_dir,
                 lambda msg: self.warnings.append(msg),
                 source_dir=self.source_dir,
+                ignored=(inventory.git_ignored().covers_directory if inventory else None),
             )
 
         # Compile distributed

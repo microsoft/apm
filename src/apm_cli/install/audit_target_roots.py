@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,7 +15,11 @@ _EXTERNAL_REPLAY_ROOT = ".apm-audit-targets"
 
 
 def replay_deployment_frame(
-    scratch_root: Path, project_root: Path, *, user_scope: bool
+    scratch_root: Path,
+    project_root: Path,
+    *,
+    user_scope: bool,
+    targets: list[TargetProfile] | tuple[TargetProfile, ...] = (),
 ) -> tuple[Path, tuple[Path, Path]]:
     """Return live ``apm_modules`` and the ``(scratch, live deploy root)`` link frame.
 
@@ -24,11 +29,34 @@ def replay_deployment_frame(
     or drive. The frame only shapes link text; nothing is written through it.
     User scope keeps the unresolved scope paths install used: resolving them
     (as get_workspace_deploy_root does) changes link text under symlinked roots.
+    Each external target in *targets* (``CLAUDE_CONFIG_DIR``, a dotfiles-linked
+    ``~/.claude``) replays under :func:`external_replay_root`; the frame maps that
+    root to the target's live root, so its links render as install wrote them (#7481).
     """
     if user_scope:
         scope = InstallScope.USER
-        return get_modules_dir(scope), (scratch_root, get_deploy_root(scope))
-    return project_root / APM_MODULES_DIR, (scratch_root, project_root)
+        live = get_deploy_root(scope)
+        return get_modules_dir(scope), deployment_frame(scratch_root, live, targets)
+    # A project's install renders from apm_modules' real location (a linked
+    # apm_modules, #7506); so does its replay. Project bytes stay as install wrote.
+    modules = project_root / APM_MODULES_DIR
+    # A symlink loop keeps the spelled path: the replay names it, as before (I8).
+    with contextlib.suppress(OSError, RuntimeError):
+        modules = modules.resolve()
+    return modules, deployment_frame(scratch_root, project_root, targets)
+
+
+def deployment_frame(scratch_root: Path, live_root: Path, targets=()) -> tuple[Path, Path]:
+    """The replay frame: scratch -> *live_root*, and each external target's replay
+    root -> its recorded live root (``managed_deploy_root``) and nothing else (#7481)."""
+    from apm_cli.compilation.link_resolver import DeploymentFrame
+
+    externals = [
+        (external_replay_root(scratch_root, target), target.managed_deploy_root)
+        for target in targets
+        if target.managed_deploy_root is not None
+    ]
+    return DeploymentFrame(scratch_root, live_root, externals)
 
 
 def governed_root_dirs(targets: list[TargetProfile] | None) -> set[str]:

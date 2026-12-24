@@ -588,14 +588,15 @@ def native_claude_harnesses(
         and reference.is_virtual
         and has_normalized_plugin_skill_sources_receipt(root)
     )
-    # At project scope only a complete Claude-format plugin goes native; any
-    # other plugin (an `apm pack` bundle with a root plugin.json) and a
-    # skills: selection, which a whole-plugin load cannot honor, deploy loose.
-    if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
-        not user_scope
-        and (
-            not (root / ".claude-plugin/plugin.json").is_file() or has_skill_selection(skill_subset)
-        )
+    # Only a complete Claude-format plugin goes native; any other plugin (an
+    # `apm pack` bundle with a root plugin.json, #7152) deploys loose at both
+    # scopes instead of parking at user scope and deploying nothing. A
+    # skills: selection, which a whole-plugin load cannot honor, also
+    # deploys loose at project scope; at user scope it parks.
+    if (
+        (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual)
+        or not (root / ".claude-plugin/plugin.json").is_file()
+        or (not user_scope and has_skill_selection(skill_subset))
     ):
         return set()
     return harnesses

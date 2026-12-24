@@ -30,6 +30,9 @@ pytestmark = [
 
 _MANIFEST = "name: p\nversion: 1.0.0\ndescription: d\n"
 _SKILL = "---\nname: s\ndescription: s\n---\n# s\n"
+# Compile content, so `compile --dry-run` reaches the manifest read that warns: with
+# none it exits 1 before reading targets, like `apm compile` (#7428).
+_INSTRUCTION = {".apm/instructions/x.instructions.md": '---\napplyTo: "**"\n---\nRule.\n'}
 _LOCAL_DEP = {
     "pkg/apm.yml": _MANIFEST,
     "pkg/.apm/skills/s/SKILL.md": _SKILL,
@@ -70,14 +73,14 @@ SCENARIOS: dict[str, Scenario] = {
         "will be removed in a future release.",
     ),
     "manifest-targets-vscode": Scenario(
-        {"apm.yml": _MANIFEST + "targets: [vscode]\n"},
+        {"apm.yml": _MANIFEST + "targets: [vscode]\n", **_INSTRUCTION},
         ("compile", "--dry-run"),
         "stderr",
         "[!] apm.yml: replace `vscode` with `copilot` in 'targets:'; `vscode` is "
         "deprecated and will be removed in a future release.",
     ),
     "manifest-target-key": Scenario(
-        {"apm.yml": _MANIFEST + "target: claude\n"},
+        {"apm.yml": _MANIFEST + "target: claude\n", **_INSTRUCTION},
         ("compile", "--dry-run"),
         "stderr",
         "[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in "
@@ -86,14 +89,17 @@ SCENARIOS: dict[str, Scenario] = {
         "'targets: [claude]'.",
     ),
     "manifest-compilation-target": Scenario(
-        {"apm.yml": _MANIFEST + "targets: [claude]\ncompilation:\n  target: claude\n"},
+        {
+            "apm.yml": _MANIFEST + "targets: [claude]\ncompilation:\n  target: claude\n",
+            **_INSTRUCTION,
+        },
         ("compile", "--dry-run"),
         "stderr",
         "[!] apm.yml sets 'compilation.target', which APM ignores; targets come from "
         "'targets:' or auto-detection. Delete it; a future release will reject it.",
     ),
     "manifest-targets-all": Scenario(
-        {"apm.yml": _MANIFEST + "targets: [all]\n", ".claude/.keep": ""},
+        {"apm.yml": _MANIFEST + "targets: [all]\n", ".claude/.keep": "", **_INSTRUCTION},
         ("compile", "--dry-run"),
         "stdout",
         "[!] 'all' in apm.yml targets is deprecated and will become a hard error in a "

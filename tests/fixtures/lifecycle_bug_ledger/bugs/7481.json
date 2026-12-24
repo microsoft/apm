@@ -1,0 +1,23 @@
+{
+  "issue": 7481,
+  "pr": 7528,
+  "fixed_in": "Unreleased",
+  "summary": "Right after a clean apm install -g through a harness root outside the user deploy root (CLAUDE_CONFIG_DIR naming a dotfiles folder, or ~/.claude linked into dotfiles, inside or beside HOME), apm audit --ci reported the skill whose links leave its folder as modified. The audit replay renders an external target under scratch/.apm-audit-targets/<name>, but its frame mapped only scratch to HOME, so link text was computed from HOME/.apm-audit-targets/<name>/..., a folder that does not exist, while install computed it from the target's live root. compilation/link_resolver.DeploymentFrame (built by install/audit_target_roots.replay_deployment_frame) now carries each external replay root's recorded live root (managed_deploy_root) and nothing else; every replay-to-live map goes through DeploymentFrame.to_live (the three UnifiedLinkResolver sites) or its inverse to_replay (install/retired_renders._claim), and canonical_link_relpath stays the only link rule.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope.py::test_audit_agrees_with_an_install_through_a_linked_harness_root[claude-linked]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_audit_agrees_with_an_install_through_a_linked_harness_root[claude-linked-in-home]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_audit_agrees_with_an_install_through_a_linked_harness_root[claude-config-dir]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_audit_agrees_with_an_install_through_a_linked_harness_root[agents-linked]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_earlier_lock_in_an_external_harness_root_converges[claude-linked]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_earlier_lock_in_an_external_harness_root_converges[claude-config-dir]",
+    "tests/unit/compilation/test_link_resolver_resolution.py::test_an_external_replay_root_renders_where_install_deployed_it"
+  ],
+  "why_missed": "The user-scope audit cells used harness roots inside HOME only; no cell ran apm audit --ci right after an install through an external harness root, so the replay frame's single scratch -> HOME pair was never judged against install's link text (I3).",
+  "negative_control": "On main 6f0a7b47 and on #7449 ee423619 test_audit_agrees_with_an_install_through_a_linked_harness_root[claude-linked] and [claude-config-dir] fail with 'audit --ci reported drift after a clean install', and both test_an_earlier_lock_in_an_external_harness_root_converges arms fail on ee423619; the agents-linked arm (a root inside the deploy root) passes on main and on the fix. The unit cell needs DeploymentFrame (ImportError on ee423619); in it, an external replay root the frame does not record renders as scratch -> HOME, unlike install, and a real SKILL.md edit is drift in every lifecycle arm."
+}

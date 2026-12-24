@@ -1,0 +1,18 @@
+{
+  "issue": 7644,
+  "pr": 7652,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <pkg>#<version> on an existing id: registry entry replaced the entry with id + version alone, dropping alias, skills and targets, so the next deploy installed every skill to every target. install/package_resolution._ref_only_update now updates only version on an id: entry, as it updates only ref on a git: entry (#5154).",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "why_missed": "The #5154 cells covered only git: object entries; no cell ran a version-only install against an id: registry entry.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_install_ref_update.py::test_install_with_a_version_changes_only_the_version_of_an_id_entry",
+    "tests/unit/install/test_package_resolution_persistence.py::test_a_ref_only_request_keeps_the_other_fields_of_an_object_entry"
+  ],
+  "negative_control": "mutation: drop the (\"id\", \"version\") kind from _ref_only_update -> test_install_with_a_version_changes_only_the_version_of_an_id_entry[version-update-keeps] fails with the entry reduced to {id, version}, and the id-new-version / id-same-version unit rows fail."
+}
