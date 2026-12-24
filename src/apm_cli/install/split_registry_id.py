@@ -93,15 +93,22 @@ def warn_split_ids_on_install(ctx: InstallContext) -> None:
             ctx.logger.warning(notice)
 
 
-def warn_split_ids_on_audit(project_root: Path, policy_provider: Callable[[], Any]) -> None:
+def warn_split_ids_on_audit(
+    project_root: Path,
+    policy_provider: Callable[[], Any] | None = None,
+    *,
+    no_policy: bool = False,
+) -> None:
     """Print the notices of an audit on stderr, which keeps its report clean.
 
-    *policy_provider* returns the policy the audit applies. When that policy cannot
-    be used, nothing is looked up and the audit reports the policy problem.
+    *policy_provider* returns the policy ``audit --ci`` applies. When that policy
+    cannot be used, nothing is looked up and the audit reports the policy problem.
+    Without one, the org policy an install would discover applies.
     """
     from apm_cli.core.scope import is_user_workspace, manifest_file
     from apm_cli.install.errors import PolicyViolationError
     from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.install_preflight import prefetch_identity_policy
     from apm_cli.utils.console import _rich_warning
 
     manifest_path = manifest_file(project_root)
@@ -113,7 +120,8 @@ def warn_split_ids_on_audit(project_root: Path, policy_provider: Callable[[], An
             package,
             manifest_path,
             user_scope=is_user_workspace(project_root),
-            policy_provider=policy_provider,
+            policy_provider=policy_provider
+            or (lambda: prefetch_identity_policy(project_root, no_policy=no_policy)),
         )
     except (OSError, ValueError, PolicyViolationError):
         return  # the audit's own checks report an unusable manifest
