@@ -51,6 +51,8 @@ pytestmark = [
 # redraws p3 under it; install --no-frozen re-records p2 and p3 follows it.
 # 651496803: apm.yml promotes p3, whose child p4 install draws under it through
 # the alias ../p4-link; prune blocks that promotion and keeps p3's row (#7801).
+# 1124: the same for p2, promoted from under p0, whose child p3 install draws
+# under it through ../p3-link; prune keeps p2's transitive row (#7801).
 _FIXED_SEEDS = (
     *range(200),
     1057546234,
@@ -59,6 +61,7 @@ _FIXED_SEEDS = (
     90305835,
     1423614487,
     651496803,
+    1124,
 )
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
