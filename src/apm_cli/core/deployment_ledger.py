@@ -1007,11 +1007,11 @@ class DeploymentLedgerCodec(RowProjection):
 
     @staticmethod
     def recorded_target_names(
-        lockfile: LockFile, *, scope: str, supported_targets: Collection[str]
+        lockfile: LockFile, *, scope: str | None, supported_targets: Collection[str]
     ) -> tuple[str, ...]:
         """Project concrete target identities from recorded deployment state."""
         rows = _deployment_queries.recorded_rows(lockfile) or ()
-        targets = {r.locator.target for r in rows if r.locator.scope == scope}
+        targets = {r.locator.target for r in rows if scope is None or r.locator.scope == scope}
         return tuple(sorted(targets.intersection(supported_targets)))
 
     @staticmethod
