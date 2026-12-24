@@ -316,3 +316,23 @@ def test_the_requested_policy_is_repeated_or_asked_for_again(
     assert f"apm install {policy} --no-frozen" in declared
     assert f"apm install ./demo {policy}" in by_path
     assert "secret" not in declared + by_path
+
+
+@pytest.mark.parametrize("worker", [False, True], ids=["in-command", "worker-thread"])
+def test_a_declared_bundle_reruns_the_install_of_the_package_that_declares_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: bool
+) -> None:
+    """5047455894: ``apm install ../outer --dev`` fails because outer declares a changed
+    bundle; the step repeats that install (its package arguments and their options),
+    also from a worker thread, which has no command context. Red on f561b74f: the step
+    is a bare 'apm install', which never installs outer."""
+    monkeypatch.chdir(tmp_path)
+    bundle = _changed_bundle(tmp_path)
+    command = install.make_context("install", ["--dev", "--", "../outer"])
+    with command:
+        use_run_policy(lambda: None)
+        refusal = None if worker else declared_bundle_refusal(bundle, warn=False)
+    if worker:
+        refusal = declared_bundle_refusal(bundle, warn=False)
+    assert refusal is not None
+    assert f"{_FRESH_COPY}, then run 'apm install ../outer --dev' to install" in refusal

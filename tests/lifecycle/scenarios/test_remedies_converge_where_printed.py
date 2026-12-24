@@ -262,11 +262,14 @@ def test_first_approval_hint_keeps_a_braced_local_path_as_data(
     assert _tree(world, "project") == {**before, "apm.yml": manifest_path.read_bytes()}
     allow = yaml.safe_load(manifest_path.read_bytes())["executables"]["allow"]
     assert set(allow) == {identity(world, "p-lsp:git")}
-    approve = f"apm approve '{braced}' {package}"
+    # Quoted for the platform's shell, wrapped in the quote it does not hold (5047455834).
+    windows = os.name == "nt"
+    path_word = '"' + braced + '"' if windows else "'" + braced + "'"
+    approve = f"apm approve {path_word} {package}"
+    wrapped = "'" + approve + "'" if windows else '"' + approve + '"'
     (hint,) = re.findall(r"Approve them: (.+)", first.stdout)
     assert hint == (
-        "Run 'apm install' to restore the installed files from apm.lock.yaml, "
-        f'then run "{approve}".'
+        f"Run 'apm install' to restore the installed files from apm.lock.yaml, then run {wrapped}."
     )
 
 

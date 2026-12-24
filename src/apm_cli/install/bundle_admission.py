@@ -543,6 +543,8 @@ def record_unpacked_files(output_dir: Path, files: Sequence[str], logger: Any) -
 
 # Printed for a bundle path that ASCII output cannot show: the user types their own.
 UNPRINTED_BUNDLE_PATH = "<your-bundle-path>"
+# Printed for a package argument that ASCII output cannot show.
+UNPRINTED_PACKAGE = "<your-package>"
 
 
 def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
@@ -550,14 +552,15 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
 
     Only the bundle's author can rebuild it, so 'apm pack' is named only when the
     bundle is installed by path from the project it was packed from. Anyone else needs
-    a fresh copy, then the same install with the same options: of *bundle_arg*, or of
-    the manifest that declares the bundle when it is ``None``.
+    a fresh copy, then the same install with the same options: of *bundle_arg*, or,
+    when it is ``None``, of the package arguments the command was given (the package
+    that declares the bundle among them, 5047455894) or the manifest.
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
     from ..core.scope import InstallScope, get_source_root
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
-    from .typed_options import typed_install_options
+    from .typed_options import typed_install_options, typed_install_packages
 
     def exact(text: str) -> bool:
         return printable_ascii_text(text) == text
@@ -578,6 +581,11 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
         # then a placeholder, which installs nothing if the command is run as printed.
         if not all(exact(text) for text in (path, *(value or "" for _, value in options))):
             words = [UNPRINTED_BUNDLE_PATH]
+    else:
+        packages = typed_install_packages()
+        if packages is None:
+            packages = _RUN_PACKAGES
+        words.extend(word if exact(word) else UNPRINTED_PACKAGE for word in packages)
     for option, value in options:
         words.append(option)
         if value is not None:
@@ -661,8 +669,10 @@ def bundle_integrity_outcome(
 
 # The install run's org policy reader, published when resolve starts; none elsewhere.
 _RUN_POLICY: list = []
-# The install run's typed options, for a refusal raised in one of its worker threads.
+# The install run's typed options and package arguments, for a refusal raised in one of
+# its worker threads.
 _RUN_OPTIONS: list[tuple[str, str | None]] = []
+_RUN_PACKAGES: list[str] = []
 # One integrity outcome per local bundle directory per run, whichever route judged it.
 _OUTCOMES: dict[str, tuple[str | None, str | None]] = {}
 _WARNED: set[str] = set()
@@ -679,7 +689,7 @@ def use_run_policy(read: Callable[[], Any]) -> None:
     """Start an install run: publish its org policy reader (read once, lazily) and its
     typed options to the manifest route, and forget every earlier run's bundle outcome
     and warning."""
-    from .typed_options import typed_install_options
+    from .typed_options import typed_install_options, typed_install_packages
 
     _OUTCOMES.clear()
     _WARNED.clear()
@@ -693,6 +703,7 @@ def use_run_policy(read: Callable[[], Any]) -> None:
 
     _RUN_POLICY[:] = [once]
     _RUN_OPTIONS[:] = typed_install_options() or []
+    _RUN_PACKAGES[:] = typed_install_packages() or []
 
 
 def _run_requires_hashes() -> bool:

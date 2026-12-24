@@ -439,18 +439,20 @@ def unread_instructions(package: Path) -> dict[str, int]:
             from ..compilation.inventory import CompileInventory
 
             inventory = CompileInventory.collect(folder, skip_links=True)
+            # Counting stats each file: a folder it cannot search stays non-fatal too
+            # (5047455946).
+            count = sum(
+                1
+                for path in inventory.files_within(inventory.root)
+                if fnmatch.fnmatch(path.name, "*.instructions.md")
+                and not path.is_symlink()
+                and not _matches_any_pattern(
+                    f"instructions/{relative_to(path, inventory.root).as_posix()}", read
+                )
+            )
         except (OSError, ValueError) as exc:  # a notice never fails the command
             logger.debug("Not listing %s: %s", folder, exc)
             continue
-        count = sum(
-            1
-            for path in inventory.files_within(inventory.root)
-            if fnmatch.fnmatch(path.name, "*.instructions.md")
-            and not path.is_symlink()
-            and not _matches_any_pattern(
-                f"instructions/{relative_to(path, inventory.root).as_posix()}", read
-            )
-        )
         if count:
             unread[f"{base}/instructions"] = count
     return unread
