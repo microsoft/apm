@@ -1683,7 +1683,7 @@ def edited_entries_left_by_removal(
                 # Only an edited copy refuses; a user's own entry is kept, named (S27).
                 own = [pair for pair in kept if not _has_provenance(*pair, sidecar, owner)]
                 if users is not None:
-                    users += _user_entry_notice(own, owner, shown)
+                    users += _user_entry_notice(own, owner, shown, removed_files)
                 kept = [pair for pair in kept if pair not in own]
             if (  # R143a (N2): the other scope has a lock AND deploys THIS config
                 kept
@@ -1855,13 +1855,13 @@ def _claimed_packages(files, parent: str) -> set[str]:
     }
 
 
-def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
+def _user_entry_notice(entries: list, owner: str, shown: str, removed=()) -> list[str]:
     """One [!] line per user entry left in a removed *owner*'s slot (S27); exit 0."""
     from apm_cli.core.remediation import kept_note
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     lines = []
-    for event, entry in entries:
+    for event, entry in hook_moved_entry.without_script_runners(entries, removed):
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
         slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])

@@ -736,9 +736,10 @@ def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_moved_entry import moved_entries, moved_line
     from apm_cli.utils.path_security import has_symlink_component
 
-    scripts = {str(s).replace("\\", "/") for s in removed_scripts if "/hooks/" in str(s)}
+    scripts = _hook_scripts(removed_scripts)
     held: set = set()
     if not scripts:
         return held
@@ -761,6 +762,8 @@ def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set
             sidecar = {}  # no readable record: every entry is unclaimed
         hooks = _ho._owned_view(json_path, root, config, sidecar, user_scope)
         shown = f"{target.root_dir}/{config.config_filename}"
+        records = [(e, r) for e, rs in sidecar.items() if isinstance(rs, list) for r in rs]
+        moved_entries(hooks, [(e, r) for e, r in records if _ho._owned_entry(r)])  # memo it
         for event, entries in hooks.items():
             for entry in entries if isinstance(entries, list) else ():
                 if not isinstance(entry, dict) or "_apm_source" in entry:
@@ -776,8 +779,14 @@ def name_former_twins(project_root: Path, targets, removed_scripts, warn) -> set
                     continue
                 if named is not None:
                     named[key] = True
-                warn(_former_twin_notice(event, entry, shown))
+                # A moved entry's one line names its package entry and the script kept (#7744).
+                notice = moved_line(event, entry, shown, scripts=runs)
+                warn(notice or _former_twin_notice(event, entry, shown))
     return held
+
+
+def _hook_scripts(removed_scripts) -> set:
+    return {str(s).replace("\\", "/") for s in removed_scripts if "/hooks/" in str(s)}
 
 
 def _runs_any(event: str, entry: dict, scripts) -> bool:

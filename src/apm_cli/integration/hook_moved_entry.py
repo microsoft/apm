@@ -140,8 +140,11 @@ def _recorded_event(records: list, record: dict) -> str:
     return next(event for event, item in records if item is record)
 
 
-def moved_line(event: str, entry: dict, shown: str, owners=None) -> str | None:
-    """The one kept line for *entry* when it is a moved entry of *owners*, else ``None``."""
+def moved_line(event: str, entry: dict, shown: str, owners=None, scripts=()) -> str | None:
+    """The one kept line for *entry* when it is a moved entry of *owners*, else ``None``.
+
+    *scripts* are the removed package's scripts it runs: they stay, and this line says so.
+    """
     from apm_cli.core.remediation import kept_note
     from apm_cli.core.scope import invocation_user_scope
     from apm_cli.integration.hook_ownership import _commands_suffix
@@ -150,17 +153,38 @@ def moved_line(event: str, entry: dict, shown: str, owners=None) -> str | None:
     found = _found(entry, owners)
     if found is None:
         return None
-    if invocation_user_scope() and not shown.startswith(("~", "/")):
-        shown = f"~/{shown}"  # as shown_config_path names a -g config
+
+    def home(path: str) -> str:  # as shown_config_path names a -g path
+        user = invocation_user_scope() and not path.startswith(("~", "/"))
+        return f"~/{path}" if user else path
+
     matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
-    subject = f"a hook entry in {shown} under {printable_ascii_text(f'{event}/{matcher}')}"
+    subject = f"a hook entry in {home(shown)} under {printable_ascii_text(f'{event}/{matcher}')}"
     recorded = printable_ascii_text(f"{found[2]}'s {found[1]}/{matcher}")
-    return kept_note(
-        subject + _commands_suffix([(event, entry)]),
+    reason = (
         f"it matches {recorded} entry, but APM has no record of writing it under "
-        f"{printable_ascii_text(event)} (it may be yours), and it can still run",
-        "If you do not want it to run, remove it from that file.",
+        f"{printable_ascii_text(event)} (it may be yours), and it can still run"
     )
+    step = "If you do not want it to run, remove it from that file"
+    if scripts:
+        one = len(scripts) == 1
+        paths = printable_ascii_text(", ".join(sorted(home(str(path)) for path in scripts)))
+        reason += f", so APM also kept the {'script' if one else 'scripts'} it runs ({paths})"
+        step += f", then delete {'that script' if one else 'those scripts'}"
+    return kept_note(subject + _commands_suffix([(event, entry)]), reason, step + ".")
+
+
+def without_script_runners(entries: list, removed_scripts) -> list:
+    """*entries* minus each running a removed package's hook script.
+
+    :func:`~apm_cli.integration.hook_merge_keeps.name_former_twins` names such
+    an entry once, its moved attribution included (:func:`moved_line`), and
+    keeps the script, so no second renderer names it (#7744).
+    """
+    from apm_cli.integration.hook_merge_keeps import _hook_scripts, _runs_any
+
+    scripts = _hook_scripts(removed_scripts)
+    return [pair for pair in entries if not (scripts and _runs_any(*pair, scripts))]
 
 
 def kept_lines_before_retire(package_info, project_root, targets) -> list[str]:

@@ -26,7 +26,8 @@ commands still name it, once and only under its own package; another
 package's identical copy never stands in for it, and two packages' identical
 moved copies keep one record each. A local bundle
 whose entry the user moved uninstalls at user scope: the entry is named and
-kept, not refused.
+kept, not refused. A moved entry that runs the removed package's script is
+named in one line that also names the kept script, and the script stays.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -676,6 +677,41 @@ def test_a_third_packages_merge_keeps_both_owners_moved_records(
     assert sorted(_NAMED_OWNER.findall(again)) == ["apkg", "hookpkg"], again
     assert _NAMED_OWNER.findall(first) == ["hookpkg"], first
     assert len(moved.hooks()[_TO]) == 2  # both moved copies stay where the user put them
+
+
+def _script_package(root: Path, name: str) -> None:
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    command = f"bash ./scripts/{name}.sh"
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": {_FROM: [entry]}}))
+    write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
+
+
+def test_a_moved_entry_running_the_packages_script_is_named_once_and_keeps_the_script(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A moved entry runs the removed package's script: ONE line names it and the script stays."""
+    moved = MovedWorld(tmp_path, apm_binary_path, package=_script_package)
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    (script,) = (moved.config.parent / "hooks").rglob("hookpkg.sh")  # positive control
+    entry = moved.move()
+
+    rc, out = moved.run("uninstall", "-g", moved.dep)
+
+    assert rc == 0, out
+    assert moved.hooks() == {_TO: [entry]}, out
+    assert script.is_file(), out  # the kept entry never runs a missing file
+    assert out.count("[!]") == 1, out  # named once per command (#7744 review)
+    assert "runs a script of the removed package" not in out, out
+    line = (
+        "[!] Kept a hook entry in ~/.claude/settings.json under PostToolUse/Bash (command: "
+        "bash [REDACTED]): it matches test/hookpkg's PreToolUse/Bash entry, but APM has no "
+        "record of writing it under PostToolUse (it may be yours), and it can still run, so "
+        "APM also kept the script it runs (~/.claude/hooks/hookpkg/scripts/hookpkg.sh). If "
+        "you do not want it to run, remove it from that file, then delete that script."
+    )
+    assert out.count(line) == 1, out
 
 
 def _inline_bundle(world: MarketplacePackWorld, tmp_path: Path) -> tuple[Path, str]:
