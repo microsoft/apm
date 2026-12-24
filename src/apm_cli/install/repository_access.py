@@ -57,9 +57,9 @@ def inaccessible_package_reason(
     if verbose:
         return reason
     scope = "-g " if user_scope else ""
-    from ..utils.credential_rendering import printable_package
+    from ..utils.credential_rendering import printable_package, shell_words
 
-    retry = f"apm install {scope}--verbose {shlex.quote(printable_package(package))}"
+    retry = f"apm install {scope}--verbose {shell_words([printable_package(package)])}"
     return f"{reason}. Run '{retry}' to see each probe and credential."
 
 

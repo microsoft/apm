@@ -14,11 +14,25 @@ _SECRET = "FAKE0secret"
 _WORD = f"https://x-access-token:{_SECRET}@github.com/o/r"
 
 
-def test_the_verbose_retry_of_an_unserved_package_names_the_placeholder() -> None:
+@pytest.mark.parametrize(
+    ("windows", "word"),
+    [(True, '"<your-package>"'), (False, "'<your-package>'")],
+    ids=["windows-shell", "posix-shell"],
+)
+def test_the_verbose_retry_of_an_unserved_package_names_the_placeholder(
+    monkeypatch: pytest.MonkeyPatch, windows: bool, word: str
+) -> None:
+    """5049167979: the retry quotes for the shell that runs it; cmd.exe keeps single
+    quotes literally. Red at a7dc66cf: shlex.quote on every platform."""
+    from types import SimpleNamespace
+
     from apm_cli.install.repository_access import inaccessible_package_reason
     from apm_cli.models.dependency.reference import DependencyReference
+
+    platform = SimpleNamespace(name="nt" if windows else "posix")
+    monkeypatch.setattr("apm_cli.utils.credential_rendering.os", platform)
 
     reason = inaccessible_package_reason(DependencyReference.parse(_WORD), _WORD, None, False)
 
     assert _SECRET not in reason
-    assert "apm install --verbose '<your-package>'" in reason
+    assert f"apm install --verbose {word}" in reason

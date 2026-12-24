@@ -2,7 +2,7 @@
   "issue": 7891,
   "pr": 7901,
   "fixed_in": "Unreleased",
-  "summary": "A package argument can carry a credential (userinfo with a password part, a long or token-shaped user, a query value, a token shape). The install record kept the argument as typed, and the next install's interrupted-install advice printed it; other printed retries repeated it too. One owner (utils/credential_rendering.py, reusing SECRET_RE's URL rules) now records and prints such a word as <your-package>; a bare user such as ssh://git@ stays as typed. New install records never hold it; an existing record is cleaned the next time that project is installed (rewritten, else removed, else named once). apm install refuses the placeholder before any write.",
+  "summary": "A package argument can carry a credential (userinfo with a password part, a long or token-shaped user, a query value, a token shape). The install record kept the argument as typed, and the next install's interrupted-install advice printed it; other printed retries repeated it too. One owner (utils/credential_rendering.py, reusing SECRET_RE's URL rules) now records and prints such a word as <your-package>; a bare user such as ssh://git@ stays as typed. New install records never hold it; an existing record is redacted in memory on every read and cleaned only by the next install's locked replay, unless a live install owns it (rewritten, else removed, else named once). apm install refuses the placeholder before any write.",
   "failure_modes": [
     "outcome"
   ],
@@ -12,7 +12,6 @@
   ],
   "regression_tests": [
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_the_record_and_its_advice_never_hold_the_credential",
-    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_a_record_written_before_the_fix_is_rewritten_on_first_read",
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_no_file_apm_home_keeps_for_a_crashed_install_holds_the_credential",
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_only_its_owner_can_read_the_record",
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_the_uninstall_retry_names_the_placeholder",
@@ -20,8 +19,12 @@
     "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_as_printed",
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_a_user_name_alone_is_recorded_and_printed_as_typed",
     "tests/unit/install/test_printed_commands_hold_no_credential.py::test_an_old_record_it_cannot_rewrite_is_removed",
-    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_an_old_record_it_can_neither_rewrite_nor_remove_is_named_once"
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_an_old_record_it_can_neither_rewrite_nor_remove_is_named_once",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_a_read_redacts_an_old_record_in_memory_and_writes_nothing",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_the_locked_replay_cleans_an_old_record_it_keeps",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_a_record_a_live_install_owns_is_never_rewritten_or_removed",
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_audit_reads_an_old_install_record_without_changing_it"
   ],
   "why_missed": "Cells for the install record and its advice used plain package arguments only, and every printing site rendered the argument as typed; no cell fed a word that carries a credential.",
-  "negative_control": "On main e843f17f src: 10 cells fail, and test_only_its_owner_can_read_the_record passes (main already writes 0600 in 0700). Mutations, each killed: the record stores the raw word; an older record is not rewritten; the --verbose retry or the uninstall retry prints the raw word; apm install accepts <your-package>; the bundle step prints the raw word; the owner drops its token-shape or userinfo rule. QL folds, red at 61d8f9ea src as a non-root user on Python 3.12: the three as-typed cells (ssh://git@, ssh://git@host:2222, https://user@) and both old-record cells fail; mutations killed: any userinfo counts; scp userinfo not judged; query values not counted; token shapes not judged; a failed rewrite leaves the record; the unremovable record is not named, or is named on every read."
+  "negative_control": "On main e843f17f src: 10 cells fail, and test_only_its_owner_can_read_the_record passes (main already writes 0600 in 0700). Mutations, each killed: the record stores the raw word; an older record is not rewritten; the --verbose retry or the uninstall retry prints the raw word; apm install accepts <your-package>; the bundle step prints the raw word; the owner drops its token-shape or userinfo rule. QL folds, red at 61d8f9ea src as a non-root user on Python 3.12: the three as-typed cells (ssh://git@, ssh://git@host:2222, https://user@) and both old-record cells fail; mutations killed: any userinfo counts; scp userinfo not judged; query values not counted; token shapes not judged; a failed rewrite leaves the record; the unremovable record is not named, or is named on every read. Copilot folds, red at a7dc66cf src: the scp long-user, encoded-query and encoded-fragment cases, the read-writes-nothing cell, the locked-replay clean cells, the live-owner cell, the windows-shell --verbose retry and the audit lifecycle row fail; mutations killed: a read persists the clean; the clean ignores a live owner; the scp user is not judged; the query check reads the raw form only; the --verbose retry quotes for POSIX only; the replay no longer cleans."
 }

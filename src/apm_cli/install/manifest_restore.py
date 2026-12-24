@@ -9,9 +9,11 @@ after that check stays, and the snapshot is kept beside it as recovery data.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -256,20 +258,56 @@ def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
 _NAMED_RECORDS: set[str] = set()  # each record this process could not clean, named once
 
 
-def clean_record(path: Path, record: dict[str, Any]) -> None:
-    """Drop from *record* any credential a package argument carried (#7891).
+def redact_record(record: dict[str, Any]) -> None:
+    """Every read of a record: no package word keeps a credential in memory (#7891).
 
-    A record written by an earlier version keeps the arguments as typed. It is rewritten
-    with ``<your-package>`` in their place; when it cannot be rewritten it is removed
-    (the caller keeps the cleaned copy in memory); when neither works, its path is named
-    once so the user can delete it.
+    Never writes: the locked replay alone cleans the file (:func:`cleans_record_after`).
     """
-    from apm_cli.install.manifest_journal import _remove, _write
     from apm_cli.utils.credential_rendering import holds_credential, recorded_package
 
-    if not any(holds_credential(word) for word in record["packages"]):
-        return
-    record["packages"] = [recorded_package(word) for word in record["packages"]]
+    if any(holds_credential(word) for word in record["packages"]):
+        record["packages"] = [recorded_package(word) for word in record["packages"]]
+
+
+def cleans_record_after(replay: Callable[..., None]) -> Callable[..., None]:
+    """*replay*, then clean the record it leaves, still under its lifecycle lock (#7891)."""
+
+    @functools.wraps(replay)
+    def run(workspace: Path, logger: Any, manifest: Path) -> None:
+        try:
+            replay(workspace, logger, manifest)
+        finally:
+            clean_record(Path(os.path.abspath(workspace)))
+
+    return run
+
+
+def clean_record(workspace: Path) -> None:
+    """Drop from *workspace*'s record any credential a package argument carried (#7891).
+
+    A record written by an earlier version keeps the arguments as typed. Unless a live
+    install owns it, it is rewritten with ``<your-package>`` in their place; when it
+    cannot be rewritten it is removed; when neither works, its path is named once so the
+    user can delete it.
+    """
+    import json
+
+    from apm_cli.install.locking import record_owner_alive
+    from apm_cli.install.manifest_journal import _record_path, _remove, _write
+    from apm_cli.utils.credential_rendering import holds_credential, recorded_package
+    from apm_cli.utils.path_security import present, read_regular_file
+
+    path = _record_path(workspace)
+    try:
+        if not present(path) or record_owner_alive(path):
+            return
+        record = json.loads(read_regular_file(path).decode("utf-8"))
+        packages = record["packages"]
+        if not any(holds_credential(str(word)) for word in packages):
+            return
+        record["packages"] = [recorded_package(str(word)) for word in packages]
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return  # the replay reported a record it cannot read; nothing to clean here
     try:
         _write(path, record)
     except OSError:

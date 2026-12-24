@@ -1437,27 +1437,35 @@ def placeholder_refusal(packages: Any) -> str | None:
     )
 
 
+# An scp-style ``user@host:path`` (no scheme): its user is judged like URL userinfo.
+_SCP_USER_RE = re.compile(r"^([^@/:\s]+)@[^@/:\s]+:")
+
+
 def holds_credential(word: str) -> bool:
     """Whether *word* carries a credential; the one rule for every package argument APM
     records or prints (#7874, #7891).
 
     Userinfo counts by :data:`SECRET_RE`'s URL rules only (a password part, a long or
-    token-shaped user), scp-style userinfo too, so ``ssh://git@host/o/r`` and
-    ``https://user@host/o/r`` stay as typed. A token shape anywhere, any query value and a
-    ``key=value`` fragment count, and so does an encoding too deep to read.
+    token-shaped user), scp-style ``user@host:path`` too, so ``git@host:o/r``,
+    ``ssh://git@host/o/r`` and ``https://user@host/o/r`` stay as typed. A token shape
+    anywhere, any query value and a ``key=value`` fragment count in every bounded decoded
+    form, and so does an encoding too deep to read.
     """
     if is_hostile_encoding(word):
         return True
     for form in _decodings(word):
-        userinfo = "" if "://" in form else schemeless_userinfo(form)
-        for text in (form, f"://{userinfo}@" if userinfo else ""):
-            if text and redact_secrets(text) != text:
+        users = [] if "://" in form else [schemeless_userinfo(form)]
+        users += [m.group(1) for m in [_SCP_USER_RE.match(form)] if m]
+        for text in (form, *(f"://{user}@" for user in users if user)):
+            if redact_secrets(text) != text:
                 return True
-    try:
-        parts = urlsplit(word)
-    except ValueError:
-        return True
-    return bool(parts.query) or "=" in parts.fragment
+        try:
+            parts = urlsplit(form)
+        except ValueError:
+            return True
+        if parts.query or "=" in parts.fragment:
+            return True
+    return False
 
 
 def recorded_package(word: str) -> str:

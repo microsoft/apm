@@ -8,6 +8,7 @@ placeholder, which ``apm install`` refuses before any write.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
@@ -43,12 +44,16 @@ _CASES = [
     ("https://user:FAKE0pass@github.com/owner/repo", "FAKE0pass"),
     (f"https://{_TOKEN_SHAPED}@github.com/owner/repo", _TOKEN_SHAPED),
     (f"https://github.com/owner/repo.git?sig={_SECRET}", _SECRET),  # any query value
+    (f"longuser{_SECRET}@github.com:owner/repo", f"longuser{_SECRET}"),  # scp, 16+ user
+    (f"https://github.com/owner/repo%3Fsig%3D{_SECRET}", _SECRET),  # an encoded "?"
+    (f"owner/repo%23sig%3D{_SECRET}", _SECRET),  # an encoded "#"
 ]
 # Userinfo without a password, long or token-shaped user: printed and recorded as typed.
 _AS_TYPED = [
     "ssh://git@github.com/owner/repo.git",
     "ssh://git@corp.ghe.com:2222/owner/repo",
     "https://user@github.com/owner/repo",
+    "git@github.com:owner/repo",
 ]
 _PRIOR = b"name: proj\nversion: 1.0.0\n"
 _ADDED = _PRIOR + b"dependencies:\n  apm: [o/r]\n"
@@ -78,7 +83,18 @@ def _said(logger: MagicMock) -> str:
 @pytest.mark.parametrize(
     ("word", "secret"),
     _CASES,
-    ids=["userinfo", "query", "scp", "shape", "password", "token-user", "any-query"],
+    ids=[
+        "userinfo",
+        "query",
+        "scp",
+        "shape",
+        "password",
+        "token-user",
+        "any-query",
+        "scp-long-user",
+        "encoded-query",
+        "encoded-fragment",
+    ],
 )
 def test_the_record_and_its_advice_never_hold_the_credential(
     workspace: Path, word: str, secret: str
@@ -97,15 +113,27 @@ def test_the_record_and_its_advice_never_hold_the_credential(
     assert (workspace / "apm.yml").read_bytes() == _PRIOR
 
 
-def test_a_record_written_before_the_fix_is_rewritten_on_first_read(workspace: Path) -> None:
-    """REWRITE, not remove: the record still restores apm.yml; its bytes lose the credential."""
-    journal = _killed_add(workspace, ["./x"])
-    record = json.loads(journal.path.read_text(encoding="utf-8"))
-    record["packages"] = [_WORDS[0], "./x"]  # as a record from v1.0.1 keeps it
-    journal.path.write_text(json.dumps(record), encoding="utf-8")
-    from apm_cli.install.manifest_journal import _load  # every reader's one entry
+def test_a_read_redacts_an_old_record_in_memory_and_writes_nothing(workspace: Path) -> None:
+    """Every read (the unfinished-install gate, audit) sees <your-package> and leaves the
+    record byte for byte: only the locked replay changes it (5049167851)."""
+    from apm_cli.install.manifest_journal import _load
+
+    journal = _old_record(workspace, [_WORDS[0], "./x"])
+    before = journal.path.read_bytes()
 
     assert _load(journal.path, workspace)["packages"] == ["<your-package>", "./x"]
+
+    assert journal.path.read_bytes() == before
+
+
+def test_the_locked_replay_cleans_an_old_record_it_keeps(workspace: Path) -> None:
+    """REWRITE, not remove: a record the replay leaves loses the credential, still names
+    its packages as <your-package>, and a later replay still restores apm.yml."""
+    from apm_cli.install.manifest_restore import clean_record
+
+    journal = _old_record(workspace, [_WORDS[0], "./x"])
+
+    clean_record(workspace)
 
     kept = journal.path.read_bytes()
     assert _SECRET.encode() not in kept
@@ -163,24 +191,20 @@ def _home_bytes() -> bytes:
 def test_no_file_apm_home_keeps_for_a_crashed_install_holds_the_credential(
     workspace: Path, written: str
 ) -> None:
-    """Every file under APM home a killed install leaves, before and after its first read."""
-    from apm_cli.install.manifest_journal import _load
-
-    journal = _killed_add(workspace, [_WORDS[0]])
+    """Every file under APM home a killed install leaves: a new record never holds it; an
+    old one stops holding it once the next install replays it."""
     if written == "before-the-fix":
-        record = json.loads(journal.path.read_text(encoding="utf-8"))
-        record["packages"] = [_WORDS[0]]
-        journal.path.write_text(json.dumps(record), encoding="utf-8")
+        _old_record(workspace, [_WORDS[0]])
     else:
+        _killed_add(workspace, [_WORDS[0]])
         assert _SECRET.encode() not in _home_bytes()
 
-    _load(journal.path, workspace)
+    replay_abandoned_manifest(workspace, MagicMock(), workspace / "apm.yml")
 
-    assert journal.path.is_file()
     assert _SECRET.encode() not in _home_bytes()
 
 
-@pytest.mark.parametrize("word", _AS_TYPED, ids=["ssh-git", "ssh-port", "https-user"])
+@pytest.mark.parametrize("word", _AS_TYPED, ids=["ssh-git", "ssh-port", "https-user", "scp-git"])
 def test_a_user_name_alone_is_recorded_and_printed_as_typed(workspace: Path, word: str) -> None:
     journal = _killed_add(workspace, [word])
 
@@ -192,12 +216,15 @@ def test_a_user_name_alone_is_recorded_and_printed_as_typed(workspace: Path, wor
     assert "<your-package>" not in said, said
 
 
-def _old_record(workspace: Path) -> ManifestJournal:
-    """A record as an earlier version left it: the package argument kept as typed."""
+def _old_record(workspace: Path, packages: list[str] | None = None) -> ManifestJournal:
+    """A record as an earlier version left it: the package arguments kept as typed."""
     journal = _killed_add(workspace, ["./x"])
     record = json.loads(journal.path.read_text(encoding="utf-8"))
-    record["packages"] = [_WORDS[0]]
+    record["packages"] = packages or [_WORDS[0]]
     journal.path.write_text(json.dumps(record), encoding="utf-8")
+    from apm_cli.install.locking import release_record_owner
+
+    release_record_owner(journal.path)  # its install died: no live owner
     return journal
 
 
@@ -206,7 +233,7 @@ def test_an_old_record_it_cannot_rewrite_is_removed(
 ) -> None:
     import tempfile
 
-    from apm_cli.install.manifest_journal import _load
+    from apm_cli.install.manifest_restore import clean_record
 
     journal = _old_record(workspace)
 
@@ -215,7 +242,7 @@ def test_an_old_record_it_cannot_rewrite_is_removed(
 
     with monkeypatch.context() as patched:
         patched.setattr(tempfile, "mkstemp", refused)  # the rewrite cannot write
-        assert _load(journal.path, workspace)["packages"] == ["<your-package>"]
+        clean_record(workspace)
 
     assert not journal.path.exists()
     assert _SECRET.encode() not in _home_bytes()
@@ -227,14 +254,14 @@ def test_an_old_record_it_cannot_rewrite_is_removed(
 def test_an_old_record_it_can_neither_rewrite_nor_remove_is_named_once(
     workspace: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from apm_cli.install.manifest_journal import _load
-
+    """Through the replay only: two installs meet a read-only record store; one [!] line."""
     journal = _old_record(workspace)
     store = journal.path.parent
     store.chmod(0o500)  # read-only: no rewrite, no removal
     try:
-        for _ in range(2):  # every reader of one command, named once
-            assert _load(journal.path, workspace)["packages"] == ["<your-package>"]
+        for _ in range(2):
+            with contextlib.suppress(Exception):  # the replay itself may refuse here
+                replay_abandoned_manifest(workspace, MagicMock(), workspace / "apm.yml")
     finally:
         store.chmod(0o700)
 
@@ -242,3 +269,40 @@ def test_an_old_record_it_can_neither_rewrite_nor_remove_is_named_once(
     assert said.count(f"Could not rewrite or remove {journal.path}") == 1, said
     assert "Delete it." in said, said
     assert _SECRET not in said, said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the owner lock is a POSIX flock here")
+def test_a_record_a_live_install_owns_is_never_rewritten_or_removed(workspace: Path) -> None:
+    """5049167851: while another live process holds the record's owner lock, neither a
+    read nor the replay's clean changes it."""
+    import subprocess
+    import sys
+
+    from apm_cli.install.manifest_journal import _load
+    from apm_cli.install.manifest_restore import clean_record
+
+    journal = _old_record(workspace)
+    before = journal.path.read_bytes()
+    owner = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_OWNER, str(journal.path)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert owner.stdout is not None and owner.stdout.readline().strip() == "held"
+        _load(journal.path, workspace)
+        clean_record(workspace)
+        assert journal.path.read_bytes() == before
+    finally:
+        owner.kill()
+        owner.wait()
+
+
+_HOLD_OWNER = """
+import sys, time
+from pathlib import Path
+from apm_cli.install.locking import hold_record_owner
+hold_record_owner(Path(sys.argv[1]))
+print("held", flush=True)
+time.sleep(60)
+"""

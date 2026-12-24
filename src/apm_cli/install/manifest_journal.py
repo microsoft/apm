@@ -35,6 +35,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.manifest_restore import cleans_record_after
 from apm_cli.utils.credential_rendering import (  # shell_words: callers import it here
     UNPRINTED_PACKAGE,
     recorded_package,
@@ -622,9 +623,9 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
     if not all(isinstance(record.get(k), str | None) for k in ("link", "resolved")):
         raise ValueError("the record is malformed")
     record.setdefault("command", "install")  # records written before #5676
-    from apm_cli.install.manifest_restore import clean_record
+    from apm_cli.install.manifest_restore import redact_record
 
-    clean_record(path, record)  # one an earlier version wrote may keep a credential (#7891)
+    redact_record(record)  # an earlier version's record may keep a credential (#7891)
     if record["command"] not in _COMMANDS:
         raise ValueError("the record is malformed")
     prior = record.get("prior")
@@ -710,6 +711,7 @@ def _settle_other_source(record: dict[str, Any], target: Path, path: Path, logge
     raise InstallFailureAlreadyRendered(f"pending manifest record {path}")
 
 
+@cleans_record_after  # then, still locked, the record loses any credential (#7891)
 def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> None:
     """Restore the ``apm.yml`` an install killed before its lock commit left (#5454).
 

@@ -814,3 +814,38 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
     assert "placeholder, not a package: nothing was installed" in _output(retried)
     assert "Traceback" not in _output(retried), _output(retried)
     assert manifest.read_bytes() == before, _output(retried)
+
+
+def test_audit_reads_an_old_install_record_without_changing_it(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5049167851: an install record an earlier version left keeps a package argument as
+    typed. `apm audit` only reads it: its advice names <your-package>, never the
+    credential, and the record stays byte for byte (only the next install's locked
+    replay cleans it)."""
+    import json
+
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import ManifestJournal
+
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+    secret = "FAKE0secret"
+    monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
+    journal = ManifestJournal(manifest, world.project, before, ["./x"])
+    journal.expect(before.decode() + "# added\n")
+    manifest.write_bytes(before + b"# added\n")  # the kill lands here
+    record = json.loads(journal.path.read_text(encoding="utf-8"))
+    record["packages"] = [f"https://x-access-token:{secret}@github.com/o/r"]
+    journal.path.write_text(json.dumps(record), encoding="utf-8")  # as v1.0.1 kept it
+    release_record_owner(journal.path)  # its install died
+    kept = journal.path.read_bytes()
+
+    audited = _run_verbatim(world, "apm audit", "project")
+
+    said = _output(audited)
+    assert audited.returncode != 0, said
+    assert "<your-package>" in said, said
+    assert secret not in said, said
+    assert journal.path.read_bytes() == kept, said
