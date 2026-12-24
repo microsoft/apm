@@ -450,7 +450,8 @@
         "src/apm_cli/security/executables_support.py",
         "src/apm_cli/security/exec_kinds.py",
         "src/apm_cli/install/local_bundle_pending.py",
-        "src/apm_cli/install/exec_skip_reasons.py"
+        "src/apm_cli/install/exec_skip_reasons.py",
+        "src/apm_cli/commands/approve_unlocked.py"
       ],
       "guards": ["install-deployment-approval-store-identity",
         "install-deployment-approve-command",

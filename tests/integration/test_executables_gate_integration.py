@@ -828,6 +828,10 @@ _SKILL_WITH_HOOKS = {
         "      hooks:\n        - type: command\n          command: echo hi\n---\nbody\n"
     )
 }
+_PLUGIN_WITH_SKILL = {
+    ".claude-plugin/plugin.json": '{"name": "hooky", "version": "1.0.0"}',
+    "skills/s/SKILL.md": _SKILL_WITH_HOOKS["SKILL.md"],
+}
 _NESTED_IN_MANIFEST = {
     "apm.yml": "name: mono\nversion: 1.0.0\n",
     "packages/hooky/hooks/session.json": "{}",
@@ -912,6 +916,7 @@ class TestApproveDenyCommandsIntegration:
             ("acme/mono", _NESTED_IN_MANIFEST, True),
             ("hooky", _HOOKS_ONLY, False),
             ("hooky", _SKILL_WITH_HOOKS, False),
+            ("hooky", _PLUGIN_WITH_SKILL, False),
         ],
         ids=[
             "owner-repo",
@@ -921,6 +926,7 @@ class TestApproveDenyCommandsIntegration:
             "nested-under-manifest",
             "flat-hooks",
             "flat-skill",
+            "flat-plugin",
         ],
     )
     def test_approve_pending_without_lockfile_by_package_layout(
@@ -946,6 +952,30 @@ class TestApproveDenyCommandsIntegration:
         assert result.exit_code == 0, result.output
         assert ("apm.lock.yaml is missing" in result.output) is unread, result.output
         assert ("All packages with executables are approved" in result.output) is not unread
+
+    @pytest.mark.parametrize("args", [["approve", "--all"], ["approve", "acme"], ["deny", "acme"]])
+    def test_no_grant_for_an_owner_folder_without_lockfile(
+        self, tmp_path: Path, monkeypatch, args: list[str]
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd, deny_cmd
+
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        before = manifest.read_bytes()
+        skill = tmp_path / "apm_modules" / "acme" / "hooky" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(_SKILL_WITH_HOOKS["SKILL.md"])
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+
+        result = runner.invoke({"approve": approve_cmd, "deny": deny_cmd}[args[0]], args[1:])
+        pending = runner.invoke(approve_cmd, ["--pending"])
+
+        assert manifest.read_bytes() == before, result.output
+        assert "Run 'apm install' to generate apm.lock.yaml" in " ".join(result.output.split())
+        assert "acme:" not in pending.output, pending.output
 
     def test_approve_specific_package(self, tmp_path: Path, monkeypatch) -> None:
         from click.testing import CliRunner

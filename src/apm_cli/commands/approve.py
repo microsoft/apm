@@ -31,7 +31,6 @@ from apm_cli.core.remediation import (
     EXECUTABLES_DENIED,
     EXECUTABLES_UNAPPROVED,
     INSTALLED_FILES_DIFFER,
-    LOCKFILE_MISSING,
     LOCKFILE_RECORDS_INCONSISTENT,
 )
 from apm_cli.core.scope import manifest_file
@@ -44,6 +43,7 @@ from ..models.manifest_io import InvalidManifestError
 from ..policy.outcome_routing import resolve_trust_policy
 from ..policy.schema import ApmPolicy
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
+from .approve_unlocked import is_namespace, unlocked_packages_remedy
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -130,54 +130,6 @@ def _installed_identities(manifest: Path) -> frozenset[str]:
     return frozenset(
         canonical_approval_spec(row.get_unique_key(), lockfile, selected_key=row.get_unique_key())
         for row in lockfile.get_package_dependencies()
-    )
-
-
-def _unlocked_packages_remedy(manifest: Path) -> str | None:
-    """The next step when ``apm.lock.yaml`` is missing for packages that need it (#7756).
-
-    Without the lockfile the scan reads only packages directly under
-    ``apm_modules/``. One in an ``owner/repo`` folder cannot be matched to the
-    identity a grant names, so approve names the install that records it.
-    """
-    from ..deps.lockfile import get_lockfile_path
-
-    apm_modules = manifest.parent / "apm_modules"
-    if get_lockfile_path(manifest.parent).exists() or not apm_modules.is_dir():
-        return None
-    if not any(
-        _holds_unread_package(entry)
-        for entry in apm_modules.iterdir()
-        if entry.is_dir()
-        and not (entry.is_symlink() or entry.name.startswith(".") or entry.name == "_local")
-        and not _scan_reads(entry)
-    ):
-        return None
-    return (
-        "apm.lock.yaml is missing, so the installed packages cannot be checked. "
-        f"{LOCKFILE_MISSING.with_command(_install_command(manifest)).sentence()}"
-    )
-
-
-def _scan_reads(folder: Path) -> bool:
-    """Whether the scan reads *folder* itself as a package, judged without walking it.
-
-    A walk would credit an ``owner/`` folder with the skills of its repositories.
-    """
-    return (
-        manifest_file(folder).exists()
-        or (folder / ".apm").is_dir()
-        or (folder / "SKILL.md").is_file()
-        or any((folder / "hooks").glob("*.json"))
-    )
-
-
-def _holds_unread_package(folder: Path) -> bool:
-    """Whether a folder below *folder*, where the scan never looks, declares executables."""
-    return any(
-        _unlocked_declaration(child).has_executables or _holds_unread_package(child)
-        for child in folder.iterdir()
-        if child.is_dir() and not child.is_symlink() and child.name != ".git"
     )
 
 
@@ -778,7 +730,9 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
     effective = _effective_trust_context(manifest, logger=logger)
     ctx = replace(effective, gate_enabled=True)
     bundles = _pending_bundles(manifest, ctx)
-    if remedy := _unlocked_packages_remedy(manifest):
+    if remedy := unlocked_packages_remedy(
+        manifest, _install_command(manifest), _unlocked_declaration
+    ):
         _rich_warning(remedy)
     elif not pending and not bundles:
         _rich_success("All packages with executables are approved.")
@@ -880,7 +834,7 @@ def _approve_all_pending(
 ) -> None:
     """Approve all installed packages with unapproved or changed executables."""
     pending = _pending_declarations(manifest, logger=logger)
-    remedy = _unlocked_packages_remedy(manifest)
+    remedy = unlocked_packages_remedy(manifest, _install_command(manifest), _unlocked_declaration)
     if remedy is not None:
         _rich_warning(remedy)
     if not pending:
@@ -1278,7 +1232,9 @@ def _report_not_found(
             symbol="error",
         )
         return
-    if remedy := _unlocked_packages_remedy(manifest):
+    if remedy := unlocked_packages_remedy(
+        manifest, _install_command(manifest), _unlocked_declaration
+    ):
         _rich_error(f"{pkg}: {remedy}")
         return
     review = approve_command("--pending", user_scope=user_scope)
@@ -2075,6 +2031,8 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             if pkg_dir.name == "_local":
                 _scan_dir(pkg_dir)
                 continue
+            if is_namespace(pkg_dir, _unlocked_declaration):
+                continue  # never listed, granted or denied as a package
             decl = _unlocked_declaration(pkg_dir)
             if decl.has_executables:
                 results.append(decl)
