@@ -240,7 +240,8 @@ def test_invalid_marketplace_returns_json_build_error(catalog, tmp_path):
     assert "owner" in error["message"]
 
 
-def test_publish_script_hook(plugin, tmp_path):
+@pytest.fixture
+def script_hook(plugin):
     source = plugin / ".apm/hooks/scripts/probe.py"
     source.parent.mkdir()
     source.write_text("print('done')\n")
@@ -252,7 +253,11 @@ def test_publish_script_hook(plugin, tmp_path):
     (plugin / ".apm/hooks/demo.json").write_text(
         json.dumps({"hooks": {"Stop": [{"type": "command", "command": command}]}})
     )
+    return source
 
+
+def test_publish_script_hook(plugin, tmp_path, script_hook):
+    source = script_hook
     pack("--marketplace", "all")
     hook = json.loads((plugin / "hooks.json").read_text())["hooks"]["Stop"][0]
     assert hook["command"] == 'python "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/probe.py"'
@@ -377,35 +382,34 @@ def test_ownership_is_keyed_by_relative_source(plugin, tmp_path):
 
 
 @pytest.mark.parametrize("link_at", ["preflight", "publish", None])
-def test_hook_destination_checked_before_and_after_planning(plugin, tmp_path, link_at):
+def test_hook_destination_checked_before_and_after_planning(plugin, tmp_path, link_at, script_hook):
     from apm_cli.marketplace.native_files import NativePlan
 
     outside = tmp_path / "outside"
     outside.mkdir()
     project = tmp_path / "catalog"
     project.mkdir()
+    expected = script_hook.read_bytes()
     local = plugin.rename(project / "demo")
     target = local / "hooks"
     target.mkdir()
     plan = NativePlan(project)
-    outputs = {"hooks/scripts/probe.py": (b"fixture", 0o644)}
 
     def replace_folder():
         target.rmdir()
         make_link(target, outside)
 
-    with patch("apm_cli.marketplace.native_files._render", return_value=outputs):
-        if link_at == "preflight":
+    if link_at == "preflight":
+        replace_folder()
+        with pytest.raises(ValueError):
+            plan.add(local, False, set(), {})
+    else:
+        plan.add(local, False, set(), {})
+        if link_at == "publish":
             replace_folder()
             with pytest.raises(ValueError):
-                plan.add(local, False, set(), {})
-        else:
-            plan.add(local, False, set(), {})
-            if link_at == "publish":
-                replace_folder()
-                with pytest.raises(ValueError):
-                    plan.publish()
-            else:
                 plan.publish()
-                assert (target / "scripts/probe.py").read_bytes() == b"fixture"
+        else:
+            plan.publish()
+            assert (target / "scripts/probe.py").read_bytes() == expected
     assert list(outside.iterdir()) == []
