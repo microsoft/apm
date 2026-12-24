@@ -222,6 +222,46 @@ def test_same_name_in_one_container_is_a_conflict(tmp_path: Path) -> None:
     ]
 
 
+def test_conflict_notices_follow_the_selection(tmp_path: Path) -> None:
+    """#7728: with a skill_subset, same-name notices name only selected skills."""
+    _skill(tmp_path, "skills/hammer")
+    _skill(tmp_path, "skills/lint-whisperer")
+    _skill(tmp_path, "skills/a/doc-weaver")
+    _skill(tmp_path, "skills/b/doc-weaver")
+    _skill(tmp_path, "skills/c/quill")
+    _skill(tmp_path, "skills/d/quill")
+    found = skill_discovery.package_skills(tmp_path)
+
+    # Ambiguous but unselected: no notice, however many tiers merged.
+    assert found.conflict_messages(tokens={"hammer", "lint-whisperer"}) == []
+    # Ambiguous and selected: exactly one notice, for that name only.
+    (message,) = found.conflict_messages(tokens={"hammer", "doc-weaver"})
+    assert "'doc-weaver'" in message and "quill" not in message
+    # Removing a skill from the selection never increases the notice count.
+    counts = [
+        len(found.conflict_messages(tokens=tokens))
+        for tokens in (
+            {"hammer", "doc-weaver", "quill"},
+            {"hammer", "doc-weaver"},
+            {"hammer"},
+        )
+    ]
+    assert counts == sorted(counts, reverse=True)
+    # A path selection resolves the group; the other group stays unselected.
+    assert found.conflict_messages(tokens={"skills/a/doc-weaver", "doc-weaver"}) == []
+
+
+def test_shadow_notices_follow_the_selection(tmp_path: Path) -> None:
+    """#7728: a differing copy of an unselected skill is not a [!] notice."""
+    _skill(tmp_path, "skills/review")
+    _skill(tmp_path, ".claude/skills/review", extra="license: other\n")
+    _skill(tmp_path, "skills/hammer")
+    found = skill_discovery.package_skills(tmp_path)
+    assert found.shadow_messages("owner/repo", {"hammer"}) == []
+    assert found.shadow_messages("owner/repo", {"review"}) == []
+    assert len(found.shadow_messages("owner/repo")) == 1
+
+
 def test_identical_copies_across_containers_dedupe_to_the_first(tmp_path: Path) -> None:
     _skill(tmp_path, "skills/review")
     _skill(tmp_path, ".claude/skills/review")
