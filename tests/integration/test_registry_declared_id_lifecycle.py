@@ -419,11 +419,21 @@ def test_an_entry_of_a_newer_manifest_is_read_under_its_own_rules(
             assert len(_notices(result)) == 1, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("path", ["skills/alpha", "Skills/Alpha"])
 def test_the_notice_finds_the_registry_the_lockfile_records(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, path: str
 ) -> None:
-    """Without a default registry, the lock row alone says which one serves the entry."""
-    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    """Without a default registry, the lock row alone says which one serves the entry.
+
+    An ``id:`` folds the casing a ``path:`` keeps, so the restored entry can miss
+    that row: the step names the registry.
+    """
+    longer = f"acme/team/{path}"
+    world = _World(tmp_path, apm_binary_path, longer)
+    body = "---\nname: alpha\ndescription: other\n---\nOTHER PACKAGE\n"
+    files = [("apm.yml", "name: team\nversion: 1.0.0\n"), (f"{path}/SKILL.md", body)]
+    world.gateway.registry.seed("acme/team", "1.0.0", flat_registry_archive(files))
+    _write(world, "dependencies", {**_SPLIT, "path": path})
 
     with world.serve():
         world.install()
@@ -435,12 +445,18 @@ def test_the_notice_finds_the_registry_the_lockfile_records(
             result = world.attempt(*command)
             output = result.stdout + result.stderr
             assert result.returncode == 0, output
-            assert len(_notices(result)) == 1, output
+            joined = " ".join(output.split())
+            assert joined.count(f"also serves the package '{longer}'") == 1, output
+            step = f"set 'id: {longer}' and 'registry: fixture' and remove 'path:' in apm.yml"
+            assert step in joined, output
 
-        _write(world, "dependencies", {"id": "acme/team/skills/alpha", "version": "1.0.0"})
+        # The step as printed.
+        entry = {"id": longer, "registry": "fixture", "version": "1.0.0"}
+        _write(world, "dependencies", entry)
         world.install()
+        world.run("audit", "--ci")
 
-    _assert_declared_package(world, "acme/team/skills/alpha", _ALL)
+    _assert_declared_package(world, longer, _ALL)
 
 
 @pytest.mark.parametrize("default", [True, False], ids=["default", "registry-from-lock"])

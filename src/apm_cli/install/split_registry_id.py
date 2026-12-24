@@ -69,15 +69,18 @@ def split_id_notices(
             continue
         if identity_policy_denial(dep, policy) is not None:
             continue
+        named = dep.registry_name is not None
         dep = dependency_ref_with_registry_name_from_lockfile(
             dep, registries, existing_lockfile=locked
         )
         longer = f"{dep.repo_url}/{dep.virtual_path}"
         if resolver.serves_package(dep.registry_name, longer):
+            # The restored id may not match the lock row that names the registry.
+            registry = "" if named else f" and 'registry: {dep.registry_name}'"
             notices.append(
                 f"apm.yml entry 'id: {dep.repo_url}' with 'path: {dep.virtual_path}' installs "
                 f"from the package '{dep.repo_url}', but registry '{dep.registry_name}' also "
-                f"serves the package '{longer}'. If you mean that one, set 'id: {longer}' and "
+                f"serves the package '{longer}'. If you mean that one, set 'id: {longer}'{registry} and "
                 "remove 'path:' in apm.yml, then run "
                 f"'{scoped_command('apm install', user_scope=user_scope)}'"
             )
