@@ -640,7 +640,13 @@ def _run_mcp_lsp_integration(
             command_targets(
                 apm_package, project_root, user_scope=user_scope, explicit=native_route[2]
             ),
-            declared_selections(apm_package.get_apm_dependencies()),
+            declared_selections(
+                existing_lock,
+                project_root,
+                apm_modules_path,
+                apm_package.get_apm_dependencies(),
+                apm_package.get_dev_apm_dependencies(),
+            ),
         ),
     )
     try:

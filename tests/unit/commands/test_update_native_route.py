@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from apm_cli.commands.update import _pipeline_native_route, _update_native_keys
+from apm_cli.deps.lockfile import LockFile
+from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.models.results import InstallResult
+from apm_cli.native_plugins.scopes import declared_selections
+from apm_cli.utils.yaml_io import dump_yaml
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-outcome.status_matches_state")]
 
@@ -37,3 +43,53 @@ def test_a_row_this_run_processed_is_decided_by_this_run_alone() -> None:
     )
 
     assert keys == frozenset()
+
+
+def _locked_plugin(root: Path) -> LockFile:
+    dump_yaml(
+        {
+            "lockfile_version": "1",
+            "dependencies": [
+                {
+                    "repo_url": "owner/repo",
+                    "resolved_ref": "v1",
+                    "package_type": "marketplace_plugin",
+                    "skill_subset": ["a"],
+                    "target_subset": ["copilot"],
+                }
+            ],
+        },
+        root / "apm.lock.yaml",
+    )
+    return LockFile.read(root / "apm.lock.yaml")
+
+
+def _ref(target: str) -> DependencyReference:
+    return DependencyReference.parse_from_dict(
+        {"git": "owner/repo", "ref": "v1", "skills": ["a"], "targets": [target]}
+    )
+
+
+def test_declared_selections_merge_a_dev_edge_with_the_direct_one(tmp_path: Path) -> None:
+    lock = _locked_plugin(tmp_path)
+    manifest = tmp_path / "apm_modules" / "owner" / "repo" / "apm.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("name: repo\nversion: 1.0.0\n", encoding="utf-8")
+
+    declared = declared_selections(
+        lock, tmp_path, tmp_path / "apm_modules", [_ref("copilot")], [_ref("claude")]
+    )
+
+    assert declared is not None
+    assert declared["owner/repo"].target_subset == ["claude", "copilot"]
+
+
+def test_an_incomplete_walk_leaves_each_locked_selection_standing(tmp_path: Path) -> None:
+    # The package's manifest is missing: the walk cannot prove the merged selection.
+    lock = _locked_plugin(tmp_path)
+
+    declared = declared_selections(
+        lock, tmp_path, tmp_path / "apm_modules", [_ref("copilot")], [_ref("claude")]
+    )
+
+    assert declared is None

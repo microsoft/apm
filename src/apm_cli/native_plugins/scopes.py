@@ -193,20 +193,30 @@ def locked_native_keys(
     return frozenset(keys)
 
 
-def declared_selections(dependencies: Any) -> dict[str, Any]:
+def declared_selections(
+    lockfile: Any, project_root: Any, modules_dir: Any, direct: Any, dev: Any = ()
+) -> dict[str, Any] | None:
     """``{key: dependency}`` carrying the selection install merges from every
-    declaring edge (``merge_edge_selections``), as the resolver gives its node."""
-    from apm_cli.deps.apm_resolver import _with_node_selection
-    from apm_cli.models.dependency.subsets import EdgeSelection, merge_edge_selections
+    declaring edge, direct, dev and transitive (``declared_node_selections``).
 
-    first: dict[str, Any] = {}
-    edges: dict[str, list[Any]] = {}
-    for ref in dependencies:
-        key = ref.get_unique_key()
-        first.setdefault(key, ref)
-        edges.setdefault(key, []).append(EdgeSelection.from_dependency(ref))
+    ``None`` when the walk is incomplete: missing evidence is not proof a
+    selection is unused, so each locked row's recorded selection stands.
+    """
+    from apm_cli.deps.apm_resolver import _with_node_selection
+    from apm_cli.deps.reachability import declared_node_selections
+
+    rows = getattr(lockfile, "dependencies", None) or {}
+    if not rows:
+        return None
+    declared = declared_node_selections(
+        lockfile, project_root, modules_dir, list(direct), dev_refs=list(dev)
+    )
+    if not declared.complete:
+        return None
     return {
-        key: _with_node_selection(first[key], merge_edge_selections(e)) for key, e in edges.items()
+        key: _with_node_selection(rows[key].to_dependency_ref(), selection)
+        for key, selection in declared.selections.items()
+        if key in rows
     }
 
 

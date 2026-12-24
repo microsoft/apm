@@ -314,31 +314,54 @@ def test_a_named_update_leaves_an_untouched_parked_plugin_server_unwritten(
     assert not (world.home / ".claude.json").exists(), _evidence(updated)
 
 
-@pytest.mark.parametrize("first", ["claude", "copilot"])
-def test_update_merges_every_declaring_edge_as_install_does(
-    tmp_path: Path, apm_binary_path: Path, first: str
-) -> None:
-    world = _UserWorld(tmp_path, apm_binary_path)
-    second = "copilot" if first == "claude" else "claude"
+def _edge(path: str, target: str) -> str:
+    return f"    - path: {path}\n      skills: ['*']\n      targets: [{target}]\n"
+
+
+def _declare_edges(world: _UserWorld, edges: str) -> None:
+    """Declare the bundle through two edges, [copilot] and [claude], as *edges* says."""
     path = world.bundle.as_posix()
-    (world.home / ".apm" / "apm.yml").write_text(
-        "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
-        + "".join(
-            f"    - path: {path}\n      skills: ['*']\n      targets: [{target}]\n"
-            for target in (first, second)
-        ),
-        encoding="utf-8",
-    )
+    head = "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+    if edges.startswith("direct"):
+        first, second = ("claude", "copilot") if edges == "direct-claude" else ("copilot", "claude")
+        manifest = head + _edge(path, first) + _edge(path, second)
+    elif edges == "dev":
+        manifest = (
+            head + _edge(path, "copilot") + "devDependencies:\n  apm:\n" + _edge(path, "claude")
+        )
+    else:  # transitive: a wrapper package declares the [claude] edge
+        wrapper = world.work / "wrapper"
+        skill = wrapper / ".apm" / "skills" / "w0" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: w0\ndescription: d\n---\nBody\n", encoding="utf-8")
+        (wrapper / "apm.yml").write_text(
+            "name: wrapper\nversion: 1.0.0\ndescription: W\ndependencies:\n  apm:\n"
+            + _edge(path, "claude"),
+            encoding="utf-8",
+        )
+        manifest = head + _edge(path, "copilot") + f"    - path: {wrapper.as_posix()}\n"
+    (world.home / ".apm" / "apm.yml").write_text(manifest, encoding="utf-8")
+
+
+@pytest.mark.parametrize("edges", ["direct-claude", "direct-copilot", "dev", "transitive"])
+def test_update_merges_every_declaring_edge_as_install_does(
+    tmp_path: Path, apm_binary_path: Path, edges: str
+) -> None:
+    """Install merges the selection of every edge that declares the bundle: direct,
+    dev and transitive. A no-change update merges the same edges, so it keeps the
+    parked plugin's server out of ~/.claude.json and changes nothing else."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    _declare_edges(world, edges)
     installed = world.run("install", "-g")
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
     world.run("install", "-g")
-    configs = (world.home / ".claude.json", world.home / ".copilot" / "mcp-config.json")
-    after_install = [path.read_bytes() if path.exists() else None for path in configs]
+    after_install = world.snapshot()
+    assert _claude_servers(world.home) == set(), _evidence(installed)
 
     updated = world.run("update", "-g", "-y")
 
-    after_update = [path.read_bytes() if path.exists() else None for path in configs]
-    assert after_update == after_install, _evidence(updated)
-    assert _SERVER not in _claude_servers(world.home), _evidence(installed)
+    assert _claude_servers(world.home) == set(), _evidence(updated)
+    assert _changed(after_install, world.snapshot()) <= set(_UPDATE_BOOKKEEPING), _evidence(updated)
 
 
 _MIXED_TARGETS = "[claude, copilot]"
