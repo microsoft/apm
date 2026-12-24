@@ -135,7 +135,10 @@ What gets removed, in order:
    finds but cannot prove it wrote stays and still runs: uninstall names it and
    gives the step to remove it. Remaining packages -- including transitive dependencies still
    required by another package -- have their hook entries rebuilt from the
-   post-removal lockfile. Remaining packages are rebuilt only into targets
+   post-removal lockfile. If a remaining package owns merged hooks but its
+   directory is missing from `apm_modules/`, uninstall exits 1 before making
+   changes. Run `apm install` (`apm install -g` for user scope) and retry.
+   Remaining packages are rebuilt only into targets
    `apm.lock.yaml` records: when `apm.yml` now declares a target the project
    was not installed for, uninstall leaves it alone and says once to run
    `apm install`, which deploys and records it.

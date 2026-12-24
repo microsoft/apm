@@ -256,6 +256,28 @@ def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
     return named
 
 
+def merged_hook_sources(project_root: Path, targets: Any):
+    """Yield the owners of merged entries cleanup can remove in this scope."""
+    from apm_cli.integration.hook_config_ownership import _marked_entries
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_shared_scope import other_scope_owner
+
+    for target, path, sidecar, root in _merged_hook_configs(project_root, targets):
+        user_scope = target_user_scope(target)
+        try:
+            data, records = read_cleanup_hook_configs(path, sidecar, root, user_scope=user_scope)
+        except (OSError, ValueError):
+            continue
+        hooks = data.get(_MERGE_HOOK_TARGETS[target.name].event_container_key)
+        if not isinstance(hooks, dict):
+            continue
+        reinject_apm_source_from_sidecar(hooks, records)
+        shared = other_scope_owner(target, path, user_scope=user_scope)
+        for event, entry in _marked_entries(hooks):
+            if _owned_entry(entry) and not shared.keeps(entry, event):
+                yield entry["_apm_source"]
+
+
 def lock_hook_markers(lockfile: Any, keys: Any) -> set[str]:
     """The sidecar ``_apm_source`` markers of the lock rows *keys* (the rows' own keys too)."""
     markers = set(keys)

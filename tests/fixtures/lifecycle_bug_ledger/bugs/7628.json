@@ -1,0 +1,12 @@
+{
+  "issue": 7628,
+  "fixed_in": "Unreleased",
+  "summary": "Uninstall and prune cleared merged hooks even when a remaining package was missing from apm_modules and could not restore its entries.",
+  "failure_modes": ["transaction", "ownership"],
+  "properties": ["transaction.failed_command_preserves_state"],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_missing_hook_survivor.py::test_missing_hook_survivor"
+  ],
+  "why_missed": "Incomplete install tests checked dependency reachability but did not compare the surviving hook config and ownership record.",
+  "negative_control": "On 791e116113 the command succeeds and drops the guard. Removing only the instructions package's installed copy must still allow removal."
+}
