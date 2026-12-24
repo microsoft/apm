@@ -1,5 +1,6 @@
 {
   "issue": 7812,
+  "pr": 7826,
   "fixed_in": "Unreleased",
   "summary": "After a Codex plugin directory disappeared, both plain and frozen user installs tried to hash the missing directory before they could repair the registered plugin. APM now lets Codex restore the pinned content and keeps user settings.",
   "failure_modes": [
