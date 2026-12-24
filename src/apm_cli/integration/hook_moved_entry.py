@@ -204,9 +204,32 @@ def _unnamed(json_path, kept: list, hooks: dict, sidecar: dict, markers: set) ->
     pairs = []
     for event, entry in kept:
         if is_moved(entry, markers):
-            if not named_once(json_path, event, entry, by="leaf"):
+            if _first_moved_line(json_path, event, entry, markers):
                 pairs.append((event, entry))
         elif any(_same_slot(r, entry, event) for r in retained.get(event, ())):
             if not named_once(json_path, event, entry):  # a record proves it was edited
                 pairs.append((event, entry))
     return pairs
+
+
+def _first_moved_line(json_path, event: str, entry: dict, markers: set) -> bool:
+    """Whether no line named *entry* this command for its matched owner.
+
+    A moved line names that owner, so two owners' identical copies are two
+    lines; a line of another renderer still names the entry once (named_once).
+    """
+    from os.path import realpath
+
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.hook_ownership import _content_key, named_once
+
+    named = invocation_memo(f"{_MEMO}-named")
+    key = (realpath(json_path), str(event), _content_key(entry))
+    ours = named is not None and key in named
+    if named_once(json_path, event, entry, by="leaf") and not ours:
+        return False
+    owners = named.setdefault(key, set()) if named is not None else set()
+    owner = owner_of(_found(entry, markers)[2])
+    first = owner not in owners
+    owners.add(owner)
+    return first

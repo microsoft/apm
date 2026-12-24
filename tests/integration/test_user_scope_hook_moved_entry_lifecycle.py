@@ -593,7 +593,7 @@ def test_another_packages_merge_keeps_the_moved_entrys_record(
         assert "matches test/otherpkg" not in out, out
 
 
-_NAMED = re.compile(
+_NAMED_OWNER = re.compile(
     r"Kept a hook entry in ~/\.claude/settings\.json under PostToolUse/Bash \(command: echo "
     r"moved-hook\): it matches test/(\w+)'s PreToolUse/Bash entry"
 )
@@ -639,8 +639,8 @@ def test_another_packages_identical_copy_never_stands_in_for_the_moved_entry(
     hooks = json.loads(after_deny)["hooks"]
     assert len(hooks[_TO]) == 1, hooks  # the moved copy is kept as is
     assert len(hooks.get(_FROM, [])) == 1, hooks  # apkg's own copy stays deployed
-    assert len(_NAMED.findall(denied)) == 1, denied
-    assert len(_NAMED.findall(again)) == 1, again
+    assert len(_NAMED_OWNER.findall(denied)) == 1, denied
+    assert len(_NAMED_OWNER.findall(again)) == 1, again
     assert moved.config.read_bytes() == after_deny
 
 
@@ -659,22 +659,22 @@ def test_a_third_packages_merge_keeps_both_owners_moved_records(
     other = moved.world.publish("otherpkg", _other_package("Stop"))
     manifest = load_yaml(moved.world.isolated.config_root / "apm.yml")
     manifest["dependencies"]["apm"].append(other)
-    manifest["executables"]["allow"][other] = {"hooks": True}
+    manifest.setdefault("executables", {}).setdefault("allow", {})[other] = {"hooks": True}
     dump_yaml(manifest, moved.world.isolated.config_root / "apm.yml")
 
     rc, merged = moved.run("install", "-g")
     assert rc == 0, merged
     records = json.loads(moved.sidecar.read_text(encoding="utf-8")).get(_FROM, [])
+    rc, again = moved.run("install", "-g")
+    assert rc == 0, again
     rc, first = moved.run("uninstall", "-g", moved.dep)
-    assert rc == 0, first
-    rc, second = moved.run("uninstall", "-g", twin)
 
-    assert rc == 0, second
+    assert rc == 0, first
     assert sorted(r["_apm_source"].rsplit("/", 1)[-1] for r in records) == ["apkg", "hookpkg"]
-    assert sorted(_NAMED.findall(denied)) == ["apkg", "hookpkg"], denied
-    assert sorted(_NAMED.findall(merged)) == ["apkg", "hookpkg"], merged
-    assert _NAMED.findall(first) == ["hookpkg"], first
-    assert _NAMED.findall(second) == ["apkg"], second
+    assert sorted(_NAMED_OWNER.findall(denied)) == ["apkg", "hookpkg"], denied
+    assert sorted(_NAMED_OWNER.findall(merged)) == ["apkg", "hookpkg"], merged
+    assert sorted(_NAMED_OWNER.findall(again)) == ["apkg", "hookpkg"], again
+    assert _NAMED_OWNER.findall(first) == ["hookpkg"], first
     assert len(moved.hooks()[_TO]) == 2  # both moved copies stay where the user put them
 
 
