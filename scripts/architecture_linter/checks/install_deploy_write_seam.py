@@ -103,6 +103,7 @@ _SEAM_CONTROL = frozenset(
         "planning",
         "previewing",
         "is_previewing",
+        "leaf_names_quiet",
         "private_scratch",
         "pinned_deletes",
         "pinning_deletes",

@@ -77,7 +77,7 @@ _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
         "def agent_plugin_exec_types(",
         "found.update(dict.fromkeys(agent_plugin_exec_types(root)))",
         # Typed on the sealed bytes the copy publishes (#6825 review).
-        "return native_plugin_exec_types(judged), apm_owned_reference(judged), None",
+        "types = native_plugin_exec_types(judged, skill_hooks=skill_hooks)",
         "exec_types, owned_reference, unverified = _sealed_classification(",
     ),
     _EXECUTABLES: (
@@ -89,8 +89,8 @@ _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
     # lists native plugins with the trust owner's type set (#4042).
     "src/apm_cli/commands/approve.py": (
         "narrowed = record_pins(allow, identity",
-        "declaration = native_declaration(declaration, package_dir)",
-        "decl = native_declaration(decl, pkg_dir)",
+        "declaration = native_declaration(declaration, package_dir, skill_hooks=True)",
+        "decl = native_declaration(decl, pkg_dir, skill_hooks=True)",
     ),
 }
 # A native plugin's executable types come from security/trust.py alone

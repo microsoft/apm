@@ -74,6 +74,12 @@ def _commands(line: str) -> list[tuple[str, ...]]:
     return [tuple(shlex.split(found))[1:] for found in re.findall(r"'(apm [^']+)'", line)]
 
 
+def _run_commands(text: str) -> list[tuple[str, ...]]:
+    """Every ``run: apm ...`` command explain prints to a line's end, as argv without ``apm``."""
+    found = re.findall(r"\brun: (apm \S.*)$", text, flags=re.MULTILINE)
+    return [tuple(shlex.split(command.rstrip()))[1:] for command in found]
+
+
 def _run_hint(scenario: Scenario, argv: tuple[str, ...]):
     """Run one printed hint verbatim; the model reads its package as ``o-canvas``."""
     as_model = scenario._args(tuple(CANVAS if arg == SLUG else arg for arg in argv))
@@ -111,7 +117,7 @@ def test_pack_omits_a_parked_canvas_and_its_hint_restores_it(lifecycle_world, ga
         step = _run_hint(scenario, argv)
         if argv[:2] == ("policy", "explain"):
             # explain names the deny and the command that lifts it.
-            lift = [c for c in _commands(step.output) if c[:1] == ("approve",)]
+            lift = [c for c in _run_commands(step.output) if c[:1] == ("approve",)]
             assert lift, f"{gate}: explain names no way to lift the deny:\n{step.output}"
             queue.extend((lift[0], ("install",)))
     scenario.assert_deployed()

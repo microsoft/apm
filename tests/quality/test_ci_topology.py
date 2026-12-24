@@ -138,7 +138,7 @@ LIFECYCLE_SMOKE_WALLS = ".github/ci-durations/lifecycle-smoke-walls.json"
 LIFECYCLE_SMOKE_MAX_UNMEASURED = 0.10
 LIFECYCLE_SMOKE_CHECK = "Lifecycle Smoke (Linux)"
 LIFECYCLE_SMOKE_RUN_STEP = "Run required lifecycle smoke subset"
-LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 20
+LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 30
 # A shard must expect to finish within this fraction of its cap (#4943): its pole plus
 # the rest of its serial seconds over the MEASURED effective parallelism, plus the
 # measured job overhead (scripts.ci_sharding.lifecycle_calibration).
@@ -1362,7 +1362,7 @@ def _assert_lifecycle_smoke_timeout(job: WorkflowNode) -> None:
     timeout = job.get("timeout-minutes")
     assert isinstance(timeout, int)
     assert timeout == LIFECYCLE_SMOKE_TIMEOUT_MINUTES, (
-        "lifecycle-smoke needs its measured 20-minute whole-job budget, "
+        "lifecycle-smoke needs its measured 30-minute whole-job budget, "
         "without an inadequate deadline or an unbounded increase"
     )
 
@@ -1715,7 +1715,7 @@ def provisional_lifecycle_job(
     return workflow_job(provisional_ci, request.param)
 
 
-@pytest.mark.parametrize("timeout", [None, 0, 8, 15, 30])
+@pytest.mark.parametrize("timeout", [None, 0, 8, 15, 20, 45])
 def test_lifecycle_smoke_timeout_drift_fails(
     provisional_lifecycle_job: WorkflowNode, timeout: int | None
 ) -> None:

@@ -27,12 +27,10 @@ from ..core.remediation import (
     AGENT_PLUGIN_MCP_UNPORTABLE,
     AGENT_PLUGIN_SURFACES_DROPPED,
     PACK_DEPENDENCY_UNATTESTED,
-    PACK_LOCKFILE_MISSING,
     PACK_SKILL_SUBSET_MISSING,
 )
 from ..deps.lockfile import (
     LockFile,
-    resolve_lockfile_path_for_read,
     resolve_reproducible_timestamp,
 )
 from ..deps.lockfile_regular import read_lockfile_text
@@ -69,6 +67,7 @@ from .export_common import (
 )
 from .formats import BundleFormat, agent_plugin_warning
 from .lockfile_enrichment import enrich_lockfile_for_pack
+from .pack_lock import read_pack_lockfile, unlocked_dependency_warnings
 from .packer import PackResult
 from .plugin_exporter import skill_source_roots
 from .reproducible_archive import write_reproducible_archive
@@ -418,20 +417,10 @@ def export_agent_plugin_bundle(
     logger=None,
 ) -> PackResult:
     """Export the project as an Agent Plugin bundle."""
-    lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=dry_run)
-    lockfile = LockFile.read(lockfile_path)
     apm_yml_path = manifest_file(project_root)
     package = APMPackage.from_apm_yml(apm_yml_path)
-    if lockfile is None:
-        # Nothing to resolve: a fresh 'apm plugin init' scaffold packs as is,
-        # like the Claude plugin format (#3994).
-        if (
-            package.get_apm_dependencies()
-            or package.get_mcp_dependencies()
-            or package.get_lsp_dependencies()
-        ):
-            raise FileNotFoundError(f"apm.lock.yaml not found -- {PACK_LOCKFILE_MISSING.clause()}.")
-        lockfile = LockFile()
+    # Nothing to resolve: a fresh 'apm plugin init' scaffold packs as is (#3994).
+    lockfile = read_pack_lockfile(project_root, package, dry_run=dry_run) or LockFile()
 
     pkg_name = package.name
     pkg_version = package.version or "0.0.0"
@@ -448,7 +437,7 @@ def export_agent_plugin_bundle(
     plugin_json = {"$schema": PLUGIN_SCHEMA_ID}
     plugin_json.update(synthesize_plugin_json_from_apm_yml(apm_yml_path))
 
-    warnings: list[str] = []
+    warnings: list[str] = unlocked_dependency_warnings(package, lockfile)
     transition_warning = agent_plugin_warning()
     if transition_warning:
         warnings.append(transition_warning)

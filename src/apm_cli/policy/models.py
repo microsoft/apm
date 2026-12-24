@@ -128,6 +128,41 @@ POLICY_FIELD_FIXES: dict[str, tuple[str, str]] = {
 }
 
 
+@dataclass(frozen=True)
+class NotRun:
+    """A part of what a check's name suggests that the check did not examine (#7358).
+
+    Audit names it instead of claiming it: text prints one ``not run`` line and
+    ``-f json`` lists it under the check's ``not_run``, never as passed.
+    """
+
+    subject: str
+    reason: str
+
+    def to_json(self) -> dict[str, str]:
+        return {"subject": self.subject, "reason": self.reason}
+
+    def line(self, name: str) -> str:
+        """The one ``not run`` line text and SARIF print for this part of *name*."""
+        return f"{name}: not run -- {self.subject}: {self.reason}"
+
+    @classmethod
+    def stop(cls, after: str, *, needs_lockfile: bool = False) -> NotRun:
+        """The report-level part a stop leaves unexamined: every check after *after*."""
+        reason = (
+            f"{after} failed, and the remaining checks need a valid lockfile"
+            if needs_lockfile
+            else f"the audit stopped after {after} failed; run with --no-fail-fast to run them"
+        )
+        return cls("checks after the first failure", reason)
+
+
+# The drift replay a cold install cache skipped (#7358).
+DRIFT_REPLAY_SKIPPED = NotRun(
+    "drift replay", "the install cache is not populated, so no drift was examined"
+)
+
+
 @dataclass
 class CheckResult:
     """Result of a single CI check."""
@@ -168,6 +203,8 @@ class CheckResult:
     # The policy a refusal names when it is not the selected source: the parent
     # floor that denies (#7091). Not serialized.
     rule_source: str | None = None
+    # What this check did not examine (#7358); serialized as ``not_run``.
+    not_run: tuple[NotRun, ...] = ()
 
     def violation_subjects(self) -> tuple[PolicySubject, ...]:
         """Return one :class:`PolicySubject` per violation to report.
@@ -232,6 +269,33 @@ def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
     }
 
 
+def _not_run_notifications(result: CIAuditResult) -> list[dict]:
+    """One note-level tool execution notification per part the audit did not run (#7358).
+
+    Not a ``results`` entry: a part that never runs would raise a standing alert.
+    """
+    parts = [(_REPORT_ID, gap) for gap in result.not_run]
+    parts += [(check.name, gap) for check in result.checks for gap in check.not_run]
+    return [
+        {
+            "level": "note",
+            "message": {"text": gap.line(name)},
+            "descriptor": {"id": name},
+        }
+        for name, gap in parts
+    ]
+
+
+# The name a report-level not-run part is printed and notified under (#7358).
+_REPORT_ID = "audit"
+
+
+def _coverage_incomplete(checks: list[CheckResult]) -> bool:
+    """Whether any check's primitive coverage is incomplete: one predicate for JSON
+    ``complete`` and SARIF ``executionSuccessful``."""
+    return any(entry.status == "incomplete" for check in checks for entry in check.coverage)
+
+
 def _sarif_rules(checks: list[CheckResult]) -> list[dict]:
     """One rule descriptor per reported check name, in first-report order.
 
@@ -250,10 +314,33 @@ class CIAuditResult:
     """Aggregate result of all CI checks."""
 
     checks: list[CheckResult] = field(default_factory=list)
+    # Parts of the audit no check ran, such as the checks a fail-fast stop skipped
+    # (#7358); never a check, so total, passed and failed keep their meaning.
+    not_run: list[NotRun] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
         return all(c.passed for c in self.checks)
+
+    def stopped(
+        self, check: CheckResult | None, fail_fast: bool, *, needs_lockfile: bool = False
+    ) -> bool:
+        """Whether the audit stops after *check*; a stop records the checks it skips as
+        one report-level not-run part (#7358), never as a check."""
+        if check is None or check.passed or not fail_fast:
+            return False
+        self.not_run.append(NotRun.stop(check.name, needs_lockfile=needs_lockfile))
+        return True
+
+    @property
+    def complete(self) -> bool:
+        """Whether the audit examined all it covers: no not-run part, of the report or of
+        a check (#7358), and no incomplete primitive coverage."""
+        return not (
+            self.not_run
+            or any(check.not_run for check in self.checks)
+            or _coverage_incomplete(self.checks)
+        )
 
     @property
     def failed_checks(self) -> list[CheckResult]:
@@ -267,6 +354,10 @@ class CIAuditResult:
         return {
             "schema_version": JSON_SCHEMA_VERSION,
             "passed": self.passed,
+            # False when any check reports a part it did not run (#7358), or primitive
+            # coverage is incomplete (SARIF's executionSuccessful says the same).
+            "complete": self.complete,
+            **({"not_run": [item.to_json() for item in self.not_run]} if self.not_run else {}),
             "checks": [
                 {
                     "name": c.name,
@@ -274,6 +365,7 @@ class CIAuditResult:
                     "message": c.message,
                     "details": c.details,
                     **({"warned": True} if c.warned else {}),
+                    **({"not_run": [item.to_json() for item in c.not_run]} if c.not_run else {}),
                     **(
                         {"content_findings": [finding_to_json(f) for f in c.content_findings]}
                         if c.content_findings
@@ -300,6 +392,7 @@ class CIAuditResult:
                 "passed": sum(1 for c in self.checks if c.passed),
                 "failed": sum(1 for c in self.checks if not c.passed),
                 "warned": sum(1 for c in self.checks if c.warned),
+                "not_run": len(self.not_run) + sum(len(c.not_run) for c in self.checks),
             },
         }
 
@@ -380,10 +473,11 @@ class CIAuditResult:
                     "results": results,
                     "invocations": [
                         {
-                            "executionSuccessful": not any(
-                                entry.status == "incomplete"
-                                for check in self.checks
-                                for entry in check.coverage
+                            "executionSuccessful": not _coverage_incomplete(self.checks),
+                            **(
+                                {"toolExecutionNotifications": notifications}
+                                if (notifications := _not_run_notifications(self))
+                                else {}
                             ),
                             "properties": {
                                 "primitiveCoverage": [

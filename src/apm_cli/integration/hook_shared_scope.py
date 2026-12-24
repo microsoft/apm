@@ -43,6 +43,8 @@ class SharedScopeOwner:
     sources: tuple[tuple[str, Path], ...] = ()
     # A dependency wipe's own root-local keep (#5655); None outside a wipe.
     root_keep: object = None
+    # A merge's own user-scope keep, asked with the entry's event; None elsewhere.
+    entry_keep: object = None
     # The markers the retiring scope records; ``None`` when unknown (unreadable).
     retiring_markers: frozenset[str] | None = None
     # Targets the other scope's lockfile records deployments for; ``None`` when
@@ -61,6 +63,8 @@ class SharedScopeOwner:
         the config event the entry sits under (``None`` matches any event).
         """
         if self.root_keep is not None and self.root_keep(entry):
+            return True
+        if self.entry_keep is not None and self.entry_keep(entry, event):
             return True
         marker = entry.get("_apm_source") if isinstance(entry, dict) else None
         if marker not in self.markers:
@@ -538,6 +542,26 @@ def _retiring_markers(lock_root: Path) -> frozenset[str] | None:
     return noted if lockfile is None else owner.markers | noted
 
 
+def scope_lockfile(lock_root: Path):
+    """The lockfile at *lock_root*, read once per command; ``None`` when absent.
+
+    Raises when the lockfile is unreadable.
+    """
+    return _scope_projection(lock_root)[1]
+
+
+def own_hook_markers(lock_root: Path) -> frozenset[str] | None:
+    """Every hook marker the install at *lock_root* records (#7497).
+
+    ``None`` when unknown: no lockfile yet, or an unreadable one.
+    """
+    try:
+        _path, lockfile, _owner = _scope_projection(lock_root)
+    except Exception:
+        return None
+    return None if lockfile is None else _retiring_markers(lock_root)
+
+
 def removed_markers(lock_root: Path, survivors) -> frozenset[str]:
     """Markers the scope's on-disk lockfile records that the post-removal *survivors* lose.
 
@@ -907,14 +931,26 @@ def retirement_keep(target, json_path: Path, markers: frozenset[str], *, proven=
     marker. Only a marked entry (an exact record match) is ever retired, so
     an edited or unproven entry stays either way.
     """
-    from apm_cli.integration.hook_ownership import LocalBundleMarkers, target_user_scope
+    from apm_cli.integration.hook_ownership import (
+        LocalBundleMarkers,
+        leaf_entry_keep,
+        target_user_scope,
+    )
 
     if isinstance(markers, LocalBundleMarkers):
         return NO_SHARED_OWNER.keeps  # a local bundle is never another scope's dependency
     shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
     if shared.unreadable is not None:
         return None
-    return replace(shared, retiring_markers=None).keeps if proven else shared.keeps
+    keeps = replace(shared, retiring_markers=None).keeps if proven else shared.keeps
+    return _either(keeps, leaf_entry_keep(target, json_path, markers))
+
+
+def _either(first, second):
+    """Keep an entry either keep callable keeps; *second* may be ``None``."""
+    if second is None:
+        return first
+    return lambda entry, event=None: first(entry, event) or second(entry, event)
 
 
 def unreadable_shared_lockfiles(
@@ -1610,6 +1646,11 @@ def merge_owner(integrator, package_info, target, json_path: Path, project_root:
     owner = owner or NO_SHARED_OWNER
     name = integrator._get_package_name(package_info, project_root)
     marker = integrator._get_hook_source_marker(package_info, project_root, name)
+    if target is not None and user_scope:
+        from apm_cli.integration.hook_ownership import leaf_entry_keep
+
+        primary, legacy = integrator._get_hook_source_markers(package_info, project_root, name)
+        owner = replace(owner, entry_keep=leaf_entry_keep(target, json_path, {primary, *legacy}))
     if target is None or marker not in root_local_markers(Path(project_root)):
         return owner
     if not integrator._is_root_local_package(package_info, project_root):

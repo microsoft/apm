@@ -22,11 +22,25 @@ def refused_with_check(flags: dict[str, object]) -> str | None:
     )
 
 
+def _warn_unparsed(logger, project_root: Path) -> None:
+    """Name each project file the check could not parse (#7748)."""
+    from ...compilation import CompilationConfig
+    from ...primitives.discovery import describe_parse_failures, discover_primitives
+
+    exclude = CompilationConfig.from_apm_yml(project_root).exclude
+    primitives = discover_primitives(
+        str(project_root), exclude_patterns=exclude, report_failures=False
+    )
+    for line in describe_parse_failures(primitives, project_root):
+        logger.warning(line)
+
+
 def run_check(logger, project_root: Path) -> int:
     """Print ``apm audit --ci``'s ``agents-md-current`` verdict; 1 when stale. Writes nothing."""
     from ...compilation.agents_md_check import agents_md_check
     from ...integration.targets import resolve_audit_targets
 
+    _warn_unparsed(logger, project_root)
     check = agents_md_check(project_root, resolve_audit_targets(project_root))
     if check is None:
         logger.success("No team target reads AGENTS.md; nothing to check", symbol="check")

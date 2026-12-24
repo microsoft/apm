@@ -1,0 +1,49 @@
+{
+  "issue": 7480,
+  "pr": 7514,
+  "fixed_in": "Unreleased",
+  "summary": "With a dotfiles-linked ~/.agents (or ~/.claude) and APM's folder or its apm_modules reached through a link, 'apm install -g --frozen' exited 0 and printed 'Deployed files verified against apm.lock.yaml' while a deployed skill's bytes differed from the lock: the shared verifier (policy/ci_checks.verify_deployed_file_hashes, used by apm audit content-integrity and both frozen checks) skipped every claim with a linked parent folder, so an edited skill passed the pre-deploy check and a re-rendered one (its link text follows the apm_modules spelling) passed the post-deploy check, and the receipt was re-written. The verifier now hashes the physical bytes behind every claim (a locked file that is itself a link still fails, #3994); each claim is judged against its own locked hash; claims share their locked hashes only when they name one place: the same root-relative path under one physical locator root (two targets configured on one folder). Each physical file is hashed once.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "audit.lock_integrity_detects_tamper",
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[apm-home-link-.agents-move]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[apm-home-link-.agents-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[apm-home-link-.claude-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[modules-link-.agents-move]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[modules-link-.agents-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[modules-link-.claude-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[plain-.agents-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_verifies_matching_bytes_under_linked_roots",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_shared_skill_folder_two_harnesses_read_verifies[frozen]",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_a_file_below_a_linked_folder",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[skills-link-.agents-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record[skills-link-.claude-edit]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_deployed_file_reaching_another_locked_file_is_refused[hard-link-project]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_deployed_file_reaching_another_locked_file_is_refused[hard-link-user]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_deployed_file_reaching_another_locked_file_is_refused[linked-folder-project]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_deployed_file_reaching_another_locked_file_is_refused[linked-folder-user]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_project_frozen_install_verifies_matching_bytes_as_before",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_accepts_either_render_two_targets_lock_on_one_folder",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_each_claim_on_its_own_locked_hash[hard-link-project]",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_each_claim_on_its_own_locked_hash[hard-link-user]",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_each_claim_on_its_own_locked_hash[linked-folder-project]",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_each_claim_on_its_own_locked_hash[linked-folder-user]",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_frozen_install_never_claims_verified_beside_a_kept_edit",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_each_claim_on_its_own_locked_hash[linked-other-folder-project]",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_each_claim_on_its_own_locked_hash[linked-other-folder-user]",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_refuses_a_locked_file_replaced_by_a_link_to_matching_bytes",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_judges_two_roots_sharing_a_file_through_a_folder_link_apart",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_reports_an_unreadable_claim_unresolved",
+    "tests/lifecycle/scenarios/test_frozen_linked_roots.py::test_a_locked_file_swapped_for_a_link_to_matching_bytes_is_refused",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_keeps_a_backslash_name_apart_from_a_folder_path",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_refuses_a_file_swapped_between_its_stat_and_its_read",
+    "tests/unit/policy/test_ci_checks.py::TestContentIntegrity::test_hash_refuses_an_alias_replaced_while_its_twin_is_read"
+  ],
+  "why_missed": "Frozen and audit content-integrity cells ran with plain harness folders only; the symlinked-parent skip added for shared roots (#2655) was never exercised with a linked harness folder plus a deployed file off the lock, so no cell observed a frozen 'verified' line over off-lock bytes (law: a frozen install never reports a file verified that does not match the lock).",
+  "negative_control": "On main 6f0a7b47 (src/apm_cli/policy/ci_checks.py restored from main) the six linked refusal cells fail: the .agents cells print 'Deployed files verified against apm.lock.yaml' at exit 0 (move) or exit 0 over an edited skill (edit), and the .claude edit cells exit 0 over the edited skill; the unit cell test_hash_judges_a_file_below_a_linked_folder passes the edited bytes. The plain-.agents-edit refusal, the matching-bytes controls and the shared-folder frozen control pass on main and on the fix. Mutation: restore the 'continue' for a claim with a linked parent folder in verify_deployed_file_hashes; the same cells go red again. On 7e1958cd (the first head, which grouped claims by inode) the hard-link cells fail: the pre-deploy check accepted the other file's hash and the install deployed (unit cells test_hash_judges_each_claim_on_its_own_locked_hash[hard-link-*] and [linked-folder-user] fail too); main refuses them. On b5d3d1ad (which compared the folders left after the common trailing path) test_hash_judges_each_claim_on_its_own_locked_hash[linked-other-folder-user] fails. On main, test_a_frozen_install_never_claims_verified_beside_a_kept_edit fails: the frozen install deploys and prints 'Kept' for the edited skill. On 50278161 (before the fail-closed fold) test_hash_refuses_a_locked_file_replaced_by_a_link_to_matching_bytes, test_hash_judges_two_roots_sharing_a_file_through_a_folder_link_apart and test_hash_reports_an_unreadable_claim_unresolved fail: a target-relative leaf link was judged through its resolved path, two configured roots reaching one file through a folder link shared their locked hashes, and an unreadable claim was skipped as missing. On b121f344 test_hash_keeps_a_backslash_name_apart_from_a_folder_path fails: a POSIX file named a\\b.md and the file a/b.md shared one place key, so the first passed with the second's bytes. On f4a3248a test_hash_refuses_a_file_swapped_between_its_stat_and_its_read fails: a file replaced by a hard link to another locked file between its stat and its read was hashed in its place (drift with the other file's hash) instead of being reported unresolved. On 549fbea7 test_hash_refuses_an_alias_replaced_while_its_twin_is_read fails: a hard-link alias replaced while its twin was read reused the twin's memoized hash and passed (unresolved [] instead of the alias)."
+}

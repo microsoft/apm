@@ -12,7 +12,7 @@ import logging
 
 import pytest
 
-from apm_cli.integration.hook_integrator import (
+from apm_cli.integration.hook_event_casing import (
     _HOOK_EVENT_EXPECTED_CASING,
     _detect_event_casing,
     _emit_hook_event_diagnostics,

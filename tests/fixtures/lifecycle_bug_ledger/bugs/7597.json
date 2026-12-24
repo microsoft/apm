@@ -1,0 +1,22 @@
+{
+  "issue": 7597,
+  "fixed_in": "Unreleased",
+  "summary": "With ~/.claude a symbolic link to a dotfiles folder outside HOME, the first apm install -g after an install of 1.0.0 (or a move to the package's next version, or an upstream update) removed the package's agents and commands as stale and then skipped them as files APM does not manage, so they were gone until a second install, and the frozen/audit pair disagreed after the folder moved. The collision verdict keyed the lock row by the absolute physical path, which outside HOME never matches the HOME-relative lock row. base_integrator.collision_verdict now also asks the one row owner, deployed_paths.user_link_relpath, through _user_link_row, and _check_adopt_or_skip normalizes the claim to that row once, so the overwrite gate and cleanup.render_verdict see the lock row. render_verdict accepts retired_renders.earlier_spelling_owned (the locked hash matches and trusts_earlier_spelling proves only link spellings differ), the evidence a folder moved after the install needs, so install -g --frozen and apm audit --ci agree on the same files and remedy and the printed step converges in one run. Regular folders and links inside HOME are unchanged.",
+  "failure_modes": [
+    "ownership",
+    "cleanup"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "upgrade.previous_release_state_accepted",
+    "outcome.printed_remedy_converges",
+    "idempotency.byte_stable"
+  ],
+  "why_missed": "the linked-~/.claude cells linked it to a folder under HOME, where the physical path and the HOME-relative lock row agree, and the harness named the harness root in CLAUDE_CONFIG_DIR, which users do not set; no cell linked ~/.claude outside HOME, moved it there after an install, or upgraded from a real 1.0.0 install in that layout.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_earlier_agent_or_command_under_a_linked_claude_is_rewritten_in_place",
+    "tests/lifecycle/upgrade/test_claude_linked_outside_home_upgrade.py::test_the_first_install_after_1_0_0_rewrites_a_linked_claude_in_place",
+    "tests/lifecycle/scenarios/test_user_link_outside_home_update.py::test_an_upstream_update_under_a_linked_claude_rewrites_every_primitive_in_place"
+  ],
+  "negative_control": "on #7449's head 0c4bf80b src the outside-HOME legs fail and every control passes: the linked-~/.claude scenario 4 of 8 at 'frozen kept no earlier spelling' (linked-first commands; moved-after agents, commands, mixed), the real-1.0.0 upgrade cell 4 of 12 with 'Cleaned 1 stale deployed file ... ~/.claude/agents/helper.md' and '1 file skipped -- local files exist, not managed by APM', and the upstream-update cell 1 of 3 with 'Cleaned 2 stale'. In-HOME, no-link and skills-outside-HOME controls deploy the same bytes at 0c4bf80b and at the head, and the same lock with only resolved_commit masked. Removing the earlier_spelling_owned clause from cleanup.render_verdict brings back the c3999107 split: install -g --frozen fails on the 3 moved-after legs while the linked-first legs pass."
+}

@@ -378,7 +378,8 @@ class TestSshPreflightAuthRejection:
             _preflight_auth_check(ctx, resolver, verbose=False)
 
         assert "SSH authentication failed" in str(exc_info.value)
-        assert "ssh-agent" in exc_info.value.diagnostic_context
+        assert "ssh-add <key-file>" in exc_info.value.diagnostic_context
+        assert "ssh-add -l" not in exc_info.value.diagnostic_context
         assert "No files were modified" in exc_info.value.diagnostic_context
 
     @patch("subprocess.run")
@@ -535,3 +536,29 @@ class TestPreflightTransportMirrorsSelector:
         assert probe_url.startswith("https://"), (
             f"Tokened shorthand must probe HTTPS, not SSH; got: {probe_url}"
         )
+
+
+@pytest.mark.parametrize(
+    ("stderr", "reported"),
+    [
+        ("git@gitlab.com: Permission denied (publickey).", True),
+        ("git@gitea.example.org: Permission denied (publickey,password).", True),
+        ("Received disconnect: Too many authentication failures", True),
+        ("Gitea: User permission denied for reading acme/tools.", False),
+        ("Host key verification failed.", False),
+        ("ssh: connect to host gitea.example.org port 22: Connection refused", False),
+    ],
+    ids=["publickey", "publickey-password", "too-many", "server-text", "host-key", "refused"],
+)
+def test_off_azure_devops_the_preflight_reports_only_openssh_auth_refusals(
+    stderr: str, reported: bool
+) -> None:
+    """Off Azure DevOps Services the --update preflight reports OpenSSH's own
+    authentication refusals only; a server's "permission denied" text after a
+    successful key authentication is left to the download phase (#7454)."""
+    from apm_cli.install.repository_access import preflight_reports_ssh_failure
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    dep = DependencyReference.parse("gitea.example.org/acme/tools")
+
+    assert preflight_reports_ssh_failure(dep, stderr) is reported

@@ -81,8 +81,11 @@ def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned
         write_attributes(root, enabled=False)
         prune_empty(root)
         return
+    document = catalog_document(marketplace, names)
+    if catalog.is_file() and catalog.read_bytes() == document.encode("utf-8"):
+        return  # a converged catalog is not rewritten: same bytes, same mtime (#7602)
     catalog.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(catalog, catalog_document(marketplace, names))
+    atomic_write_text(catalog, document)
 
 
 def catalog_document(marketplace: str, plugins: Iterable[str]) -> str:

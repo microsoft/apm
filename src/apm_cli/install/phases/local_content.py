@@ -165,13 +165,9 @@ def _root_holds_only_hook_primitives(root) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
-    """Hash the validated local-copy image without changing installed content.
-
-    Use the same directory copier or selected-file materializer as install
-    before the existing package hash, rather than hashing transformed output.
-    *framed* is the lock row's stream (``content_hash_framed``).
-    """
+def compute_local_package_hash(source: Path, *, framed: bool = True, overlay=None) -> str:
+    """Hash the local-copy image install's own copier makes, never transformed output.
+    *framed* is the lock row's stream; *overlay* {name: bytes} replaces files (#7375)."""
     from apm_cli.config import get_apm_temp_dir
     from apm_cli.utils.content_hash import compute_package_hash
 
@@ -179,6 +175,8 @@ def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
         snapshot = Path(stage) / "package"
         if source.is_dir():
             _copy_tree_dereferencing_validated(source, snapshot, source)
+            for name, data in (overlay or {}).items():
+                (snapshot / name).write_bytes(data)
         else:
             dependency = DependencyReference.parse(source.absolute().as_posix())
             admitted = read_local_package_source(dependency, source.parent)
@@ -237,8 +235,11 @@ class LocalPackageSource:
     content: bytes | None = None
 
 
-def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> LocalPackageSource:
-    """Admit local input before replacing a prior package or target output."""
+def read_local_package_source(
+    dep_ref: DependencyReference, base_dir: Path, *, judge_bundle: bool = True
+) -> LocalPackageSource:
+    """Admit local input before replacing a prior package or target output (a bundle's
+    integrity is judged unless *judge_bundle* is false: a shape check, before resolve)."""
     from apm_cli.deps._shared import has_marketplace_deployable_manifest
     from apm_cli.install.primitive_classification import (
         PrimitiveKind,
@@ -253,6 +254,10 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
     try:
         local = selected.resolve(strict=True)
         if local.is_dir():
+            from apm_cli.install.bundle_admission import declared_bundle_refusal
+
+            if judge_bundle and (refusal := declared_bundle_refusal(local)):
+                raise LocalPackageError(refusal)
             if (
                 manifest_file(local).exists()
                 or (local / "SKILL.md").exists()
@@ -372,6 +377,9 @@ def materialize_local_package_for_replay(
     dep_ref: DependencyReference, base_dir: Path, modules_dir: Path
 ) -> Path:
     """Write the package image install would copy into a scratch replay root."""
+    from apm_cli.install.bundle_admission import mute_bundle_warnings
+
+    mute_bundle_warnings()
     return materialize_local_package(dep_ref, dep_ref.get_install_path(modules_dir), base_dir)
 
 
@@ -652,6 +660,10 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     )
     if source_dir is None:
         return False
+    from apm_cli.install.bundle_admission import declared_bundle_refusal
+
+    if declared_bundle_refusal(Path(source_dir), warn=False):
+        return False  # copied, so its admission refuses it
     return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
     ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
