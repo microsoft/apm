@@ -1,5 +1,6 @@
 {
   "issue": 7743,
+  "pr": 7792,
   "fixed_in": "Unreleased",
   "summary": "Kiro gets one hook file per event. When the user edited one of a package's files and the package changed it too, apm install exited 1 but still wrote the other event's file and apm.lock.yaml. The commit gate's overwrite plan (install/commit_gate.py) covered prompts, agents, commands and instructions but no hooks, so the refusal came from the writer, one file at a time. The gate now plans hook files for a target with one file per event, when the package's hooks are approved, and the Kiro writer only judges files while planning.",
   "failure_modes": [
