@@ -1,0 +1,195 @@
+"""APMLifecycle: an entry identical to a plain-command hook is never duplicated (#7843).
+
+PROMISE: ownership.preserve_unowned and outcome.printed_remedy_converges. APM never
+writes a second copy of a hook entry it cannot prove it owns, never claims it, and
+says so; audit counts it, and uninstall leaves it (source: issue #7843).
+CELL: OP=install|audit|uninstall SRC=local PRIM=hook(merged) SCOPE=project
+PROV=record-missing|clone-without-record|user-written|record-unreadable
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+]
+
+_TARGETS = sorted(_MERGE_HOOK_TARGETS)
+_PLAIN = "echo hi"
+
+
+@dataclass(frozen=True)
+class _World:
+    root: Path
+    env: dict[str, str]
+    runner: ApmLifecycleRunner
+    config: str
+    record: str
+
+    def run(self, *args: str, code: int = 0) -> str:
+        result: CommandResult = self.runner.run(args, cwd=self.root, env=self.env)
+        output = result.stdout + result.stderr
+        assert result.returncode == code, output
+        assert output.isascii()
+        return output
+
+    def copies(self, command: str = _PLAIN) -> int:
+        path = self.root / self.config
+        return path.read_text(encoding="utf-8").count(command) if path.exists() else 0
+
+    def owned(self) -> bool:
+        path = self.root / self.record
+        return path.exists() and "_apm_source" in path.read_text(encoding="utf-8")
+
+    def kept_lines(self, output: str) -> list[str]:
+        joined = " ".join(output.split())
+        return [part for part in joined.split("[i] ")[1:] if part.startswith("Kept ")]
+
+
+def _world(tmp_path: Path, apm_binary_path: Path, target: str, command: str = _PLAIN) -> _World:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    hooks = isolated.work_root / "hookpkg" / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks.parents[1] / "apm.yml").write_text("name: hookpkg\nversion: 1.0.0\n", encoding="utf-8")
+    (hooks / "run.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    (hooks / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8"
+    )
+    root = isolated.work_root / "consumer"
+    root.mkdir()
+    (root / "apm.yml").write_text(
+        f"name: consumer\nversion: 1.0.0\ntargets: [{target}]\n"
+        "dependencies:\n  apm:\n    - ../hookpkg\n",
+        encoding="utf-8",
+    )
+    root_dir = KNOWN_TARGETS[target].root_dir
+    return _World(
+        root=root,
+        env=isolated.subprocess_env(),
+        runner=ApmLifecycleRunner((str(apm_binary_path),)),
+        config=f"{root_dir}/{_MERGE_HOOK_TARGETS[target].config_filename}",
+        record=f"{root_dir}/{_APM_HOOKS_SIDECAR}",
+    )
+
+
+def _clone(world: _World, name: str, *files: str) -> _World:
+    """A second checkout beside the first, holding only *files*."""
+    root = world.root.parent / name
+    for file in files:
+        (root / file).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(world.root / file, root / file)
+    return replace(world, root=root)
+
+
+def _assert_kept_unowned(world: _World) -> None:
+    before = (world.root / world.config).read_bytes()
+    for _ in range(2):
+        kept = world.kept_lines(world.run("install"))
+        assert len(kept) == 1 and world.config in kept[0]
+        assert "PreToolUse" in kept[0] or "BeforeTool" in kept[0] or "preToolUse" in kept[0]
+        assert (world.root / world.config).read_bytes() == before
+        assert world.copies() == 1
+        assert not world.owned()
+        world.run("audit", "--ci")
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_a_missing_record_leaves_one_unowned_entry(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    world = _world(tmp_path, apm_binary_path, target)
+    world.run("install")
+    (world.root / world.record).unlink()
+
+    _assert_kept_unowned(world)
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_a_clone_without_the_record_leaves_one_unowned_entry(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    world = _world(tmp_path, apm_binary_path, target)
+    world.run("install")
+
+    _assert_kept_unowned(_clone(world, "teammate", "apm.yml", "apm.lock.yaml", world.config))
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_a_user_written_identical_entry_survives_uninstall(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    seed = _world(tmp_path, apm_binary_path, target)
+    seed.run("install")
+    world = _clone(seed, "user", "apm.yml", seed.config)
+
+    _assert_kept_unowned(world)
+    kept = world.kept_lines(world.run("uninstall", "../hookpkg"))
+
+    assert len(kept) == 1 and world.config in kept[0]
+    assert world.copies() == 1
+
+
+@pytest.mark.parametrize("command", [_PLAIN, "./run.sh"])
+@pytest.mark.parametrize("target", _TARGETS)
+def test_an_unreadable_record_refuses_and_the_printed_step_converges(
+    tmp_path: Path, apm_binary_path: Path, target: str, command: str
+) -> None:
+    world = _world(tmp_path, apm_binary_path, target, command)
+    world.run("install")
+    before = (world.root / world.config).read_bytes()
+    (world.root / world.record).write_text("{bad", encoding="utf-8")
+
+    refused = " ".join(world.run("install", code=1).split())
+
+    assert f"Refusing to change {world.record}" in refused
+    assert f"Fix or remove {world.record}, then re-run." in refused
+    assert (world.root / world.config).read_bytes() == before
+    (world.root / world.record).unlink()
+    world.run("install")
+    assert (world.root / world.config).read_bytes() == before
+    world.run("audit", "--ci")
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_a_packaged_script_entry_is_adopted_again(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    world = _world(tmp_path, apm_binary_path, target, "./run.sh")
+    world.run("install")
+    before = (world.root / world.config).read_bytes()
+    (world.root / world.record).unlink()
+
+    assert not world.kept_lines(world.run("install"))
+
+    assert (world.root / world.config).read_bytes() == before
+    assert world.owned()
+    world.run("audit", "--ci")
+
+
+@pytest.mark.parametrize("target", ["claude", "cursor"])
+def test_a_near_match_does_not_satisfy_the_hook(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Only identical content counts: an edited entry still fails audit."""
+    world = _world(tmp_path, apm_binary_path, target)
+    world.run("install")
+    (world.root / world.record).unlink()
+    path = world.root / world.config
+    path.write_text(path.read_text(encoding="utf-8").replace("echo hi", "echo hi there"), "utf-8")
+
+    world.run("audit", "--ci", code=1)
