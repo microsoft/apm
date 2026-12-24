@@ -1,5 +1,6 @@
 {
   "issue": 7391,
+  "pr": 7823,
   "fixed_in": "Unreleased",
   "summary": "apm uninstall <local bundle> never named the MCP servers the bundle left wired, and its count of files left installed covered every local bundle in the scope without saying so: with two bundles installed it also counted the other bundle's files and hook scripts. uninstall_local_bundles in commands/uninstall/local_bundle.py now prints one [i] line that names the uninstalled bundles' MCP servers (the mcp_config_provenance rows under the package id in the approval key, which it reads before the hook records leave) and says the file count is not tracked per bundle. What the command removes and keeps is unchanged.",
   "failure_modes": [
