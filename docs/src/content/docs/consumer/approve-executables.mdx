@@ -170,7 +170,9 @@ executables:
 ```
 
 The next `apm install` removes the hooks and hook scripts the package
-deployed, and keeps its MCP servers, skills and other text primitives. The
+deployed, and keeps its MCP servers, its skills without frontmatter hooks and
+its other text primitives. A skill whose `SKILL.md` declares hooks in its
+frontmatter is removed with the hooks. The
 deny holds through later `apm install`, `apm install --frozen` and
 `apm update` runs. `apm policy explain ./packages/agent-kit` shows `hooks`
 blocked by `project-deny` and `mcp` allowed. Running
@@ -182,7 +184,9 @@ A plugin that APM installs whole as a
 whole plugin, so a deny of any type parks all of it, its MCP servers and
 skills included. To deny only its hooks, set `skills: ["*"]` on that
 dependency in `apm.yml` so APM deploys it loose, then deny the `hooks` type as
-above.
+above. This works only for a Claude Code plugin with skills to select, installed
+at project scope: with `apm install -g` the plugin still parks, and an Agent
+Plugin stays native.
 
 ## Personal or project approvals
 

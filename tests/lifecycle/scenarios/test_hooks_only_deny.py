@@ -22,6 +22,7 @@ the same plugin deploys loose, and the hooks-only deny retires only its hook.
 from __future__ import annotations
 
 import json
+from pathlib import PurePosixPath
 
 import pytest
 import yaml
@@ -37,6 +38,13 @@ pytestmark = [
 ]
 
 _HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo h"}]}]}}
+# The package's hook runs a script it ships, so the deny is seen retiring hook scripts too.
+_SCRIPT_HOOK = {
+    "hooks": {
+        "SessionStart": [{"hooks": [{"type": "command", "command": "sh ./session/start.sh"}]}]
+    }
+}
+_SCRIPT = ".claude/hooks/kit/session/start.sh"
 _SERVER = "hooks-only-srv"
 _DECLARATION = {
     "name": _SERVER,
@@ -65,7 +73,8 @@ def _approved_kit(world) -> str:
     """Install, approve and deploy a package with a hook, an MCP server and a skill."""
     factory = LocalPackageFactory(world.root / "hooks-only")
     package = factory.create("kit", version="1.0.0", mcp_dependencies=[_DECLARATION])
-    factory.add_hook(package, "session", _HOOK)
+    factory.add_hook(package, "session", _SCRIPT_HOOK)
+    factory.add_hook_asset(package, "session", PurePosixPath("start.sh"), "echo started\n")
     factory.add_skill(package, "kit-notes", _SKILL)
     use_policy(world, "allow")
     manifest = world.project / "apm.yml"
@@ -118,6 +127,7 @@ def test_a_hooks_only_deny_keeps_mcp_and_skills_through_reinstall_and_update(
     world = lifecycle_world
     root = _approved_kit(world)
     assert _session_hooks(world), "the approved hook was not deployed"
+    assert (world.project / _SCRIPT).is_file(), "the hook script was not deployed"
     assert _SERVER in _servers(world)
     assert (world.project / _SKILL_FILE).is_file()
 
@@ -125,12 +135,14 @@ def test_a_hooks_only_deny_keeps_mcp_and_skills_through_reinstall_and_update(
     denied = _ok(world, "install")
     assert f"{key}: hooks skipped (denied)" in _text(denied), _text(denied)
     assert _session_hooks(world) == []
+    assert not (world.project / _SCRIPT).exists(), "the deny left the hook script"
     assert _SERVER in _servers(world)
     assert (world.project / _SKILL_FILE).is_file()
 
     for argv in (["install"], ["install", "--frozen"], ["update", "-y"]):
         _ok(world, *argv)
         assert _session_hooks(world) == [], argv
+        assert not (world.project / _SCRIPT).exists(), argv
         assert _SERVER in _servers(world), argv
         assert (world.project / _SKILL_FILE).is_file(), argv
     assert _manifest(world)["executables"]["deny"] == {key: {"hooks": True}}
