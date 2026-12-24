@@ -14,6 +14,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -198,6 +199,17 @@ _NOT_REGULAR = "Refusing to merge hooks into a config that is not a regular file
 _STEP = re.compile(r"Replace it with a regular file or remove it, then run '(apm install[^']*)'")
 
 
+def _fifo_safe_tree(root: Path) -> dict[str, object]:
+    """Every entry under *root*: a regular file's bytes, any other entry's kind (lstat),
+    so a FIFO is compared without ever being opened."""
+    tree: dict[str, object] = {}
+    for path in sorted(root.rglob("*")):
+        mode = os.lstat(path).st_mode
+        rel = path.relative_to(root).as_posix()
+        tree[rel] = path.read_bytes() if stat.S_ISREG(mode) else stat.S_IFMT(mode)
+    return tree
+
+
 def _printed_step(refused: str) -> list[str]:
     """The owner's step for a record that is not a regular file, as argv after 'apm'."""
     step = _STEP.search(refused)
@@ -217,10 +229,12 @@ def test_a_record_that_is_no_regular_file_is_refused_without_blocking(
     before = (world.root / world.config).read_bytes()
     (world.root / world.record).unlink()
     os.mkfifo(world.root / world.record)
+    tree = _fifo_safe_tree(world.root)
 
     refused = " ".join(world.run("install", code=1).split())
 
     assert _NOT_REGULAR.format(record=world.record) in refused, refused
+    assert _fifo_safe_tree(world.root) == tree  # every file byte-identical, the FIFO kept
     assert (world.root / world.config).read_bytes() == before
     (world.root / world.record).unlink()  # the step's first half: remove it
     world.run(*_printed_step(refused))
@@ -244,10 +258,12 @@ def test_a_user_record_that_is_no_regular_file_names_the_g_step_that_converges(
     before = config.read_bytes()
     record.unlink()
     os.mkfifo(record)
+    tree = _fifo_safe_tree(home / ".claude")
 
     refused = " ".join(user.run("install", "-g", code=1).split())
 
     assert _NOT_REGULAR.format(record=f"~/.claude/{_APM_HOOKS_SIDECAR}") in refused, refused
+    assert _fifo_safe_tree(home / ".claude") == tree
     step = _printed_step(refused)
     assert "-g" in step, refused
     record.unlink()
@@ -269,11 +285,13 @@ def test_a_first_install_meeting_a_record_that_is_no_regular_file_is_refused_by_
     manifest = (world.root / "apm.yml").read_bytes()
     (world.root / world.record).parent.mkdir(parents=True)
     os.mkfifo(world.root / world.record)
+    tree = _fifo_safe_tree(world.root)
 
     refused = " ".join(world.run("install", "../hookpkg", "--target", "claude", code=1).split())
 
     assert _NOT_REGULAR.format(record=world.record) in refused, refused
     assert _STEP.search(refused), refused
+    assert _fifo_safe_tree(world.root) == tree
     assert (world.root / "apm.yml").read_bytes() == manifest
     assert not (world.root / world.config).exists()
 
