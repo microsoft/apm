@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 868,
+  "unmapped_ceiling": 867,
   "ceiling_history": [
     {
       "from": 848,
@@ -3797,13 +3797,6 @@
       "placeholders": [],
       "catalog": [
         "frozen-vcs-metadata-deployed"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/frozen_retirement.py::vcs_metadata_remedy | apm install --root {root} --no-frozen",
-      "command": "apm install --root {root} --no-frozen",
-      "placeholders": [
-        "{root}"
       ]
     },
     {
